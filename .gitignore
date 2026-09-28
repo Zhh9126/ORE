@@ -9,3 +9,6 @@ nohup.out
 *.log
 .build_src_backup/
 build_payload.enc
+vendor/
+*.pem
+*.key
