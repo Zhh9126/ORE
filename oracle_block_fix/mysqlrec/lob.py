@@ -1,0 +1,211 @@
+"""mysqlrec.lob - off-page LOB recovery (BLOB / TEXT / JSON / GEOMETRY).
+
+Distilled from ibd2sql v2.x ``innodb_page/lob.py`` + ``index.py`` off-page
+handling.
+
+The old ``MysqlRecovery._read_blob_chain`` only followed the legacy 5.7 BLOB
+page chain (``data[16]`` next pointer) and used a wrong off-page reference
+layout.  Real 8.0 tablespaces store large objects in three different on-disk
+shapes depending on row format and version:
+
+* **legacy BLOB** (5.7, COMPACT/DYNAMIC with PRE-ANTELOPE) - a linked list of
+  ``FIL_PAGE_BLOB`` pages, each carrying ``[4B size][4B next][payload @ 46]``.
+* **FIRST_BLOB** (8.0+, ``FIL_PAGE_LOB_FIRST`` 0x0018) - a LOB index of 60-byte
+  entries; the first page holds data from offset 696, data pages from 49.
+* **ZLOB_FIRST** (8.0+ compressed, ``FIL_PAGE_ZLOB_FIRST`` 0x0019) - same entry
+  idea but each data page is zlib-compressed.
+
+The off-page reference stored inline in the record is 20 bytes:
+
+    [space_id 4B][page_no 4B][blob_header 4B][real_size 8B]   (struct ``>3LQ``)
+
+The previous code read ``[length 4B][space 4B][page 4B]`` - off by one field -
+so it pulled the wrong page and the wrong length.  This module fixes that and
+adds the 8.0 LOB formats (P0 gap: large BLOB/TEXT recovery was unreliable).
+"""
+from __future__ import annotations
+
+import struct
+import zlib
+from typing import Optional
+
+FIL_PAGE_TYPE = 24
+
+# LOB-related page types
+PT_BLOB = 0x000A
+PT_ZBLOB = 0x000B
+PT_ZBLOB2 = 0x000C
+PT_LOB_FIRST = 0x0018
+PT_ZLOB_FIRST = 0x0019
+PT_LOB_DATA = 0x0017
+PT_ZLOB_DATA = 0x001A
+PT_LOB_INDEX = 0x0016
+
+UINT32_MAX = 0xFFFFFFFF
+_LOB_TYPES = (PT_BLOB, PT_ZBLOB, PT_ZBLOB2, PT_LOB_FIRST, PT_ZLOB_FIRST,
+              PT_LOB_DATA, PT_ZLOB_DATA, PT_LOB_INDEX)
+
+
+class LobError(Exception):
+    pass
+
+
+def _page_type(pg: bytes) -> int:
+    if len(pg) < FIL_PAGE_TYPE + 2:
+        return 0
+    return struct.unpack_from(">H", pg, FIL_PAGE_TYPE)[0]
+
+
+# ---------------------------------------------------------------------------
+# legacy BLOB chain (5.7): [4B size][4B next][payload @ 46]
+# ---------------------------------------------------------------------------
+def read_legacy_blob(scanner, first_page: int, real_size: int,
+                     page_size: int) -> Optional[bytes]:
+    out = bytearray()
+    page = first_page
+    seen = set()
+    while page and page != UINT32_MAX and page not in seen:
+        seen.add(page)
+        pg = scanner.page(page)
+        if len(pg) < 50:
+            break
+        if _page_type(pg) not in _LOB_TYPES and _page_type(pg) != PT_BLOB:
+            break
+        # 5.7 BLOB page: size(4B) + next(4B) at offset 38, payload at 46
+        size = struct.unpack_from(">I", pg, 38)[0]
+        nxt = struct.unpack_from(">I", pg, 42)[0]
+        chunk = pg[46:46 + size]
+        out += chunk
+        if real_size and len(out) >= real_size:
+            break
+        if nxt == page or nxt == UINT32_MAX:
+            break
+        page = nxt
+    if real_size and len(out) > real_size:
+        out = out[:real_size]
+    return bytes(out) if out else None
+
+
+# ---------------------------------------------------------------------------
+# 8.0+ FIRST_BLOB: LOB index of 60-byte entries
+# ---------------------------------------------------------------------------
+def read_first_blob(scanner, first_page: int, real_size: int,
+                    page_size: int) -> Optional[bytes]:
+    """8.0 LOB format.  The first page carries a LOB index: 60-byte entries
+    starting at offset 96.  Each entry's last 12 bytes hold
+    ``[page_no 4B][data_len 4B >> 16][lob_version 4B]`` and ``entry[6:12]``
+    links to the next entry.  The first page's own data starts at 696; data
+    pages start at 49."""
+    out = bytearray()
+    pg0 = scanner.page(first_page)
+    if len(pg0) < 100:
+        return None
+    entry_off = 96
+    seen = set()
+    while entry_off + 60 <= len(pg0):
+        entry = pg0[entry_off:entry_off + 60]
+        if len(entry) < 12:
+            break
+        data_page, data_len, _ver = struct.unpack_from(">3L", entry[-12:])
+        data_len = data_len >> 16
+        if data_page == 0 or data_page == UINT32_MAX:
+            break
+        if data_page == first_page:
+            # first page's own data starts at 696
+            chunk = pg0[696:696 + data_len]
+        else:
+            dpg = scanner.page(data_page)
+            if len(dpg) < 49:
+                break
+            chunk = dpg[49:49 + data_len]
+        out += chunk
+        if real_size and len(out) >= real_size:
+            break
+        # next entry in the index
+        nxt_page, nxt_off = struct.unpack_from(">LH", entry, 6)
+        if nxt_page == 0 or nxt_page == UINT32_MAX:
+            break
+        if nxt_page in seen:
+            break
+        seen.add(nxt_page)
+        if nxt_page != first_page:
+            pg0 = scanner.page(nxt_page)
+        entry_off = nxt_off
+        if entry_off + 60 > len(pg0):
+            break
+    if real_size and len(out) > real_size:
+        out = out[:real_size]
+    return bytes(out) if out else None
+
+
+# ---------------------------------------------------------------------------
+# ZLOB (compressed LOB): zlib stream across pages
+# ---------------------------------------------------------------------------
+def read_zblob(scanner, first_page: int, real_size: int,
+               page_size: int) -> Optional[bytes]:
+    out = bytearray()
+    page = first_page
+    seen = set()
+    dec = zlib.decompressobj()
+    while page and page != UINT32_MAX and page not in seen:
+        seen.add(page)
+        pg = scanner.page(page)
+        if len(pg) < 40:
+            break
+        t = _page_type(pg)
+        if t not in (PT_ZBLOB, PT_ZBLOB2, PT_ZLOB_FIRST, PT_ZLOB_DATA):
+            break
+        # ZBLOB pages carry payload from offset 38; prev/next at 8:16
+        payload = pg[38:]
+        try:
+            out += dec.decompress(payload)
+        except zlib.error:
+            break
+        if real_size and len(out) >= real_size:
+            break
+        nxt = struct.unpack_from(">I", pg, 12)[0]      # FIL_PAGE_NEXT
+        if nxt == page or nxt == UINT32_MAX:
+            break
+        page = nxt
+    try:
+        out += dec.flush()
+    except zlib.error:
+        pass
+    if real_size and len(out) > real_size:
+        out = out[:real_size]
+    return bytes(out) if out else None
+
+
+# ---------------------------------------------------------------------------
+# unified entry: parse the 20-byte off-page reference and dispatch
+# ---------------------------------------------------------------------------
+def read_lob(scanner, ref: bytes, page_size: int = 16384) -> Optional[bytes]:
+    """Read an off-page LOB given its 20-byte inline reference.
+
+    Reference layout (ibd2sql / MySQL 8.0 ``lob::ref``):
+        ``>3LQ`` = space_id(4) page_no(4) blob_header(4) real_size(8)``
+    """
+    if not ref or len(ref) < 20:
+        return None
+    try:
+        _space, page_no, _hdr, real_size = struct.unpack(">3LQ", ref[:20])
+    except struct.error:
+        return None
+    if page_no == 0 or page_no == UINT32_MAX:
+        return None
+    pg = scanner.page(page_no)
+    if len(pg) < 30:
+        return None
+    t = _page_type(pg)
+    if t in (PT_LOB_FIRST,):
+        return read_first_blob(scanner, page_no, real_size, page_size)
+    if t in (PT_ZLOB_FIRST, PT_ZBLOB, PT_ZBLOB2):
+        return read_zblob(scanner, page_no, real_size, page_size)
+    # legacy BLOB / unknown LOB page -> legacy chain walk
+    return read_legacy_blob(scanner, page_no, real_size, page_size)
+
+
+__all__ = [
+    "LobError", "read_lob", "read_legacy_blob", "read_first_blob",
+    "read_zblob",
+]

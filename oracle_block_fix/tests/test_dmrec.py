@@ -1,0 +1,172 @@
+"""Tests for the dmrec (DaMeng) recovery engine against synthetic pages
+built strictly per the dmdul research format notes."""
+from __future__ import annotations
+
+import struct
+import unittest
+
+from dmrec.pages import PAGE_KIND_DATA, parse_page, protection_tail_size
+from dmrec.rows import (decode_row, read_varlen, split_metadata,
+                        strip_trx_tail)
+from dmrec.carve import scan_file, probe_page_size
+
+
+PS = 8192
+COLS = [{"name": "id", "type": "int4"},
+        {"name": "name", "type": "varchar"},
+        {"name": "salary", "type": "float8"},
+        {"name": "note", "type": "varchar"}]
+
+
+def _trx_tail(trx_id: int = 0x1234) -> bytes:
+    return (struct.pack("<Q", 7)[:6] +            # clu_rowid (48 bit)
+            bytes([0xFF]) +                        # roll_file
+            struct.pack("<I", 0x7FFFFFFF) +        # roll_page
+            struct.pack("<H", 0xFFFF) +            # roll_offset
+            struct.pack("<Q", trx_id)[:6])         # trx_id (48 bit)
+
+
+def _mk_row(values: tuple, deleted: bool = False) -> bytes:
+    """Build a row: BE length word + metadata + fixed + varlen + trx tail.
+    Column order (storage): fixed block [id, salary], var block [name, note].
+    """
+    meta_vals = []
+    for i, v in enumerate(values):
+        if v is None:
+            meta_vals.append(3)
+        else:
+            meta_vals.append(0)
+    meta = bytearray((len(COLS) + 3) // 4)
+    for i, m in enumerate(meta_vals):
+        meta[i // 4] |= m << (2 * (i % 4))
+    fixed = struct.pack("<i", values[0] if values[0] is not None else 0)
+    fixed += struct.pack("<d", values[2] if values[2] is not None else 0.0)
+
+    def vl(s: bytes) -> bytes:
+        if len(s) < 0x80:
+            return bytes([0x80 + len(s)]) + s
+        return struct.pack(">H", len(s)) + s
+
+    var = b""
+    for v in (values[1], values[3]):
+        if v is not None:
+            var += vl(v if isinstance(v, bytes) else str(v).encode())
+        else:
+            var += bytes([0x80])                   # empty (NULL is metadata)
+    body = bytes(meta) + fixed + var + _trx_tail()
+    length = len(body) + 2
+    word = length | (0x8000 if deleted else 0)
+    return struct.pack(">H", word) + body
+
+
+def _mk_page(rows: list, page_no: int = 5) -> bytes:
+    page = bytearray(PS)
+    struct.pack_into("<H H I", page, 0, 1, 2, page_no)
+    struct.pack_into("<I", page, 0x14, PAGE_KIND_DATA)
+    struct.pack_into("<H", page, 0x26, 0x40)       # free_end
+    # rows from low addresses (start 0x62), slots from the tail
+    off = 0x62
+    slot_start = PS - 8 - len(rows) * 2
+    for i, r in enumerate(rows):
+        page[off:off + len(r)] = r
+        struct.pack_into("<H", page, slot_start + i * 2, off)
+        off += len(r)
+    struct.pack_into("<H H", page, 0x24, len(rows), len(rows))
+    return bytes(page)
+
+
+class RowsTest(unittest.TestCase):
+    def test_varlen_encoding(self):
+        payload, used = read_varlen(bytes([0x83]) + b"abc", 0)
+        self.assertEqual(b"abc", payload)
+        self.assertEqual(4, used)
+        payload, used = read_varlen(bytes([0x80]), 0)
+        self.assertEqual(b"", payload)
+        long_val = b"x" * 300
+        payload, used = read_varlen(struct.pack(">H", 300) + long_val, 0)
+        self.assertEqual(long_val, payload)
+        self.assertEqual(302, used)
+
+    def test_trx_tail(self):
+        area, trx = strip_trx_tail(b"abcd" + _trx_tail(0x1234))
+        self.assertEqual(b"abcd", area)
+        self.assertEqual(0x1234, trx["trx_id"])
+        self.assertEqual(0x7FFFFFFF, trx["roll_page"])
+
+    def test_metadata_split(self):
+        meta, off = split_metadata(bytes([0b11100100]), 4)
+        self.assertEqual([0, 1, 2, 3], meta)       # LSB-first 2-bit groups
+        self.assertEqual(1, off)
+
+    def test_decode_row_full(self):
+        raw = _mk_row((1, "张三", 8500.5, "普通员工"))
+        r = decode_row(raw[2:], COLS)
+        self.assertEqual([1, "张三", 8500.5, "普通员工"], r["values"])
+        self.assertEqual(0x1234, r["trx"]["trx_id"])
+
+    def test_decode_row_nulls(self):
+        raw = _mk_row((7, None, None, None))
+        r = decode_row(raw[2:], COLS)
+        self.assertEqual([7, None, None, None], r["values"])
+
+    def test_delete_flag_big_endian(self):
+        live = _mk_row((1, "a", 1.0, "n"))
+        dead = _mk_row((2, "b", 2.0, "n"), deleted=True)
+        # length word must read BIG-endian: 0x8000 flag on a >255B row
+        w_live = struct.unpack_from(">H", live, 0)[0]
+        w_dead = struct.unpack_from(">H", dead, 0)[0]
+        self.assertFalse(w_live & 0x8000)
+        self.assertTrue(w_dead & 0x8000)
+        self.assertEqual(w_live & 0x7FFF, w_dead & 0x7FFF)  # same length
+
+
+class PageTest(unittest.TestCase):
+    def test_parse_page_and_rows(self):
+        rows = [_mk_row((1, "张三", 8500.5, "普通员工")),
+                _mk_row((2, "李四", 9200.0, "离职"), deleted=True)]
+        data = _mk_page(rows)
+        pg = parse_page(data, 0, PS)
+        self.assertIsNotNone(pg)
+        self.assertTrue(pg.is_data_page)
+        self.assertEqual(2, pg.n_slot)
+        self.assertEqual(2, len(pg.rows))
+        self.assertFalse(pg.rows[0]["deleted"])
+        self.assertTrue(pg.rows[1]["deleted"])
+        r = decode_row(pg.rows[0]["body"], COLS)
+        self.assertEqual("张三", r["values"][1])
+
+    def test_protection_tail_32k(self):
+        self.assertEqual(8, protection_tail_size(8192))
+        self.assertEqual(24, protection_tail_size(16384))
+        self.assertEqual(40, protection_tail_size(32768))
+
+
+class CarveTest(unittest.TestCase):
+    def test_scan_file_roundtrip(self):
+        import tempfile, os
+        rows = [_mk_row((1, "张三", 8500.5, "a")),
+                _mk_row((2, "李四", 9200.0, "b"), deleted=True),
+                _mk_row((3, "王五", 7800.75, "c"))]
+        # two pages: the second one holds a deleted row only
+        data = _mk_page(rows[:2], page_no=0) + _mk_page(rows[2:], page_no=1)
+        fd, path = tempfile.mkstemp(suffix=".dbf")
+        os.write(fd, data)
+        os.close(fd)
+        try:
+            res = scan_file(path, COLS)
+            self.assertEqual(8192, res["page_size"])
+            self.assertEqual(3, len(res["rows"]))
+            self.assertEqual(2, res["live"])
+            self.assertEqual(1, res["deleted"])
+            self.assertEqual("李四",
+                             [r for r in res["rows"] if r["deleted"]][0]
+                             ["values"][1])
+        finally:
+            os.unlink(path)
+
+    def test_probe_rejects_garbage(self):
+        self.assertIsNone(probe_page_size(b"\x00" * 65536))
+
+
+if __name__ == "__main__":                             # pragma: no cover
+    unittest.main()

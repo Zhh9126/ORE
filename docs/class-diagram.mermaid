@@ -1,0 +1,181 @@
+classDiagram
+    class BlockIO {
+        +str path
+        +int block_size
+        +str endian
+        +bool force
+        +str bakdir
+        +__init__(path, block_size=0, endian=">", force=False)
+        +open() None
+        +close() None
+        +read_raw(block_no) bytes
+        +read_block(block_no) OracleBlock
+        +write_block(block_no, data) None
+        +backup_block(block_no, data) str
+        +num_blocks() int
+        +detect_block_size() int
+        +detect_endian() str
+        +check_write_permission() None
+    }
+    class OracleBlock {
+        +bytes data
+        +int block_size
+        +str endian
+        +int frmt
+        +int type
+        +int rdba
+        +int bas
+        +int wrp
+        +int seq
+        +int flg
+        +int chkval
+        +__init__(data, block_size, endian=">")
+        +parse() None
+        +scn() int
+        +tailchk_value() int
+        +tailchk_actual() int
+        +check_tailchk() bool
+        +compute_checksum() int
+        +check_checksum() bool
+        +expected_rdba(rfile) int
+        +check_rdba(rfile, block_no) bool
+        +fix_tailchk() None
+        +fix_checksum() None
+        +fix_rdba(rfile, block_no) None
+        +get_u16(offset) int
+        +get_u32(offset) int
+    }
+    class DatafileHeader {
+        +OracleBlock block
+        +int acid
+        +int bsz
+        +int csq
+        +int fsz
+        +int fno
+        +int cks
+        +int cvn
+        +int dbi
+        +str dbnx
+        +int rdb
+        +int rfn
+        +int tsn
+        +str tnm
+        +int crt
+        +int rlc
+        +int rls
+        +int sta
+        +int crs
+        +int csc
+        +int cpc_time
+        +__init__(block)
+        +parse() None
+        +is_valid_header() bool
+        +set_field(field, value) None
+        +to_dict() dict
+    }
+    class RepairEngine {
+        +BlockIO io
+        +bool interactive
+        +__init__(io, interactive=True)
+        +analyze_block(block_no) dict
+        +analyze_file(progress=None) list
+        +fix_block(block_no, auto_confirm=False) dict
+        +scan_all(progress=None) dict
+        +fix_blkscn(block_no) dict
+        +_repair_triple(block_no) dict
+    }
+    class ModifyEngine {
+        +BlockIO io
+        +dict FIELDS
+        +__init__(io)
+        +modify(block_no, field, value) dict
+        +set_scn(kind, scn) dict
+        +copy_scn(src_io) dict
+        +initfake(params) dict
+        +fitsize() dict
+    }
+    class BlockScanner {
+        +str endian
+        +int blksize
+        +int maxblk
+        +int minblks
+        +int ausize
+        +bool tail
+        +__init__(endian=">", blksize=8192, maxblk=0, minblks=0, ausize=0, tail=True)
+        +scan(paths, output) dict
+        +_classify_block(data) int
+        +_dedup_copies() int
+        +_gap_fill() int
+    }
+    class RecoverDev {
+        +str scan_json
+        +int id
+        +str dbname
+        +str output
+        +__init__(scan_json, id, dbname, output)
+        +rebuild(progress=None) dict
+    }
+    class DictRecovery {
+        +BlockIO io
+        +bool force
+        +__init__(io, force=False)
+        +scantab(output) list
+        +undel_tab(output) dict
+        +undel_user(output) dict
+        +undel_bootstrap(output) dict
+        +undel_dict(output) dict
+    }
+    class ExpParser {
+        +str path
+        +str output
+        +__init__(path, output="")
+        +parse() dict
+        +_extract_tables() list
+    }
+    class CliRunner {
+        +list argv
+        +bool debug
+        +__init__(argv)
+        +run() int
+        +build_parser() ArgumentParser
+    }
+    class WebServer {
+        +str host
+        +int port
+        +ThreadingHTTPServer server
+        +__init__(host="0.0.0.0", port=8080)
+        +start() None
+        +stop() None
+    }
+    class ApiHandler {
+        +dict ROUTES
+        +do_POST() None
+        +handle_load() dict
+        +handle_repair() dict
+        +handle_scandev() dict
+        +handle_recoverdev() dict
+        +handle_modify() dict
+        +_json_response(obj) None
+    }
+
+    BlockIO --> OracleBlock : read_block 返回
+    OracleBlock --> DatafileHeader : block1 构造
+    RepairEngine --> BlockIO
+    RepairEngine --> OracleBlock
+    ModifyEngine --> BlockIO
+    ModifyEngine --> DatafileHeader
+    BlockScanner --> OracleBlock : 分类校验
+    RecoverDev --> BlockScanner : 共享块识别
+    DictRecovery --> BlockIO
+    CliRunner --> RepairEngine
+    CliRunner --> ModifyEngine
+    CliRunner --> BlockScanner
+    CliRunner --> RecoverDev
+    CliRunner --> DictRecovery
+    CliRunner --> ExpParser
+    WebServer --> ApiHandler
+    ApiHandler --> RepairEngine
+    ApiHandler --> ModifyEngine
+    ApiHandler --> BlockScanner
+    ApiHandler --> RecoverDev
+    CliRunner --> WebServer : web 模式启动

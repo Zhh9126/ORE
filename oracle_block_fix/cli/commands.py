@@ -1,0 +1,638 @@
+"""cli.commands: CliRunner - argparse command registration and dispatch.
+
+Keeps the original Go tool's positional-argument style
+(e.g. 'repair block <file> <block>').  Debug commands (damage1/damage2/
+testmarkdel) are only registered when --debug is given.
+"""
+from __future__ import annotations
+
+import argparse
+import os
+import sys
+from typing import Dict, List, Optional
+
+from core import constants as C
+from cli import handlers as H
+
+GLOBAL_FLAGS = ("--debug", "--version", "--verbose", "-v", "--force", "--yes")
+
+
+class CliRunner:
+    """Parses argv, dispatches to handlers, maps exceptions to exit codes."""
+
+    HANDLERS: Dict[str, object] = {
+        # info
+        "version": H.cmd_version,
+        "info": H.cmd_info,
+        "hexdump": H.cmd_hexdump,
+        "rdba": H.cmd_rdba,
+        "makerdba": H.cmd_makerdba,
+        "parsenum": H.cmd_parsenum,
+        "guess": H.cmd_guess,
+        "dbv": H.cmd_dbv,
+        # repair
+        "tailchk": H.cmd_tailchk,
+        "checksum": H.cmd_checksum,
+        # modify
+        "modify": H.cmd_modify,
+        "cvn": H.cmd_cvn,
+        "dbname": H.cmd_dbname,
+        "tsname": H.cmd_tsname,
+        "tsn": H.cmd_tsn,
+        "fno": H.cmd_fno,
+        "rfn": H.cmd_rfn,
+        # scn
+        "ckpscn": H.cmd_ckpscn,
+        "crsscn": H.cmd_crsscn,
+        "rlsscn": H.cmd_rlsscn,
+        "copyscn": H.cmd_copyscn,
+        # file ops
+        "copy": H.cmd_copy,
+        "backup": H.cmd_backup,
+        "restorehdr": H.cmd_restorehdr,
+        "fill": H.cmd_fill,
+        "fitsize": H.cmd_fitsize,
+        "initfake": H.cmd_initfake,
+        "rebuildhdr": H.cmd_rebuildhdr,
+        # diagnostics
+        "dumpsys": H.cmd_dumpsys,
+        "dumpexp": H.cmd_dumpexp,
+        "dumppump": H.cmd_dumppump,
+        "scandev": H.cmd_scandev,
+        "recoverdev": H.cmd_recoverdev,
+        "scantab": H.cmd_scantab,
+        "undeltab": H.cmd_undeltab,
+        "undeluser": H.cmd_undeluser,
+        "undelbootstrap": H.cmd_undelbootstrap,
+        "undeldict": H.cmd_undeldict,
+        "markcorrupt": H.cmd_markcorrupt,
+        "bbed": H.cmd_bbed,
+        # mysql recovery
+        "mybinlog": H.cmd_mybinlog,
+        "myflash": H.cmd_myflash,
+        "mypitr": H.cmd_mypitr,
+        "myscan": H.cmd_myscan,
+        "mycheck": H.cmd_mycheck,
+        "mycarve": H.cmd_mycarve,
+        "myfix": H.cmd_myfix,
+        "mysql-recover": H.cmd_myrecover,
+        # linux filesystem-level recovery
+        "linux-recover": H.cmd_linuxrecover,
+        # unified recovery dispatcher (online + offline + remote)
+        "recover-any": H.cmd_recoverany,
+        # knowledge base (online-updatable signature/rule packs)
+        "kb": H.cmd_kb,
+        # licensing (machine binding + RSA offline verification)
+        "machineid": H.cmd_machineid,
+        "lickeygen": H.cmd_lickeygen,
+        "licgen": H.cmd_licgen,
+        "licverify": H.cmd_licverify,
+        # postgresql recovery (pgrec)
+        "pgtables": H.cmd_pgtables,
+        "pgrecover": H.cmd_pgrecover,
+        "pgwal": H.cmd_pgwal,
+        "pgcarve": H.cmd_pgcarve,
+        # dameng + kingbase
+        "dmscan": H.cmd_dmscan,
+        "dmrecover": H.cmd_dmrecover,
+        "kbdiagnose": H.cmd_kbdiagnose,
+        # debug
+        "damage1": H.cmd_damage1,
+        "damage2": H.cmd_damage2,
+        "testmarkdel": H.cmd_testmarkdel,
+    }
+
+    def __init__(self, argv: Optional[List[str]] = None):
+        self.argv = list(sys.argv[1:] if argv is None else argv)
+        self.debug = False
+        self.force = False
+        self.yes = False
+        self.verbose = False
+
+    # -------------------------------------------------------------- parsing
+    @staticmethod
+    def _extract_globals(argv: List[str]):
+        debug = "--debug" in argv
+        version = "--version" in argv
+        verbose = ("--verbose" in argv) or ("-v" in argv)
+        force = "--force" in argv
+        yes = "--yes" in argv
+        remaining = [a for a in argv if a not in GLOBAL_FLAGS]
+        return debug, version, verbose, force, yes, remaining
+
+    def build_parser(self, debug: bool = False) -> argparse.ArgumentParser:
+        p = argparse.ArgumentParser(
+            prog="aidbm",
+            formatter_class=argparse.RawDescriptionHelpFormatter,
+            description="AIDBM - 多引擎数据恢复平台 (CLI)\n"
+                        "Oracle / MySQL / PostgreSQL / 达梦 / 金仓 / Linux 文件系统。\n"
+                        "零依赖单文件，支持在线纳管恢复与离线物理抢救。\n"
+                        "Web 控制台:  aidbm web   (默认 0.0.0.0:8080)",
+            epilog=(
+                "快速上手:\n"
+                "  aidbm web                                   启动 Web 控制台 (浏览器打开 http://IP:8080)\n"
+                "  aidbm machineid                             查看本机机器码 (授权绑定用)\n"
+                "  aidbm licverify                             检查当前授权状态\n"
+                "\n"
+                "Oracle 示例:\n"
+                "  aidbm dbv users01.dbf                       全文件坏块体检\n"
+                "  aidbm unload users01.dbf 2 0 DELETED=1      行级卸载 (含误删行)\n"
+                "  aidbm repair users01.dbf scanall            坏块扫描\n"
+                "  aidbm rebuildhdr users01.dbf VERS=11g       重建损坏的文件头\n"
+                "\n"
+                "MySQL 示例:\n"
+                "  aidbm myflash mysql-bin.000029 TABLE=t1     binlog 闪回 (DELETE→INSERT)\n"
+                "  aidbm mysql-recover recover t1.ibd DB=db TABLE=t1   .ibd 离线恢复\n"
+                "  aidbm myscan t1.ibd COLS=id:int4! ALL=1     残页行数据抽取\n"
+                "\n"
+                "PostgreSQL / 金仓 示例:\n"
+                "  aidbm pgtables --pgdata /var/lib/pgsql/data 列出库与表\n"
+                "  aidbm pgrecover --pgdata ... --table emp    堆文件恢复 (含死元组)\n"
+                "  aidbm kbdiagnose --pgdata /opt/kingbase/data 金仓目录诊断\n"
+                "\n"
+                "达梦 示例:\n"
+                "  aidbm dmscan SYSTEM.DBF                     数据文件诊断\n"
+                "  aidbm dmrecover SYSTEM.DBF COLS=id:int4     行恢复\n"
+                "\n"
+                "Linux 文件系统 示例:\n"
+                "  aidbm linux-recover carve /dev/sdb1 OUT=/rec   误删文件雕刻\n"
+                "  aidbm linux-recover lsof NAME=.ibd             已删仍被持有的文件\n"
+                "\n"
+                "全局选项: --verbose 详细日志 · --force 允许写原文件 · --yes 自动确认\n"
+                "所有恢复操作自动记录审计日志: ~/aidbm/recovery/ 与 ~/.tianshu/audit.jsonl"))
+        p.add_argument("--debug", action="store_true",
+                       help="show hidden debug/test commands")
+        p.add_argument("--version", action="store_true",
+                       help="show version and exit")
+        p.add_argument("-v", "--verbose", action="store_true",
+                       help="verbose output")
+        p.add_argument("--force", action="store_true",
+                       help="allow modifying original datafiles")
+        p.add_argument("--yes", action="store_true",
+                       help="auto-confirm interactive prompts")
+
+        sub = p.add_subparsers(dest="cmd", metavar="COMMAND")
+
+        # ---- info group
+        sub.add_parser("version", help="show version")
+        sub.add_parser("help", help="show help")
+        sp = sub.add_parser("info", help="show file/block information")
+        sp.add_argument("file")
+        sp.add_argument("block", nargs="?", type=int, default=None)
+        sp = sub.add_parser("hexdump", help="hex dump a block")
+        sp.add_argument("file")
+        sp.add_argument("block", type=int)
+        sp = sub.add_parser("rdba", help="parse an rdba value")
+        sp.add_argument("hex")
+        sp = sub.add_parser("makerdba", help="build rdba from rfile,block")
+        sp.add_argument("rfile_block", metavar="rfile,block")
+        sp = sub.add_parser("parsenum", help="decode an Oracle NUMBER")
+        sp.add_argument("hex")
+        sp = sub.add_parser("guess", help="probe block size and endian")
+        sp.add_argument("file")
+        sp = sub.add_parser("dbv", help="full-file health check")
+        sp.add_argument("file")
+
+        # ---- repair group
+        rep = sub.add_parser("repair", help="repair bad blocks")
+        rep_sub = rep.add_subparsers(dest="mode", metavar="MODE")
+        rb = rep_sub.add_parser("block", help="repair blocks (tailchk/checksum/rdba)")
+        rb.add_argument("file")
+        rb.add_argument("blocks", nargs="*", type=int)
+        rs = rep_sub.add_parser("blkscn", help="repair blocks whose SCN < file CSC")
+        rs.add_argument("file")
+        rs.add_argument("blocks", nargs="*", type=int)
+        sp = sub.add_parser("tailchk", help="force-update tailchk")
+        sp.add_argument("file")
+        sp.add_argument("block", type=int)
+        sp = sub.add_parser("checksum", help="recompute and apply checksum")
+        sp.add_argument("file")
+        sp.add_argument("block", type=int)
+
+        # ---- modify group
+        sp = sub.add_parser("modify", help="modify a block field")
+        sp.add_argument("file")
+        sp.add_argument("block", type=int)
+        sp.add_argument("field")
+        sp.add_argument("value")
+        for cmd in ("cvn", "dbname", "tsname", "tsn", "fno", "rfn"):
+            sp = sub.add_parser(cmd, help="set header field %s" % cmd)
+            sp.add_argument("value")
+            sp.add_argument("file")
+
+        # ---- scn group
+        for cmd in ("ckpscn", "crsscn", "rlsscn"):
+            sp = sub.add_parser(cmd, help="set %s SCN" % cmd)
+            sp.add_argument("file")
+            sp.add_argument("scn")
+        sp = sub.add_parser("copyscn", help="copy checkpoint SCN/time src->dst")
+        sp.add_argument("src")
+        sp.add_argument("dst")
+
+        # ---- file ops group
+        sp = sub.add_parser("copy", help="copy a block between files")
+        sp.add_argument("src")
+        sp.add_argument("src_blk", type=int)
+        sp.add_argument("dst")
+        sp.add_argument("dst_blk", type=int)
+        sp = sub.add_parser("backup", help="backup a block")
+        sp.add_argument("file")
+        sp.add_argument("block", type=int)
+        sp.add_argument("output", nargs="?", default=None)
+        sp = sub.add_parser("restorehdr", help="restore block 1 from a backup")
+        sp.add_argument("backup")
+        sp.add_argument("target")
+        sp = sub.add_parser("fill", help="extend/create a file to a size")
+        sp.add_argument("file")
+        sp.add_argument("size")
+        sp = sub.add_parser("fitsize", help="fix kccfhfsz at offset 44")
+        sp.add_argument("file")
+        sp = sub.add_parser("initfake", help="write a fake datafile header")
+        sp.add_argument("file")
+        sp.add_argument("kwargs", nargs="*")
+        sp = sub.add_parser("rebuildhdr", help="rebuild a full version-"
+                            "correct datafile header (ransomware recovery)")
+        sp.add_argument("file")
+        sp.add_argument("kwargs", nargs="*")
+        fx = sub.add_parser("fix", help="file-level fix operations")
+        fx_sub = fx.add_subparsers(dest="mode", metavar="MODE")
+        f0 = fx_sub.add_parser("block0", help="rebuild the OS header (block 0)")
+        f0.add_argument("kwargs", nargs="*")
+
+        # ---- diagnostics group
+        sp = sub.add_parser("dumpsys", help="generate controlfile/DSR SQL")
+        sp.add_argument("file")
+        sp = sub.add_parser("dumpexp", help="export classic exp dump to CSV")
+        sp.add_argument("file")
+        sp.add_argument("kwargs", nargs="*")
+        sp = sub.add_parser("dumppump", help="export expdp dump to CSV")
+        sp.add_argument("file")
+        sp.add_argument("kwargs", nargs="*")
+        sp = sub.add_parser("scandev", help="scan disks/images for data blocks")
+        sp.add_argument("args", nargs="+", metavar="PATH [KEY=VALUE ...]")
+        sp = sub.add_parser("recoverdev", help="rebuild a datafile from scan.json")
+        sp.add_argument("scan_json")
+        sp.add_argument("kwargs", nargs="*")
+        sp = sub.add_parser("scantab", help="scan TAB$ rows")
+        sp.add_argument("file")
+        sp.add_argument("kwargs", nargs="*")
+        for cmd in ("undeltab", "undeluser", "undelbootstrap", "undeldict"):
+            sp = sub.add_parser(cmd, help="recover deleted %s rows" % cmd)
+            sp.add_argument("file")
+            sp.add_argument("kwargs", nargs="*")
+        # ---- mysql recovery group
+        sp = sub.add_parser("mybinlog",
+                            help="list MySQL binlog events (ROW images)")
+        sp.add_argument("file")
+        sp.add_argument("kwargs", nargs="*")
+        sp = sub.add_parser("myflash",
+                            help="generate flashback SQL for DELETE/INSERT")
+        sp.add_argument("file")
+        sp.add_argument("kwargs", nargs="*")
+        sp = sub.add_parser("mypitr",
+                            help="PITR recovery plan for TRUNCATE/DROP")
+        sp.add_argument("file")
+        sp.add_argument("kwargs", nargs="*")
+        sp = sub.add_parser("myscan",
+                            help="salvage rows from InnoDB pages")
+        sp.add_argument("file")
+        sp.add_argument("kwargs", nargs="*")
+        sp = sub.add_parser("mycheck",
+                            help="page-level health check of .ibd / datadir")
+        sp.add_argument("file")
+        sp.add_argument("kwargs", nargs="*")
+        sp = sub.add_parser("mycarve",
+                            help="carve InnoDB pages from an image / device")
+        sp.add_argument("file")
+        sp.add_argument("kwargs", nargs="*")
+        sp = sub.add_parser("myfix",
+                            help="recompute a damaged page checksum")
+        sp.add_argument("file")
+        sp.add_argument("kwargs", nargs="*")
+        sp = sub.add_parser("mysql-recover",
+                            help="MySQL/Percona/MariaDB .ibd salvage "
+                                 "(unload/scan/desc/recover/droptab)")
+        mr_sub = sp.add_subparsers(dest="mode", metavar="MODE")
+        for _m in ("unload", "scan", "desc", "recover", "droptab"):
+            _msp = mr_sub.add_parser(_m, help="%s mode" % _m)
+            _msp.add_argument("file")
+            _msp.add_argument("kwargs", nargs="*")
+
+        # ---- linux filesystem-level recovery (rm -rf on ext4)
+        sp = sub.add_parser("linux-recover",
+                            help="Linux 误删恢复 (inode 扫描/内容雕刻/lsof/只读止血)")
+        lr_sub = sp.add_subparsers(dest="mode", metavar="MODE")
+        lp = lr_sub.add_parser("scan", help="按 inode 扫描镜像里已删除但未覆盖的文件")
+        lp.add_argument("file")
+        lp.add_argument("kwargs", nargs="*")
+        lp = lr_sub.add_parser("carve", help="按文件内容雕刻 (inode 已被内核截断)")
+        lp.add_argument("file")
+        lp.add_argument("kwargs", nargs="*")
+        lp = lr_sub.add_parser("lsof", help="从 /proc 恢复仍被进程打开的已删除文件")
+        lp.add_argument("kwargs", nargs="*")
+        lp = lr_sub.add_parser("image", help="对设备/文件做只读镜像 (dd)")
+        lp.add_argument("file")
+        lp.add_argument("kwargs", nargs="*")
+        lp = lr_sub.add_parser("ro", help="挂载点/块设备设为只读 (止血)")
+        lp.add_argument("file")
+        lp.add_argument("kwargs", nargs="*")
+        lp = lr_sub.add_parser("types", help="列出支持雕刻的文件类型")
+        lp.add_argument("kwargs", nargs="*")
+
+        # ---- unified recovery dispatcher (online + offline + remote)
+        sp = sub.add_parser("recover-any",
+                            help="统一恢复调度: 自动探测在线/离线/远程并选路径")
+        sp.add_argument("target", help="目标: oracle://user:pwd@host:1521/sid | "
+                        "mysql://user:pwd@host:3306/db | ssh://user@host:22:/path | "
+                        "/local/file.ibd")
+        sp.add_argument("--scenario", default="delete",
+                        help="delete|truncate|drop|corrupt|whole_db|fs_undelete|raw_carve")
+        sp.add_argument("--outdir", default="recovered", help="输出目录")
+        sp.add_argument("--cols", default="", help="列定义 (离线 MySQL/Oracle 手工指定)")
+        sp.add_argument("--types", default="", help="carve 类型过滤 (逗号分隔)")
+        sp.add_argument("--probe-only", action="store_true", help="只探测不执行")
+
+        sp = sub.add_parser("markcorrupt", help="mark a block corrupt (test)")
+        sp.add_argument("file")
+        sp.add_argument("block", type=int)
+
+        # ---- knowledge base (online-updatable signature/rule packs)
+        sp = sub.add_parser("kb", help="知识库: 联机更新文件签名/恢复规则 (离线可用)")
+        kb_sub = sp.add_subparsers(dest="kbmode", required=False)
+        u = kb_sub.add_parser("update", help="从 URL 拉取签名包到本地缓存")
+        u.add_argument("--url", default="", help="签名包 URL (默认项目源)")
+        e = kb_sub.add_parser("export", help="导出内置签名为样例包 JSON")
+        e.add_argument("--out", default="ore-kb-pack.json")
+        kb_sub.add_parser("list", help="列出已加载签名")
+        kb_sub.add_parser("info", help="知识库状态(缓存/包/URL)")
+
+        # ---- interactive BBED-compatible mode
+        sp = sub.add_parser("bbed", help="BBED-compatible interactive "
+                            "block browser/editor")
+        sp.add_argument("kwargs", nargs="*")
+
+        # ---- unload / dict group (row-level recovery)
+        un = sub.add_parser("unload", help="unload row data (CSV/sqlldr)")
+        un_sub = un.add_subparsers(dest="mode", metavar="MODE")
+        ub = un_sub.add_parser("block", help="unload rows from a block range")
+        ub.add_argument("file")
+        ub.add_argument("start", type=int)
+        ub.add_argument("end", nargs="?", type=int, default=0)
+        ub.add_argument("kwargs", nargs="*")
+        ut = un_sub.add_parser("table", help="unload a table (OBJ= or NAME=)")
+        ut.add_argument("file")
+        ut.add_argument("kwargs", nargs="*")
+        uu = un_sub.add_parser("user", help="unload all tables of one user")
+        uu.add_argument("file")
+        uu.add_argument("kwargs", nargs="*")
+        us = un_sub.add_parser("segment", help="unload rows via a segment "
+                               "header's extent map (truncate recovery)")
+        us.add_argument("file")
+        us.add_argument("kwargs", nargs="*")
+        dc = sub.add_parser("dict", help="dictionary helpers")
+        dc_sub = dc.add_subparsers(dest="dmode", metavar="MODE")
+        dsc = dc_sub.add_parser("scan", help="heuristic obj$/tab$/col$ scan")
+        dsc.add_argument("file")
+        dsc.add_argument("kwargs", nargs="*")
+        dlb = dc_sub.add_parser("bootstrap", help="dump bootstrap$ rows")
+        dlb.add_argument("file")
+        dlb.add_argument("kwargs", nargs="*")
+        ex = sub.add_parser("extent", help="segment extent map helpers "
+                            "(truncate recovery)")
+        ex_sub = ex.add_subparsers(dest="emode", metavar="MODE")
+        esc = ex_sub.add_parser("scan", help="scan for segment headers + "
+                                "extent maps")
+        esc.add_argument("file")
+        esc.add_argument("kwargs", nargs="*")
+        exl = ex_sub.add_parser("list", help="print extents of one segment "
+                                "header (SEGHD=blk)")
+        exl.add_argument("file")
+        exl.add_argument("kwargs", nargs="*")
+        am = sub.add_parser("asm", help="ASM disk read-only helpers")
+        am_sub = am.add_subparsers(dest="amode", metavar="MODE")
+        amd = am_sub.add_parser("disk", help="decode the ASM disk header")
+        amd.add_argument("path")
+        ams = am_sub.add_parser("scan", help="classify the disk AU by AU")
+        ams.add_argument("path")
+        ams.add_argument("kwargs", nargs="*")
+        ame = am_sub.add_parser("extract", help="carve consecutive AUs "
+                                "into a file")
+        ame.add_argument("path")
+        ame.add_argument("kwargs", nargs="*")
+
+        # ---- licensing group
+        lm = sub.add_parser("machineid", help="print this machine's code "
+                            "(for issuing a bound license)")
+        lg = sub.add_parser("lickeygen", help="generate a vendor RSA keypair "
+                            "(signing stays off the product)")
+        lg.add_argument("--bits", type=int, default=2048)
+        lg.add_argument("--pub", dest="pub", default="", help="public key out")
+        lg.add_argument("--priv", dest="priv", default="", help="private key out")
+        lgn = sub.add_parser("licgen", help="issue a license key (vendor)")
+        lgn.add_argument("--private", required=True, help="vendor_private.pem")
+        lgn.add_argument("--product", default="")
+        lgn.add_argument("--licensee", default="", help="customer name")
+        lgn.add_argument("--machine", default="", help="target machine code")
+        lgn.add_argument("--days", type=int, default=0,
+                         help="validity in days (0 = perpetual)")
+        lgn.add_argument("--expiry", default="", help="fixed YYYY-MM-DD")
+        lgn.add_argument("--features", default="", help="comma separated flags")
+        lgn.add_argument("--out", default="", help="write key to file")
+        lv = sub.add_parser("licverify", help="verify a license key (offline)")
+        lv.add_argument("file", nargs="?", default="",
+                        help="license file (default: activated license)")
+
+        # ---- postgresql recovery group
+        pt = sub.add_parser("pgtables", help="list PG databases and tables")
+        pt.add_argument("--pgdata", required=True)
+        pt.add_argument("--db", default="", help="database oid")
+        pr = sub.add_parser("pgrecover", help="offline PG heap recovery")
+        pr.add_argument("file", nargs="?", default="", help="heap file")
+        pr.add_argument("--pgdata", default="")
+        pr.add_argument("--db", default="")
+        pr.add_argument("--table", default="")
+        pr.add_argument("--cols", default="", help="COLS=id:int4,name:varchar(50)")
+        pr.add_argument("--format", default="csv", help="csv|sql|json")
+        pr.add_argument("--out", default="pgrecovered")
+        pr.add_argument("--deleted", default="1", help="include deleted rows")
+        pw = sub.add_parser("pgwal", help="parse a WAL segment")
+        pw.add_argument("file")
+        pw.add_argument("--cols", default="")
+        pw.add_argument("--table", default="")
+        pw.add_argument("--out", default="")
+        pc = sub.add_parser("pgcarve", help="carve PG pages from raw device")
+        pc.add_argument("file")
+        pc.add_argument("--cols", required=True)
+        pc.add_argument("--out", default="pgcarved.csv")
+
+        # ---- dameng / kingbase group
+        ds = sub.add_parser("dmscan", help="diagnose a DM data file")
+        ds.add_argument("file")
+        dr = sub.add_parser("dmrecover", help="recover rows from DM data file")
+        dr.add_argument("file")
+        dr.add_argument("--cols", required=True,
+                        help="COLS=id:int4,name:varchar,salary:float8")
+        dr.add_argument("--format", default="csv", help="csv|sql")
+        dr.add_argument("--out", default="dm_recovered")
+        dr.add_argument("--table", default="")
+        kb = sub.add_parser("kbdiagnose",
+                            help="diagnose a KingBase data directory")
+        kb.add_argument("--pgdata", required=True)
+
+        # ---- debug group (hidden unless --debug)
+        if debug:
+            sp = sub.add_parser("damage1", help="[debug] random damage simulation")
+            sp.add_argument("file")
+            sp.add_argument("percent", type=int)
+            sp = sub.add_parser("damage2", help="[debug] zero head/tail simulation")
+            sp.add_argument("file")
+            sp = sub.add_parser("testmarkdel", help="[debug] test mark-delete")
+            sp.add_argument("file")
+
+        return p
+
+    # ---------------------------------------------------------------- run
+    def run(self) -> int:
+        debug, version, verbose, force, yes, argv = self._extract_globals(self.argv)
+        self.debug = debug
+        self.force = force
+        self.yes = yes
+        self.verbose = verbose
+        C.setup_logging(verbose)
+
+        if version:
+            return H.cmd_version(None)
+
+        parser = self.build_parser(debug=debug)
+        try:
+            args = parser.parse_args(argv)
+        except SystemExit as e:
+            return int(e.code) if e.code is not None else C.EXIT_ARG
+
+        if getattr(args, "cmd", None) is None:
+            # no subcommand -> Web UI mode (matches the Go tool default)
+            return self._run_web()
+
+        if args.cmd == "help":
+            parser.print_help()
+            return C.EXIT_OK
+
+        args.force = force
+        args.yes = yes
+        code = C.EXIT_IO
+        try:
+            code = self._dispatch(args, parser)
+            return code
+        except C.ObfError as e:
+            print(e.message, file=sys.stderr)
+            code = e.code
+            return code
+        except OSError as e:
+            print("Error: %s" % e, file=sys.stderr)
+            return C.EXIT_IO
+        except KeyboardInterrupt:
+            print("Interrupted.", file=sys.stderr)
+            return C.EXIT_IO
+        finally:
+            self._audit(args, code)
+
+    def _dispatch(self, args, parser: argparse.ArgumentParser) -> int:
+        cmd = args.cmd
+        if cmd == "repair":
+            return H.cmd_repair(args)
+        if cmd == "fix":
+            if args.mode == "block0":
+                return H.cmd_fix_block0(args)
+            print("Error: fix requires a mode (block0)", file=sys.stderr)
+            return C.EXIT_ARG
+        if cmd == "unload":
+            return self._dispatch_mode(args, args.mode, {
+                "block": H.cmd_unload_block,
+                "table": H.cmd_unload_table,
+                "user": H.cmd_unload_user,
+                "segment": H.cmd_unload_segment,
+            }, "unload")
+        if cmd == "dict":
+            return self._dispatch_mode(args, args.dmode, {
+                "scan": H.cmd_dict_scan,
+                "bootstrap": H.cmd_dict_bootstrap,
+            }, "dict")
+        if cmd == "extent":
+            return self._dispatch_mode(args, args.emode, {
+                "scan": H.cmd_extent_scan,
+                "list": H.cmd_extent_list,
+            }, "extent")
+        if cmd == "asm":
+            return self._dispatch_mode(args, args.amode, {
+                "disk": H.cmd_asm_disk,
+                "scan": H.cmd_asm_scan,
+                "extract": H.cmd_asm_extract,
+            }, "asm")
+        handler = self.HANDLERS.get(cmd)
+        if handler is None:
+            print("Error: unknown command: %s" % cmd, file=sys.stderr)
+            return C.EXIT_ARG
+        return handler(args)
+
+    @staticmethod
+    def _dispatch_mode(args, mode, routes: Dict[str, object], group: str) -> int:
+        handler = routes.get(mode)
+        if handler is None:
+            print("Error: %s requires a mode (%s)"
+                  % (group, "/".join(routes)), file=sys.stderr)
+            return C.EXIT_ARG
+        return handler(args)
+
+    # ---------------------------------------------------------------- audit
+    # commands whose invocation is worth recording (repairs / recovery / any
+    # operation that reads evidence or writes target files)
+    _AUDITED = {
+        "repair", "tailchk", "checksum", "modify", "cvn", "dbname", "tsname",
+        "tsn", "fno", "rfn", "ckpscn", "crsscn", "rlsscn", "copyscn",
+        "copy", "backup", "restorehdr", "fill", "initfake", "rebuildhdr",
+        "dbv", "unload", "dict", "extent", "asm", "scandev", "recoverdev",
+        "fixblock0", "mybinlog", "mypitr", "myscan", "mycheck",
+        "mycarve", "myfix", "mysql-recover", "linux-recover", "recover-any",
+        "markcorrupt", "undeltab", "undeluser", "undeldict", "undelbootstrap",
+        "scantab", "pgcarve",
+    }
+    # commands that record their own detailed audit entry (avoid duplicates)
+    _AUDITED_SELF = {"myflash", "pgrecover", "pgwal", "pgtables"}
+
+    def _audit(self, args, code: int) -> None:
+        """Record an audited CLI command into the operation trail."""
+        try:
+            from core.audit import record
+            cmd = getattr(args, "cmd", "")
+            if cmd in self._AUDITED_SELF or cmd not in self._AUDITED:
+                return
+            mode = getattr(args, "mode", None) or getattr(args, "dmode", None) \
+                or getattr(args, "emode", None) or getattr(args, "amode", None) \
+                or ""
+            params = {k: v for k, v in vars(args).items()
+                      if k not in ("cmd", "force", "yes") and v not in ("", None)
+                      and not isinstance(v, argparse.Namespace)}
+            record(action=cmd + ((" " + str(mode)) if mode else ""),
+                   params=params, ok=(code == C.EXIT_OK),
+                   message="exit=%d" % code, user=os.environ.get("USER", ""),
+                   source="cli",
+                   target=str(getattr(args, "file", "")
+                              or getattr(args, "path", "")
+                              or getattr(args, "paths", "")))
+        except Exception:                                  # pragma: no cover
+            pass
+
+    # ----------------------------------------------------------------- web
+    def _run_web(self) -> int:
+        from web.server import WebServer
+        server = WebServer(host="0.0.0.0", port=8080)
+        try:
+            # blocking serve: start() alone spawns a daemon thread and would
+            # let the process exit immediately (web flash-exit bug)
+            server.serve_forever()
+        except C.ObfError as e:
+            print(e.message, file=sys.stderr)
+            return e.code
+        except KeyboardInterrupt:
+            server.stop()
+        return C.EXIT_OK

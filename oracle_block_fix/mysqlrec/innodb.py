@@ -1,0 +1,743 @@
+"""InnoDB page-level salvage (the "no backup, no binlog window" path).
+
+TRUNCATE rebuilds the tablespace and DROP removes the .ibd, but the old
+pages are usually still on disk for a while (file system snapshot, disk
+image, deleted-but-open file, or simply an .ibd copied before the accident).
+This scanner walks FIL_PAGE_INDEX pages and decodes COMPACT / DYNAMIC
+records straight out of the raw bytes.
+
+Record layout, verified byte-by-byte against MySQL 8.0.46
+---------------------------------------------------------
+A clustered-index record looks like this in memory (low -> high address):
+
+    [varlen lengths, reverse column order][NULL bitmap][5 extra bytes][data]
+
+With ``origin`` = first byte of the column data:
+
+    origin-5 .. origin-3 : 3-byte big-endian field
+        bits 23-20 : info bits  (0x2 = delete-marked)
+        bits 19-16 : n_owned
+        bits 15-3  : heap_no
+        bits  2-0  : status     (0 ordinary, 2 infimum, 3 supremum)
+    origin-2 .. origin-1 : signed 16-bit "next" offset, relative to origin
+    origin-6             : last byte of the NULL bitmap
+    origin-7, -8, ...    : variable-length field lengths (reverse col order)
+
+Column data (clustered index):
+
+    [primary key columns][trx_id 6 bytes][roll_ptr 7 bytes][rest of columns]
+
+Value encodings (all verified on 8.0.46):
+
+    integers   : big-endian with the sign bit flipped (subtract 2**(8*n-1))
+    varchar    : 1- or 2-byte length prefix (max byte length > 255 -> 2)
+    date       : 3 bytes big-endian, top bit = sign (1 = positive)
+                 year = (v & 0x7FFFFF) >> 9, month = (v >> 5) & 15, day = v & 31
+    timestamp  : 4 bytes big-endian UTC seconds
+    datetime   : 5 bytes big-endian, packed + 2**39
+                 ymd = (v-2**39) >> 17, hms = (v-2**39) & 0x1FFFF
+                 day = ymd & 31, ym = ymd >> 5, year = ym // 13, month = ym % 13
+    float/double : IEEE 754 little-endian
+"""
+from __future__ import annotations
+
+import datetime
+import struct
+from typing import Any, Dict, List, Optional, Sequence
+
+from core.constants import LOG
+from mysqlrec.decoders import (
+    _EPOCH, _DIG2BYTES, decimal_storage_size, decode_decimal,
+    decode_date, decode_time2, decode_datetime2, decode_timestamp2,
+    decode_year, decode_bit, decode_enum, decode_set, decode_json,
+    decode_geometry, decode_text, charset_for_collation,
+)
+
+FIL_PAGE_INDEX = 0x45BF
+FIL_PAGE_SDI = 0x45BD
+DATETIME_OFS = 1 << 39
+
+# FIL header / trailer layout
+F_CHECKSUM = 0           # 4 bytes, big-endian
+F_PAGE_NO = 4            # 4 bytes, big-endian
+F_LSN = 16               # 8 bytes
+F_SPACE_ID = 34          # 4 bytes
+F_TRAILER = 8            # last 8 bytes: checksum(4) + low 4 bytes of LSN
+
+# MySQL 8.0 fil0fil.h page types (only the ones that matter for recovery)
+PAGE_TYPES = {
+    0x0000: "ALLOCATED", 0x0002: "UNDO_LOG", 0x0003: "INODE",
+    0x0004: "IBUF_FREE_LIST", 0x0005: "IBUF_BITMAP", 0x0006: "SYS",
+    0x0007: "TRX_SYS", 0x0008: "FSP_HDR", 0x0009: "XDES", 0x000A: "BLOB",
+    0x000B: "ZBLOB", 0x000C: "ZBLOB2", 0x000D: "UNUSED",
+    0x000E: "COMPRESSED", 0x000F: "ENCRYPTED",
+    0x0010: "COMPRESSED_ENCRYPTED", 0x0011: "ENCRYPTED_RTREE",
+    0x0012: "SDI_BLOB", 0x0013: "SDI_ZBLOB", 0x0014: "LEGACY_DBLWR",
+    0x0015: "RSEG_ARRAY", 0x0016: "LOB_INDEX", 0x0017: "LOB_DATA",
+    0x0018: "LOB_FIRST", 0x0019: "ZLOB_FIRST", 0x001A: "ZLOB_DATA",
+    0x001B: "ZLOB_INDEX", 0x001C: "ZLOB_FRAG", 0x001D: "ZLOB_FRAG_ENTRY",
+    0x45BD: "SDI", 0x45BE: "RTREE", 0x45BF: "INDEX",
+}
+
+STATUS_ORDINARY = 0
+STATUS_INFIMUM = 2
+STATUS_SUPREMUM = 3
+INFO_DELETED = 0x2
+
+# offsets inside a FIL page
+F_PAGE_TYPE = 24
+F_PAGE_N_RECS = 54
+F_PAGE_LEVEL = 64
+F_PAGE_INDEX_ID = 66
+F_INFIMUM = 99
+F_FIRST_USER = 120
+TRX_ROLL_LEN = 13          # trx_id(6) + roll_ptr(7)
+
+
+class InnoDBError(Exception):
+    """Raised when a tablespace cannot be scanned."""
+
+
+# ---------------------------------------------------------------------------
+# CRC32C (Castagnoli) - InnoDB's default page checksum
+#
+# Verified against MySQL 8.0.46: value = crc32c(page[4:26]) ^ crc32c(page[38:
+# page_size-8]), written BIG-endian at offset 0 and again at page_size-8.
+# ---------------------------------------------------------------------------
+def _build_crc32c_table() -> List[int]:
+    tab = []
+    for i in range(256):
+        c = i
+        for _ in range(8):
+            c = (c >> 1) ^ (0x82F63B78 if c & 1 else 0)
+        tab.append(c)
+    return tab
+
+
+_CRC32C_TAB = _build_crc32c_table()
+
+
+def crc32c(data: bytes, crc: int = 0xFFFFFFFF) -> int:
+    """Standard CRC-32C (init 0xFFFFFFFF, reflected poly 0x82F63B78)."""
+    tab = _CRC32C_TAB
+    for b in data:
+        crc = (crc >> 8) ^ tab[(crc ^ b) & 0xFF]
+    return (crc ^ 0xFFFFFFFF) & 0xFFFFFFFF
+
+
+def page_checksum(page: bytes, page_size: Optional[int] = None) -> int:
+    """Recompute the checksum of one raw page."""
+    ps = page_size or len(page)
+    return crc32c(page[4:26]) ^ crc32c(page[38:ps - F_TRAILER])
+
+
+def page_stored_checksum(page: bytes, page_size: Optional[int] = None) -> int:
+    ps = page_size or len(page)
+    return struct.unpack_from(">I", page, F_CHECKSUM)[0]
+
+
+def write_checksum(page: bytearray, page_size: Optional[int] = None
+                   ) -> bytearray:
+    """Recompute and write the checksum into header + trailer (in place)."""
+    ps = page_size or len(page)
+    val = page_checksum(bytes(page), ps)
+    struct.pack_into(">I", page, F_CHECKSUM, val)
+    struct.pack_into(">I", page, ps - F_TRAILER, val)
+    return page
+
+
+# ---------------------------------------------------------------------------
+# column specification
+# ---------------------------------------------------------------------------
+class Column:
+    """One column of the table being salvaged."""
+
+    KINDS = ("int", "uint", "varchar", "char", "blob", "date", "datetime",
+             "timestamp", "time", "decimal", "float", "double", "hex",
+             "year", "bit", "enum", "set", "json", "geometry")
+
+    def __init__(self, name: str, kind: str, size: int = 0,
+                 nullable: bool = True, precision: int = 0, scale: int = 0,
+                 collation_id: int = 0, fsp: int = 0,
+                 enum_values: Optional[Sequence[str]] = None,
+                 is_unsigned: bool = False, type_id: int = 0,
+                 version_added: int = 0, version_dropped: int = 0):
+        self.name = name
+        self.kind = kind
+        self.size = size
+        self.nullable = nullable
+        self.precision = precision
+        self.scale = scale
+        self.collation_id = collation_id
+        self.fsp = fsp
+        self.enum_values = list(enum_values) if enum_values else []
+        self.is_unsigned = is_unsigned
+        self.type_id = type_id
+        self.version_added = version_added
+        self.version_dropped = version_dropped
+
+    @property
+    def is_varlen(self) -> bool:
+        if self.kind in ("varchar", "blob", "json", "geometry"):
+            return True
+        if self.kind == "char":
+            # InnoDB stores CHAR(N) as a length-prefixed *variable* field when
+            # the charset is multi-byte (mbmaxlen > 1: utf8mb4/utf8/ucs2/utf16/
+            # gbk/big5/cp932/euckr...) - it is NOT padded to N*maxlen.  Only
+            # single-byte charsets (latin1/ascii/binary) keep CHAR fixed-size.
+            # Treating a utf8mb4 CHAR as fixed skipped its length byte in the
+            # varlen header, shifting every subsequent column.
+            cs = self.charset
+            return cs not in ("latin-1", "latin1", "ascii", "iso-8859-1", "binary")
+        return False
+
+    @property
+    def fixed_size(self) -> int:
+        if self.kind == "bit":
+            return (self.size + 7) // 8 if self.size else 1
+        if self.kind == "year":
+            return 1
+        if self.kind in ("enum", "set"):
+            return 2 if len(self.enum_values) > 255 else 1
+        # temporal types with fractional seconds: base bytes + (fsp+1)//2.
+        # The old code returned only the base (3/5/4) and let the fsp bytes
+        # leak into the next column, shifting every subsequent field.
+        if self.kind == "time":
+            return 3 + ((self.fsp + 1) // 2 if self.fsp else 0)
+        if self.kind == "datetime":
+            return 5 + ((self.fsp + 1) // 2 if self.fsp else 0)
+        if self.kind == "timestamp":
+            return 4 + ((self.fsp + 1) // 2 if self.fsp else 0)
+        if self.kind == "decimal":
+            # DECIMAL storage = int_bytes + frac_bytes (packed binary), NOT
+            # the column's char "size".  The old fallback returned size or 4
+            # (= 4 for every DECIMAL), under-counting by 1+ bytes and shifting
+            # every subsequent column.
+            return decimal_storage_size(self.precision, self.scale)
+        return {"int": self.size or 4, "uint": self.size or 4,
+                "char": self.size or 1, "date": 3, "float": 4, "double": 8,
+                "hex": self.size or 4}.get(self.kind, self.size or 4)
+
+    @property
+    def charset(self) -> str:
+        return charset_for_collation(self.collation_id)
+
+    def __repr__(self) -> str:                                # pragma: no cover
+        return "<Column %s %s(%s)%s>" % (self.name, self.kind, self.size,
+                                         "" if self.nullable else " NOT NULL")
+
+
+_INT_SIZE = {"tinyint": 1, "smallint": 2, "mediumint": 3, "int": 4,
+             "bigint": 8}
+
+
+def _split_spec(spec: str) -> List[str]:
+    """Split on commas, but keep commas inside parentheses (decimal(10,2))."""
+    out: List[str] = []
+    depth = 0
+    cur = ""
+    for ch in spec or "":
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth = max(0, depth - 1)
+        if ch == "," and depth == 0:
+            out.append(cur)
+            cur = ""
+        else:
+            cur += ch
+    if cur:
+        out.append(cur)
+    return out
+
+
+def parse_columns(spec: str) -> List[Column]:
+    """Parse ``name:type[(size|p,s)][!]`` pairs separated by commas.
+
+    A trailing ``!`` marks a NOT NULL column.  Examples::
+
+        id:int4!,name:varchar(20),amt:decimal(10,2),created:datetime
+    """
+    cols: List[Column] = []
+    for part in _split_spec(spec):
+        part = part.strip()
+        if not part:
+            continue
+        nullable = True
+        if part.endswith("!"):
+            nullable = False
+            part = part[:-1]
+        if ":" in part:
+            name, typ = part.split(":", 1)
+        else:
+            name, typ = part, "varchar"
+        name = name.strip()
+        typ = typ.strip().lower()
+        size = 0
+        sz_raw = ""
+        if "(" in typ and typ.endswith(")"):
+            typ, sz_raw = typ[:-1].split("(", 1)
+            try:
+                size = int(sz_raw)
+            except ValueError:
+                size = 0       # e.g. decimal(10,2) - handled below
+        kind = "hex"
+        # longest first, otherwise "datetime"/"timestamp" would be swallowed
+        # by the "date"/"time" prefixes
+        for k in sorted(Column.KINDS, key=len, reverse=True):
+            if typ.startswith(k):
+                kind = k
+                break
+        if kind in ("int", "uint") and not size:
+            size = _INT_SIZE.get(typ, 4)
+        if kind == "char" and not size:
+            size = 1
+        if kind in ("varchar", "blob") and not size:
+            size = 255
+        prec = scale_ = 0
+        if kind == "decimal":
+            if "," in str(sz_raw):
+                p, s = str(sz_raw).split(",", 1)
+                prec, scale_ = int(p or 10), int(s or 0)
+            else:
+                prec, scale_ = (int(sz_raw) if sz_raw else 10), 0
+            size = decimal_storage_size(prec, scale_)
+        # time(n)/datetime(n)/timestamp(n): the parenthesised value is the
+        # fractional-seconds precision, not a display width.  Without it
+        # fixed_size under-counts the (fsp+1)//2 extra bytes and every
+        # subsequent column in a hand-specified COLS spec shifts.
+        fsp = size if kind in ("time", "datetime", "timestamp") else 0
+        if fsp:
+            size = 0        # fixed_size computes from fsp, not from size
+        cols.append(Column(name or "col%d" % (len(cols) + 1), kind, size,
+                           nullable, prec, scale_, 0, fsp))
+    return cols
+
+
+# ---------------------------------------------------------------------------
+# value decoding
+# ---------------------------------------------------------------------------
+def _decode_int(raw: bytes, unsigned: bool = False) -> int:
+    """Big-endian integer.  InnoDB stores signed ints with the sign bit
+    flipped; unsigned ints are stored verbatim."""
+    if unsigned:
+        return int.from_bytes(raw, "big", signed=False)
+    v = int.from_bytes(raw, "big", signed=False)
+    return v - (1 << (8 * len(raw) - 1))
+
+
+def decode_value(col: Column, raw: bytes) -> Any:
+    """Decode one already-extracted column value (raw bytes -> python).
+
+    Delegates to the shared :mod:`mysqlrec.decoders` so the on-page path and
+    the binlog path cannot drift apart again (TIME2 / DATETIME2 now use the
+    correct 5.6+ binary format, not the legacy HHMMSS integer form)."""
+    k = col.kind
+    if k == "int":
+        return _decode_int(raw, col.is_unsigned)
+    if k == "uint":
+        return int.from_bytes(raw, "big", signed=False)
+    if k == "date":
+        return decode_date(raw)
+    if k == "datetime":
+        return decode_datetime2(raw, col.fsp)
+    if k == "timestamp":
+        return decode_timestamp2(raw, col.fsp)
+    if k == "time":
+        return decode_time2(raw, col.fsp)
+    if k == "year":
+        return decode_year(raw)
+    if k == "bit":
+        return decode_bit(raw, col.size)
+    if k == "enum":
+        return decode_enum(raw, col.enum_values)
+    if k == "set":
+        return decode_set(raw, col.enum_values)
+    if k == "json":
+        return decode_json(raw)
+    if k == "geometry":
+        return decode_geometry(raw)
+    if k == "float":
+        return struct.unpack("<f", raw[:4])[0]
+    if k == "double":
+        return struct.unpack("<d", raw[:8])[0]
+    if k == "decimal":
+        try:
+            return decode_decimal(raw[:col.fixed_size], col.precision,
+                                  col.scale)
+        except Exception:                                     # pragma: no cover
+            return "0x" + raw.hex()
+    if k == "blob":
+        return raw                            # keep bytes for off-page patching
+    # varchar / char -> text decoded with the column's own charset
+    if k in ("varchar", "char"):
+        return decode_text(raw, col.charset)
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return "0x" + raw.hex()
+
+
+# backwards-compatible aliases for tests / external callers (the decoders
+# module is now the single source; these wrap the 5.6+ binary formats).
+_decode_date = decode_date
+_decode_datetime = decode_datetime2
+_decode_timestamp = decode_timestamp2
+_decode_time = decode_time2
+
+
+# ---------------------------------------------------------------------------
+# scanner
+# ---------------------------------------------------------------------------
+class InnodbScanner:
+    """Scan a tablespace / raw image for index pages and decode records."""
+
+    def __init__(self, path: str, page_size: int = 16384):
+        self.path = str(path)
+        self.page_size = int(page_size or 16384)
+        if self.page_size not in (4096, 8192, 16384, 32768, 65536):
+            raise InnoDBError("unsupported page size: %d" % self.page_size)
+        try:
+            with open(self.path, "rb") as fh:
+                self.data = fh.read()
+        except OSError as e:
+            raise InnoDBError("cannot read %s: %s" % (self.path, e))
+        if len(self.data) < self.page_size:
+            raise InnoDBError("file shorter than one page: %s" % self.path)
+
+    @classmethod
+    def from_bytes(cls, data: bytes, page_size: int = 16384) -> "InnodbScanner":
+        """Scanner over an in-memory image (a page carved out of a disk)."""
+        obj = cls.__new__(cls)
+        obj.path = "<memory>"
+        obj.page_size = int(page_size or 16384)
+        obj.data = data
+        return obj
+
+    @property
+    def num_pages(self) -> int:
+        return len(self.data) // self.page_size
+
+    def page(self, n: int) -> bytes:
+        off = n * self.page_size
+        return self.data[off:off + self.page_size]
+
+    def index_pages(self) -> List[int]:
+        """Page numbers whose FIL type is FIL_PAGE_INDEX."""
+        out = []
+        for n in range(self.num_pages):
+            pg = self.page(n)
+            if len(pg) >= F_PAGE_TYPE + 2 and \
+                    struct.unpack_from(">H", pg, F_PAGE_TYPE)[0] == FIL_PAGE_INDEX:
+                out.append(n)
+        return out
+
+    def page_info(self, n: int) -> Dict[str, int]:
+        pg = self.page(n)
+        return {"page": n,
+                "level": struct.unpack_from(">H", pg, F_PAGE_LEVEL)[0],
+                "n_recs": struct.unpack_from(">H", pg, F_PAGE_N_RECS)[0]}
+
+    def view_page(self, n: int) -> bytes:
+        """A page with transparent compression undone (FIL_PAGE_COMPRESSED).
+
+        Non-compressed pages pass through unchanged, so callers that already
+        hold a valid INDEX page see no difference.  Encrypted pages are
+        returned as-is (decryption needs the keyring - reported separately)."""
+        pg = self.page(n)
+        try:
+            from mysqlrec.pagereader import decompress_page, is_encrypted
+            if is_encrypted(pg):
+                return pg
+            return decompress_page(pg, self.page_size)
+        except Exception:
+            return pg
+
+    # ------------------------------------------------------------- records
+    def records(self, page_no: int) -> List[Dict[str, Any]]:
+        """Raw records of one page (origin + heap_no + deleted flag).
+
+        Auto-detects COMPACT vs REDUNDANT row format (PAGE_N_HEAP bit 15) so
+        5.7 system tables / legacy tables now decode instead of mis-parsing
+        under the compact-only assumption."""
+        pg = self.view_page(page_no)
+        try:
+            from mysqlrec import rowfmt
+            fmt = rowfmt.detect_format(pg)
+            start = (rowfmt.F_INFIMUM_REDUNDANT if fmt == "redundant"
+                     else F_INFIMUM)
+            hdr_len = (rowfmt.REC_HEADER_REDUNDANT if fmt == "redundant"
+                       else 5)
+        except Exception:
+            fmt, start, hdr_len = "compact", F_INFIMUM, 5
+        out: List[Dict[str, Any]] = []
+        off = start
+        seen = set()
+        first_user = F_FIRST_USER + (2 if fmt == "redundant" else 0)
+        while start <= off and off + hdr_len <= self.page_size:
+            if off in seen:
+                break
+            seen.add(off)
+            if fmt == "redundant":
+                field = int.from_bytes(pg[off - 6:off - 2], "big")
+                nxt = int.from_bytes(pg[off - 2:off], "big", signed=True)
+                status = STATUS_ORDINARY
+                deleted = bool((field >> 29) & 1)
+                heap_no = (field >> 11) & 0x1FFF
+            else:
+                field = int.from_bytes(pg[off - 5:off - 2], "big")
+                nxt = int.from_bytes(pg[off - 2:off], "big", signed=True)
+                status = field & 0x7
+                deleted = bool((field >> 20) & INFO_DELETED)
+                heap_no = (field >> 3) & 0x1FFF
+            if status == STATUS_ORDINARY and off >= first_user:
+                out.append({"origin": off, "heap_no": heap_no,
+                            "deleted": deleted, "format": fmt})
+            if nxt == 0:
+                break
+            off += nxt
+        return out
+
+    # --------------------------------------------------------------- parse
+    def parse_record(self, page_no: int, origin: int,
+                     cols: Sequence[Column], pk_count: int = 1
+                     ) -> Optional[Dict[str, Any]]:
+        """Decode one record into {column: value} using the column spec.
+
+        Dispatches on row format (COMPACT/DYNAMIC vs REDUNDANT)."""
+        pg = self.view_page(page_no)
+        if origin <= 0 or origin >= self.page_size:
+            return None
+        try:
+            from mysqlrec import rowfmt
+            fmt = rowfmt.detect_format(pg)
+        except Exception:
+            fmt = "compact"
+        if fmt == "redundant":
+            return self._parse_record_redundant(pg, origin, cols, pk_count)
+        return self._parse_record_compact(pg, origin, cols, pk_count)
+
+    def _parse_record_compact(self, pg: bytes, origin: int,
+                              cols: Sequence[Column], pk_count: int = 1
+                              ) -> Optional[Dict[str, Any]]:
+        """COMPACT / DYNAMIC record: varlen block (reverse col order) + NULL
+        bitmap + 5-byte header + data."""
+        n_null_bytes = (len([c for c in cols if c.nullable]) + 7) // 8
+        varlens = [c for c in cols if c.is_varlen]
+        lens: Dict[str, int] = {}
+        base = origin - 6 - n_null_bytes
+        for i, c in enumerate(varlens):
+            addr = base - i
+            if addr < 0:
+                return None
+            lens[c.name] = (int.from_bytes(pg[addr:addr + 2], "big")
+                            if c.size > 255 else pg[addr])
+        nulls = pg[origin - 5 - n_null_bytes:origin - 5]
+        null_flags: Dict[str, bool] = {}
+        k = 0
+        for c in cols:
+            if c.nullable:
+                null_flags[c.name] = bool(nulls[k // 8] & (1 << (k % 8)))
+                k += 1
+        pos = origin
+        out: Dict[str, Any] = {}
+        for idx, c in enumerate(cols):
+            if idx == pk_count:
+                pos += TRX_ROLL_LEN          # trx_id + roll_ptr
+            if null_flags.get(c.name):
+                out[c.name] = None
+                continue
+            if c.is_varlen:
+                ln = lens.get(c.name, 0)
+                if ln == 0:
+                    out[c.name] = ""
+                    continue
+                raw = pg[pos:pos + ln]
+                if not raw or len(raw) < ln:
+                    out[c.name] = "<off-page/truncated>"
+                else:
+                    out[c.name] = decode_value(c, raw)
+                pos += ln
+                continue
+            n = c.fixed_size
+            raw = pg[pos:pos + n]
+            if len(raw) < n:
+                out[c.name] = "<truncated>"
+            else:
+                out[c.name] = decode_value(c, raw)
+            pos += n
+        return out
+
+    def _parse_record_redundant(self, pg: bytes, origin: int,
+                                cols: Sequence[Column], pk_count: int = 1
+                                ) -> Optional[Dict[str, Any]]:
+        """REDUNDANT record (5.7 system tables / legacy).
+
+        6-byte header at ``origin-6``; the varlen/NULL block sits before it,
+        descending.  Each column's length byte carries the NULL flag in its
+        top bit and a *cumulative* end-offset in the low bits (so this column's
+        length = its end-offset - previous column's).  1-byte form when every
+        offset fits in 7 bits (``short_flag=1``); 2-byte form otherwise -
+        the 2-byte path is best-effort."""
+        if origin < 6:
+            return None
+        field = int.from_bytes(pg[origin - 6:origin - 2], "big")
+        short_flag = field & 1
+        lens: Dict[str, int] = {}
+        null_flags: Dict[str, bool] = {}
+        prev = 0
+        base = origin - 6
+        for i, c in enumerate(cols):
+            addr = base - 1 - i
+            if addr < 0:
+                return None
+            b1 = pg[addr]
+            if short_flag:
+                null_flags[c.name] = bool(b1 & 0x80)
+                end = b1 & 0x7F
+            else:
+                null_flags[c.name] = bool(b1 & 0x80)
+                end = b1 & 0x7F
+                if end == 0x7F and addr - 1 >= 0:
+                    b2 = pg[addr - 1]
+                    end = (end << 8) | b2
+            lens[c.name] = end - prev
+            prev = end
+        pos = origin
+        out: Dict[str, Any] = {}
+        for idx, c in enumerate(cols):
+            if idx == pk_count:
+                pos += TRX_ROLL_LEN
+            if null_flags.get(c.name):
+                out[c.name] = None
+                continue
+            if c.is_varlen:
+                ln = lens.get(c.name, 0)
+                if ln <= 0:
+                    out[c.name] = "" if c.kind in ("varchar", "char") else None
+                    continue
+                raw = pg[pos:pos + ln]
+                out[c.name] = (decode_value(c, raw) if len(raw) >= ln
+                               else "<truncated>")
+                pos += ln
+                continue
+            n = c.fixed_size
+            raw = pg[pos:pos + n]
+            out[c.name] = decode_value(c, raw) if len(raw) >= n else "<truncated>"
+            pos += n
+        return out
+
+    # --------------------------------------------------------------- check
+    def page_report(self, n: int) -> Dict[str, Any]:
+        """Checksum / structural report of one page."""
+        rep = page_report(self.page(n), self.page_size)
+        rep["page"] = n
+        return rep
+
+    def check(self) -> Dict[str, Any]:
+        """Page-level health check of the whole file."""
+        types: Dict[str, int] = {}
+        bad: List[Dict[str, Any]] = []
+        used = 0
+        for n in range(self.num_pages):
+            pg = self.page(n)
+            if len(pg) < self.page_size:
+                break
+            rep = page_report(pg, self.page_size)
+            if rep["empty"]:
+                continue
+            used += 1
+            types[rep["type_name"]] = types.get(rep["type_name"], 0) + 1
+            if not rep["ok"]:
+                rep["page"] = n
+                bad.append(rep)
+        return {"file": self.path, "page_size": self.page_size,
+                "pages_total": self.num_pages, "pages_used": used,
+                "types": types, "bad_pages": bad}
+
+    def fix_page(self, n: int) -> bytes:
+        """Return page ``n`` with a recomputed checksum (page bytes only)."""
+        buf = bytearray(self.page(n))
+        write_checksum(buf, self.page_size)
+        return bytes(buf)
+
+    # ---------------------------------------------------------------- scan
+    def scan(self, cols: Sequence[Column], pk_count: int = 1,
+             include_deleted: bool = False, limit: int = 0,
+             pages: Optional[Sequence[int]] = None,
+             skip_corrupt: bool = True) -> List[Dict[str, Any]]:
+        """Salvage rows from every leaf (level 0) index page.
+
+        Pages whose own checksum does not validate are skipped by default:
+        their record chain is unreliable and produces garbage rows.  Pass
+        ``skip_corrupt=False`` to try them anyway.
+        """
+        rows: List[Dict[str, Any]] = []
+        for pn in (pages if pages is not None else self.index_pages()):
+            if skip_corrupt and not page_report(self.page(pn),
+                                                self.page_size)["ok"]:
+                LOG.warning("innodb: page %d failed checksum, skipped", pn)
+                continue
+            if self.page_info(pn)["level"] != 0:
+                continue
+            for rec in self.records(pn):
+                if rec["deleted"] and not include_deleted:
+                    continue
+                parsed = self.parse_record(pn, rec["origin"], cols, pk_count)
+                if parsed is None:
+                    continue
+                parsed["_page"] = pn
+                parsed["_deleted"] = rec["deleted"]
+                rows.append(parsed)
+                if limit and len(rows) >= limit:
+                    return rows
+        return rows
+
+
+# ---------------------------------------------------------------------------
+# module level helpers (usable on a single page carved out of a raw image)
+# ---------------------------------------------------------------------------
+def parse_record_bytes(pg: bytes, origin: int, cols: Sequence[Column],
+                       pk_count: int = 1, page_size: int = 0
+                       ) -> Optional[Dict[str, Any]]:
+    """Decode one record of a raw page image (no scanner / file needed)."""
+    return InnodbScanner.from_bytes(pg, page_size or len(pg)).parse_record(
+        0, origin, cols, pk_count)
+
+
+def page_report(pg: bytes, page_size: int = 0) -> Dict[str, Any]:
+    """Structural + checksum report of one raw page.
+
+    ``empty``  - page is all zero (never allocated / freshly truncated)
+    ``ok``     - checksum matches and the header fields look sane
+    """
+    ps = page_size or len(pg)
+    if len(pg) < ps:
+        return {"empty": True, "ok": False, "type": 0, "type_name": "SHORT",
+                "page_no": -1, "space_id": -1, "stored": 0, "calc": 0,
+                "reason": "truncated"}
+    ptype = struct.unpack_from(">H", pg, F_PAGE_TYPE)[0]
+    page_no = struct.unpack_from(">I", pg, F_PAGE_NO)[0]
+    space_id = struct.unpack_from(">I", pg, F_SPACE_ID)[0]
+    lsn = struct.unpack_from(">Q", pg, F_LSN)[0]
+    empty = (pg[:F_TRAILER] == b"\x00" * F_TRAILER and lsn == 0)
+    if empty:
+        return {"empty": True, "ok": True, "type": ptype,
+                "type_name": PAGE_TYPES.get(ptype, "UNKNOWN"), "page_no": -1,
+                "space_id": -1, "stored": 0, "calc": 0, "reason": "empty"}
+    stored = page_stored_checksum(pg, ps)
+    calc = page_checksum(pg, ps)
+    # only a checksum mismatch means "damaged": an unrecognised page type is
+    # just a type this tool does not know, never a corruption verdict
+    ok = (stored == calc)
+    reason = "" if ok else "checksum mismatch"
+    index_id = -1
+    if ptype == FIL_PAGE_INDEX and ps >= F_PAGE_INDEX_ID + 8:
+        index_id = struct.unpack_from(">Q", pg, F_PAGE_INDEX_ID)[0]
+    return {"empty": False, "ok": ok, "type": ptype,
+            "type_name": PAGE_TYPES.get(ptype, "UNKNOWN(0x%04X)" % ptype),
+            "page_no": page_no, "space_id": space_id, "lsn": lsn,
+            "index_id": index_id, "level": (
+                struct.unpack_from(">H", pg, F_PAGE_LEVEL)[0]
+                if ptype == FIL_PAGE_INDEX else -1),
+            "stored": stored, "calc": calc, "reason": reason}

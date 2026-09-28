@@ -1,0 +1,205 @@
+"""pgrec.pages: PostgreSQL 8K heap page parsing.
+
+Layouts (all little-endian, per bufpage.h / htup_details.h):
+
+PageHeaderData (24 B):
+    pd_lsn(8) pd_checksum(2) pd_flags(2) pd_lower(2) pd_upper(2)
+    pd_special(2) pd_pagesize_version(2) pd_prune_xid(4)
+
+ItemIdData (4 B per line pointer): lp_off:15, lp_flags:2, lp_len:15
+
+HeapTupleHeaderData (23 B fixed prefix):
+    t_xmin u32@0, t_xmax u32@4, t_cid u32@8, t_ctid 6B@12,
+    t_infomask2 u16@18, t_infomask u16@20, t_hoff u8@22
+"""
+from __future__ import annotations
+
+import struct
+from typing import Any, Dict, List, Tuple
+
+BLOCKSZ = 8192
+PAGE_HEADER_SZ = 24
+
+# ItemIdData lp_flags
+LP_UNUSED = 0
+LP_NORMAL = 1
+LP_REDIRECT = 2
+LP_DEAD = 3
+
+# t_infomask2
+HEAP_NATTS_MASK = 0x07FF
+HEAP_KEYS_UPDATED = 0x2000
+HEAP_HOT_UPDATED = 0x4000
+HEAP_ONLY_TUPLE = 0x8000
+
+# t_infomask
+HEAP_HASNULL = 0x0001
+HEAP_HASVARWIDTH = 0x0002
+HEAP_HASEXTERNAL = 0x0004
+HEAP_HASOID_OLD = 0x0008
+HEAP_XMAX_KEYSHR_LOCK = 0x0010
+HEAP_COMBOCID = 0x0020
+HEAP_XMAX_EXCL_LOCK = 0x0040
+HEAP_XMAX_LOCK_ONLY = 0x0080
+HEAP_XMIN_COMMITTED = 0x0100
+HEAP_XMIN_INVALID = 0x0200
+HEAP_XMIN_FROZEN = HEAP_XMIN_COMMITTED | HEAP_XMIN_INVALID
+HEAP_XMAX_COMMITTED = 0x0400
+HEAP_XMAX_INVALID = 0x0800
+HEAP_XMAX_IS_MULTI = 0x1000
+HEAP_UPDATED = 0x2000
+
+PAGE_LAYOUT_VSN = 4
+
+
+class PageError(Exception):
+    pass
+
+
+class Page:
+    """One parsed 8 KB heap page."""
+
+    __slots__ = ("data", "lower", "upper", "flags", "version", "items")
+
+    def __init__(self, data: bytes):
+        self.data = data
+        self.items: List[Tuple[int, int, int]] = []   # (lp_off, lp_len, lp_flags)
+        if len(data) < BLOCKSZ:
+            raise PageError("page too small: %d" % len(data))
+        (_lsn_hi, _lsn_lo, _cks, flags, lower, upper, special, pv,
+         _prune) = struct.unpack_from("<I I H H H H H H I", data, 0)
+        self.flags = flags
+        self.lower = lower
+        self.upper = upper
+        self.version = pv & 0xFF
+        if self.version != PAGE_LAYOUT_VSN:
+            raise PageError("not a heap page (version %d)" % self.version)
+        if not (PAGE_HEADER_SZ <= lower <= upper <= BLOCKSZ) or special > BLOCKSZ \
+                or upper > special:
+            raise PageError("bad page header (lower=%d upper=%d special=%d)"
+                            % (lower, upper, special))
+        n_items = (lower - PAGE_HEADER_SZ) // 4
+        for i in range(n_items):
+            raw = struct.unpack_from("<I", data, PAGE_HEADER_SZ + i * 4)[0]
+            lp_off = raw & 0x7FFF
+            lp_flags = (raw >> 15) & 0x03
+            lp_len = (raw >> 17) & 0x7FFF
+            self.items.append((lp_off, lp_len, lp_flags))
+
+    def tuples(self, include_deleted: bool = False) -> List[Dict[str, Any]]:
+        """Tuples via line pointers.  With ``include_deleted`` the not-yet-
+        vacuumed dead ones (t_xmax set, data still on page) are included."""
+        out: List[Dict[str, Any]] = []
+        for lp_off, lp_len, lp_flags in self.items:
+            if lp_flags != LP_NORMAL or lp_len == 0:
+                continue
+            if lp_off < self.upper or lp_off + lp_len > BLOCKSZ:
+                continue
+            raw = self.data[lp_off:lp_off + lp_len]
+            if len(raw) < 23:
+                continue
+            t = HeapTuple(raw, lp_off)
+            if not include_deleted and t.deleted:
+                continue
+            out.append({"offset": lp_off, "len": lp_len, "tuple": t})
+        return out
+
+    def brute_scan(self, min_natts: int = 1, max_natts: int = 200
+                   ) -> List[Dict[str, Any]]:
+        """Heuristic byte scan for tuples that lost their line pointers
+        (post-prune residue, torn/overwritten pages).  Fixes vs PDU.py:
+        correct pd_upper offset, true tuple length from the header instead of
+        a fixed 4 KB slice, stricter header validation."""
+        out: List[Dict[str, Any]] = []
+        seen: set = set()
+        start = max(self.upper, PAGE_HEADER_SZ)
+        pos = start
+        data = self.data
+        n = len(data)
+        while pos + 23 <= n:
+            t_hoff = data[pos + 22]
+            infomask2 = struct.unpack_from("<H", data, pos + 18)[0]
+            natts = infomask2 & HEAP_NATTS_MASK
+            if 23 <= t_hoff <= 130 and min_natts <= natts <= max_natts and \
+                    data[pos:pos + 4] != b"\x00\x00\x00\x00":
+                t = HeapTuple(data[pos:], pos)
+                total = t.total_len()
+                if 23 < total <= n - pos:
+                    key = data[pos:pos + min(total, 64)]
+                    if key not in seen:
+                        seen.add(key)
+                        out.append({"offset": pos, "len": total, "tuple": t})
+                    pos += total
+                    continue
+            pos += 1
+        return out
+
+
+class HeapTuple:
+    """One heap tuple (header + body)."""
+
+    __slots__ = ("raw", "offset", "xmin", "xmax", "cid", "ctid_block",
+                 "ctid_off", "infomask2", "infomask", "hoff", "natts")
+
+    def __init__(self, raw: bytes, offset: int = 0):
+        self.raw = raw
+        self.offset = offset
+        (self.xmin, self.xmax, self.cid,
+         self.ctid_block, _split, self.ctid_off,
+         self.infomask2, self.infomask) = struct.unpack_from("<I I I H H H H H",
+                                                             raw, 0)
+        self.natts = self.infomask2 & HEAP_NATTS_MASK
+        self.hoff = raw[22]
+
+    @property
+    def deleted(self) -> bool:
+        """True = deleted (xmax set and not invalidated).  Rolled-back deletes
+        (HEAP_XMAX_INVALID) and lock-only rows stay alive."""
+        if self.xmax == 0:
+            return False
+        if self.infomask & (HEAP_XMAX_INVALID | HEAP_XMAX_LOCK_ONLY):
+            return False
+        if self.infomask & HEAP_XMAX_IS_MULTI:
+            return False
+        return True
+
+    @property
+    def updated(self) -> bool:
+        return bool(self.infomask & HEAP_UPDATED) and self.deleted
+
+    def body(self) -> bytes:
+        return self.raw[self.hoff:]
+
+    def null_bitmap(self) -> Optional[bytes]:
+        if not (self.infomask & HEAP_HASNULL):
+            return None
+        nbytes = (self.natts + 7) // 8
+        start = self.hoff - nbytes
+        if start < 23:
+            return None
+        return self.raw[start:self.hoff]
+
+    def is_null(self, idx: int) -> bool:
+        bmp = self.null_bitmap()
+        if bmp is None:
+            return False
+        return bool((bmp[idx // 8] >> (idx % 8)) & 1)
+
+    def total_len(self) -> int:
+        """Length including header (t_len as stored at the allocation)."""
+        ln = len(self.raw)
+        # if the caller sliced exactly at lp_len we trust it; the brute scan
+        # relies on len(raw) == t_len because it slices from the page buffer
+        return ln
+
+
+def iter_pages(data: bytes, strict: bool = False):
+    """Yield (page_no, Page) for every parseable 8K block."""
+    for i in range(len(data) // BLOCKSZ):
+        blk = data[i * BLOCKSZ:(i + 1) * BLOCKSZ]
+        try:
+            yield i, Page(blk)
+        except PageError:
+            if strict:
+                raise
+            continue

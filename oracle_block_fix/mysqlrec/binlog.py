@@ -1,0 +1,782 @@
+"""MySQL binary log (v4) reader with ROW image decoding.
+
+Standard library only.  Supported events:
+
+  * FORMAT_DESCRIPTION_EVENT - binlog version, header length, checksum algorithm
+  * QUERY_EVENT             - DDL and statements (TRUNCATE / DROP / DELETE ...)
+  * TABLE_MAP_EVENT         - column types, metadata and (optionally) names
+  * WRITE/UPDATE/DELETE_ROWS_EVENT (v1 + v2) - decoded row images
+  * XID_EVENT               - transaction boundary
+
+Why this module exists (recovery semantics):
+
+  DELETE    -> carries a full *before image* of every deleted row, so an
+               inverse INSERT can be generated (flashback).
+  TRUNCATE  -> pure DDL, one Query event, **no row image at all**.
+  DROP      -> pure DDL, one Query event, **no row image at all**.
+
+That asymmetry is the reason TRUNCATE / DROP cannot be flashed back row by
+row: they must be recovered either by PITR (backup + binlog replay up to the
+DDL, see mysqlrec.pitr) or by salvaging the leftover InnoDB pages (see
+mysqlrec.innodb).
+"""
+from __future__ import annotations
+
+import datetime
+import struct
+import zlib
+from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
+
+from core.constants import LOG
+
+MAGIC = b"\xfebin"
+
+# ---------------------------------------------------------------------------
+# event type codes
+# ---------------------------------------------------------------------------
+UNKNOWN_EVENT = 0x00
+START_EVENT_V3 = 0x01
+QUERY_EVENT = 0x02
+STOP_EVENT = 0x03
+ROTATE_EVENT = 0x04
+INTVAR_EVENT = 0x05
+LOAD_EVENT = 0x06
+RAND_EVENT = 0x0D
+USER_VAR_EVENT = 0x0E
+FORMAT_DESCRIPTION_EVENT = 0x0F
+XID_EVENT = 0x10
+TABLE_MAP_EVENT = 0x13
+WRITE_ROWS_EVENT_V1 = 0x17
+UPDATE_ROWS_EVENT_V1 = 0x18
+DELETE_ROWS_EVENT_V1 = 0x19
+ROWS_QUERY_EVENT = 0x1D
+WRITE_ROWS_EVENT = 0x1E
+UPDATE_ROWS_EVENT = 0x1F
+DELETE_ROWS_EVENT = 0x20
+GTID_LOG_EVENT = 0x21
+ANONYMOUS_GTID_LOG_EVENT = 0x22
+PREVIOUS_GTIDS_LOG_EVENT = 0x23
+TRANSACTION_CONTEXT_EVENT = 0x24
+VIEW_CHANGE_EVENT = 0x25
+XA_PREPARE_LOG_EVENT = 0x26
+PARTIAL_UPDATE_ROWS_EVENT = 0x27
+TRANSACTION_PAYLOAD_EVENT = 0x28
+
+EVENT_NAMES: Dict[int, str] = {
+    UNKNOWN_EVENT: "Unknown",
+    START_EVENT_V3: "Start_v3",
+    QUERY_EVENT: "Query",
+    STOP_EVENT: "Stop",
+    ROTATE_EVENT: "Rotate",
+    INTVAR_EVENT: "Intvar",
+    LOAD_EVENT: "Load",
+    RAND_EVENT: "Rand",
+    USER_VAR_EVENT: "User_var",
+    FORMAT_DESCRIPTION_EVENT: "Format_desc",
+    XID_EVENT: "Xid",
+    TABLE_MAP_EVENT: "Table_map",
+    WRITE_ROWS_EVENT_V1: "Write_rows_v1",
+    UPDATE_ROWS_EVENT_V1: "Update_rows_v1",
+    DELETE_ROWS_EVENT_V1: "Delete_rows_v1",
+    ROWS_QUERY_EVENT: "Rows_query",
+    WRITE_ROWS_EVENT: "Write_rows",
+    UPDATE_ROWS_EVENT: "Update_rows",
+    DELETE_ROWS_EVENT: "Delete_rows",
+    GTID_LOG_EVENT: "Gtid",
+    ANONYMOUS_GTID_LOG_EVENT: "Anonymous_Gtid",
+    PREVIOUS_GTIDS_LOG_EVENT: "Previous_gtids",
+    TRANSACTION_CONTEXT_EVENT: "Transaction_context",
+    VIEW_CHANGE_EVENT: "View_change",
+    XA_PREPARE_LOG_EVENT: "Xa_prepare",
+    PARTIAL_UPDATE_ROWS_EVENT: "Partial_update_rows",
+    TRANSACTION_PAYLOAD_EVENT: "Transaction_payload",
+}
+
+ROW_EVENT_KIND: Dict[int, str] = {
+    WRITE_ROWS_EVENT_V1: "insert",
+    UPDATE_ROWS_EVENT_V1: "update",
+    DELETE_ROWS_EVENT_V1: "delete",
+    WRITE_ROWS_EVENT: "insert",
+    UPDATE_ROWS_EVENT: "update",
+    DELETE_ROWS_EVENT: "delete",
+    PARTIAL_UPDATE_ROWS_EVENT: "update",
+}
+
+# ---------------------------------------------------------------------------
+# column types
+# ---------------------------------------------------------------------------
+TYPE_DECIMAL = 0
+TYPE_TINY = 1
+TYPE_SHORT = 2
+TYPE_LONG = 3
+TYPE_FLOAT = 4
+TYPE_DOUBLE = 5
+TYPE_NULL = 6
+TYPE_TIMESTAMP = 7
+TYPE_LONGLONG = 8
+TYPE_INT24 = 9
+TYPE_DATE = 10
+TYPE_TIME = 11
+TYPE_DATETIME = 12
+TYPE_YEAR = 13
+TYPE_NEWDATE = 14
+TYPE_VARCHAR = 15
+TYPE_BIT = 16
+TYPE_TIMESTAMP2 = 17
+TYPE_DATETIME2 = 18
+TYPE_TIME2 = 19
+TYPE_NEWDECIMAL = 246
+TYPE_ENUM = 247
+TYPE_SET = 248
+TYPE_TINY_BLOB = 249
+TYPE_MEDIUM_BLOB = 250
+TYPE_LONG_BLOB = 251
+TYPE_BLOB = 252
+TYPE_VAR_STRING = 253
+TYPE_STRING = 254
+TYPE_GEOMETRY = 255
+
+# number of metadata bytes stored per column in the TABLE_MAP event
+META_SIZE: Dict[int, int] = {
+    TYPE_DECIMAL: 2,
+    TYPE_FLOAT: 1,
+    TYPE_DOUBLE: 1,
+    TYPE_VARCHAR: 2,
+    TYPE_BIT: 0,
+    TYPE_TIMESTAMP2: 1,
+    TYPE_DATETIME2: 1,
+    TYPE_TIME2: 1,
+    TYPE_NEWDECIMAL: 2,
+    TYPE_ENUM: 2,
+    TYPE_SET: 2,
+    TYPE_TINY_BLOB: 1,
+    TYPE_MEDIUM_BLOB: 1,
+    TYPE_LONG_BLOB: 1,
+    TYPE_BLOB: 1,
+    TYPE_VAR_STRING: 2,
+    TYPE_STRING: 2,
+    TYPE_GEOMETRY: 1,
+}
+
+DATETIMEF_INT_OFS = 0x8000000000
+TIMEF_INT_OFS = 0x800000
+_EPOCH = datetime.datetime(1970, 1, 1)
+
+
+class BinlogError(Exception):
+    """Raised when the binlog cannot be parsed."""
+
+
+# ---------------------------------------------------------------------------
+# small binary helpers
+# ---------------------------------------------------------------------------
+def _u16(buf: bytes, pos: int = 0) -> int:
+    return struct.unpack_from("<H", buf, pos)[0]
+
+
+def _u24(buf: bytes, pos: int = 0) -> int:
+    return buf[pos] | (buf[pos + 1] << 8) | (buf[pos + 2] << 16)
+
+
+def _u32(buf: bytes, pos: int = 0) -> int:
+    return struct.unpack_from("<I", buf, pos)[0]
+
+
+def _u48(buf: bytes, pos: int = 0) -> int:
+    """6-byte little-endian unsigned (table_id)."""
+    return struct.unpack_from("<Q", buf[pos:pos + 6] + b"\x00\x00", 0)[0]
+
+
+def _sint(buf: bytes) -> int:
+    """Signed little-endian integer of any length (1/2/3/4/8 bytes)."""
+    return int.from_bytes(buf, "little", signed=True)
+
+
+def _read_lenenc(buf: bytes, pos: int) -> Tuple[Optional[int], int]:
+    """MySQL length-encoded integer.  0xFB means SQL NULL."""
+    if pos >= len(buf):
+        raise BinlogError("truncated length-encoded integer")
+    first = buf[pos]
+    pos += 1
+    if first < 0xFB:
+        return first, pos
+    if first == 0xFB:
+        return None, pos
+    if first == 0xFC:
+        return _u16(buf, pos), pos + 2
+    if first == 0xFD:
+        return _u24(buf, pos), pos + 3
+    if first == 0xFE:
+        return struct.unpack_from("<Q", buf, pos)[0], pos + 8
+    raise BinlogError("invalid length-encoded integer prefix 0x%02x" % first)
+
+
+def _bitmap(buf: bytes, nbits: int) -> List[bool]:
+    return [bool(buf[i // 8] & (1 << (i % 8))) for i in range(nbits)]
+
+
+# ---------------------------------------------------------------------------
+# packed temporal / decimal decoding
+# ---------------------------------------------------------------------------
+def _unpack_date(v: int) -> Optional[datetime.date]:
+    day = v & 31
+    month = (v >> 5) & 15
+    year = v >> 9
+    if year == 0 or month == 0 or day == 0:
+        return None
+    try:
+        return datetime.date(year, month, day)
+    except ValueError:
+        return None
+
+
+def _unpack_time(v: int) -> str:
+    neg = "-" if v < 0 else ""
+    v = abs(v)
+    return "%s%02d:%02d:%02d" % (neg, v // 10000, (v // 100) % 100, v % 100)
+
+
+def _unpack_datetime(v: int) -> Optional[str]:
+    datepart = v // 1000000
+    timepart = v % 1000000
+    year = datepart // 10000
+    month = (datepart // 100) % 100
+    day = datepart % 100
+    if year == 0 or month == 0 or day == 0:
+        return None
+    return "%04d-%02d-%02d %02d:%02d:%02d" % (
+        year, month, day, timepart // 10000, (timepart // 100) % 100,
+        timepart % 100)
+
+
+def _frac(buf: bytes, pos: int, fsp: int) -> Tuple[int, int]:
+    if fsp <= 0:
+        return 0, pos
+    n = (fsp + 1) // 2
+    return int.from_bytes(buf[pos:pos + n], "big"), pos + n
+
+
+def _datetime2(buf: bytes, pos: int, fsp: int) -> Tuple[Optional[str], int]:
+    # 5-byte big-endian "packed" value, offset by DATETIMEF_INT_OFS.
+    # Layout (verified against MySQL 8.0.46): ymdhms = ymd << 17 | hms with
+    # ymd = (year * 13 + month) << 5 | day  (note: base-13 month encoding).
+    packed = int.from_bytes(buf[pos:pos + 5], "big") - DATETIMEF_INT_OFS
+    frac, pos = _frac(buf, pos + 5, fsp)
+    ymd = packed >> 17
+    hms = packed & 0x1FFFF
+    ym = ymd >> 5
+    day = ymd & 31
+    year = ym // 13
+    month = ym % 13
+    out = None
+    if year and month and day:
+        out = "%04d-%02d-%02d %02d:%02d:%02d" % (
+            year, month, day, hms >> 12, (hms >> 6) & 63, hms & 63)
+        if fsp:
+            out += ".%0*d" % (fsp, frac)
+    return out, pos
+
+
+def _timestamp2(buf: bytes, pos: int, fsp: int) -> Tuple[Optional[str], int]:
+    secs = int.from_bytes(buf[pos:pos + 4], "big")
+    frac, pos = _frac(buf, pos + 4, fsp)
+    try:
+        out = (_EPOCH + datetime.timedelta(seconds=secs)).strftime(
+            "%Y-%m-%d %H:%M:%S")
+    except (OverflowError, ValueError):
+        out = None
+    if out and fsp:
+        out += ".%0*d" % (fsp, frac)
+    return out, pos
+
+
+def _time2(buf: bytes, pos: int, fsp: int) -> Tuple[str, int]:
+    v = int.from_bytes(buf[pos:pos + 3], "big") - TIMEF_INT_OFS
+    frac, pos = _frac(buf, pos + 3, fsp)
+    out = _unpack_time(v)
+    if fsp:
+        out += ".%0*d" % (fsp, frac)
+    return out, pos
+
+
+def decode_decimal(raw: bytes, precision: int, scale: int) -> str:
+    """Decode a MySQL binary (packed) DECIMAL value - public entry point."""
+    return _decimal(raw, precision, scale)
+
+
+_DIG2BYTES = (0, 1, 1, 2, 2, 3, 3, 4, 4, 4)
+
+
+def _decimal_size(precision: int, scale: int) -> int:
+    intg0, intg0x = divmod(precision - scale, 9)
+    frac0, frac0x = divmod(scale, 9)
+    return (intg0 * 4 + _DIG2BYTES[intg0x] + frac0 * 4 + _DIG2BYTES[frac0x])
+
+
+def _decimal(raw: bytes, precision: int, scale: int) -> str:
+    intg0, intg0x = divmod(precision - scale, 9)
+    frac0, frac0x = divmod(scale, 9)
+    sign = "" if (raw[0] & 0x80) else "-"
+    pos = 0
+
+    def chunk(nb: int, first: bool) -> int:
+        nonlocal pos
+        v = int.from_bytes(raw[pos:pos + nb], "big")
+        if first:
+            # the top bit of the first byte is the *inverted* sign flag
+            v &= (1 << (8 * nb - 1)) - 1
+        pos += nb
+        return v
+
+    digits = ""
+    if intg0x:
+        digits += str(chunk(_DIG2BYTES[intg0x], pos == 0)).zfill(intg0x)
+    for _ in range(intg0):
+        digits += str(chunk(4, pos == 0)).zfill(9)
+    fdig = ""
+    for _ in range(frac0):
+        fdig += str(chunk(4, pos == 0)).zfill(9)
+    if frac0x:
+        fdig += str(chunk(_DIG2BYTES[frac0x], pos == 0)).zfill(frac0x)
+    digits = digits.lstrip("0") or "0"
+    if fdig:
+        digits += "." + fdig
+    return sign + digits
+
+
+# ---------------------------------------------------------------------------
+# value decoder
+# ---------------------------------------------------------------------------
+def decode_value(ctype: int, meta: bytes, buf: bytes, pos: int
+                 ) -> Tuple[Any, int]:
+    """Decode one column value.  Returns (value, new_pos).
+
+    Uncommon / ambiguous types degrade to a hex string instead of raising, so a
+    single odd column never aborts a whole recovery run.
+    """
+    n = len(buf)
+    if ctype in (TYPE_TINY,):
+        return _sint(buf[pos:pos + 1]), pos + 1
+    if ctype in (TYPE_SHORT,):
+        return _sint(buf[pos:pos + 2]), pos + 2
+    if ctype in (TYPE_INT24,):
+        return _sint(buf[pos:pos + 3]), pos + 3
+    if ctype in (TYPE_LONG,):
+        return _sint(buf[pos:pos + 4]), pos + 4
+    if ctype in (TYPE_LONGLONG,):
+        return _sint(buf[pos:pos + 8]), pos + 8
+    if ctype == TYPE_FLOAT:
+        return struct.unpack_from("<f", buf, pos)[0], pos + 4
+    if ctype == TYPE_DOUBLE:
+        return struct.unpack_from("<d", buf, pos)[0], pos + 8
+    if ctype == TYPE_TIMESTAMP:
+        v = _u32(buf, pos)
+        try:
+            return (_EPOCH + datetime.timedelta(seconds=v)).strftime(
+                "%Y-%m-%d %H:%M:%S"), pos + 4
+        except (OverflowError, ValueError):
+            return None, pos + 4
+    if ctype == TYPE_YEAR:
+        return buf[pos] + 1900, pos + 1
+    if ctype == TYPE_DATE:
+        return _unpack_date(_u24(buf, pos)), pos + 3
+    if ctype == TYPE_TIME:
+        return _unpack_time(_u24(buf, pos)), pos + 3
+    if ctype == TYPE_DATETIME:
+        return _unpack_datetime(struct.unpack_from("<Q", buf, pos)[0]), pos + 8
+    if ctype == TYPE_TIMESTAMP2:
+        return _timestamp2(buf, pos, meta[0] if meta else 0)
+    if ctype == TYPE_DATETIME2:
+        return _datetime2(buf, pos, meta[0] if meta else 0)
+    if ctype == TYPE_TIME2:
+        return _time2(buf, pos, meta[0] if meta else 0)
+    if ctype == TYPE_NEWDECIMAL:
+        size = _decimal_size(meta[0], meta[1]) if len(meta) >= 2 else 0
+        try:
+            return _decimal(buf[pos:pos + size], meta[0], meta[1]), pos + size
+        except Exception:                                    # pragma: no cover
+            return "0x" + buf[pos:pos + size].hex(), pos + size
+    if ctype in (TYPE_VARCHAR, TYPE_VAR_STRING):
+        maxlen = _u16(meta) if len(meta) >= 2 else 255
+        nbytes = 2 if maxlen > 255 else 1
+        ln = _u16(buf, pos) if nbytes == 2 else buf[pos]
+        pos += nbytes
+        return _as_text(buf[pos:pos + ln]), pos + ln
+    if ctype in (TYPE_TINY_BLOB, TYPE_MEDIUM_BLOB, TYPE_LONG_BLOB, TYPE_BLOB,
+                 TYPE_GEOMETRY):
+        nbytes = meta[0] if meta else 1
+        nbytes = min(max(nbytes, 1), 4)
+        ln = int.from_bytes(buf[pos:pos + nbytes], "little")
+        pos += nbytes
+        return _as_text(buf[pos:pos + ln]), pos + ln
+    if ctype == TYPE_STRING:
+        # metadata = (real type, packed length).  Best effort: 1-byte length
+        # prefix unless it obviously cannot fit the remaining buffer.
+        maxlen = meta[1] if len(meta) >= 2 else 255
+        nbytes = 2 if maxlen > 255 else 1
+        ln = _u16(buf, pos) if nbytes == 2 else buf[pos]
+        if ln > n - pos - nbytes:
+            nbytes = 1 if nbytes == 2 else 2
+            ln = _u16(buf, pos) if nbytes == 2 else buf[pos]
+        pos += nbytes
+        return _as_text(buf[pos:pos + ln]), pos + ln
+    if ctype in (TYPE_ENUM, TYPE_SET):
+        size = meta[1] if len(meta) >= 2 else 1
+        v = int.from_bytes(buf[pos:pos + size], "little")
+        return v, pos + size
+    if ctype == TYPE_BIT:
+        # stored as a byte string; report hex
+        size = 8
+        return "0x" + buf[pos:pos + size].hex(), pos + size
+    # fallback: consume nothing and report raw hex (never lose sync badly)
+    LOG.warning("binlog: unsupported column type %d, value dumped as hex",
+                ctype)
+    return "0x" + buf[pos:pos + 8].hex(), pos + 8
+
+
+def _as_text(raw: bytes) -> Any:
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return raw
+
+
+# ---------------------------------------------------------------------------
+# event container
+# ---------------------------------------------------------------------------
+class BinlogEvent:
+    """One decoded binlog event."""
+
+    def __init__(self, type_code: int, start_pos: int, end_pos: int,
+                 timestamp: int, server_id: int, flags: int):
+        self.type_code = type_code
+        self.type_name = EVENT_NAMES.get(type_code, "Unknown(0x%02x)" % type_code)
+        self.start_pos = start_pos
+        self.end_pos = end_pos
+        self.timestamp = timestamp
+        self.server_id = server_id
+        self.flags = flags
+        # QUERY_EVENT
+        self.schema = ""
+        self.statement = ""
+        self.query_type = ""      # "ddl" / "dml" / "" (set for Query events)
+        # TABLE_MAP_EVENT / ROWS_EVENT
+        self.table_id: Optional[int] = None
+        self.table = ""           # qualified `schema`.`table`
+        self.columns: List[str] = []
+        self.column_types: List[int] = []
+        # ROWS_EVENT
+        self.kind = ""            # insert / update / delete
+        self.rows: List[Tuple[Optional[List[Any]], Optional[List[Any]]]] = []
+        # XID_EVENT
+        self.xid: Optional[int] = None
+
+    @property
+    def when(self) -> str:
+        try:
+            return (_EPOCH + datetime.timedelta(seconds=self.timestamp)
+                    ).strftime("%Y-%m-%d %H:%M:%S")
+        except (OverflowError, ValueError):
+            return str(self.timestamp)
+
+    def is_row_event(self) -> bool:
+        return self.kind in ("insert", "update", "delete")
+
+    def __repr__(self) -> str:                                # pragma: no cover
+        return "<BinlogEvent %s %d-%d %s>" % (self.type_name, self.start_pos,
+                                              self.end_pos, self.table)
+
+
+# ---------------------------------------------------------------------------
+# reader
+# ---------------------------------------------------------------------------
+class BinlogReader:
+    """Streaming reader for one binlog file."""
+
+    def __init__(self, path: str):
+        self.path = str(path)
+        self.fh = None
+        self.binlog_version = 4
+        self.server_version = ""
+        self.header_len = 19
+        self.checksum_alg = 0
+        self.checksum_len = 0
+        self.post_header_len: Dict[int, int] = {}
+        self.file_size = 0
+        self._table_maps: Dict[int, BinlogEvent] = {}
+
+    # ------------------------------------------------------------------ open
+    def __enter__(self) -> "BinlogReader":
+        return self.open()
+
+    def __exit__(self, *exc) -> None:
+        self.close()
+
+    def open(self) -> "BinlogReader":
+        try:
+            self.fh = open(self.path, "rb")
+        except OSError as e:
+            raise BinlogError("cannot open binlog %s: %s" % (self.path, e))
+        magic = self.fh.read(4)
+        if magic != MAGIC:
+            self.close()
+            raise BinlogError("not a MySQL binlog file (bad magic): %s"
+                              % self.path)
+        self.file_size = self.fh.seek(0, 2)
+        self._read_fde()
+        return self
+
+    def close(self) -> None:
+        if self.fh is not None:
+            try:
+                self.fh.close()
+            except OSError:                                   # pragma: no cover
+                pass
+            self.fh = None
+
+    # ------------------------------------------------------------------- FDE
+    def _read_fde(self) -> None:
+        self.fh.seek(4)
+        hdr = self.fh.read(19)
+        if len(hdr) < 19:
+            raise BinlogError("binlog too short: %s" % self.path)
+        _ts, code, _sid, size, _pos, _flags = struct.unpack("<IBIIIH", hdr)
+        body = self.fh.read(size - 19)
+        if code != FORMAT_DESCRIPTION_EVENT or len(body) < 57 + 20:
+            raise BinlogError("first event is not FORMAT_DESCRIPTION: %s"
+                              % self.path)
+        for cksum in (4, 0):
+            raw = body[:len(body) - cksum] if cksum else body
+            if len(raw) < 57 + 20:
+                continue
+            ver = _u16(raw, 0)
+            hlen = raw[56]
+            if ver == 4 and hlen == 19:
+                n_types = len(raw) - 57 - (1 if cksum else 0)
+                if not 20 <= n_types <= 100:
+                    continue
+                self.binlog_version = ver
+                self.header_len = hlen
+                self.server_version = raw[2:52].split(b"\0")[0].decode(
+                    "ascii", "replace")
+                alg = raw[57 + n_types] if cksum else 0
+                self.checksum_alg = alg
+                self.checksum_len = 4 if alg == 1 else 0
+                self.post_header_len = {i + 1: raw[57 + i]
+                                        for i in range(n_types)}
+                break
+        else:
+            raise BinlogError("cannot decode FORMAT_DESCRIPTION_EVENT")
+        LOG.debug("binlog %s: server %s, checksum_len=%d",
+                  self.path, self.server_version, self.checksum_len)
+
+    # --------------------------------------------------------------- iterate
+    def events(self, start_pos: int = 4, stop_pos: Optional[int] = None
+               ) -> Iterator[BinlogEvent]:
+        """Yield every event between start_pos and stop_pos (default: EOF)."""
+        if self.fh is None:
+            raise BinlogError("reader is not open")
+        pos = max(int(start_pos or 4), 4)
+        self.fh.seek(pos)
+        while True:
+            hdr = self.fh.read(self.header_len)
+            if len(hdr) < self.header_len:
+                return
+            ts, code, sid, size, _log_pos, flags = struct.unpack(
+                "<IBIIIH", hdr[:19])
+            if size <= self.header_len:
+                LOG.warning("binlog: bad event size %d at %d", size, pos)
+                return
+            body = self.fh.read(size - self.header_len)
+            if len(body) < size - self.header_len:
+                LOG.warning("binlog: truncated event at %d", pos)
+                return
+            # The FORMAT_DESCRIPTION_EVENT checksum is computed by the server
+            # before the checksum-algorithm byte is appended, so it never
+            # matches a plain CRC over the stored bytes - skip it.
+            if self.checksum_len and code != FORMAT_DESCRIPTION_EVENT:
+                stored = int.from_bytes(body[-self.checksum_len:], "little")
+                if (zlib.crc32(hdr + body[:-self.checksum_len]) & 0xFFFFFFFF
+                        != stored):
+                    LOG.warning("binlog: CRC mismatch at position %d", pos)
+                body = body[:-self.checksum_len]
+            ev = BinlogEvent(code, pos, pos + size, ts, sid, flags)
+            try:
+                self._decode(ev, body)
+            except Exception as e:                            # keep streaming
+                LOG.warning("binlog: cannot decode %s at %d: %s",
+                            ev.type_name, pos, e)
+            yield ev
+            pos += size
+            self.fh.seek(pos)
+            if stop_pos is not None and pos >= stop_pos:
+                return
+
+    # ---------------------------------------------------------------- decode
+    def _decode(self, ev: BinlogEvent, body: bytes) -> None:
+        code = ev.type_code
+        if code == QUERY_EVENT:
+            self._decode_query(ev, body)
+        elif code == TABLE_MAP_EVENT:
+            self._decode_table_map(ev, body)
+        elif code in ROW_EVENT_KIND:
+            self._decode_rows(ev, body)
+        elif code == XID_EVENT:
+            ev.xid = struct.unpack_from("<Q", body, 0)[0]
+
+    @staticmethod
+    def _decode_query(ev: BinlogEvent, body: bytes) -> None:
+        # post-header: slave_proxy_id(4) exec_time(4) schema_len(1)
+        #              error_code(2) status_vars_len(2)
+        if len(body) < 13:
+            return
+        schema_len = body[8]
+        status_len = _u16(body, 11)
+        pos = 13 + status_len
+        ev.schema = body[pos:pos + schema_len].decode("utf-8", "replace")
+        pos += schema_len + 1
+        ev.statement = body[pos:].decode("utf-8", "replace")
+        ev.query_type = "ddl" if _looks_like_ddl(ev.statement) else "dml"
+
+    def _decode_table_map(self, ev: BinlogEvent, body: bytes) -> None:
+        pos = 8                       # table_id(6) + flags(2)
+        schema_len = body[pos]; pos += 1
+        schema = body[pos:pos + schema_len].decode("utf-8", "replace")
+        pos += schema_len + 1
+        table_len = body[pos]; pos += 1
+        table = body[pos:pos + table_len].decode("utf-8", "replace")
+        pos += table_len + 1
+        ncol, pos = _read_lenenc(body, pos)
+        if ncol is None:
+            raise BinlogError("table_map with NULL column count")
+        types = list(body[pos:pos + ncol]); pos += ncol
+        mlen, pos = _read_lenenc(body, pos)
+        mlen = mlen or 0
+        meta_blob = body[pos:pos + mlen]
+        pos += mlen + (ncol + 7) // 8            # skip null bitmap
+        metas = self._split_metadata(types, meta_blob)
+        ev.table_id = _u48(body, 0)
+        ev.schema = schema
+        ev.table = "`%s`.`%s`" % (schema, table)
+        ev.column_types = types
+        ev.columns = self._optional_column_names(body, pos, ncol)
+        ev._meta = metas                                      # type: ignore
+        self._table_maps[ev.table_id] = ev
+
+    @staticmethod
+    def _split_metadata(types: Sequence[int], blob: bytes) -> List[bytes]:
+        """Cut the packed metadata blob into one slice per column."""
+        out: List[bytes] = []
+        pos = 0
+        for t in types:
+            n = META_SIZE.get(t, 0)
+            out.append(blob[pos:pos + n])
+            pos += n
+        return out
+
+    @staticmethod
+    def _optional_column_names(body: bytes, pos: int, ncol: int) -> List[str]:
+        """Parse the 8.0 optional metadata section (binlog_row_metadata=FULL).
+
+        Best effort: any parse problem simply yields no column names.
+        """
+        names: List[str] = []
+        try:
+            while pos < len(body):
+                ftype = body[pos]; pos += 1
+                flen, pos = _read_lenenc(body, pos)
+                if flen is None:
+                    break
+                data = body[pos:pos + flen]
+                pos += flen
+                if ftype == 4:                     # COLUMN_NAME
+                    p = 0
+                    while p < len(data):
+                        slen, p = _read_lenenc(data, p)
+                        if slen is None:
+                            break
+                        names.append(data[p:p + slen].decode("utf-8", "replace"))
+                        p += slen
+        except Exception:
+            return []
+        return names if len(names) >= ncol else []
+
+    def _decode_rows(self, ev: BinlogEvent, body: bytes) -> None:
+        ev.kind = ROW_EVENT_KIND[ev.type_code]
+        if ev.type_code in (WRITE_ROWS_EVENT_V1, UPDATE_ROWS_EVENT_V1,
+                            DELETE_ROWS_EVENT_V1):
+            pos = 8                                  # table_id(6) + flags(2)
+            post_len = 8
+        else:
+            extra = _u16(body, 8)
+            pos = 10 + max(extra - 2, 0)
+            post_len = 10
+        ev.table_id = _u48(body, 0)
+        tm = self._table_maps.get(ev.table_id)
+        if tm is None:
+            raise BinlogError("row event without preceding table_map")
+        ev.table = tm.table
+        ev.schema = tm.schema
+        ev.columns = list(tm.columns)
+        ev.column_types = list(tm.column_types)
+        metas = getattr(tm, "_meta", [])
+        ncol, pos = _read_lenenc(body, pos)
+        if ncol is None:
+            raise BinlogError("row event with NULL column count")
+        nb = (ncol + 7) // 8
+        cols1 = _bitmap(body[pos:pos + nb], ncol); pos += nb
+        cols2 = cols1
+        if ev.kind == "update":
+            cols2 = _bitmap(body[pos:pos + nb], ncol); pos += nb
+        ev.rows = []
+        while pos < len(body):
+            if ev.kind == "update":
+                before, pos = self._decode_image(body, pos, cols1, metas,
+                                                 ev.column_types)
+                after, pos = self._decode_image(body, pos, cols2, metas,
+                                                ev.column_types)
+                ev.rows.append((before, after))
+            elif ev.kind == "insert":
+                after, pos = self._decode_image(body, pos, cols1, metas,
+                                                ev.column_types)
+                ev.rows.append((None, after))
+            else:
+                before, pos = self._decode_image(body, pos, cols1, metas,
+                                                 ev.column_types)
+                ev.rows.append((before, None))
+            if pos >= len(body):
+                break
+
+    @staticmethod
+    def _decode_image(buf: bytes, pos: int, present: Sequence[bool],
+                      metas: Sequence[bytes], types: Sequence[int]
+                      ) -> Tuple[List[Any], int]:
+        n = len(present)
+        nb = (n + 7) // 8
+        nulls = buf[pos:pos + nb]
+        pos += nb
+        values: List[Any] = []
+        for i in range(n):
+            if not present[i]:
+                values.append(None)
+                continue
+            if nulls[i // 8] & (1 << (i % 8)):
+                values.append(None)
+                continue
+            meta = metas[i] if i < len(metas) else b""
+            v, pos = decode_value(types[i], meta, buf, pos)
+            values.append(v)
+        return values, pos
+
+
+def _looks_like_ddl(stmt: str) -> bool:
+    s = stmt.strip().lower()
+    if s.startswith("/*"):
+        # strip a leading /*!version */ comment
+        idx = s.find("*/")
+        if idx >= 0:
+            s = s[idx + 2:].strip()
+    for p in ("create ", "alter ", "drop ", "truncate ", "rename "):
+        if s.startswith(p):
+            return True
+    return False

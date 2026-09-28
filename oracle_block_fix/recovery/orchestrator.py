@@ -1,0 +1,594 @@
+"""recovery.orchestrator - unified recovery dispatcher (online + offline).
+
+This is the layer that delivers the project's headline design goal:
+
+    "Works whether the database is online or not."
+
+Given a recovery target (a database connection, a data file, a block device,
+or a remote host reachable over SSH), the orchestrator **probes** the target,
+**plans** the best recovery path, and **executes** it - automatically falling
+back from the fast logical path (live SQL export / binlog flashback / archive
+PITR) to the slower but always-available physical path (block unload / dict
+scan / content carve / ext4 undelete) when the database is down, dropped, or
+the file is all that survives.
+
+Path selection matrix
+---------------------
++--------------+-------------------+------------------------+---------------------+
+| scenario     | online (DB up)    | offline (file only)    | remote (over SSH)   |
++--------------+-------------------+------------------------+---------------------+
+| DELETE rows  | binlog flashback  | unload DELETED=yes     | ssh + either path   |
+| TRUNCATE     | PITR from backup  | extent scan + unload   | ssh + file salvage  |
+| DROP         | flashback-to-before| dict scan + unload     | ssh + file salvage  |
+| corrupt blk  | RMAN blockrecover | dbv + repair block     | ssh + repair        |
+| whole DB     | expdp / mysqldump | scandev + recoverdev   | ssh dd image + ...  |
+| rm on FS     | N/A               | ext4 undelete / carve  | ssh + image         |
+| drop table   | recyclebin        | carve by obj id        | ssh + file salvage  |
++--------------+-------------------+------------------------+---------------------+
+
+The orchestrator never starts mysqld / oracle - it may *connect* to a live
+instance (read-only) for the logical path, but every physical path works on a
+cold file / image.  Zero third-party dependency; SSH uses the system ``ssh``
+binary via subprocess so air-gapped hosts keep working.
+"""
+from __future__ import annotations
+
+import os
+import shlex
+import shutil
+import subprocess
+from dataclasses import dataclass, field
+from typing import Any, Dict, List, Optional
+
+from core.constants import LOG
+
+
+# ---------------------------------------------------------------------------
+# target model
+# ---------------------------------------------------------------------------
+KIND_ORACLE = "oracle"
+KIND_MYSQL = "mysql"
+KIND_FILE = "file"
+KIND_DEVICE = "device"
+KIND_FSIMAGE = "fsimage"
+
+
+@dataclass
+class DBConn:
+    """A live database connection target."""
+    kind: str                       # KIND_ORACLE | KIND_MYSQL
+    user: str = ""
+    password: str = ""
+    host: str = "127.0.0.1"
+    port: int = 0
+    sid: str = ""                   # Oracle SID
+    schema: str = ""                # MySQL db / Oracle schema
+    table: str = ""
+
+    @property
+    def oracle_dsn(self) -> str:
+        return "%s:%d/%s" % (self.host, self.port or 1521, self.sid)
+
+    @property
+    def mysql_socket(self) -> str:
+        return ""                   # TCP by default
+
+    def display(self) -> str:
+        if self.kind == KIND_ORACLE:
+            return "oracle://%s@%s" % (self.user or "sys", self.oracle_dsn)
+        return "mysql://%s@%s:%d/%s" % (self.user, self.host,
+                                        self.port or 3306, self.schema)
+
+
+@dataclass
+class FileTarget:
+    """A cold file / device / filesystem image target."""
+    path: str
+    kind: str = KIND_FILE           # KIND_FILE | KIND_DEVICE | KIND_FSIMAGE
+    page_size: int = 0              # hint for MySQL/Oracle
+    db_kind: str = ""               # oracle / mysql (auto-detected if empty)
+
+
+@dataclass
+class RemoteTarget:
+    """A target on a remote host, reached over SSH.
+
+    ``inner`` is a DBConn or FileTarget on the remote host.  The orchestrator
+    pulls a frozen image (dd over ssh) for physical paths, or connects
+    directly for logical paths when the DB port is reachable."""
+    host: str
+    user: str = "root"
+    port: int = 22
+    inner: Any = None               # DBConn | FileTarget
+    key: str = ""                   # ssh key path (else agent/default)
+
+
+@dataclass
+class ProbeResult:
+    """What the probe learned about a target."""
+    reachable: bool = False
+    db_online: bool = False
+    db_kind: str = ""               # oracle / mysql / ""
+    db_version: str = ""
+    file_exists: bool = False
+    file_size: int = 0
+    file_type: str = ""             # oracle-datafile / mysql-ibd / ext4 / unknown
+    detail: str = ""
+    errors: List[str] = field(default_factory=list)
+
+
+# ---------------------------------------------------------------------------
+# probe
+# ---------------------------------------------------------------------------
+def probe(target) -> ProbeResult:
+    """Probe any target type and return its state."""
+    if isinstance(target, DBConn):
+        return _probe_db(target)
+    if isinstance(target, FileTarget):
+        return _probe_file(target)
+    if isinstance(target, RemoteTarget):
+        return _probe_remote(target)
+    raise ValueError("unknown target type: %r" % type(target))
+
+
+def _probe_db(t: DBConn) -> ProbeResult:
+    r = ProbeResult(db_kind=t.kind)
+    if t.kind == KIND_MYSQL:
+        return _probe_mysql(t, r)
+    if t.kind == KIND_ORACLE:
+        return _probe_oracle(t, r)
+    r.errors.append("unknown db kind: %s" % t.kind)
+    return r
+
+
+def _mysql_client() -> str:
+    return shutil.which("mysql") or ""
+
+
+def _probe_mysql(t: DBConn, r: ProbeResult) -> ProbeResult:
+    cli = _mysql_client()
+    if not cli:
+        r.errors.append("mysql client not found")
+        return r
+    args = [cli, "-h", t.host, "-P", str(t.port or 3306),
+            "-u", t.user, "-N", "-B", "-e", "select version()"]
+    if t.password:
+        args[1:1] = ["-p" + t.password]
+    try:
+        out = subprocess.run(args, capture_output=True, timeout=10)
+        if out.returncode == 0:
+            r.reachable = True
+            r.db_online = True
+            r.db_version = out.stdout.decode("utf-8", "replace").strip()
+            r.detail = "mysql online: %s" % r.db_version
+        else:
+            r.errors.append(out.stderr.decode("utf-8", "replace").strip())
+    except (subprocess.TimeoutExpired, FileNotFoundError) as e:
+        r.errors.append("mysql probe failed: %s" % e)
+    return r
+
+
+def _sqlplus() -> str:
+    for p in (os.environ.get("ORACLE_HOME", "") + "/bin/sqlplus",
+              shutil.which("sqlplus") or ""):
+        if p and os.path.exists(p):
+            return p
+    return ""
+
+
+def _probe_oracle(t: DBConn, r: ProbeResult) -> ProbeResult:
+    cli = _sqlplus()
+    if not cli:
+        r.errors.append("sqlplus not found (set ORACLE_HOME)")
+        return r
+    env = dict(os.environ)
+    env.setdefault("ORACLE_SID", t.sid or "orcl")
+    sql = "select version from v$instance; exit;"
+    try:
+        out = subprocess.run([cli, "-S", "%s/%s@%s" % (t.user, t.password,
+                                                       t.oracle_dsn)
+                              if t.password else "/ as sysdba"],
+                             input=sql.encode(), capture_output=True, env=env,
+                             timeout=15)
+        txt = out.stdout.decode("utf-8", "replace")
+        if "ORA-" not in txt and out.returncode == 0:
+            r.reachable = True
+            r.db_online = True
+            for line in txt.splitlines():
+                line = line.strip()
+                if line and "." in line and line[0].isdigit():
+                    r.db_version = line
+                    break
+            r.detail = "oracle online: %s" % r.db_version
+        else:
+            r.errors.append(txt.strip()[:200])
+    except (subprocess.TimeoutExpired, FileNotFoundError) as e:
+        r.errors.append("oracle probe failed: %s" % e)
+    return r
+
+
+def _probe_file(t: FileTarget) -> ProbeResult:
+    r = ProbeResult(file_exists=os.path.exists(t.path))
+    if not r.file_exists:
+        r.errors.append("file not found: %s" % t.path)
+        return r
+    r.file_size = os.path.getsize(t.path)
+    r.file_type = detect_file_type(t.path, t.db_kind)
+    r.db_kind = t.db_kind or ("oracle" if "oracle" in r.file_type else
+                              "mysql" if "mysql" in r.file_type else "")
+    r.detail = "%s (%d bytes, %s)" % (t.path, r.file_size, r.file_type)
+    return r
+
+
+def detect_file_type(path: str, hint: str = "") -> str:
+    """Sniff the first bytes of a file to classify it.
+
+    Oracle data files carry the kcvfh header at **block 1** (offset =
+    block_size), not block 0 - block 0 is the OS header.  MySQL .ibd puts the
+    FSP_HDR at page 0 (offset 0).  We check both offsets."""
+    try:
+        with open(path, "rb") as fh:
+            head = fh.read(512)
+            fh.seek(8192)
+            blk1_8k = fh.read(64)
+            fh.seek(16384)
+            blk1_16k = fh.read(64)
+    except OSError:
+        return "unknown"
+    if hint == "oracle" or _is_oracle_datafile(blk1_8k) or _is_oracle_datafile(blk1_16k):
+        return "oracle-datafile"
+    if hint == "mysql" or _is_mysql_ibd(head):
+        return "mysql-ibd"
+    if len(head) > 1082 and head[1080:1082] == b"\x53\xEF":   # ext magic @1080
+        return "ext4"
+    if head[:8] == b"\x89PNG\r\n\x1a\n":
+        return "png"
+    return "unknown"
+
+
+def _is_oracle_datafile(head: bytes) -> bool:
+    # kcvfh block 1: type 0x0B at offset 0, frmt at offset 1 in {0x62..0xE2}
+    return (len(head) > 2 and head[0] == 0x0B and
+            head[1] in (0x62, 0x82, 0xA2, 0xC2, 0xE2))
+
+
+def _is_mysql_ibd(head: bytes) -> bool:
+    # FSP_HDR page: FIL header checksum + page_type 0x0008 at offset 24/25
+    if len(head) < 26:
+        return False
+    return head[24] == 0x00 and head[25] == 0x08
+
+
+def _probe_remote(t: RemoteTarget) -> ProbeResult:
+    r = ProbeResult()
+    ssh = shutil.which("ssh")
+    if not ssh:
+        r.errors.append("ssh client not found")
+        return r
+    base = [ssh, "-p", str(t.port), "-o", "ConnectTimeout=8", "-o",
+            "StrictHostKeyChecking=no"]
+    if t.key:
+        base += ["-i", t.key]
+    target = "%s@%s" % (t.user, t.host)
+    try:
+        out = subprocess.run(base + [target, "uname -a"], capture_output=True,
+                             timeout=15)
+        if out.returncode == 0:
+            r.reachable = True
+            r.detail = "ssh online: %s" % out.stdout.decode("utf-8", "replace").strip()
+            if isinstance(t.inner, DBConn):
+                # the DB lives on the remote host - probe via ssh if the port
+                # is not directly reachable from here
+                inner = _probe_db(t.inner)
+                r.db_online = inner.db_online
+                r.db_kind = inner.db_kind
+                r.db_version = inner.db_version
+            elif isinstance(t.inner, FileTarget):
+                # stat the remote file
+                st = subprocess.run(base + [target, "stat -c %s %s" %
+                                    (shlex.quote("s"), shlex.quote(t.inner.path))],
+                                    capture_output=True, timeout=15)
+                if st.returncode == 0:
+                    r.file_exists = True
+                    r.file_size = int(st.stdout.decode().strip() or 0)
+                    r.file_type = detect_file_type  # caller may pull image
+        else:
+            r.errors.append(out.stderr.decode("utf-8", "replace").strip()[:200])
+    except (subprocess.TimeoutExpired, FileNotFoundError) as e:
+        r.errors.append("ssh probe failed: %s" % e)
+    return r
+
+
+# ---------------------------------------------------------------------------
+# plan
+# ---------------------------------------------------------------------------
+SCENARIO_DELETE = "delete"
+SCENARIO_TRUNCATE = "truncate"
+SCENARIO_DROP = "drop"
+SCENARIO_CORRUPT = "corrupt"
+SCENARIO_WHOLE_DB = "whole_db"
+SCENARIO_FS_UNDELETE = "fs_undelete"
+SCENARIO_RAW_CARVE = "raw_carve"
+
+
+@dataclass
+class RecoveryPlan:
+    strategy: str                    # 'logical' | 'physical' | 'remote-image'
+    steps: List[str] = field(default_factory=list)
+    fallback: Optional["RecoveryPlan"] = None
+    rationale: str = ""
+    warnings: List[str] = field(default_factory=list)
+
+
+def plan(target, scenario: str, probe_result: ProbeResult = None) -> RecoveryPlan:
+    """Pick the best recovery strategy for a target + scenario."""
+    pr = probe_result or probe(target)
+    if isinstance(target, RemoteTarget):
+        return _plan_remote(target, scenario, pr)
+    if isinstance(target, DBConn) and pr.db_online:
+        return _plan_logical(target, scenario, pr)
+    # FileTarget, or DB that is offline -> physical
+    return _plan_physical(target, scenario, pr)
+
+
+def _plan_logical(t: DBConn, s: str, pr: ProbeResult) -> RecoveryPlan:
+    p = RecoveryPlan(strategy="logical", rationale="%s online -> logical path" % pr.db_kind)
+    if s == SCENARIO_DELETE:
+        if t.kind == KIND_MYSQL:
+            p.steps = ["myflash (binlog ROW flashback -> reverse INSERT)"]
+        else:
+            p.steps = ["logminer / flashback query (as of SCN)"]
+        p.fallback = _plan_physical(t, s, pr)
+    elif s in (SCENARIO_TRUNCATE, SCENARIO_DROP):
+        p.steps = ["PITR: restore last full backup + replay archive/binlog to before-DML"]
+        p.fallback = _plan_physical(t, s, pr)
+        p.warnings.append("TRUNCATE/DROP are DDL - binlog has no row image; need full backup")
+    elif s == SCENARIO_CORRUPT:
+        p.steps = ["RMAN BLOCKRECOVER / mysql-inplace ALTER TABLE ... REPAIR"]
+    elif s == SCENARIO_WHOLE_DB:
+        p.steps = ["expdp / mysqldump logical export"]
+    else:
+        p.steps = ["logical export of the affected table"]
+    return p
+
+
+def _plan_physical(t, s: str, pr: ProbeResult) -> RecoveryPlan:
+    p = RecoveryPlan(strategy="physical")
+    kind = getattr(t, "db_kind", "") or pr.db_kind
+    if not kind and isinstance(t, FileTarget):
+        kind = "oracle" if "oracle" in pr.file_type else "mysql" if "mysql" in pr.file_type else ""
+    if kind == "oracle":
+        if s == SCENARIO_DELETE:
+            p.steps = ["unload block DELETED=yes", "dict scan (if SYS dictionary)"]
+        elif s in (SCENARIO_TRUNCATE, SCENARIO_DROP):
+            p.steps = ["extent scan (locate segment header)",
+                       "unload segment (rebuild rows from old blocks)",
+                       "dict scan (recover obj$/tab$/col$ if dictionary lost)"]
+        elif s == SCENARIO_CORRUPT:
+            p.steps = ["dbv (health check)", "repair block (rdba+tailchk+checksum)"]
+        elif s == SCENARIO_WHOLE_DB:
+            p.steps = ["scandev (scan disk for Oracle blocks)",
+                       "recoverdev (rebuild datafile)", "rebuildhdr (if header lost)"]
+        else:
+            p.steps = ["unload block"]
+        p.rationale = "oracle offline -> block-level salvage"
+    elif kind == "mysql":
+        if s == SCENARIO_DELETE:
+            p.steps = ["mysql-recover RECOVER_DELETED=1", "myflash (if binlog)"]
+        elif s in (SCENARIO_TRUNCATE, SCENARIO_DROP):
+            p.steps = ["myscan / mycarve (page salvage by index_id)",
+                       "mysql-recover (8.0 SDI / 5.7 .frm dictionary)"]
+        elif s == SCENARIO_CORRUPT:
+            p.steps = ["mycheck (page health)", "myfix (checksum repair)"]
+        elif s == SCENARIO_WHOLE_DB:
+            p.steps = ["mycarve (raw page carving)", "mysql-recover per .ibd"]
+        else:
+            p.steps = ["mysql-recover unload"]
+        p.rationale = "mysql offline -> .ibd page-level salvage"
+    else:
+        # filesystem / raw device
+        if s in (SCENARIO_FS_UNDELETE, SCENARIO_RAW_CARVE, SCENARIO_WHOLE_DB):
+            p.steps = ["safety: remount ro / dd image (freeze the source)",
+                       "ext4 undelete (unlinked inode scan) OR content carve",
+                       "carve (17+ signatures: oracle/zip/png/pdf/sqlite...)"]
+        else:
+            p.steps = ["carve (content-signature scan)"]
+        p.rationale = "filesystem/raw -> undelete + carve"
+    p.warnings.append("physical path recovers what is still on disk; "
+                      "overwritten blocks are gone forever")
+    return p
+
+
+def _plan_remote(t: RemoteTarget, s: str, pr: ProbeResult) -> RecoveryPlan:
+    p = RecoveryPlan(strategy="remote-image", rationale="remote target -> pull image, then physical")
+    p.steps = ["ssh: freeze source (remount ro / LVM snapshot)",
+               "ssh dd image -> local temp (streamed over ssh)",
+               "local physical recovery on the image"]
+    if pr.db_online and isinstance(t.inner, DBConn):
+        p.fallback = _plan_logical(t.inner, s, pr)
+        p.warnings.append("DB is online remotely - logical path may also work "
+                          "if the port is reachable from here")
+    p.warnings.append("never write output back to the frozen source disk")
+    return p
+
+
+# ---------------------------------------------------------------------------
+# execute (thin - delegates to existing domain commands)
+# ---------------------------------------------------------------------------
+def execute(target, scenario: str, outdir: str = "recovered",
+            columns: str = "", **kw) -> Dict[str, Any]:
+    """Probe, plan and execute in one call.  Returns a summary dict.
+
+    This is a thin orchestrator: the heavy lifting stays in the existing
+    domain modules (mysqlrec / oracle core / linux_recovery).  Here we only
+    route to the right entry point so the caller gets one uniform API
+    regardless of online/offline/remote."""
+    pr = probe(target)
+    pl = plan(target, scenario, pr)
+    os.makedirs(outdir, exist_ok=True)
+    summary: Dict[str, Any] = {
+        "target": _display(target), "scenario": scenario,
+        "probe": _probe_dict(pr), "plan": _plan_dict(pl),
+        "outdir": outdir, "executed": False, "result": None,
+    }
+    if pl.strategy == "logical" and isinstance(target, DBConn):
+        summary["result"] = _exec_logical(target, scenario, outdir, columns, kw)
+        summary["executed"] = True
+        if summary["result"] is None and pl.fallback:
+            summary["fallback_used"] = True
+            summary["result"] = _exec_physical(_to_file(target), scenario, outdir, columns, kw)
+    elif pl.strategy == "physical":
+        ft = target if isinstance(target, FileTarget) else _to_file(target)
+        summary["result"] = _exec_physical(ft, scenario, outdir, columns, kw)
+        summary["executed"] = True
+    elif pl.strategy == "remote-image":
+        summary["result"] = _exec_remote(target, scenario, outdir, columns, kw)
+        summary["executed"] = True
+    return summary
+
+
+def _to_file(t) -> FileTarget:
+    if isinstance(t, FileTarget):
+        return t
+    return FileTarget(path="<db-down>", kind=KIND_FILE)
+
+
+def _exec_logical(t: DBConn, s: str, out: str, cols: str, kw) -> Optional[Dict]:
+    try:
+        if t.kind == KIND_MYSQL and _mysql_client():
+            if s == SCENARIO_DELETE:
+                # delegate to flashback if a binlog path was given
+                bl = kw.get("binlog")
+                if bl:
+                    from mysqlrec.flashback import undo_sql
+                    from mysqlrec.binlog import BinlogReader
+                    evs = list(BinlogReader(bl).events())
+                    sql = "\n".join(undo_sql(evs, table=t.table, schema=t.schema))
+                    p = os.path.join(out, "undo.sql")
+                    open(p, "w").write(sql)
+                    return {"path": p, "rows": sql.count("INSERT")}
+            if s == SCENARIO_WHOLE_DB:
+                dump = os.path.join(out, "%s.sql" % (t.schema or "db"))
+                args = ["mysqldump", "-h", t.host, "-P", str(t.port or 3306),
+                        "-u", t.user, t.schema]
+                if t.password:
+                    args[1:1] = ["-p" + t.password]
+                with open(dump, "wb") as fh:
+                    r = subprocess.run(args, stdout=fh, capture_output=True, timeout=300)
+                    if r.returncode == 0:
+                        return {"path": dump}
+        # Oracle logical left to sqlplus / expdp - out of scope for pure-python
+    except Exception as e:
+        LOG.warning("logical path failed: %s", e)
+    return None
+
+
+def _exec_physical(ft: FileTarget, s: str, out: str, cols: str, kw) -> Optional[Dict]:
+    if not ft.path or not os.path.exists(ft.path):
+        return {"error": "no file to salvage (db offline, no copy supplied)"}
+    ftype = detect_file_type(ft.path, ft.db_kind)
+    try:
+        if "oracle" in ftype:
+            return _exec_oracle(ft, s, out, cols, kw)
+        if "mysql" in ftype:
+            return _exec_mysql(ft, s, out, cols, kw)
+        return _exec_carve(ft, s, out, kw)
+    except Exception as e:
+        return {"error": str(e)}
+
+
+def _exec_oracle(ft: FileTarget, s: str, out: str, cols: str, kw) -> Dict:
+    from core.blockio import BlockIO
+    from recovery.unloader import Unloader
+    io = BlockIO(ft.path).open()
+    try:
+        u = Unloader(io)
+        include_del = s in (SCENARIO_DELETE, SCENARIO_TRUNCATE, SCENARIO_DROP)
+        p = os.path.join(out, "oracle_rows.csv")
+        res = u.unload_blocks(2, io.num_blocks() - 1, output=p,
+                              include_deleted=include_del)
+        return {"path": res.get("output", p),
+                "rows": res.get("rows", 0),
+                "blocks_hit": res.get("blocks_hit", 0),
+                "deleted": res.get("deleted_skipped", 0),
+                "type": "oracle-unload"}
+    finally:
+        io.close()
+
+
+def _exec_mysql(ft: FileTarget, s: str, out: str, cols: str, kw) -> Dict:
+    from mysqlrec.recover import MysqlRecovery
+    mr = MysqlRecovery(ft.path, page_size=ft.page_size)
+    mode = "recover" if s in (SCENARIO_DELETE, SCENARIO_TRUNCATE, SCENARIO_DROP) else "unload"
+    p = os.path.join(out, "mysql_rows.sql")
+    if mode == "recover":
+        mr.recover(p, recover_deleted=True, recover_corrupt=True,
+                   cols_spec=cols or "")
+    else:
+        mr.unload(p, cols_spec=cols or "")
+    return {"path": p, "type": "mysql-%s" % mode}
+
+
+def _exec_carve(ft: FileTarget, s: str, out: str, kw) -> Dict:
+    from linux_recovery.carve import carve_source
+    from linux_recovery.ext4_undelete import Ext4Undelete
+    results = []
+    # try filesystem undelete first (gives file names + inode metadata)
+    try:
+        u = Ext4Undelete(ft.path)
+        results = u.scan(out)
+        if not results:
+            results = u.scan_journal(out)
+    except Exception:
+        pass
+    if not results or s == SCENARIO_RAW_CARVE:
+        results = carve_source(ft.path, out, types=kw.get("types"))
+    return {"outdir": out, "files": len(results), "type": "carve"}
+
+
+def _exec_remote(t: RemoteTarget, s: str, out: str, cols: str, kw) -> Dict:
+    from recovery.remote import pull_image, remote_freeze
+    if isinstance(t.inner, FileTarget):
+        remote_freeze(t, t.inner.path)
+        local_img = os.path.join(out, os.path.basename(t.inner.path) + ".img")
+        pull_image(t, t.inner.path, local_img)
+        ft = FileTarget(local_img, kind=KIND_DEVICE,
+                        db_kind=t.inner.db_kind, page_size=t.inner.page_size)
+        return _exec_physical(ft, s, out, cols, kw) or {"error": "physical failed on pulled image"}
+    return {"error": "remote DB target - use logical path or supply file path"}
+
+
+# ---------------------------------------------------------------------------
+# display helpers
+# ---------------------------------------------------------------------------
+def _display(t) -> str:
+    if isinstance(t, DBConn):
+        return t.display()
+    if isinstance(t, FileTarget):
+        return t.path
+    if isinstance(t, RemoteTarget):
+        return "ssh://%s@%s:%d -> %s" % (t.user, t.host, t.port,
+                                         _display(t.inner) if t.inner else "?")
+    return str(t)
+
+
+def _probe_dict(r: ProbeResult) -> Dict[str, Any]:
+    return {"reachable": r.reachable, "db_online": r.db_online,
+            "db_kind": r.db_kind, "db_version": r.db_version,
+            "file_exists": r.file_exists, "file_size": r.file_size,
+            "file_type": r.file_type, "detail": r.detail, "errors": r.errors}
+
+
+def _plan_dict(p: RecoveryPlan) -> Dict[str, Any]:
+    return {"strategy": p.strategy, "steps": p.steps,
+            "rationale": p.rationale, "warnings": p.warnings,
+            "fallback": _plan_dict(p.fallback) if p.fallback else None}
+
+
+__all__ = [
+    "DBConn", "FileTarget", "RemoteTarget", "ProbeResult", "RecoveryPlan",
+    "KIND_ORACLE", "KIND_MYSQL", "KIND_FILE", "KIND_DEVICE", "KIND_FSIMAGE",
+    "SCENARIO_DELETE", "SCENARIO_TRUNCATE", "SCENARIO_DROP", "SCENARIO_CORRUPT",
+    "SCENARIO_WHOLE_DB", "SCENARIO_FS_UNDELETE", "SCENARIO_RAW_CARVE",
+    "probe", "plan", "execute", "detect_file_type",
+]

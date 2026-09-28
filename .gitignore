@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+*.so
+build/
+dist/
+.pytest_cache/
+.venv/
+nohup.out
+*.log
+.build_src_backup/
+build_payload.enc
