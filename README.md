@@ -10,7 +10,11 @@
 ## 支持什么（能力与实测状态）
 
 | 层 | 对象 | 能力 | 实测状态 |
-|----|------|------|----------|
+|
+
+> 📖 **授权激活操作手册**（机器码获取 / 激活 / 签发 / 续期 / 特性矩阵 / 故障排查）：见 [`docs/LICENSING_GUIDE.md`](docs/LICENSING_GUIDE.md)
+
+----|------|------|----------|
 | **Oracle** | 9i–23ai 数据文件（4K/8K/16K/32K，大小端） | 坏块修复 / SCN 修正 / 行级卸载（含已删行）/ TRUNCATE 段恢复 / DROP 回收站 / 字典重建 / 勒索头重构（含 ENDIAN 自动投票）/ ASM 解析 / BBED 交互 | ✅ 11.2.0.4 与 19c 离线全场景比对一致；19c 崩溃现场（shutdown abort、文件头被毁）25 行零丢失 |
 | **Oracle 在线** | 9i–23ai 活动实例 | `recover-any` 逻辑路径：Flashback Versions Query 精确取删除行（含 10g 前 diff 回退） | ✅ 19c 在线端到端验证：4/4 删除行精确、0 误报、undo SQL 正确、audit 完整 |
 | **MySQL** | 5.6–8.0 InnoDB .ibd | 表空间直读抢救 / 误删行恢复 / binlog 闪回 / PITR / 坏页修复 / SDI 字典 / REDUNDANT+COMPACT+Instant DDL / 40+ 字符集 | ✅ 8.0.46/5.7.44/8.4 实测；⚠️ **8.4 起 .ibd 不再内嵌 SDI**（官方 ibd2sdi 同样失败），需 `COLS=` 手工列描述 |

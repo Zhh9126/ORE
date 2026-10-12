@@ -9,7 +9,11 @@
 > （工程目录沿用历史名 `oracle_block_fix`，产品名 **AIDBM**，CLI 入口 `aidbm`）
 
 | 项 | 说明 |
-|---|---|
+|
+
+> 📖 **授权激活操作手册**（机器码获取 / 激活 / 签发 / 续期 / 特性矩阵 / 故障排查）：见 [`docs/LICENSING_GUIDE.md`](docs/LICENSING_GUIDE.md)
+
+---|---|
 | 产品 | **AIDBM 多引擎数据恢复平台**（oracle_block_fix 引擎集） |
 | 版本 | **v2.1**（`python oracle_block_fix.py version` 查看） |
 | 形态 | CLI 命令行 + Web 界面（同一套内核），可打包为**单文件** |
