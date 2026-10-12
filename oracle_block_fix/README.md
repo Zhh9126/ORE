@@ -28,7 +28,7 @@
 1. [摘要](#1-摘要)
 2. [行业现实：没有备份才是常态](#2-行业现实没有备份才是常态)
 3. [产品定位：为"事后投送"而生](#3-产品定位为事后投送而生)
-4. [能力全景](#4-能力全景)
+4. [能力全景（Oracle / MySQL / PG / 金仓 / 达梦 / 文件系统）](#4-能力全景)
 5. [技术架构](#5-技术架构)
 6. [核心算法与保护机制](#6-核心算法与保护机制)
 7. [差异化优势](#7-差异化优势)
@@ -175,42 +175,66 @@ AIDBM 针对上述两个现实约束设计：
 - **页链遍历**：`FIL_PAGE_NEXT` 叶子链 + inode root→leaf 定位（只扫活数据页，跳过非叶/二级索引；inode 定位失败自动回退线性扫描）。
 - **代码质量**：DECIMAL/时间解码去重到 `decoders`（innodb 与 binlog 不再各持一份且不再漂移——TIME 旧 HHMMSS vs TIME2 错误已修）；SQL 转义统一（标准 `''` + 文本 blob 字符串 / 二进制 `_binary` 智能分流）；`resolve_columns` 不再 catch-all 静默吞 SDI 异常。
 
-### 4.3 PostgreSQL / 金仓 / 达梦 / GaussDB 系（多引擎恢复）
+### 4.3 PostgreSQL（9.5–17）
 
-| 引擎 | 对象 | 能力 | 命令 | 实测状态 |
-|---|---|---|---|---|
-| **PostgreSQL** | 9.5–17 数据目录 / 堆文件 / WAL | 死元组恢复（DELETE/UPDATE 旧值）/ TOAST 重组+pglz 解压 / 目录运行时版本探测 / **WAL 挖掘行提取**（含 numeric/中文）/ 裸设备页雕刻 | `pgtables` `pgrecover` `pgwal` `pgcarve` | ✅ PG15.7/16.4 真机实测（死元组+TOAST+中文+WAL 行提取含小数） |
-| **金仓 KingBase V9** | PG 内核衍生（V9=PG12 档） | 复用 PostgreSQL 引擎全能力 + **KES 专属适配**：WAL magic 0xD101、heap rmgr 重编号（10→13）、无标记尾段重挂 | 同上（自动识别 KES） | ✅ 真机 V009R003C011 实测：**误删行恢复**（DELETE/INSERT 含 numeric 中文）、**TRUNCATE 恢复**（旧 relfilenode 路径，3/3 字节精确）、**DROP 恢复**（全段扫描，3/3 字节精确）；⚠️ BMJ 安全版页头非标准，页级离线恢复待逆向 |
-| **达梦 DM8/DM9** | 数据文件（4/8/16/32K 页） | 页大小自动探测 / 数据页·LOB 页识别 / 行级恢复 / CSV·SQL 导出 | `dmscan` `dmrecover` | ✅ 真实 MAIN.DBF 扫描正常（635 行含 169 删除行）；⚠️ 行级解码按真实 GBK/0x80 长度前缀校准中（合成页全通） |
-| **GaussDB/openGauss** | PG 内核衍生 | 复用 PostgreSQL 引擎（版本探测 + WAL 路径） | 同上 | ⚠️ 设计支持，无真实实例验证，列为预览 |
+| 能力 | 命令 | 无备份可用 |
+|---|---|---|
+| 死元组恢复（DELETE / UPDATE 旧值，含中文） | `pgrecover --pgdata <dir> --table t` | ✅ |
+| TOAST 重组 + pglz 解压（大字段自动装配） | `pgrecover`（自动） | ✅ |
+| 数据目录运行时版本探测（pg_class/pg_attribute 字典重建） | `pgtables` + `pgrecover --pgdata` | ✅ |
+| **WAL 挖掘行提取**（INSERT/UPDATE/DELETE，numeric/varchar/中文） | `pgwal <wal段> --cols 'id:int4,...' --rnode 1663,<db>,<rel>` | ✅ |
+| **TRUNCATE 恢复**（TRUNCATE 换 relfilenode，旧行留在旧 rnode 的 WAL 记录里） | `pgwal --rnode <旧rnode>` | ✅ |
+| **DROP 恢复**（字典已无记录 → 全段扫描按值定位） | `pgwal`（不带 --rnode） | ✅ |
+| 页头毁 / 中段清零 / 无日志 → 页雕刻兜底 | `pgrecover`（自动 carve） | ✅ |
+| 裸设备页雕刻 | `pgcarve` | ✅ |
+| Web 界面（pgtables/pgrecover/pgwal 页面） | `aidbm web` | ✅ |
 
-**金仓恢复能力要点**（对标商业工具 pgder 的设计，已落地）：
+实测基线：PG15.7 / PG16.4 真机（死元组 + TOAST + 中文 + WAL 行提取含 numeric 小数）。
 
-- **误删（DELETE）**：`pgwal --rnode` 精确提取被删行 INSERT 记录（含被删行原值 + DELETE 事件标记）
-- **TRUNCATE**：TRUNCATE 换 relfilenode，被截断行完整保留在旧 relfilenode 的 WAL 记录 → 按旧 rnode 提取，**字节精确**
-- **DROP**：字典已无记录 → 全段扫描按值定位恢复，**字节精确**
-- **页损坏/无日志**：WAL 是标准 PG12 格式（KES 仅 magic/rmgr 编号差异），天然绕开 BMJ 页头问题
+### 4.4 金仓 KingBase ES V9（PG12 内核衍生，自动识别）
 
-### 4.4 文件系统层（Linux ext4 + XFS 误删）
+KES 专属适配（对上层命令完全透明）：WAL magic `0xD101`、heap rmgr 重编号（10→13）、
+无标记尾段记录布局——`pgwal/pgrecover` 读到 KES 实例自动切换。
+
+| 能力 | 命令 | 无备份可用 |
+|---|---|---|
+| **误删（DELETE）行恢复**（被删行原值 + DELETE 事件标记，含 numeric/中文） | `pgwal --rnode 1663,<db>,<rel>` | ✅ 真机 7/7 字节精确 |
+| **TRUNCATE 恢复**（TRUNCATE 换 relfilenode，按旧 rnode 提取） | `pgwal --rnode <旧rnode>` | ✅ 真机 3/3 字节精确 |
+| **DROP 恢复**（表删除后字典无记录 → 全段扫描按值定位） | `pgwal`（不带 --rnode） | ✅ 真机 3/3 字节精确 |
+| 目录诊断 / 版本识别（V8=PG12 / V9=PG14 档） | `pgtables` `kbdiagnose` | ✅ |
+| 数据目录离线恢复（复用 PG 引擎） | `pgrecover --pgdata <KES data>` | ✅（标准页） |
+| 页级离线恢复（BMJ 安全版页头） | `kbrecover` | ⚠️ 页头逆向中 |
+| Web 界面（kbdiagnose/kbtables/kbrecover/kbwal 页面） | `aidbm web` | ✅ |
+
+实测基线：真机 V009R003C011（麒麟 V10）。
+
+### 4.5 达梦 DM8 / DM9
+
+| 能力 | 命令 | 无备份可用 |
+|---|---|---|
+| 页大小自动探测（4/8/16/32K） | `dmscan <MAIN.DBF>` | ✅ |
+| 数据页识别 + 行定位（连续行区 walk，行头字节序自适应） | `dmscan` | ✅ 真机 |
+| 行级恢复（int 定长 / varchar GBK / **DEC = Oracle NUMBER 格式**） | `dmrecover --cols 'id:int,...' --layout real` | ✅ 真机 |
+| 删除行恢复（数据物理保留，trx roll 指针判删除） | `dmrecover ... ALL` | ✅ 5/5 含删除行 |
+| LOB 页识别 / 大字段 | `dmscan` | ✅ |
+| CSV / SQL 导出 | `dmrecover --format sql` | ✅ |
+| Cython 编译引擎（防反编译，随离线包分发） | 打包内置 | ✅ |
+
+实测基线：真机 DM8（麒麟 V10，32K 页 MAIN.DBF）——活行 3/3 字节精确 + 快照 5/5 含删除行。
+GaussDB / openGauss（PG 内核衍生）：设计支持，复用 PostgreSQL 引擎，待真机验证（预览）。
+
+### 4.6 文件系统层（Linux ext4 + XFS 误删）
 
 | 能力 | 命令 | 无备份可用 |
 |---|---|---|
 | 只读冻结（止血） | `linux-recover ro` | ✅ |
 | 制作证据镜像 | `linux-recover image` | ✅ |
-| inode / journal 扫描（ext4）/ XFS 引擎（live 文件恢复字节精确、freed inode 如实报告、日志挖矿尽力而为） | `linux-recover scan`（magic 自动路由） | ✅ |
+| inode / journal 扫描（ext4）| `linux-recover scan` | ✅ |
+| XFS 引擎（live 文件恢复字节精确、freed inode 如实报告、日志挖矿尽力而为） | `linux-recover scan`（magic 自动路由） | ✅ |
 | **内容雕刻**（30 种类型） | `linux-recover carve` | ✅ |
 | 已删但被进程持有的文件 | `linux-recover lsof` | ✅ |
 
-### 4.5 统一恢复调度（v1.9 新增）—— 在线 / 离线 / 远程一个入口
-
-| 能力 | 命令 | 说明 |
-|---|---|---|
-| **自动探测目标状态并选路径** | `recover-any <target>` | 在线 DB → 逻辑路径；离线文件 → 物理路径；远程 → SSH 拉镜像后本地物理 |
-| 远程冻结源盘 | `remote_freeze`（内置） | remount ro / blockdev --setro，止血防覆盖 |
-| 远程流式拉镜像 | `pull_image`（内置） | `ssh dd \| local`，远程不落临时文件 |
-| 远程已删但打开文件 | `recover_remote_open_fd`（内置） | `/proc/<pid>/fd` 字节级完整恢复 |
-
-target 形式：`oracle://user:pwd@host:1521/sid`、`mysql://user:pwd@host:3306/db`、`ssh://user@host:22:/path/file`、`/local/file`。详见 §21。
+### 4.7 统一恢复调度（v1.9 新增）—— 在线 / 离线 / 远程一个入口
 
 ## 5. 技术架构
 
