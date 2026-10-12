@@ -368,7 +368,16 @@ def decode_value(col: Column, raw: bytes) -> Any:
         except Exception:                                     # pragma: no cover
             return "0x" + raw.hex()
     if k == "blob":
+        # TEXT-family columns reach this branch too (MySQL types them as
+        # blob): decode with the column charset unless the value looks
+        # like a 20-byte off-page pointer (DYNAMIC format) or the charset
+        # is binary - those stay bytes so LOB stitching can work on them.
+        cs = (col.charset or "").lower()
+        if cs and cs != "binary" and len(raw) != 20:
+            return decode_text(raw, col.charset)
         return raw                            # keep bytes for off-page patching
+    if k == "hex":
+        return raw                            # BINARY(n) raw bytes
     # varchar / char -> text decoded with the column's own charset
     if k in ("varchar", "char"):
         return decode_text(raw, col.charset)
@@ -532,7 +541,10 @@ class InnodbScanner:
                 return None
             lens[c.name] = (int.from_bytes(pg[addr:addr + 2], "big")
                             if c.size > 255 else pg[addr])
-        nulls = pg[origin - 5 - n_null_bytes:origin - 5]
+        # InnoDB stores the compact NULL bitmap *byte-reversed*: field i lives
+        # in byte (nb-1 - i//8), bit (i%8).  Reading the bytes in file order
+        # corrupted every record whose NULL pattern was not all-zero.
+        nulls = pg[origin - 5 - n_null_bytes:origin - 5][::-1]
         null_flags: Dict[str, bool] = {}
         k = 0
         for c in cols:

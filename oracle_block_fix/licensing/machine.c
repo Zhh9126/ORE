@@ -2190,6 +2190,25 @@ static int __Pyx_IternextUnpackEndCheck(PyObject *retval, Py_ssize_t expected);
 #define __Pyx_PyObject_Unicode(obj)\
     (likely(PyUnicode_CheckExact(obj)) ? __Pyx_NewRef(obj) : PyObject_Str(obj))
 
+/* RaiseUnboundLocalError.proto */
+static void __Pyx_RaiseUnboundLocalError(const char *varname);
+
+/* PyLongBinop.proto */
+#if !CYTHON_COMPILING_IN_PYPY
+static CYTHON_INLINE PyObject* __Pyx_PyLong_AndObjC(PyObject *op1, PyObject *op2, long intval, int inplace, int zerodivision_check);
+#else
+#define __Pyx_PyLong_AndObjC(op1, op2, intval, inplace, zerodivision_check)\
+    (inplace ? PyNumber_InPlaceAnd(op1, op2) : PyNumber_And(op1, op2))
+#endif
+
+/* PyLongBinop.proto */
+#if !CYTHON_COMPILING_IN_PYPY
+static CYTHON_INLINE PyObject* __Pyx_PyLong_RshiftObjC(PyObject *op1, PyObject *op2, long intval, int inplace, int zerodivision_check);
+#else
+#define __Pyx_PyLong_RshiftObjC(op1, op2, intval, inplace, zerodivision_check)\
+    (inplace ? PyNumber_InPlaceRshift(op1, op2) : PyNumber_Rshift(op1, op2))
+#endif
+
 /* RaiseErrorWithObjectTypes.proto (used by PyNumberBinop) */
 #define __Pyx_RaiseErrorWithObjectTypes1(exc_type, message, arg, obj1, obj2) __Pyx_RaiseErrorWithTypes1(exc_type, message, arg, Py_TYPE(obj1), Py_TYPE(obj2))
 #define __Pyx_RaiseTypeErrorWithObjectTypes(message, obj1, obj2) __Pyx_RaiseTypeErrorWithTypes(message, Py_TYPE(obj1), Py_TYPE(obj2))
@@ -2616,10 +2635,10 @@ namespace {
     PyObject *__pyx_empty_unicode;
     __Pyx_CachedCFunction __pyx_umethod_PyDict_Type_items;
     __Pyx_CachedCFunction __pyx_umethod_PyDict_Type_values;
-    PyObject *__pyx_tuple[4];
+    PyObject *__pyx_tuple[5];
     PyObject *__pyx_codeobj_tab[4];
-    PyObject *__pyx_string_tab[100];
-    PyObject *__pyx_number_tab[1];
+    PyObject *__pyx_string_tab[110];
+    PyObject *__pyx_number_tab[3];
 /* #### Code section: module_state_contents ### */
 /* PyFrozenDict.module_state_decls */
 #if CYTHON_COMPILING_IN_LIMITED_API
@@ -2669,106 +2688,118 @@ static __pyx_mstatetype * const __pyx_mstate_global = &__pyx_mstate_global_stati
 #endif
 /* #### Code section: constant_name_defines ### */
 #define __pyx_kp_u__3 __pyx_string_tab[0]
-#define __pyx_kp_u__4 __pyx_string_tab[1]
+#define __pyx_kp_u__5 __pyx_string_tab[1]
 #define __pyx_kp_u__2 __pyx_string_tab[2]
 #define __pyx_kp_u_012x __pyx_string_tab[3]
-#define __pyx_kp_u__7 __pyx_string_tab[4]
+#define __pyx_kp_u__8 __pyx_string_tab[4]
 #define __pyx_kp_u_c __pyx_string_tab[5]
 #define __pyx_kp_u_rd1 __pyx_string_tab[6]
-#define __pyx_kp_u__8 __pyx_string_tab[7]
-#define __pyx_kp_u__5 __pyx_string_tab[8]
+#define __pyx_kp_u__9 __pyx_string_tab[7]
+#define __pyx_kp_u__6 __pyx_string_tab[8]
 #define __pyx_kp_u_etc_machine_id __pyx_string_tab[9]
-#define __pyx_kp_u_var_lib_dbus_machine_id __pyx_string_tab[10]
-#define __pyx_kp_u_ __pyx_string_tab[11]
-#define __pyx_kp_u_List_str __pyx_string_tab[12]
-#define __pyx_kp_u_M1_2 __pyx_string_tab[13]
-#define __pyx_kp_u_SOFTWARE_Microsoft_Cryptography __pyx_string_tab[14]
-#define __pyx_kp_u_licensing_machine_py __pyx_string_tab[15]
-#define __pyx_kp_u_utf_8 __pyx_string_tab[16]
-#define __pyx_kp_u__6 __pyx_string_tab[17]
-#define __pyx_n_u_HKEY_LOCAL_MACHINE __pyx_string_tab[18]
-#define __pyx_n_u_IOPlatformExpertDevice __pyx_string_tab[19]
-#define __pyx_n_u_IOPlatformUUID __pyx_string_tab[20]
-#define __pyx_n_u_List __pyx_string_tab[21]
-#define __pyx_n_u_M1 __pyx_string_tab[22]
-#define __pyx_n_u_MachineGuid __pyx_string_tab[23]
-#define __pyx_n_u_OpenKey __pyx_string_tab[24]
-#define __pyx_n_u_QueryValueEx __pyx_string_tab[25]
-#define __pyx_n_u__9 __pyx_string_tab[26]
-#define __pyx_n_u_Pyx_PyDict_NextRef __pyx_string_tab[27]
-#define __pyx_n_u_annotate __pyx_string_tab[28]
-#define __pyx_n_u_enter __pyx_string_tab[29]
-#define __pyx_n_u_exit __pyx_string_tab[30]
-#define __pyx_n_u_func __pyx_string_tab[31]
-#define __pyx_n_u_main __pyx_string_tab[32]
-#define __pyx_n_u_module __pyx_string_tab[33]
-#define __pyx_n_u_name __pyx_string_tab[34]
-#define __pyx_n_u_qualname __pyx_string_tab[35]
-#define __pyx_n_u_test __pyx_string_tab[36]
-#define __pyx_n_u_is_coroutine __pyx_string_tab[37]
-#define __pyx_n_u_mac __pyx_string_tab[38]
-#define __pyx_n_u_read_machine_id __pyx_string_tab[39]
-#define __pyx_n_u_asyncio_coroutines __pyx_string_tab[40]
-#define __pyx_n_u_capture_output __pyx_string_tab[41]
-#define __pyx_n_u_cline_in_traceback __pyx_string_tab[42]
-#define __pyx_n_u_darwin __pyx_string_tab[43]
-#define __pyx_n_u_digest __pyx_string_tab[44]
-#define __pyx_n_u_encoding __pyx_string_tab[45]
-#define __pyx_n_u_exists __pyx_string_tab[46]
-#define __pyx_n_u_fh __pyx_string_tab[47]
-#define __pyx_n_u_fingerprint_sources __pyx_string_tab[48]
-#define __pyx_n_u_getnode __pyx_string_tab[49]
-#define __pyx_n_u_groups __pyx_string_tab[50]
-#define __pyx_n_u_hashlib __pyx_string_tab[51]
-#define __pyx_n_u_hexdigest __pyx_string_tab[52]
-#define __pyx_n_u_i __pyx_string_tab[53]
-#define __pyx_n_u_ioreg __pyx_string_tab[54]
-#define __pyx_n_u_items __pyx_string_tab[55]
-#define __pyx_n_u_k __pyx_string_tab[56]
-#define __pyx_n_u_licensing_machine __pyx_string_tab[57]
-#define __pyx_n_u_line __pyx_string_tab[58]
-#define __pyx_n_u_machine __pyx_string_tab[59]
-#define __pyx_n_u_machine_code __pyx_string_tab[60]
-#define __pyx_n_u_node __pyx_string_tab[61]
-#define __pyx_n_u_open __pyx_string_tab[62]
-#define __pyx_n_u_os __pyx_string_tab[63]
-#define __pyx_n_u_out __pyx_string_tab[64]
-#define __pyx_n_u_path __pyx_string_tab[65]
-#define __pyx_n_u_platform __pyx_string_tab[66]
-#define __pyx_n_u_print __pyx_string_tab[67]
-#define __pyx_n_u_processor __pyx_string_tab[68]
-#define __pyx_n_u_r __pyx_string_tab[69]
-#define __pyx_n_u_raw __pyx_string_tab[70]
-#define __pyx_n_u_read __pyx_string_tab[71]
-#define __pyx_n_u_release __pyx_string_tab[72]
-#define __pyx_n_u_return __pyx_string_tab[73]
-#define __pyx_n_u_run __pyx_string_tab[74]
-#define __pyx_n_u_setdefault __pyx_string_tab[75]
-#define __pyx_n_u_sha256 __pyx_string_tab[76]
-#define __pyx_n_u_split __pyx_string_tab[77]
-#define __pyx_n_u_splitlines __pyx_string_tab[78]
-#define __pyx_n_u_st_dev __pyx_string_tab[79]
-#define __pyx_n_u_stat __pyx_string_tab[80]
-#define __pyx_n_u_stdout __pyx_string_tab[81]
-#define __pyx_n_u_str __pyx_string_tab[82]
-#define __pyx_n_u_strip __pyx_string_tab[83]
-#define __pyx_n_u_subprocess __pyx_string_tab[84]
-#define __pyx_n_u_sys __pyx_string_tab[85]
-#define __pyx_n_u_system __pyx_string_tab[86]
-#define __pyx_n_u_text __pyx_string_tab[87]
-#define __pyx_n_u_timeout __pyx_string_tab[88]
-#define __pyx_n_u_typing __pyx_string_tab[89]
-#define __pyx_n_u_upper __pyx_string_tab[90]
-#define __pyx_n_u_uuid __pyx_string_tab[91]
-#define __pyx_n_u_v __pyx_string_tab[92]
-#define __pyx_n_u_values __pyx_string_tab[93]
-#define __pyx_n_u_win32 __pyx_string_tab[94]
-#define __pyx_n_u_winreg __pyx_string_tab[95]
-#define __pyx_kp_b_iso88591_a_xr_XQ_q __pyx_string_tab[96]
-#define __pyx_kp_b_iso88591_a_U_c_WG1D_F_QfARr_3d_uAS_A_6_3 __pyx_string_tab[97]
-#define __pyx_kp_b_iso88591_A_QfE_a_Be2V1_1_1_s_Cq_D_vU_a_C __pyx_string_tab[98]
-#define __pyx_kp_b_iso88591_Q_1_A_Q_s_D_1Be1D_Be7_Q __pyx_string_tab[99]
-#define __pyx_int_5 __pyx_number_tab[0]
+#define __pyx_kp_u_sys_class_net __pyx_string_tab[10]
+#define __pyx_kp_u_sys_class_net_s_address __pyx_string_tab[11]
+#define __pyx_kp_u_var_lib_dbus_machine_id __pyx_string_tab[12]
+#define __pyx_kp_u_0 __pyx_string_tab[13]
+#define __pyx_kp_u__4 __pyx_string_tab[14]
+#define __pyx_kp_u_ __pyx_string_tab[15]
+#define __pyx_kp_u_List_str __pyx_string_tab[16]
+#define __pyx_kp_u_M1_2 __pyx_string_tab[17]
+#define __pyx_kp_u_SOFTWARE_Microsoft_Cryptography __pyx_string_tab[18]
+#define __pyx_kp_u_licensing_machine_py __pyx_string_tab[19]
+#define __pyx_kp_u_utf_8 __pyx_string_tab[20]
+#define __pyx_kp_u__7 __pyx_string_tab[21]
+#define __pyx_n_u_HKEY_LOCAL_MACHINE __pyx_string_tab[22]
+#define __pyx_n_u_IOPlatformExpertDevice __pyx_string_tab[23]
+#define __pyx_n_u_IOPlatformUUID __pyx_string_tab[24]
+#define __pyx_n_u_List __pyx_string_tab[25]
+#define __pyx_n_u_M1 __pyx_string_tab[26]
+#define __pyx_n_u_MachineGuid __pyx_string_tab[27]
+#define __pyx_n_u_OpenKey __pyx_string_tab[28]
+#define __pyx_n_u_QueryValueEx __pyx_string_tab[29]
+#define __pyx_n_u__10 __pyx_string_tab[30]
+#define __pyx_n_u_Pyx_PyDict_NextRef __pyx_string_tab[31]
+#define __pyx_n_u_annotate __pyx_string_tab[32]
+#define __pyx_n_u_enter __pyx_string_tab[33]
+#define __pyx_n_u_exit __pyx_string_tab[34]
+#define __pyx_n_u_func __pyx_string_tab[35]
+#define __pyx_n_u_main __pyx_string_tab[36]
+#define __pyx_n_u_module __pyx_string_tab[37]
+#define __pyx_n_u_name __pyx_string_tab[38]
+#define __pyx_n_u_qualname __pyx_string_tab[39]
+#define __pyx_n_u_test __pyx_string_tab[40]
+#define __pyx_n_u_is_coroutine __pyx_string_tab[41]
+#define __pyx_n_u_mac __pyx_string_tab[42]
+#define __pyx_n_u_read_machine_id __pyx_string_tab[43]
+#define __pyx_n_u_ascii __pyx_string_tab[44]
+#define __pyx_n_u_asyncio_coroutines __pyx_string_tab[45]
+#define __pyx_n_u_capture_output __pyx_string_tab[46]
+#define __pyx_n_u_cline_in_traceback __pyx_string_tab[47]
+#define __pyx_n_u_darwin __pyx_string_tab[48]
+#define __pyx_n_u_digest __pyx_string_tab[49]
+#define __pyx_n_u_encoding __pyx_string_tab[50]
+#define __pyx_n_u_exists __pyx_string_tab[51]
+#define __pyx_n_u_fh __pyx_string_tab[52]
+#define __pyx_n_u_fingerprint_sources __pyx_string_tab[53]
+#define __pyx_n_u_getnode __pyx_string_tab[54]
+#define __pyx_n_u_groups __pyx_string_tab[55]
+#define __pyx_n_u_hashlib __pyx_string_tab[56]
+#define __pyx_n_u_hexdigest __pyx_string_tab[57]
+#define __pyx_n_u_i __pyx_string_tab[58]
+#define __pyx_n_u_ioreg __pyx_string_tab[59]
+#define __pyx_n_u_items __pyx_string_tab[60]
+#define __pyx_n_u_k __pyx_string_tab[61]
+#define __pyx_n_u_licensing_machine __pyx_string_tab[62]
+#define __pyx_n_u_line __pyx_string_tab[63]
+#define __pyx_n_u_listdir __pyx_string_tab[64]
+#define __pyx_n_u_lo __pyx_string_tab[65]
+#define __pyx_n_u_mac_2 __pyx_string_tab[66]
+#define __pyx_n_u_machine __pyx_string_tab[67]
+#define __pyx_n_u_machine_code __pyx_string_tab[68]
+#define __pyx_n_u_node __pyx_string_tab[69]
+#define __pyx_n_u_open __pyx_string_tab[70]
+#define __pyx_n_u_os __pyx_string_tab[71]
+#define __pyx_n_u_out __pyx_string_tab[72]
+#define __pyx_n_u_path __pyx_string_tab[73]
+#define __pyx_n_u_platform __pyx_string_tab[74]
+#define __pyx_n_u_print __pyx_string_tab[75]
+#define __pyx_n_u_processor __pyx_string_tab[76]
+#define __pyx_n_u_r __pyx_string_tab[77]
+#define __pyx_n_u_raw __pyx_string_tab[78]
+#define __pyx_n_u_read __pyx_string_tab[79]
+#define __pyx_n_u_release __pyx_string_tab[80]
+#define __pyx_n_u_replace __pyx_string_tab[81]
+#define __pyx_n_u_return __pyx_string_tab[82]
+#define __pyx_n_u_run __pyx_string_tab[83]
+#define __pyx_n_u_setdefault __pyx_string_tab[84]
+#define __pyx_n_u_sha256 __pyx_string_tab[85]
+#define __pyx_n_u_split __pyx_string_tab[86]
+#define __pyx_n_u_splitlines __pyx_string_tab[87]
+#define __pyx_n_u_st_dev __pyx_string_tab[88]
+#define __pyx_n_u_stat __pyx_string_tab[89]
+#define __pyx_n_u_stdout __pyx_string_tab[90]
+#define __pyx_n_u_str __pyx_string_tab[91]
+#define __pyx_n_u_strip __pyx_string_tab[92]
+#define __pyx_n_u_subprocess __pyx_string_tab[93]
+#define __pyx_n_u_sys __pyx_string_tab[94]
+#define __pyx_n_u_sysdir __pyx_string_tab[95]
+#define __pyx_n_u_system __pyx_string_tab[96]
+#define __pyx_n_u_text __pyx_string_tab[97]
+#define __pyx_n_u_timeout __pyx_string_tab[98]
+#define __pyx_n_u_typing __pyx_string_tab[99]
+#define __pyx_n_u_upper __pyx_string_tab[100]
+#define __pyx_n_u_uuid __pyx_string_tab[101]
+#define __pyx_n_u_v __pyx_string_tab[102]
+#define __pyx_n_u_values __pyx_string_tab[103]
+#define __pyx_n_u_win32 __pyx_string_tab[104]
+#define __pyx_n_u_winreg __pyx_string_tab[105]
+#define __pyx_kp_b_iso88591_a_JfARxq_wc_6b_q_E_6_81E_4t3fAQ __pyx_string_tab[106]
+#define __pyx_kp_b_iso88591_a_U_c_WG1D_F_QfARr_3d_uAS_A_6_3 __pyx_string_tab[107]
+#define __pyx_kp_b_iso88591_A_QfE_a_Be2V1_1_1_s_Cq_D_vU_a_C __pyx_string_tab[108]
+#define __pyx_kp_b_iso88591_Q_1_A_Q_s_D_1Be1D_Be7_Q __pyx_string_tab[109]
+#define __pyx_int_1 __pyx_number_tab[0]
+#define __pyx_int_5 __pyx_number_tab[1]
+#define __pyx_int_40 __pyx_number_tab[2]
 /* #### Code section: module_state_clear ### */
 #if CYTHON_USE_MODULE_STATE
 static CYTHON_SMALL_CODE int __pyx_m_clear(PyObject *m) {
@@ -2785,10 +2816,10 @@ static CYTHON_SMALL_CODE int __pyx_m_clear(PyObject *m) {
   #endif
   Py_CLEAR(clear_module_state->__pyx_umethod_PyDict_Type_items.method);
   Py_CLEAR(clear_module_state->__pyx_umethod_PyDict_Type_values.method);
-  for (int i=0; i<4; ++i) { Py_CLEAR(clear_module_state->__pyx_tuple[i]); }
+  for (int i=0; i<5; ++i) { Py_CLEAR(clear_module_state->__pyx_tuple[i]); }
   for (int i=0; i<4; ++i) { Py_CLEAR(clear_module_state->__pyx_codeobj_tab[i]); }
-  for (int i=0; i<100; ++i) { Py_CLEAR(clear_module_state->__pyx_string_tab[i]); }
-  for (int i=0; i<1; ++i) { Py_CLEAR(clear_module_state->__pyx_number_tab[i]); }
+  for (int i=0; i<110; ++i) { Py_CLEAR(clear_module_state->__pyx_string_tab[i]); }
+  for (int i=0; i<3; ++i) { Py_CLEAR(clear_module_state->__pyx_number_tab[i]); }
 /* #### Code section: module_state_clear_contents ### */
 /* CommonTypesMetaclass.module_state_clear */
 Py_CLEAR(clear_module_state->__pyx_CommonTypesMetaclassType);
@@ -2813,10 +2844,10 @@ static CYTHON_SMALL_CODE int __pyx_m_traverse(PyObject *m, visitproc visit, void
   __Pyx_VISIT_CONST(traverse_module_state->__pyx_empty_unicode);
   Py_VISIT(traverse_module_state->__pyx_umethod_PyDict_Type_items.method);
   Py_VISIT(traverse_module_state->__pyx_umethod_PyDict_Type_values.method);
-  for (int i=0; i<4; ++i) { __Pyx_VISIT_CONST(traverse_module_state->__pyx_tuple[i]); }
+  for (int i=0; i<5; ++i) { __Pyx_VISIT_CONST(traverse_module_state->__pyx_tuple[i]); }
   for (int i=0; i<4; ++i) { __Pyx_VISIT_CONST(traverse_module_state->__pyx_codeobj_tab[i]); }
-  for (int i=0; i<100; ++i) { __Pyx_VISIT_CONST(traverse_module_state->__pyx_string_tab[i]); }
-  for (int i=0; i<1; ++i) { __Pyx_VISIT_CONST(traverse_module_state->__pyx_number_tab[i]); }
+  for (int i=0; i<110; ++i) { __Pyx_VISIT_CONST(traverse_module_state->__pyx_string_tab[i]); }
+  for (int i=0; i<3; ++i) { __Pyx_VISIT_CONST(traverse_module_state->__pyx_number_tab[i]); }
 /* #### Code section: module_state_traverse_contents ### */
 /* CommonTypesMetaclass.module_state_traverse */
 Py_VISIT(traverse_module_state->__pyx_CommonTypesMetaclassType);
@@ -4026,8 +4057,8 @@ static PyObject *__pyx_pf_9licensing_7machine__read_machine_id(CYTHON_UNUSED PyO
  * 
  * 
  * def _mac() -> str:             # <<<<<<<<<<<<<<
- *     try:
- *         import uuid
+ *     # /sys/class/net is stable and needs no subprocess; uuid.getnode() falls
+ *     # back to a RANDOM node value per process when no lookup source works
 */
 
 /* Python wrapper */
@@ -4047,7 +4078,11 @@ static PyObject *__pyx_pw_9licensing_7machine_3_mac(PyObject *__pyx_self, CYTHON
 }
 
 static PyObject *__pyx_pf_9licensing_7machine_2_mac(CYTHON_UNUSED PyObject *__pyx_self) {
+  PyObject *__pyx_v_sysdir = NULL;
+  PyObject *__pyx_v_fh = NULL;
+  PyObject *__pyx_v_mac = NULL;
   PyObject *__pyx_v_uuid = NULL;
+  PyObject *__pyx_v_node = NULL;
   PyObject *__pyx_r = NULL;
   __Pyx_RefNannyDeclarations
   PyObject *__pyx_t_1 = NULL;
@@ -4056,19 +4091,32 @@ static PyObject *__pyx_pf_9licensing_7machine_2_mac(CYTHON_UNUSED PyObject *__py
   PyObject *__pyx_t_4 = NULL;
   PyObject *__pyx_t_5 = NULL;
   PyObject *__pyx_t_6 = NULL;
-  size_t __pyx_t_7;
-  int __pyx_t_8;
+  PyObject *__pyx_t_7 = NULL;
+  size_t __pyx_t_8;
+  Py_ssize_t __pyx_t_9;
+  int __pyx_t_10;
+  PyObject *__pyx_t_11 = NULL;
+  PyObject *__pyx_t_12 = NULL;
+  PyObject *__pyx_t_13 = NULL;
+  PyObject *__pyx_t_14 = NULL;
+  PyObject *__pyx_t_15 = NULL;
+  PyObject *__pyx_t_16 = NULL;
+  PyObject *__pyx_t_17 = NULL;
+  PyObject *__pyx_t_18 = NULL;
+  PyObject *__pyx_t_19 = NULL;
+  int __pyx_t_20;
+  int __pyx_t_21;
   int __pyx_lineno = 0;
   const char *__pyx_filename = NULL;
   int __pyx_clineno = 0;
   __Pyx_RefNannySetupContext("_mac", 0);
 
-  /* "licensing/machine.py":57
- * 
- * def _mac() -> str:
+  /* "licensing/machine.py":61
+ *     # (common on hardened/container hosts), which made machine_code()
+ *     # non-deterministic and every issued license invalid.
  *     try:             # <<<<<<<<<<<<<<
- *         import uuid
- *         return "%012x" % uuid.getnode()
+ *         for sysdir in sorted(os.listdir("/sys/class/net")):
+ *             if sysdir == "lo":
 */
   {
     __Pyx_PyThreadState_declare
@@ -4079,99 +4127,499 @@ static PyObject *__pyx_pf_9licensing_7machine_2_mac(CYTHON_UNUSED PyObject *__py
     __Pyx_XGOTREF(__pyx_t_3);
     /*try:*/ {
 
-      /* "licensing/machine.py":58
- * def _mac() -> str:
+      /* "licensing/machine.py":62
+ *     # non-deterministic and every issued license invalid.
  *     try:
- *         import uuid             # <<<<<<<<<<<<<<
- *         return "%012x" % uuid.getnode()
- *     except Exception:
+ *         for sysdir in sorted(os.listdir("/sys/class/net")):             # <<<<<<<<<<<<<<
+ *             if sysdir == "lo":
+ *                 continue
 */
-      __pyx_t_5 = __Pyx_Import(__pyx_mstate_global->__pyx_n_u_uuid, 0, 0, NULL, 0); if (unlikely(!__pyx_t_5)) __PYX_ERR(0, 58, __pyx_L3_error)
-      __pyx_t_4 = __pyx_t_5;
-      __Pyx_GOTREF(__pyx_t_4);
-      __pyx_v_uuid = __pyx_t_4;
-      __pyx_t_4 = 0;
-
-      /* "licensing/machine.py":59
- *     try:
- *         import uuid
- *         return "%012x" % uuid.getnode()             # <<<<<<<<<<<<<<
- *     except Exception:
- *         return ""
-*/
-      __pyx_t_6 = __pyx_v_uuid;
-      __Pyx_INCREF(__pyx_t_6);
-      __pyx_t_7 = 0;
+      __pyx_t_5 = NULL;
+      __Pyx_GetModuleGlobalName(__pyx_t_6, __pyx_mstate_global->__pyx_n_u_os); if (unlikely(!__pyx_t_6)) __PYX_ERR(0, 62, __pyx_L3_error)
+      __Pyx_GOTREF(__pyx_t_6);
+      __pyx_t_7 = __Pyx_PyObject_GetAttrStr(__pyx_t_6, __pyx_mstate_global->__pyx_n_u_listdir); if (unlikely(!__pyx_t_7)) __PYX_ERR(0, 62, __pyx_L3_error)
+      __Pyx_GOTREF(__pyx_t_7);
+      __Pyx_DECREF(__pyx_t_6); __pyx_t_6 = 0;
+      __pyx_t_8 = 1;
+      #if CYTHON_UNPACK_METHODS
+      if (unlikely(PyMethod_Check(__pyx_t_7))) {
+        __pyx_t_5 = PyMethod_GET_SELF(__pyx_t_7);
+        assert(__pyx_t_5);
+        PyObject* __pyx__function = PyMethod_GET_FUNCTION(__pyx_t_7);
+        __Pyx_INCREF(__pyx_t_5);
+        __Pyx_INCREF(__pyx__function);
+        __Pyx_DECREF_SET(__pyx_t_7, __pyx__function);
+        __pyx_t_8 = 0;
+      }
+      #endif
       {
-        PyObject *__pyx_callargs[2] = {__pyx_t_6, NULL};
-        __pyx_t_4 = __Pyx_PyObject_FastCallMethod((PyObject*)__pyx_mstate_global->__pyx_n_u_getnode, __pyx_callargs+__pyx_t_7, (1-__pyx_t_7) | (1*__Pyx_PY_VECTORCALL_ARGUMENTS_OFFSET));
-        __Pyx_XDECREF(__pyx_t_6); __pyx_t_6 = 0;
-        if (unlikely(!__pyx_t_4)) __PYX_ERR(0, 59, __pyx_L3_error)
+        PyObject *__pyx_callargs[2] = {__pyx_t_5, __pyx_mstate_global->__pyx_kp_u_sys_class_net};
+        __pyx_t_4 = __Pyx_PyObject_FastCall((PyObject*)__pyx_t_7, __pyx_callargs+__pyx_t_8, (2-__pyx_t_8) | (__pyx_t_8*__Pyx_PY_VECTORCALL_ARGUMENTS_OFFSET));
+        __Pyx_XDECREF(__pyx_t_5); __pyx_t_5 = 0;
+        __Pyx_DECREF(__pyx_t_7); __pyx_t_7 = 0;
+        if (unlikely(!__pyx_t_4)) __PYX_ERR(0, 62, __pyx_L3_error)
         __Pyx_GOTREF(__pyx_t_4);
       }
-      __pyx_t_6 = __Pyx_PyUnicode_FormatSafe(__pyx_mstate_global->__pyx_kp_u_012x, __pyx_t_4); if (unlikely(!__pyx_t_6)) __PYX_ERR(0, 59, __pyx_L3_error)
-      __Pyx_GOTREF(__pyx_t_6);
+      __pyx_t_7 = PySequence_List(__pyx_t_4); if (unlikely(!__pyx_t_7)) __PYX_ERR(0, 62, __pyx_L3_error)
+      __Pyx_GOTREF(__pyx_t_7);
       __Pyx_DECREF(__pyx_t_4); __pyx_t_4 = 0;
-      {
-        PyObject *__pyx_temp;
+      if (unlikely((PyList_Sort(__pyx_t_7) < 0))) __PYX_ERR(0, 62, __pyx_L3_error)
+      __pyx_t_4 = __pyx_t_7; __Pyx_INCREF(__pyx_t_4);
+      __pyx_t_9 = 0;
+      __Pyx_DECREF(__pyx_t_7); __pyx_t_7 = 0;
+      for (;;) {
         {
-          __pyx_temp = __pyx_r;
-          __pyx_r = ((PyObject*)__pyx_t_6);
+          Py_ssize_t __pyx_temp = __Pyx_PyList_GET_SIZE(__pyx_t_4);
+          #if !CYTHON_ASSUME_SAFE_SIZE
+          if (unlikely((__pyx_temp < 0))) __PYX_ERR(0, 62, __pyx_L3_error)
+          #endif
+          if (__pyx_t_9 >= __pyx_temp) break;
         }
-        __Pyx_XDECREF(__pyx_temp);
+        __pyx_t_7 = __Pyx_PyList_GET_ITEM_REF(__pyx_t_4, __pyx_t_9, __Pyx_ReferenceSharing_OwnStrongReference);
+        ++__pyx_t_9;
+        if (unlikely(!__pyx_t_7)) __PYX_ERR(0, 62, __pyx_L3_error)
+        __Pyx_GOTREF(__pyx_t_7);
+        __Pyx_XDECREF_SET(__pyx_v_sysdir, __pyx_t_7);
+        __pyx_t_7 = 0;
+
+        /* "licensing/machine.py":63
+ *     try:
+ *         for sysdir in sorted(os.listdir("/sys/class/net")):
+ *             if sysdir == "lo":             # <<<<<<<<<<<<<<
+ *                 continue
+ *             try:
+*/
+        __pyx_t_10 = __Pyx_PyObject_CompareBoolEq_object_str(__pyx_v_sysdir, __pyx_mstate_global->__pyx_n_u_lo, Py_EQ); if (unlikely((__pyx_t_10 < 0))) __PYX_ERR(0, 63, __pyx_L3_error)
+        if (__pyx_t_10) {
+
+
+          /* "licensing/machine.py":64
+ *         for sysdir in sorted(os.listdir("/sys/class/net")):
+ *             if sysdir == "lo":
+ *                 continue             # <<<<<<<<<<<<<<
+ *             try:
+ *                 with open("/sys/class/net/%s/address" % sysdir, "r",
+*/
+          goto __pyx_L9_continue;
+
+          /* "licensing/machine.py":63
+ *     try:
+ *         for sysdir in sorted(os.listdir("/sys/class/net")):
+ *             if sysdir == "lo":             # <<<<<<<<<<<<<<
+ *                 continue
+ *             try:
+*/
+        }
+
+        /* "licensing/machine.py":65
+ *             if sysdir == "lo":
+ *                 continue
+ *             try:             # <<<<<<<<<<<<<<
+ *                 with open("/sys/class/net/%s/address" % sysdir, "r",
+ *                           encoding="ascii") as fh:
+*/
+        {
+          __Pyx_PyThreadState_declare
+          __Pyx_PyThreadState_assign
+          __Pyx_ExceptionSave(&__pyx_t_11, &__pyx_t_12, &__pyx_t_13);
+          __Pyx_XGOTREF(__pyx_t_11);
+          __Pyx_XGOTREF(__pyx_t_12);
+          __Pyx_XGOTREF(__pyx_t_13);
+          /*try:*/ {
+
+            /* "licensing/machine.py":66
+ *                 continue
+ *             try:
+ *                 with open("/sys/class/net/%s/address" % sysdir, "r",             # <<<<<<<<<<<<<<
+ *                           encoding="ascii") as fh:
+ *                     mac = fh.read().strip().replace(":", "")
+*/
+            /*with:*/ {
+              __pyx_t_5 = NULL;
+              __pyx_t_6 = __Pyx_PyUnicode_FormatSafe(__pyx_mstate_global->__pyx_kp_u_sys_class_net_s_address, __pyx_v_sysdir); if (unlikely(!__pyx_t_6)) __PYX_ERR(0, 66, __pyx_L12_error)
+              __Pyx_GOTREF(__pyx_t_6);
+              __pyx_t_8 = 1;
+              {
+                PyObject *__pyx_callargs[4] = {__pyx_t_5, __pyx_t_6, __pyx_mstate_global->__pyx_n_u_r, __pyx_mstate_global->__pyx_n_u_ascii};
+                #if CYTHON_VECTORCALL
+                __pyx_t_14 = __pyx_mstate_global->__pyx_tuple[1];
+                if (unlikely(!__pyx_t_14)) __PYX_ERR(0, 66, __pyx_L12_error)
+                __Pyx_INCREF(__pyx_t_14);
+                #else
+                {
+                  PyObject *__pyx_temp[1] = {__pyx_mstate_global->__pyx_n_u_encoding};
+                  __pyx_t_14 = __Pyx_MakeKwargDict(__pyx_temp, __pyx_callargs+3, 1);
+                  if (unlikely(!__pyx_t_14)) __PYX_ERR(0, 66, __pyx_L12_error)
+                  __Pyx_GOTREF(__pyx_t_14);
+                }
+                #endif
+                __pyx_t_7 = __Pyx_Object_VectorcallKwds((PyObject*)__pyx_builtin_open, __pyx_callargs+__pyx_t_8, (3-__pyx_t_8) | (__pyx_t_8*__Pyx_PY_VECTORCALL_ARGUMENTS_OFFSET), __pyx_t_14);
+                __Pyx_XDECREF(__pyx_t_5); __pyx_t_5 = 0;
+                __Pyx_DECREF(__pyx_t_6); __pyx_t_6 = 0;
+                __Pyx_DECREF(__pyx_t_14); __pyx_t_14 = 0;
+                if (unlikely(!__pyx_t_7)) __PYX_ERR(0, 66, __pyx_L12_error)
+                __Pyx_GOTREF(__pyx_t_7);
+              }
+              __pyx_t_15 = __Pyx_PyObject_LookupSpecial(__pyx_t_7, __pyx_mstate_global->__pyx_n_u_exit); if (unlikely(!__pyx_t_15)) __PYX_ERR(0, 66, __pyx_L12_error)
+              __Pyx_GOTREF(__pyx_t_15);
+              __pyx_t_6 = NULL;
+              __pyx_t_5 = __Pyx_PyObject_LookupSpecial(__pyx_t_7, __pyx_mstate_global->__pyx_n_u_enter); if (unlikely(!__pyx_t_5)) __PYX_ERR(0, 66, __pyx_L20_error)
+              __Pyx_GOTREF(__pyx_t_5);
+              __pyx_t_8 = 1;
+              #if CYTHON_UNPACK_METHODS
+              if (likely(PyMethod_Check(__pyx_t_5))) {
+                __pyx_t_6 = PyMethod_GET_SELF(__pyx_t_5);
+                assert(__pyx_t_6);
+                PyObject* __pyx__function = PyMethod_GET_FUNCTION(__pyx_t_5);
+                __Pyx_INCREF(__pyx_t_6);
+                __Pyx_INCREF(__pyx__function);
+                __Pyx_DECREF_SET(__pyx_t_5, __pyx__function);
+                __pyx_t_8 = 0;
+              }
+              #endif
+              {
+                PyObject *__pyx_callargs[2] = {__pyx_t_6, NULL};
+                __pyx_t_14 = __Pyx_PyObject_FastCall((PyObject*)__pyx_t_5, __pyx_callargs+__pyx_t_8, (1-__pyx_t_8) | (__pyx_t_8*__Pyx_PY_VECTORCALL_ARGUMENTS_OFFSET));
+                __Pyx_XDECREF(__pyx_t_6); __pyx_t_6 = 0;
+                __Pyx_DECREF(__pyx_t_5); __pyx_t_5 = 0;
+                if (unlikely(!__pyx_t_14)) __PYX_ERR(0, 66, __pyx_L20_error)
+                __Pyx_GOTREF(__pyx_t_14);
+              }
+              __pyx_t_5 = __pyx_t_14;
+              __pyx_t_14 = 0;
+              __Pyx_DECREF(__pyx_t_7); __pyx_t_7 = 0;
+              /*try:*/ {
+                {
+                  __Pyx_PyThreadState_declare
+                  __Pyx_PyThreadState_assign
+                  __Pyx_ExceptionSave(&__pyx_t_16, &__pyx_t_17, &__pyx_t_18);
+                  __Pyx_XGOTREF(__pyx_t_16);
+                  __Pyx_XGOTREF(__pyx_t_17);
+                  __Pyx_XGOTREF(__pyx_t_18);
+                  /*try:*/ {
+                    __Pyx_XDECREF_SET(__pyx_v_fh, __pyx_t_5);
+                    __pyx_t_5 = 0;
+
+                    /* "licensing/machine.py":68
+ *                 with open("/sys/class/net/%s/address" % sysdir, "r",
+ *                           encoding="ascii") as fh:
+ *                     mac = fh.read().strip().replace(":", "")             # <<<<<<<<<<<<<<
+ *                 if mac and mac.strip("0"):           # skip all-zero MACs
+ *                     return mac
+*/
+                    __pyx_t_6 = __pyx_v_fh;
+                    __Pyx_INCREF(__pyx_t_6);
+                    __pyx_t_8 = 0;
+                    {
+                      PyObject *__pyx_callargs[2] = {__pyx_t_6, NULL};
+                      __pyx_t_14 = __Pyx_PyObject_FastCallMethod((PyObject*)__pyx_mstate_global->__pyx_n_u_read, __pyx_callargs+__pyx_t_8, (1-__pyx_t_8) | (1*__Pyx_PY_VECTORCALL_ARGUMENTS_OFFSET));
+                      __Pyx_XDECREF(__pyx_t_6); __pyx_t_6 = 0;
+                      if (unlikely(!__pyx_t_14)) __PYX_ERR(0, 68, __pyx_L26_error)
+                      __Pyx_GOTREF(__pyx_t_14);
+                    }
+                    __pyx_t_7 = __pyx_t_14;
+                    __Pyx_INCREF(__pyx_t_7);
+                    __pyx_t_8 = 0;
+                    {
+                      PyObject *__pyx_callargs[2] = {__pyx_t_7, NULL};
+                      __pyx_t_5 = __Pyx_PyObject_FastCallMethod((PyObject*)__pyx_mstate_global->__pyx_n_u_strip, __pyx_callargs+__pyx_t_8, (1-__pyx_t_8) | (1*__Pyx_PY_VECTORCALL_ARGUMENTS_OFFSET));
+                      __Pyx_XDECREF(__pyx_t_7); __pyx_t_7 = 0;
+                      __Pyx_DECREF(__pyx_t_14); __pyx_t_14 = 0;
+                      if (unlikely(!__pyx_t_5)) __PYX_ERR(0, 68, __pyx_L26_error)
+                      __Pyx_GOTREF(__pyx_t_5);
+                    }
+                    __pyx_t_14 = __Pyx_PyObject_GetAttrStr(__pyx_t_5, __pyx_mstate_global->__pyx_n_u_replace); if (unlikely(!__pyx_t_14)) __PYX_ERR(0, 68, __pyx_L26_error)
+                    __Pyx_GOTREF(__pyx_t_14);
+                    __Pyx_DECREF(__pyx_t_5); __pyx_t_5 = 0;
+                    __pyx_t_5 = __Pyx_PyObject_Call(__pyx_t_14, __pyx_mstate_global->__pyx_tuple[4], NULL); if (unlikely(!__pyx_t_5)) __PYX_ERR(0, 68, __pyx_L26_error)
+                    __Pyx_GOTREF(__pyx_t_5);
+                    __Pyx_DECREF(__pyx_t_14); __pyx_t_14 = 0;
+                    __Pyx_XDECREF_SET(__pyx_v_mac, __pyx_t_5);
+                    __pyx_t_5 = 0;
+
+                    /* "licensing/machine.py":66
+ *                 continue
+ *             try:
+ *                 with open("/sys/class/net/%s/address" % sysdir, "r",             # <<<<<<<<<<<<<<
+ *                           encoding="ascii") as fh:
+ *                     mac = fh.read().strip().replace(":", "")
+*/
+                  }
+                  __Pyx_XDECREF(__pyx_t_16); __pyx_t_16 = 0;
+                  __Pyx_XDECREF(__pyx_t_17); __pyx_t_17 = 0;
+                  __Pyx_XDECREF(__pyx_t_18); __pyx_t_18 = 0;
+                  goto __pyx_L33_try_end;
+                  __pyx_L26_error:;
+                  __Pyx_XDECREF(__pyx_t_14); __pyx_t_14 = 0;
+                  __Pyx_XDECREF(__pyx_t_5); __pyx_t_5 = 0;
+                  __Pyx_XDECREF(__pyx_t_6); __pyx_t_6 = 0;
+                  __Pyx_XDECREF(__pyx_t_7); __pyx_t_7 = 0;
+                  /*except:*/ {
+                    __Pyx_AddTraceback("licensing.machine._mac", __pyx_clineno, __pyx_lineno, __pyx_filename);
+                    if (__Pyx_GetException(&__pyx_t_5, &__pyx_t_14, &__pyx_t_7) < 0) __PYX_ERR(0, 66, __pyx_L28_except_error)
+                    __Pyx_XGOTREF(__pyx_t_5);
+                    __Pyx_XGOTREF(__pyx_t_14);
+                    __Pyx_XGOTREF(__pyx_t_7);
+                    {
+                      PyObject* __pyx_temp[3] = {__pyx_t_5, __pyx_t_14, __pyx_t_7};
+                      __pyx_t_6 = __Pyx_PyTuple_FromArray(__pyx_temp, 3); if (unlikely(!__pyx_t_6)) __PYX_ERR(0, 66, __pyx_L28_except_error)
+                      __Pyx_GOTREF(__pyx_t_6);
+                    }
+                    __pyx_t_19 = __Pyx_PyObject_Call(__pyx_t_15, __pyx_t_6, NULL);
+                    __Pyx_DECREF(__pyx_t_15); __pyx_t_15 = 0;
+                    __Pyx_DECREF(__pyx_t_6); __pyx_t_6 = 0;
+                    if (unlikely(!__pyx_t_19)) __PYX_ERR(0, 66, __pyx_L28_except_error)
+                    __Pyx_GOTREF(__pyx_t_19);
+                    __pyx_t_10 = __Pyx_PyObject_IsTrue(__pyx_t_19);
+                    __Pyx_DECREF(__pyx_t_19); __pyx_t_19 = 0;
+                    if (__pyx_t_10 < (0)) __PYX_ERR(0, 66, __pyx_L28_except_error)
+                    __pyx_t_20 = (!__pyx_t_10);
+
+
+                    if (unlikely(__pyx_t_20)) {
+
+                      __Pyx_GIVEREF(__pyx_t_5);
+                      __Pyx_GIVEREF(__pyx_t_14);
+                      __Pyx_XGIVEREF(__pyx_t_7);
+                      __Pyx_ErrRestoreWithState(__pyx_t_5, __pyx_t_14, __pyx_t_7);
+                      __pyx_t_5 = 0;  __pyx_t_14 = 0;  __pyx_t_7 = 0; 
+                      __PYX_ERR(0, 66, __pyx_L28_except_error)
+                    }
+                    __Pyx_XDECREF(__pyx_t_5); __pyx_t_5 = 0;
+                    __Pyx_XDECREF(__pyx_t_14); __pyx_t_14 = 0;
+                    __Pyx_XDECREF(__pyx_t_7); __pyx_t_7 = 0;
+                    goto __pyx_L27_exception_handled;
+                  }
+                  __pyx_L28_except_error:;
+                  __Pyx_XGIVEREF(__pyx_t_16);
+                  __Pyx_XGIVEREF(__pyx_t_17);
+                  __Pyx_XGIVEREF(__pyx_t_18);
+                  __Pyx_ExceptionReset(__pyx_t_16, __pyx_t_17, __pyx_t_18);
+                  goto __pyx_L12_error;
+                  __pyx_L27_exception_handled:;
+                  __Pyx_XGIVEREF(__pyx_t_16);
+                  __Pyx_XGIVEREF(__pyx_t_17);
+                  __Pyx_XGIVEREF(__pyx_t_18);
+                  __Pyx_ExceptionReset(__pyx_t_16, __pyx_t_17, __pyx_t_18);
+                  __pyx_L33_try_end:;
+                }
+              }
+              /*finally:*/ {
+                /*normal exit:*/{
+                  if (__pyx_t_15) {
+                    __pyx_t_18 = __Pyx_PyObject_Call(__pyx_t_15, __pyx_mstate_global->__pyx_tuple[2], NULL);
+                    __Pyx_DECREF(__pyx_t_15); __pyx_t_15 = 0;
+                    if (unlikely(!__pyx_t_18)) __PYX_ERR(0, 66, __pyx_L12_error)
+                    __Pyx_GOTREF(__pyx_t_18);
+                    __Pyx_DECREF(__pyx_t_18); __pyx_t_18 = 0;
+                  }
+                  goto __pyx_L25;
+                }
+                __pyx_L25:;
+              }
+              goto __pyx_L37;
+              __pyx_L20_error:;
+              __Pyx_DECREF(__pyx_t_15); __pyx_t_15 = 0;
+              goto __pyx_L12_error;
+              __pyx_L37:;
+            }
+
+            /* "licensing/machine.py":69
+ *                           encoding="ascii") as fh:
+ *                     mac = fh.read().strip().replace(":", "")
+ *                 if mac and mac.strip("0"):           # skip all-zero MACs             # <<<<<<<<<<<<<<
+ *                     return mac
+ *             except OSError:
+*/
+            if (unlikely(!__pyx_v_mac)) { __Pyx_RaiseUnboundLocalError("mac"); __PYX_ERR(0, 69, __pyx_L12_error) }
+            __pyx_t_10 = __Pyx_PyObject_IsTrue(__pyx_v_mac); if (unlikely((__pyx_t_10 < 0))) __PYX_ERR(0, 69, __pyx_L12_error)
+            if (__pyx_t_10) {
+
+            } else {
+
+              __pyx_t_20 = __pyx_t_10;
+
+              goto __pyx_L39_bool_binop_done;
+            }
+            if (unlikely(!__pyx_v_mac)) { __Pyx_RaiseUnboundLocalError("mac"); __PYX_ERR(0, 69, __pyx_L12_error) }
+            __pyx_t_14 = __pyx_v_mac;
+            __Pyx_INCREF(__pyx_t_14);
+            __pyx_t_8 = 0;
+            {
+              PyObject *__pyx_callargs[2] = {__pyx_t_14, __pyx_mstate_global->__pyx_kp_u_0};
+              __pyx_t_7 = __Pyx_PyObject_FastCallMethod((PyObject*)__pyx_mstate_global->__pyx_n_u_strip, __pyx_callargs+__pyx_t_8, (2-__pyx_t_8) | (1*__Pyx_PY_VECTORCALL_ARGUMENTS_OFFSET));
+              __Pyx_XDECREF(__pyx_t_14); __pyx_t_14 = 0;
+              if (unlikely(!__pyx_t_7)) __PYX_ERR(0, 69, __pyx_L12_error)
+              __Pyx_GOTREF(__pyx_t_7);
+            }
+            __pyx_t_10 = __Pyx_PyObject_IsTrue(__pyx_t_7); if (unlikely((__pyx_t_10 < 0))) __PYX_ERR(0, 69, __pyx_L12_error)
+            __Pyx_DECREF(__pyx_t_7); __pyx_t_7 = 0;
+
+            __pyx_t_20 = __pyx_t_10;
+
+            __pyx_L39_bool_binop_done:;
+            if (__pyx_t_20) {
+
+
+              /* "licensing/machine.py":70
+ *                     mac = fh.read().strip().replace(":", "")
+ *                 if mac and mac.strip("0"):           # skip all-zero MACs
+ *                     return mac             # <<<<<<<<<<<<<<
+ *             except OSError:
+ *                 continue
+*/
+              if (unlikely(!__pyx_v_mac)) { __Pyx_RaiseUnboundLocalError("mac"); __PYX_ERR(0, 70, __pyx_L12_error) }
+              __pyx_t_7 = __pyx_v_mac;
+              __Pyx_INCREF(__pyx_t_7);
+              if (!(likely(PyUnicode_CheckExact(__pyx_t_7))||((__pyx_t_7) == Py_None) || __Pyx_RaiseUnexpectedTypeError("str", __pyx_t_7))) __PYX_ERR(0, 70, __pyx_L12_error)
+              {
+                PyObject *__pyx_temp;
+                {
+                  __pyx_temp = __pyx_r;
+                  __pyx_r = ((PyObject*)__pyx_t_7);
+                }
+                __Pyx_XDECREF(__pyx_temp);
+              }
+              __pyx_t_7 = 0;
+              __Pyx_DECREF(__pyx_t_4); __pyx_t_4 = 0;
+              goto __pyx_L16_try_return;
+
+              /* "licensing/machine.py":69
+ *                           encoding="ascii") as fh:
+ *                     mac = fh.read().strip().replace(":", "")
+ *                 if mac and mac.strip("0"):           # skip all-zero MACs             # <<<<<<<<<<<<<<
+ *                     return mac
+ *             except OSError:
+*/
+            }
+
+            /* "licensing/machine.py":65
+ *             if sysdir == "lo":
+ *                 continue
+ *             try:             # <<<<<<<<<<<<<<
+ *                 with open("/sys/class/net/%s/address" % sysdir, "r",
+ *                           encoding="ascii") as fh:
+*/
+          }
+          __Pyx_XDECREF(__pyx_t_11); __pyx_t_11 = 0;
+          __Pyx_XDECREF(__pyx_t_12); __pyx_t_12 = 0;
+          __Pyx_XDECREF(__pyx_t_13); __pyx_t_13 = 0;
+          goto __pyx_L19_try_end;
+          __pyx_L12_error:;
+          __Pyx_XDECREF(__pyx_t_14); __pyx_t_14 = 0;
+          __Pyx_XDECREF(__pyx_t_5); __pyx_t_5 = 0;
+          __Pyx_XDECREF(__pyx_t_6); __pyx_t_6 = 0;
+          __Pyx_XDECREF(__pyx_t_7); __pyx_t_7 = 0;
+
+          /* "licensing/machine.py":71
+ *                 if mac and mac.strip("0"):           # skip all-zero MACs
+ *                     return mac
+ *             except OSError:             # <<<<<<<<<<<<<<
+ *                 continue
+ *     except OSError:
+*/
+          __pyx_t_21 = __Pyx_PyErr_ExceptionMatches(((PyObject *)(((PyTypeObject*)PyExc_OSError))));
+          if (__pyx_t_21) {
+            __Pyx_AddTraceback("licensing.machine._mac", __pyx_clineno, __pyx_lineno, __pyx_filename);
+            if (__Pyx_GetException(&__pyx_t_7, &__pyx_t_14, &__pyx_t_5) < 0) __PYX_ERR(0, 71, __pyx_L14_except_error)
+            __Pyx_XGOTREF(__pyx_t_7);
+            __Pyx_XGOTREF(__pyx_t_14);
+            __Pyx_XGOTREF(__pyx_t_5);
+
+            /* "licensing/machine.py":72
+ *                     return mac
+ *             except OSError:
+ *                 continue             # <<<<<<<<<<<<<<
+ *     except OSError:
+ *         pass
+*/
+            goto __pyx_L41_except_continue;
+            __pyx_L41_except_continue:;
+            __Pyx_DECREF(__pyx_t_7); __pyx_t_7 = 0;
+            __Pyx_DECREF(__pyx_t_14); __pyx_t_14 = 0;
+            __Pyx_XDECREF(__pyx_t_5); __pyx_t_5 = 0;
+            goto __pyx_L18_try_continue;
+          }
+          goto __pyx_L14_except_error;
+
+          /* "licensing/machine.py":65
+ *             if sysdir == "lo":
+ *                 continue
+ *             try:             # <<<<<<<<<<<<<<
+ *                 with open("/sys/class/net/%s/address" % sysdir, "r",
+ *                           encoding="ascii") as fh:
+*/
+          __pyx_L14_except_error:;
+          __Pyx_XGIVEREF(__pyx_t_11);
+          __Pyx_XGIVEREF(__pyx_t_12);
+          __Pyx_XGIVEREF(__pyx_t_13);
+          __Pyx_ExceptionReset(__pyx_t_11, __pyx_t_12, __pyx_t_13);
+          goto __pyx_L3_error;
+          __pyx_L18_try_continue:;
+          __Pyx_XGIVEREF(__pyx_t_11);
+          __Pyx_XGIVEREF(__pyx_t_12);
+          __Pyx_XGIVEREF(__pyx_t_13);
+          __Pyx_ExceptionReset(__pyx_t_11, __pyx_t_12, __pyx_t_13);
+          goto __pyx_L9_continue;
+          __pyx_L16_try_return:;
+          __Pyx_XGIVEREF(__pyx_t_11);
+          __Pyx_XGIVEREF(__pyx_t_12);
+          __Pyx_XGIVEREF(__pyx_t_13);
+          __Pyx_ExceptionReset(__pyx_t_11, __pyx_t_12, __pyx_t_13);
+          goto __pyx_L7_try_return;
+          __pyx_L19_try_end:;
+        }
+
+        /* "licensing/machine.py":62
+ *     # non-deterministic and every issued license invalid.
+ *     try:
+ *         for sysdir in sorted(os.listdir("/sys/class/net")):             # <<<<<<<<<<<<<<
+ *             if sysdir == "lo":
+ *                 continue
+*/
+        __pyx_L9_continue:;
       }
-      __pyx_t_6 = 0;
-      goto __pyx_L7_try_return;
-
-      /* "licensing/machine.py":57
- * 
- * def _mac() -> str:
- *     try:             # <<<<<<<<<<<<<<
- *         import uuid
- *         return "%012x" % uuid.getnode()
-*/
-    }
-    __pyx_L3_error:;
-    __Pyx_XDECREF(__pyx_t_4); __pyx_t_4 = 0;
-    __Pyx_XDECREF(__pyx_t_6); __pyx_t_6 = 0;
-
-    /* "licensing/machine.py":60
- *         import uuid
- *         return "%012x" % uuid.getnode()
- *     except Exception:             # <<<<<<<<<<<<<<
- *         return ""
- * 
-*/
-    __pyx_t_8 = __Pyx_PyErr_ExceptionMatches(((PyObject *)(((PyTypeObject*)PyExc_Exception))));
-    if (__pyx_t_8) {
-      __Pyx_ErrRestore(0,0,0);
+      __Pyx_DECREF(__pyx_t_4); __pyx_t_4 = 0;
 
       /* "licensing/machine.py":61
- *         return "%012x" % uuid.getnode()
- *     except Exception:
- *         return ""             # <<<<<<<<<<<<<<
- * 
- * 
+ *     # (common on hardened/container hosts), which made machine_code()
+ *     # non-deterministic and every issued license invalid.
+ *     try:             # <<<<<<<<<<<<<<
+ *         for sysdir in sorted(os.listdir("/sys/class/net")):
+ *             if sysdir == "lo":
 */
-      {
-        PyObject *__pyx_temp;
-        {
-          __pyx_temp = __pyx_r;
-          __Pyx_INCREF(__pyx_mstate_global->__pyx_kp_u__3);
-          __pyx_r = __pyx_mstate_global->__pyx_kp_u__3;
-        }
-        __Pyx_XDECREF(__pyx_temp);
-      }
-      goto __pyx_L6_except_return;
+    }
+    __Pyx_XDECREF(__pyx_t_1); __pyx_t_1 = 0;
+    __Pyx_XDECREF(__pyx_t_2); __pyx_t_2 = 0;
+    __Pyx_XDECREF(__pyx_t_3); __pyx_t_3 = 0;
+    goto __pyx_L8_try_end;
+    __pyx_L3_error:;
+    __Pyx_XDECREF(__pyx_t_14); __pyx_t_14 = 0;
+    __Pyx_XDECREF(__pyx_t_4); __pyx_t_4 = 0;
+    __Pyx_XDECREF(__pyx_t_5); __pyx_t_5 = 0;
+    __Pyx_XDECREF(__pyx_t_6); __pyx_t_6 = 0;
+    __Pyx_XDECREF(__pyx_t_7); __pyx_t_7 = 0;
+
+    /* "licensing/machine.py":73
+ *             except OSError:
+ *                 continue
+ *     except OSError:             # <<<<<<<<<<<<<<
+ *         pass
+ *     try:
+*/
+    __pyx_t_21 = __Pyx_PyErr_ExceptionMatches(((PyObject *)(((PyTypeObject*)PyExc_OSError))));
+    if (__pyx_t_21) {
+      __Pyx_ErrRestore(0,0,0);
+      goto __pyx_L4_exception_handled;
     }
     goto __pyx_L5_except_error;
 
-    /* "licensing/machine.py":57
- * 
- * def _mac() -> str:
+    /* "licensing/machine.py":61
+ *     # (common on hardened/container hosts), which made machine_code()
+ *     # non-deterministic and every issued license invalid.
  *     try:             # <<<<<<<<<<<<<<
- *         import uuid
- *         return "%012x" % uuid.getnode()
+ *         for sysdir in sorted(os.listdir("/sys/class/net")):
+ *             if sysdir == "lo":
 */
     __pyx_L5_except_error:;
     __Pyx_XGIVEREF(__pyx_t_1);
@@ -4185,36 +4633,219 @@ static PyObject *__pyx_pf_9licensing_7machine_2_mac(CYTHON_UNUSED PyObject *__py
     __Pyx_XGIVEREF(__pyx_t_3);
     __Pyx_ExceptionReset(__pyx_t_1, __pyx_t_2, __pyx_t_3);
     goto __pyx_L0;
-    __pyx_L6_except_return:;
+    __pyx_L4_exception_handled:;
     __Pyx_XGIVEREF(__pyx_t_1);
     __Pyx_XGIVEREF(__pyx_t_2);
     __Pyx_XGIVEREF(__pyx_t_3);
     __Pyx_ExceptionReset(__pyx_t_1, __pyx_t_2, __pyx_t_3);
-    goto __pyx_L0;
+    __pyx_L8_try_end:;
   }
+
+  /* "licensing/machine.py":75
+ *     except OSError:
+ *         pass
+ *     try:             # <<<<<<<<<<<<<<
+ *         import uuid
+ *         node = uuid.getnode()
+*/
+  {
+    __Pyx_PyThreadState_declare
+    __Pyx_PyThreadState_assign
+    __Pyx_ExceptionSave(&__pyx_t_3, &__pyx_t_2, &__pyx_t_1);
+    __Pyx_XGOTREF(__pyx_t_3);
+    __Pyx_XGOTREF(__pyx_t_2);
+    __Pyx_XGOTREF(__pyx_t_1);
+    /*try:*/ {
+
+      /* "licensing/machine.py":76
+ *         pass
+ *     try:
+ *         import uuid             # <<<<<<<<<<<<<<
+ *         node = uuid.getnode()
+ *         # detect the random fallback: multicast bit set = random node
+*/
+      __pyx_t_13 = __Pyx_Import(__pyx_mstate_global->__pyx_n_u_uuid, 0, 0, NULL, 0); if (unlikely(!__pyx_t_13)) __PYX_ERR(0, 76, __pyx_L46_error)
+      __pyx_t_4 = __pyx_t_13;
+      __Pyx_GOTREF(__pyx_t_4);
+      __pyx_v_uuid = __pyx_t_4;
+      __pyx_t_4 = 0;
+
+      /* "licensing/machine.py":77
+ *     try:
+ *         import uuid
+ *         node = uuid.getnode()             # <<<<<<<<<<<<<<
+ *         # detect the random fallback: multicast bit set = random node
+ *         if not (node >> 40) & 0x01:
+*/
+      __pyx_t_5 = __pyx_v_uuid;
+      __Pyx_INCREF(__pyx_t_5);
+      __pyx_t_8 = 0;
+      {
+        PyObject *__pyx_callargs[2] = {__pyx_t_5, NULL};
+        __pyx_t_4 = __Pyx_PyObject_FastCallMethod((PyObject*)__pyx_mstate_global->__pyx_n_u_getnode, __pyx_callargs+__pyx_t_8, (1-__pyx_t_8) | (1*__Pyx_PY_VECTORCALL_ARGUMENTS_OFFSET));
+        __Pyx_XDECREF(__pyx_t_5); __pyx_t_5 = 0;
+        if (unlikely(!__pyx_t_4)) __PYX_ERR(0, 77, __pyx_L46_error)
+        __Pyx_GOTREF(__pyx_t_4);
+      }
+      __pyx_v_node = __pyx_t_4;
+      __pyx_t_4 = 0;
+
+      /* "licensing/machine.py":79
+ *         node = uuid.getnode()
+ *         # detect the random fallback: multicast bit set = random node
+ *         if not (node >> 40) & 0x01:             # <<<<<<<<<<<<<<
+ *             return "%012x" % node
+ *     except Exception:
+*/
+      __pyx_t_4 = __Pyx_PyLong_RshiftObjC(__pyx_v_node, __pyx_mstate_global->__pyx_int_40, 40, 0, 0); if (unlikely(!__pyx_t_4)) __PYX_ERR(0, 79, __pyx_L46_error)
+      __Pyx_GOTREF(__pyx_t_4);
+      __pyx_t_5 = __Pyx_PyLong_AndObjC(__pyx_t_4, __pyx_mstate_global->__pyx_int_1, 0x01, 0, 0); if (unlikely(!__pyx_t_5)) __PYX_ERR(0, 79, __pyx_L46_error)
+      __Pyx_GOTREF(__pyx_t_5);
+      __Pyx_DECREF(__pyx_t_4); __pyx_t_4 = 0;
+      __pyx_t_20 = __Pyx_PyObject_IsTrue(__pyx_t_5); if (unlikely((__pyx_t_20 < 0))) __PYX_ERR(0, 79, __pyx_L46_error)
+      __Pyx_DECREF(__pyx_t_5); __pyx_t_5 = 0;
+      __pyx_t_10 = (!__pyx_t_20);
+
+
+      if (__pyx_t_10) {
+
+
+        /* "licensing/machine.py":80
+ *         # detect the random fallback: multicast bit set = random node
+ *         if not (node >> 40) & 0x01:
+ *             return "%012x" % node             # <<<<<<<<<<<<<<
+ *     except Exception:
+ *         pass
+*/
+        __pyx_t_5 = __Pyx_PyUnicode_FormatSafe(__pyx_mstate_global->__pyx_kp_u_012x, __pyx_v_node); if (unlikely(!__pyx_t_5)) __PYX_ERR(0, 80, __pyx_L46_error)
+        __Pyx_GOTREF(__pyx_t_5);
+        {
+          PyObject *__pyx_temp;
+          {
+            __pyx_temp = __pyx_r;
+            __pyx_r = ((PyObject*)__pyx_t_5);
+          }
+          __Pyx_XDECREF(__pyx_temp);
+        }
+        __pyx_t_5 = 0;
+        goto __pyx_L50_try_return;
+
+        /* "licensing/machine.py":79
+ *         node = uuid.getnode()
+ *         # detect the random fallback: multicast bit set = random node
+ *         if not (node >> 40) & 0x01:             # <<<<<<<<<<<<<<
+ *             return "%012x" % node
+ *     except Exception:
+*/
+      }
+
+      /* "licensing/machine.py":75
+ *     except OSError:
+ *         pass
+ *     try:             # <<<<<<<<<<<<<<
+ *         import uuid
+ *         node = uuid.getnode()
+*/
+    }
+    __Pyx_XDECREF(__pyx_t_3); __pyx_t_3 = 0;
+    __Pyx_XDECREF(__pyx_t_2); __pyx_t_2 = 0;
+    __Pyx_XDECREF(__pyx_t_1); __pyx_t_1 = 0;
+    goto __pyx_L51_try_end;
+    __pyx_L46_error:;
+    __Pyx_XDECREF(__pyx_t_14); __pyx_t_14 = 0;
+    __Pyx_XDECREF(__pyx_t_4); __pyx_t_4 = 0;
+    __Pyx_XDECREF(__pyx_t_5); __pyx_t_5 = 0;
+    __Pyx_XDECREF(__pyx_t_6); __pyx_t_6 = 0;
+    __Pyx_XDECREF(__pyx_t_7); __pyx_t_7 = 0;
+
+    /* "licensing/machine.py":81
+ *         if not (node >> 40) & 0x01:
+ *             return "%012x" % node
+ *     except Exception:             # <<<<<<<<<<<<<<
+ *         pass
+ *     return ""
+*/
+    __pyx_t_21 = __Pyx_PyErr_ExceptionMatches(((PyObject *)(((PyTypeObject*)PyExc_Exception))));
+    if (__pyx_t_21) {
+      __Pyx_ErrRestore(0,0,0);
+      goto __pyx_L47_exception_handled;
+    }
+    goto __pyx_L48_except_error;
+
+    /* "licensing/machine.py":75
+ *     except OSError:
+ *         pass
+ *     try:             # <<<<<<<<<<<<<<
+ *         import uuid
+ *         node = uuid.getnode()
+*/
+    __pyx_L48_except_error:;
+    __Pyx_XGIVEREF(__pyx_t_3);
+    __Pyx_XGIVEREF(__pyx_t_2);
+    __Pyx_XGIVEREF(__pyx_t_1);
+    __Pyx_ExceptionReset(__pyx_t_3, __pyx_t_2, __pyx_t_1);
+    goto __pyx_L1_error;
+    __pyx_L50_try_return:;
+    __Pyx_XGIVEREF(__pyx_t_3);
+    __Pyx_XGIVEREF(__pyx_t_2);
+    __Pyx_XGIVEREF(__pyx_t_1);
+    __Pyx_ExceptionReset(__pyx_t_3, __pyx_t_2, __pyx_t_1);
+    goto __pyx_L0;
+    __pyx_L47_exception_handled:;
+    __Pyx_XGIVEREF(__pyx_t_3);
+    __Pyx_XGIVEREF(__pyx_t_2);
+    __Pyx_XGIVEREF(__pyx_t_1);
+    __Pyx_ExceptionReset(__pyx_t_3, __pyx_t_2, __pyx_t_1);
+    __pyx_L51_try_end:;
+  }
+
+  /* "licensing/machine.py":83
+ *     except Exception:
+ *         pass
+ *     return ""             # <<<<<<<<<<<<<<
+ * 
+ * 
+*/
+  {
+    PyObject *__pyx_temp;
+    {
+      __pyx_temp = __pyx_r;
+      __Pyx_INCREF(__pyx_mstate_global->__pyx_kp_u__3);
+      __pyx_r = __pyx_mstate_global->__pyx_kp_u__3;
+    }
+    __Pyx_XDECREF(__pyx_temp);
+  }
+  goto __pyx_L0;
 
   /* "licensing/machine.py":56
  * 
  * 
  * def _mac() -> str:             # <<<<<<<<<<<<<<
- *     try:
- *         import uuid
+ *     # /sys/class/net is stable and needs no subprocess; uuid.getnode() falls
+ *     # back to a RANDOM node value per process when no lookup source works
 */
 
   /* function exit code */
   __pyx_L1_error:;
   __Pyx_XDECREF(__pyx_t_4);
+  __Pyx_XDECREF(__pyx_t_5);
   __Pyx_XDECREF(__pyx_t_6);
+  __Pyx_XDECREF(__pyx_t_7);
+  __Pyx_XDECREF(__pyx_t_14);
   __Pyx_AddTraceback("licensing.machine._mac", __pyx_clineno, __pyx_lineno, __pyx_filename);
   __pyx_r = NULL;
   __pyx_L0:;
+  __Pyx_XDECREF(__pyx_v_sysdir);
+  __Pyx_XDECREF(__pyx_v_fh);
+  __Pyx_XDECREF(__pyx_v_mac);
   __Pyx_XDECREF(__pyx_v_uuid);
+  __Pyx_XDECREF(__pyx_v_node);
   __Pyx_XGIVEREF(__pyx_r);
   __Pyx_RefNannyFinishContext();
   return __pyx_r;
 }
 
-/* "licensing/machine.py":64
+/* "licensing/machine.py":86
  * 
  * 
  * def fingerprint_sources() -> List[str]:             # <<<<<<<<<<<<<<
@@ -4260,7 +4891,7 @@ static PyObject *__pyx_pf_9licensing_7machine_4fingerprint_sources(CYTHON_UNUSED
   int __pyx_clineno = 0;
   __Pyx_RefNannySetupContext("fingerprint_sources", 0);
 
-  /* "licensing/machine.py":68
+  /* "licensing/machine.py":90
  *     return [
  *         "M1",
  *         _read_machine_id(),             # <<<<<<<<<<<<<<
@@ -4268,7 +4899,7 @@ static PyObject *__pyx_pf_9licensing_7machine_4fingerprint_sources(CYTHON_UNUSED
  *         platform.node(),
 */
   __pyx_t_2 = NULL;
-  __Pyx_GetModuleGlobalName(__pyx_t_3, __pyx_mstate_global->__pyx_n_u_read_machine_id); if (unlikely(!__pyx_t_3)) __PYX_ERR(0, 68, __pyx_L1_error)
+  __Pyx_GetModuleGlobalName(__pyx_t_3, __pyx_mstate_global->__pyx_n_u_read_machine_id); if (unlikely(!__pyx_t_3)) __PYX_ERR(0, 90, __pyx_L1_error)
   __Pyx_GOTREF(__pyx_t_3);
   __pyx_t_4 = 1;
   #if CYTHON_UNPACK_METHODS
@@ -4287,11 +4918,11 @@ static PyObject *__pyx_pf_9licensing_7machine_4fingerprint_sources(CYTHON_UNUSED
     __pyx_t_1 = __Pyx_PyObject_FastCall((PyObject*)__pyx_t_3, __pyx_callargs+__pyx_t_4, (1-__pyx_t_4) | (__pyx_t_4*__Pyx_PY_VECTORCALL_ARGUMENTS_OFFSET));
     __Pyx_XDECREF(__pyx_t_2); __pyx_t_2 = 0;
     __Pyx_DECREF(__pyx_t_3); __pyx_t_3 = 0;
-    if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 68, __pyx_L1_error)
+    if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 90, __pyx_L1_error)
     __Pyx_GOTREF(__pyx_t_1);
   }
 
-  /* "licensing/machine.py":69
+  /* "licensing/machine.py":91
  *         "M1",
  *         _read_machine_id(),
  *         _mac(),             # <<<<<<<<<<<<<<
@@ -4299,7 +4930,7 @@ static PyObject *__pyx_pf_9licensing_7machine_4fingerprint_sources(CYTHON_UNUSED
  *         platform.machine(),
 */
   __pyx_t_2 = NULL;
-  __Pyx_GetModuleGlobalName(__pyx_t_5, __pyx_mstate_global->__pyx_n_u_mac); if (unlikely(!__pyx_t_5)) __PYX_ERR(0, 69, __pyx_L1_error)
+  __Pyx_GetModuleGlobalName(__pyx_t_5, __pyx_mstate_global->__pyx_n_u_mac); if (unlikely(!__pyx_t_5)) __PYX_ERR(0, 91, __pyx_L1_error)
   __Pyx_GOTREF(__pyx_t_5);
   __pyx_t_4 = 1;
   #if CYTHON_UNPACK_METHODS
@@ -4318,11 +4949,11 @@ static PyObject *__pyx_pf_9licensing_7machine_4fingerprint_sources(CYTHON_UNUSED
     __pyx_t_3 = __Pyx_PyObject_FastCall((PyObject*)__pyx_t_5, __pyx_callargs+__pyx_t_4, (1-__pyx_t_4) | (__pyx_t_4*__Pyx_PY_VECTORCALL_ARGUMENTS_OFFSET));
     __Pyx_XDECREF(__pyx_t_2); __pyx_t_2 = 0;
     __Pyx_DECREF(__pyx_t_5); __pyx_t_5 = 0;
-    if (unlikely(!__pyx_t_3)) __PYX_ERR(0, 69, __pyx_L1_error)
+    if (unlikely(!__pyx_t_3)) __PYX_ERR(0, 91, __pyx_L1_error)
     __Pyx_GOTREF(__pyx_t_3);
   }
 
-  /* "licensing/machine.py":70
+  /* "licensing/machine.py":92
  *         _read_machine_id(),
  *         _mac(),
  *         platform.node(),             # <<<<<<<<<<<<<<
@@ -4330,9 +4961,9 @@ static PyObject *__pyx_pf_9licensing_7machine_4fingerprint_sources(CYTHON_UNUSED
  *         platform.processor(),
 */
   __pyx_t_2 = NULL;
-  __Pyx_GetModuleGlobalName(__pyx_t_6, __pyx_mstate_global->__pyx_n_u_platform); if (unlikely(!__pyx_t_6)) __PYX_ERR(0, 70, __pyx_L1_error)
+  __Pyx_GetModuleGlobalName(__pyx_t_6, __pyx_mstate_global->__pyx_n_u_platform); if (unlikely(!__pyx_t_6)) __PYX_ERR(0, 92, __pyx_L1_error)
   __Pyx_GOTREF(__pyx_t_6);
-  __pyx_t_7 = __Pyx_PyObject_GetAttrStr(__pyx_t_6, __pyx_mstate_global->__pyx_n_u_node); if (unlikely(!__pyx_t_7)) __PYX_ERR(0, 70, __pyx_L1_error)
+  __pyx_t_7 = __Pyx_PyObject_GetAttrStr(__pyx_t_6, __pyx_mstate_global->__pyx_n_u_node); if (unlikely(!__pyx_t_7)) __PYX_ERR(0, 92, __pyx_L1_error)
   __Pyx_GOTREF(__pyx_t_7);
   __Pyx_DECREF(__pyx_t_6); __pyx_t_6 = 0;
   __pyx_t_4 = 1;
@@ -4352,11 +4983,11 @@ static PyObject *__pyx_pf_9licensing_7machine_4fingerprint_sources(CYTHON_UNUSED
     __pyx_t_5 = __Pyx_PyObject_FastCall((PyObject*)__pyx_t_7, __pyx_callargs+__pyx_t_4, (1-__pyx_t_4) | (__pyx_t_4*__Pyx_PY_VECTORCALL_ARGUMENTS_OFFSET));
     __Pyx_XDECREF(__pyx_t_2); __pyx_t_2 = 0;
     __Pyx_DECREF(__pyx_t_7); __pyx_t_7 = 0;
-    if (unlikely(!__pyx_t_5)) __PYX_ERR(0, 70, __pyx_L1_error)
+    if (unlikely(!__pyx_t_5)) __PYX_ERR(0, 92, __pyx_L1_error)
     __Pyx_GOTREF(__pyx_t_5);
   }
 
-  /* "licensing/machine.py":71
+  /* "licensing/machine.py":93
  *         _mac(),
  *         platform.node(),
  *         platform.machine(),             # <<<<<<<<<<<<<<
@@ -4364,9 +4995,9 @@ static PyObject *__pyx_pf_9licensing_7machine_4fingerprint_sources(CYTHON_UNUSED
  *         platform.system() + " " + platform.release(),
 */
   __pyx_t_2 = NULL;
-  __Pyx_GetModuleGlobalName(__pyx_t_6, __pyx_mstate_global->__pyx_n_u_platform); if (unlikely(!__pyx_t_6)) __PYX_ERR(0, 71, __pyx_L1_error)
+  __Pyx_GetModuleGlobalName(__pyx_t_6, __pyx_mstate_global->__pyx_n_u_platform); if (unlikely(!__pyx_t_6)) __PYX_ERR(0, 93, __pyx_L1_error)
   __Pyx_GOTREF(__pyx_t_6);
-  __pyx_t_8 = __Pyx_PyObject_GetAttrStr(__pyx_t_6, __pyx_mstate_global->__pyx_n_u_machine); if (unlikely(!__pyx_t_8)) __PYX_ERR(0, 71, __pyx_L1_error)
+  __pyx_t_8 = __Pyx_PyObject_GetAttrStr(__pyx_t_6, __pyx_mstate_global->__pyx_n_u_machine); if (unlikely(!__pyx_t_8)) __PYX_ERR(0, 93, __pyx_L1_error)
   __Pyx_GOTREF(__pyx_t_8);
   __Pyx_DECREF(__pyx_t_6); __pyx_t_6 = 0;
   __pyx_t_4 = 1;
@@ -4386,11 +5017,11 @@ static PyObject *__pyx_pf_9licensing_7machine_4fingerprint_sources(CYTHON_UNUSED
     __pyx_t_7 = __Pyx_PyObject_FastCall((PyObject*)__pyx_t_8, __pyx_callargs+__pyx_t_4, (1-__pyx_t_4) | (__pyx_t_4*__Pyx_PY_VECTORCALL_ARGUMENTS_OFFSET));
     __Pyx_XDECREF(__pyx_t_2); __pyx_t_2 = 0;
     __Pyx_DECREF(__pyx_t_8); __pyx_t_8 = 0;
-    if (unlikely(!__pyx_t_7)) __PYX_ERR(0, 71, __pyx_L1_error)
+    if (unlikely(!__pyx_t_7)) __PYX_ERR(0, 93, __pyx_L1_error)
     __Pyx_GOTREF(__pyx_t_7);
   }
 
-  /* "licensing/machine.py":72
+  /* "licensing/machine.py":94
  *         platform.node(),
  *         platform.machine(),
  *         platform.processor(),             # <<<<<<<<<<<<<<
@@ -4398,9 +5029,9 @@ static PyObject *__pyx_pf_9licensing_7machine_4fingerprint_sources(CYTHON_UNUSED
  *         str(os.stat("/").st_dev) if os.path.exists("/") else "",
 */
   __pyx_t_2 = NULL;
-  __Pyx_GetModuleGlobalName(__pyx_t_6, __pyx_mstate_global->__pyx_n_u_platform); if (unlikely(!__pyx_t_6)) __PYX_ERR(0, 72, __pyx_L1_error)
+  __Pyx_GetModuleGlobalName(__pyx_t_6, __pyx_mstate_global->__pyx_n_u_platform); if (unlikely(!__pyx_t_6)) __PYX_ERR(0, 94, __pyx_L1_error)
   __Pyx_GOTREF(__pyx_t_6);
-  __pyx_t_9 = __Pyx_PyObject_GetAttrStr(__pyx_t_6, __pyx_mstate_global->__pyx_n_u_processor); if (unlikely(!__pyx_t_9)) __PYX_ERR(0, 72, __pyx_L1_error)
+  __pyx_t_9 = __Pyx_PyObject_GetAttrStr(__pyx_t_6, __pyx_mstate_global->__pyx_n_u_processor); if (unlikely(!__pyx_t_9)) __PYX_ERR(0, 94, __pyx_L1_error)
   __Pyx_GOTREF(__pyx_t_9);
   __Pyx_DECREF(__pyx_t_6); __pyx_t_6 = 0;
   __pyx_t_4 = 1;
@@ -4420,11 +5051,11 @@ static PyObject *__pyx_pf_9licensing_7machine_4fingerprint_sources(CYTHON_UNUSED
     __pyx_t_8 = __Pyx_PyObject_FastCall((PyObject*)__pyx_t_9, __pyx_callargs+__pyx_t_4, (1-__pyx_t_4) | (__pyx_t_4*__Pyx_PY_VECTORCALL_ARGUMENTS_OFFSET));
     __Pyx_XDECREF(__pyx_t_2); __pyx_t_2 = 0;
     __Pyx_DECREF(__pyx_t_9); __pyx_t_9 = 0;
-    if (unlikely(!__pyx_t_8)) __PYX_ERR(0, 72, __pyx_L1_error)
+    if (unlikely(!__pyx_t_8)) __PYX_ERR(0, 94, __pyx_L1_error)
     __Pyx_GOTREF(__pyx_t_8);
   }
 
-  /* "licensing/machine.py":73
+  /* "licensing/machine.py":95
  *         platform.machine(),
  *         platform.processor(),
  *         platform.system() + " " + platform.release(),             # <<<<<<<<<<<<<<
@@ -4432,9 +5063,9 @@ static PyObject *__pyx_pf_9licensing_7machine_4fingerprint_sources(CYTHON_UNUSED
  *     ]
 */
   __pyx_t_2 = NULL;
-  __Pyx_GetModuleGlobalName(__pyx_t_6, __pyx_mstate_global->__pyx_n_u_platform); if (unlikely(!__pyx_t_6)) __PYX_ERR(0, 73, __pyx_L1_error)
+  __Pyx_GetModuleGlobalName(__pyx_t_6, __pyx_mstate_global->__pyx_n_u_platform); if (unlikely(!__pyx_t_6)) __PYX_ERR(0, 95, __pyx_L1_error)
   __Pyx_GOTREF(__pyx_t_6);
-  __pyx_t_10 = __Pyx_PyObject_GetAttrStr(__pyx_t_6, __pyx_mstate_global->__pyx_n_u_system); if (unlikely(!__pyx_t_10)) __PYX_ERR(0, 73, __pyx_L1_error)
+  __pyx_t_10 = __Pyx_PyObject_GetAttrStr(__pyx_t_6, __pyx_mstate_global->__pyx_n_u_system); if (unlikely(!__pyx_t_10)) __PYX_ERR(0, 95, __pyx_L1_error)
   __Pyx_GOTREF(__pyx_t_10);
   __Pyx_DECREF(__pyx_t_6); __pyx_t_6 = 0;
   __pyx_t_4 = 1;
@@ -4454,16 +5085,16 @@ static PyObject *__pyx_pf_9licensing_7machine_4fingerprint_sources(CYTHON_UNUSED
     __pyx_t_9 = __Pyx_PyObject_FastCall((PyObject*)__pyx_t_10, __pyx_callargs+__pyx_t_4, (1-__pyx_t_4) | (__pyx_t_4*__Pyx_PY_VECTORCALL_ARGUMENTS_OFFSET));
     __Pyx_XDECREF(__pyx_t_2); __pyx_t_2 = 0;
     __Pyx_DECREF(__pyx_t_10); __pyx_t_10 = 0;
-    if (unlikely(!__pyx_t_9)) __PYX_ERR(0, 73, __pyx_L1_error)
+    if (unlikely(!__pyx_t_9)) __PYX_ERR(0, 95, __pyx_L1_error)
     __Pyx_GOTREF(__pyx_t_9);
   }
-  __pyx_t_10 = PyNumber_Add(__pyx_t_9, __pyx_mstate_global->__pyx_kp_u__4); if (unlikely(!__pyx_t_10)) __PYX_ERR(0, 73, __pyx_L1_error)
+  __pyx_t_10 = PyNumber_Add(__pyx_t_9, __pyx_mstate_global->__pyx_kp_u__5); if (unlikely(!__pyx_t_10)) __PYX_ERR(0, 95, __pyx_L1_error)
   __Pyx_GOTREF(__pyx_t_10);
   __Pyx_DECREF(__pyx_t_9); __pyx_t_9 = 0;
   __pyx_t_2 = NULL;
-  __Pyx_GetModuleGlobalName(__pyx_t_6, __pyx_mstate_global->__pyx_n_u_platform); if (unlikely(!__pyx_t_6)) __PYX_ERR(0, 73, __pyx_L1_error)
+  __Pyx_GetModuleGlobalName(__pyx_t_6, __pyx_mstate_global->__pyx_n_u_platform); if (unlikely(!__pyx_t_6)) __PYX_ERR(0, 95, __pyx_L1_error)
   __Pyx_GOTREF(__pyx_t_6);
-  __pyx_t_11 = __Pyx_PyObject_GetAttrStr(__pyx_t_6, __pyx_mstate_global->__pyx_n_u_release); if (unlikely(!__pyx_t_11)) __PYX_ERR(0, 73, __pyx_L1_error)
+  __pyx_t_11 = __Pyx_PyObject_GetAttrStr(__pyx_t_6, __pyx_mstate_global->__pyx_n_u_release); if (unlikely(!__pyx_t_11)) __PYX_ERR(0, 95, __pyx_L1_error)
   __Pyx_GOTREF(__pyx_t_11);
   __Pyx_DECREF(__pyx_t_6); __pyx_t_6 = 0;
   __pyx_t_4 = 1;
@@ -4483,44 +5114,44 @@ static PyObject *__pyx_pf_9licensing_7machine_4fingerprint_sources(CYTHON_UNUSED
     __pyx_t_9 = __Pyx_PyObject_FastCall((PyObject*)__pyx_t_11, __pyx_callargs+__pyx_t_4, (1-__pyx_t_4) | (__pyx_t_4*__Pyx_PY_VECTORCALL_ARGUMENTS_OFFSET));
     __Pyx_XDECREF(__pyx_t_2); __pyx_t_2 = 0;
     __Pyx_DECREF(__pyx_t_11); __pyx_t_11 = 0;
-    if (unlikely(!__pyx_t_9)) __PYX_ERR(0, 73, __pyx_L1_error)
+    if (unlikely(!__pyx_t_9)) __PYX_ERR(0, 95, __pyx_L1_error)
     __Pyx_GOTREF(__pyx_t_9);
   }
-  __pyx_t_11 = __Pyx_PyNumber_Add_object_object(__pyx_t_10, __pyx_t_9); if (unlikely(!__pyx_t_11)) __PYX_ERR(0, 73, __pyx_L1_error)
+  __pyx_t_11 = __Pyx_PyNumber_Add_object_object(__pyx_t_10, __pyx_t_9); if (unlikely(!__pyx_t_11)) __PYX_ERR(0, 95, __pyx_L1_error)
   __Pyx_GOTREF(__pyx_t_11);
   __Pyx_DECREF(__pyx_t_10); __pyx_t_10 = 0;
   __Pyx_DECREF(__pyx_t_9); __pyx_t_9 = 0;
 
-  /* "licensing/machine.py":74
+  /* "licensing/machine.py":96
  *         platform.processor(),
  *         platform.system() + " " + platform.release(),
  *         str(os.stat("/").st_dev) if os.path.exists("/") else "",             # <<<<<<<<<<<<<<
  *     ]
  * 
 */
-  __Pyx_GetModuleGlobalName(__pyx_t_6, __pyx_mstate_global->__pyx_n_u_os); if (unlikely(!__pyx_t_6)) __PYX_ERR(0, 74, __pyx_L1_error)
+  __Pyx_GetModuleGlobalName(__pyx_t_6, __pyx_mstate_global->__pyx_n_u_os); if (unlikely(!__pyx_t_6)) __PYX_ERR(0, 96, __pyx_L1_error)
   __Pyx_GOTREF(__pyx_t_6);
-  __pyx_t_12 = __Pyx_PyObject_GetAttrStr(__pyx_t_6, __pyx_mstate_global->__pyx_n_u_path); if (unlikely(!__pyx_t_12)) __PYX_ERR(0, 74, __pyx_L1_error)
+  __pyx_t_12 = __Pyx_PyObject_GetAttrStr(__pyx_t_6, __pyx_mstate_global->__pyx_n_u_path); if (unlikely(!__pyx_t_12)) __PYX_ERR(0, 96, __pyx_L1_error)
   __Pyx_GOTREF(__pyx_t_12);
   __Pyx_DECREF(__pyx_t_6); __pyx_t_6 = 0;
   __pyx_t_2 = __pyx_t_12;
   __Pyx_INCREF(__pyx_t_2);
   __pyx_t_4 = 0;
   {
-    PyObject *__pyx_callargs[2] = {__pyx_t_2, __pyx_mstate_global->__pyx_kp_u__5};
+    PyObject *__pyx_callargs[2] = {__pyx_t_2, __pyx_mstate_global->__pyx_kp_u__6};
     __pyx_t_10 = __Pyx_PyObject_FastCallMethod((PyObject*)__pyx_mstate_global->__pyx_n_u_exists, __pyx_callargs+__pyx_t_4, (2-__pyx_t_4) | (1*__Pyx_PY_VECTORCALL_ARGUMENTS_OFFSET));
     __Pyx_XDECREF(__pyx_t_2); __pyx_t_2 = 0;
     __Pyx_DECREF(__pyx_t_12); __pyx_t_12 = 0;
-    if (unlikely(!__pyx_t_10)) __PYX_ERR(0, 74, __pyx_L1_error)
+    if (unlikely(!__pyx_t_10)) __PYX_ERR(0, 96, __pyx_L1_error)
     __Pyx_GOTREF(__pyx_t_10);
   }
-  __pyx_t_13 = __Pyx_PyObject_IsTrue(__pyx_t_10); if (unlikely((__pyx_t_13 < 0))) __PYX_ERR(0, 74, __pyx_L1_error)
+  __pyx_t_13 = __Pyx_PyObject_IsTrue(__pyx_t_10); if (unlikely((__pyx_t_13 < 0))) __PYX_ERR(0, 96, __pyx_L1_error)
   __Pyx_DECREF(__pyx_t_10); __pyx_t_10 = 0;
   if (__pyx_t_13) {
     __pyx_t_12 = NULL;
-    __Pyx_GetModuleGlobalName(__pyx_t_2, __pyx_mstate_global->__pyx_n_u_os); if (unlikely(!__pyx_t_2)) __PYX_ERR(0, 74, __pyx_L1_error)
+    __Pyx_GetModuleGlobalName(__pyx_t_2, __pyx_mstate_global->__pyx_n_u_os); if (unlikely(!__pyx_t_2)) __PYX_ERR(0, 96, __pyx_L1_error)
     __Pyx_GOTREF(__pyx_t_2);
-    __pyx_t_6 = __Pyx_PyObject_GetAttrStr(__pyx_t_2, __pyx_mstate_global->__pyx_n_u_stat); if (unlikely(!__pyx_t_6)) __PYX_ERR(0, 74, __pyx_L1_error)
+    __pyx_t_6 = __Pyx_PyObject_GetAttrStr(__pyx_t_2, __pyx_mstate_global->__pyx_n_u_stat); if (unlikely(!__pyx_t_6)) __PYX_ERR(0, 96, __pyx_L1_error)
     __Pyx_GOTREF(__pyx_t_6);
     __Pyx_DECREF(__pyx_t_2); __pyx_t_2 = 0;
     __pyx_t_4 = 1;
@@ -4536,17 +5167,17 @@ static PyObject *__pyx_pf_9licensing_7machine_4fingerprint_sources(CYTHON_UNUSED
     }
     #endif
     {
-      PyObject *__pyx_callargs[2] = {__pyx_t_12, __pyx_mstate_global->__pyx_kp_u__5};
+      PyObject *__pyx_callargs[2] = {__pyx_t_12, __pyx_mstate_global->__pyx_kp_u__6};
       __pyx_t_10 = __Pyx_PyObject_FastCall((PyObject*)__pyx_t_6, __pyx_callargs+__pyx_t_4, (2-__pyx_t_4) | (__pyx_t_4*__Pyx_PY_VECTORCALL_ARGUMENTS_OFFSET));
       __Pyx_XDECREF(__pyx_t_12); __pyx_t_12 = 0;
       __Pyx_DECREF(__pyx_t_6); __pyx_t_6 = 0;
-      if (unlikely(!__pyx_t_10)) __PYX_ERR(0, 74, __pyx_L1_error)
+      if (unlikely(!__pyx_t_10)) __PYX_ERR(0, 96, __pyx_L1_error)
       __Pyx_GOTREF(__pyx_t_10);
     }
-    __pyx_t_6 = __Pyx_PyObject_GetAttrStr(__pyx_t_10, __pyx_mstate_global->__pyx_n_u_st_dev); if (unlikely(!__pyx_t_6)) __PYX_ERR(0, 74, __pyx_L1_error)
+    __pyx_t_6 = __Pyx_PyObject_GetAttrStr(__pyx_t_10, __pyx_mstate_global->__pyx_n_u_st_dev); if (unlikely(!__pyx_t_6)) __PYX_ERR(0, 96, __pyx_L1_error)
     __Pyx_GOTREF(__pyx_t_6);
     __Pyx_DECREF(__pyx_t_10); __pyx_t_10 = 0;
-    __pyx_t_10 = __Pyx_PyObject_Unicode(__pyx_t_6); if (unlikely(!__pyx_t_10)) __PYX_ERR(0, 74, __pyx_L1_error)
+    __pyx_t_10 = __Pyx_PyObject_Unicode(__pyx_t_6); if (unlikely(!__pyx_t_10)) __PYX_ERR(0, 96, __pyx_L1_error)
     __Pyx_GOTREF(__pyx_t_10);
     __Pyx_DECREF(__pyx_t_6); __pyx_t_6 = 0;
     __pyx_t_9 = __pyx_t_10;
@@ -4557,32 +5188,32 @@ static PyObject *__pyx_pf_9licensing_7machine_4fingerprint_sources(CYTHON_UNUSED
   }
 
 
-  /* "licensing/machine.py":66
+  /* "licensing/machine.py":88
  * def fingerprint_sources() -> List[str]:
  *     """Ordered list of raw fingerprint inputs (also exposed for display)."""
  *     return [             # <<<<<<<<<<<<<<
  *         "M1",
  *         _read_machine_id(),
 */
-  __pyx_t_10 = PyList_New(8); if (unlikely(!__pyx_t_10)) __PYX_ERR(0, 66, __pyx_L1_error)
+  __pyx_t_10 = PyList_New(8); if (unlikely(!__pyx_t_10)) __PYX_ERR(0, 88, __pyx_L1_error)
   __Pyx_GOTREF(__pyx_t_10);
   __Pyx_INCREF(__pyx_mstate_global->__pyx_n_u_M1);
   __Pyx_GIVEREF(__pyx_mstate_global->__pyx_n_u_M1);
-  if (__Pyx_PyList_SET_ITEM(__pyx_t_10, 0, __pyx_mstate_global->__pyx_n_u_M1) != (0)) __PYX_ERR(0, 66, __pyx_L1_error);
+  if (__Pyx_PyList_SET_ITEM(__pyx_t_10, 0, __pyx_mstate_global->__pyx_n_u_M1) != (0)) __PYX_ERR(0, 88, __pyx_L1_error);
   __Pyx_GIVEREF(__pyx_t_1);
-  if (__Pyx_PyList_SET_ITEM(__pyx_t_10, 1, __pyx_t_1) != (0)) __PYX_ERR(0, 66, __pyx_L1_error);
+  if (__Pyx_PyList_SET_ITEM(__pyx_t_10, 1, __pyx_t_1) != (0)) __PYX_ERR(0, 88, __pyx_L1_error);
   __Pyx_GIVEREF(__pyx_t_3);
-  if (__Pyx_PyList_SET_ITEM(__pyx_t_10, 2, __pyx_t_3) != (0)) __PYX_ERR(0, 66, __pyx_L1_error);
+  if (__Pyx_PyList_SET_ITEM(__pyx_t_10, 2, __pyx_t_3) != (0)) __PYX_ERR(0, 88, __pyx_L1_error);
   __Pyx_GIVEREF(__pyx_t_5);
-  if (__Pyx_PyList_SET_ITEM(__pyx_t_10, 3, __pyx_t_5) != (0)) __PYX_ERR(0, 66, __pyx_L1_error);
+  if (__Pyx_PyList_SET_ITEM(__pyx_t_10, 3, __pyx_t_5) != (0)) __PYX_ERR(0, 88, __pyx_L1_error);
   __Pyx_GIVEREF(__pyx_t_7);
-  if (__Pyx_PyList_SET_ITEM(__pyx_t_10, 4, __pyx_t_7) != (0)) __PYX_ERR(0, 66, __pyx_L1_error);
+  if (__Pyx_PyList_SET_ITEM(__pyx_t_10, 4, __pyx_t_7) != (0)) __PYX_ERR(0, 88, __pyx_L1_error);
   __Pyx_GIVEREF(__pyx_t_8);
-  if (__Pyx_PyList_SET_ITEM(__pyx_t_10, 5, __pyx_t_8) != (0)) __PYX_ERR(0, 66, __pyx_L1_error);
+  if (__Pyx_PyList_SET_ITEM(__pyx_t_10, 5, __pyx_t_8) != (0)) __PYX_ERR(0, 88, __pyx_L1_error);
   __Pyx_GIVEREF(__pyx_t_11);
-  if (__Pyx_PyList_SET_ITEM(__pyx_t_10, 6, __pyx_t_11) != (0)) __PYX_ERR(0, 66, __pyx_L1_error);
+  if (__Pyx_PyList_SET_ITEM(__pyx_t_10, 6, __pyx_t_11) != (0)) __PYX_ERR(0, 88, __pyx_L1_error);
   __Pyx_GIVEREF(__pyx_t_9);
-  if (__Pyx_PyList_SET_ITEM(__pyx_t_10, 7, __pyx_t_9) != (0)) __PYX_ERR(0, 66, __pyx_L1_error);
+  if (__Pyx_PyList_SET_ITEM(__pyx_t_10, 7, __pyx_t_9) != (0)) __PYX_ERR(0, 88, __pyx_L1_error);
   __pyx_t_1 = 0;
   __pyx_t_3 = 0;
   __pyx_t_5 = 0;
@@ -4601,7 +5232,7 @@ static PyObject *__pyx_pf_9licensing_7machine_4fingerprint_sources(CYTHON_UNUSED
   __pyx_t_10 = 0;
   goto __pyx_L0;
 
-  /* "licensing/machine.py":64
+  /* "licensing/machine.py":86
  * 
  * 
  * def fingerprint_sources() -> List[str]:             # <<<<<<<<<<<<<<
@@ -4630,7 +5261,7 @@ static PyObject *__pyx_pf_9licensing_7machine_4fingerprint_sources(CYTHON_UNUSED
   return __pyx_r;
 }
 
-/* "licensing/machine.py":78
+/* "licensing/machine.py":100
  * 
  * 
  * def machine_code() -> str:             # <<<<<<<<<<<<<<
@@ -4677,7 +5308,7 @@ static PyObject *__pyx_pf_9licensing_7machine_6machine_code(CYTHON_UNUSED PyObje
   int __pyx_clineno = 0;
   __Pyx_RefNannySetupContext("machine_code", 0);
 
-  /* "licensing/machine.py":80
+  /* "licensing/machine.py":102
  * def machine_code() -> str:
  *     """Stable machine code, formatted ``M1-XXXX-XXXX-XXXX-XXXX``."""
  *     raw = "|".join(fingerprint_sources()).encode("utf-8", "replace")             # <<<<<<<<<<<<<<
@@ -4685,7 +5316,7 @@ static PyObject *__pyx_pf_9licensing_7machine_6machine_code(CYTHON_UNUSED PyObje
  *     groups = [digest[i:i + 4] for i in range(0, 16, 4)]
 */
   __pyx_t_2 = NULL;
-  __Pyx_GetModuleGlobalName(__pyx_t_3, __pyx_mstate_global->__pyx_n_u_fingerprint_sources); if (unlikely(!__pyx_t_3)) __PYX_ERR(0, 80, __pyx_L1_error)
+  __Pyx_GetModuleGlobalName(__pyx_t_3, __pyx_mstate_global->__pyx_n_u_fingerprint_sources); if (unlikely(!__pyx_t_3)) __PYX_ERR(0, 102, __pyx_L1_error)
   __Pyx_GOTREF(__pyx_t_3);
   __pyx_t_4 = 1;
   #if CYTHON_UNPACK_METHODS
@@ -4704,19 +5335,19 @@ static PyObject *__pyx_pf_9licensing_7machine_6machine_code(CYTHON_UNUSED PyObje
     __pyx_t_1 = __Pyx_PyObject_FastCall((PyObject*)__pyx_t_3, __pyx_callargs+__pyx_t_4, (1-__pyx_t_4) | (__pyx_t_4*__Pyx_PY_VECTORCALL_ARGUMENTS_OFFSET));
     __Pyx_XDECREF(__pyx_t_2); __pyx_t_2 = 0;
     __Pyx_DECREF(__pyx_t_3); __pyx_t_3 = 0;
-    if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 80, __pyx_L1_error)
+    if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 102, __pyx_L1_error)
     __Pyx_GOTREF(__pyx_t_1);
   }
-  __pyx_t_3 = PyUnicode_Join(__pyx_mstate_global->__pyx_kp_u__6, __pyx_t_1); if (unlikely(!__pyx_t_3)) __PYX_ERR(0, 80, __pyx_L1_error)
+  __pyx_t_3 = PyUnicode_Join(__pyx_mstate_global->__pyx_kp_u__7, __pyx_t_1); if (unlikely(!__pyx_t_3)) __PYX_ERR(0, 102, __pyx_L1_error)
   __Pyx_GOTREF(__pyx_t_3);
   __Pyx_DECREF(__pyx_t_1); __pyx_t_1 = 0;
-  __pyx_t_1 = PyUnicode_AsEncodedString(((PyObject*)__pyx_t_3), __pyx_k_utf_8, __pyx_k_replace); if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 80, __pyx_L1_error)
+  __pyx_t_1 = PyUnicode_AsEncodedString(((PyObject*)__pyx_t_3), __pyx_k_utf_8, __pyx_k_replace); if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 102, __pyx_L1_error)
   __Pyx_GOTREF(__pyx_t_1);
   __Pyx_DECREF(__pyx_t_3); __pyx_t_3 = 0;
   __pyx_v_raw = ((PyObject*)__pyx_t_1);
   __pyx_t_1 = 0;
 
-  /* "licensing/machine.py":81
+  /* "licensing/machine.py":103
  *     """Stable machine code, formatted ``M1-XXXX-XXXX-XXXX-XXXX``."""
  *     raw = "|".join(fingerprint_sources()).encode("utf-8", "replace")
  *     digest = hashlib.sha256(raw).hexdigest().upper()             # <<<<<<<<<<<<<<
@@ -4724,9 +5355,9 @@ static PyObject *__pyx_pf_9licensing_7machine_6machine_code(CYTHON_UNUSED PyObje
  *     return "M1-" + "-".join(groups)
 */
   __pyx_t_7 = NULL;
-  __Pyx_GetModuleGlobalName(__pyx_t_8, __pyx_mstate_global->__pyx_n_u_hashlib); if (unlikely(!__pyx_t_8)) __PYX_ERR(0, 81, __pyx_L1_error)
+  __Pyx_GetModuleGlobalName(__pyx_t_8, __pyx_mstate_global->__pyx_n_u_hashlib); if (unlikely(!__pyx_t_8)) __PYX_ERR(0, 103, __pyx_L1_error)
   __Pyx_GOTREF(__pyx_t_8);
-  __pyx_t_9 = __Pyx_PyObject_GetAttrStr(__pyx_t_8, __pyx_mstate_global->__pyx_n_u_sha256); if (unlikely(!__pyx_t_9)) __PYX_ERR(0, 81, __pyx_L1_error)
+  __pyx_t_9 = __Pyx_PyObject_GetAttrStr(__pyx_t_8, __pyx_mstate_global->__pyx_n_u_sha256); if (unlikely(!__pyx_t_9)) __PYX_ERR(0, 103, __pyx_L1_error)
   __Pyx_GOTREF(__pyx_t_9);
   __Pyx_DECREF(__pyx_t_8); __pyx_t_8 = 0;
   __pyx_t_4 = 1;
@@ -4746,7 +5377,7 @@ static PyObject *__pyx_pf_9licensing_7machine_6machine_code(CYTHON_UNUSED PyObje
     __pyx_t_6 = __Pyx_PyObject_FastCall((PyObject*)__pyx_t_9, __pyx_callargs+__pyx_t_4, (2-__pyx_t_4) | (__pyx_t_4*__Pyx_PY_VECTORCALL_ARGUMENTS_OFFSET));
     __Pyx_XDECREF(__pyx_t_7); __pyx_t_7 = 0;
     __Pyx_DECREF(__pyx_t_9); __pyx_t_9 = 0;
-    if (unlikely(!__pyx_t_6)) __PYX_ERR(0, 81, __pyx_L1_error)
+    if (unlikely(!__pyx_t_6)) __PYX_ERR(0, 103, __pyx_L1_error)
     __Pyx_GOTREF(__pyx_t_6);
   }
   __pyx_t_5 = __pyx_t_6;
@@ -4757,7 +5388,7 @@ static PyObject *__pyx_pf_9licensing_7machine_6machine_code(CYTHON_UNUSED PyObje
     __pyx_t_2 = __Pyx_PyObject_FastCallMethod((PyObject*)__pyx_mstate_global->__pyx_n_u_hexdigest, __pyx_callargs+__pyx_t_4, (1-__pyx_t_4) | (1*__Pyx_PY_VECTORCALL_ARGUMENTS_OFFSET));
     __Pyx_XDECREF(__pyx_t_5); __pyx_t_5 = 0;
     __Pyx_DECREF(__pyx_t_6); __pyx_t_6 = 0;
-    if (unlikely(!__pyx_t_2)) __PYX_ERR(0, 81, __pyx_L1_error)
+    if (unlikely(!__pyx_t_2)) __PYX_ERR(0, 103, __pyx_L1_error)
     __Pyx_GOTREF(__pyx_t_2);
   }
   __pyx_t_3 = __pyx_t_2;
@@ -4768,13 +5399,13 @@ static PyObject *__pyx_pf_9licensing_7machine_6machine_code(CYTHON_UNUSED PyObje
     __pyx_t_1 = __Pyx_PyObject_FastCallMethod((PyObject*)__pyx_mstate_global->__pyx_n_u_upper, __pyx_callargs+__pyx_t_4, (1-__pyx_t_4) | (1*__Pyx_PY_VECTORCALL_ARGUMENTS_OFFSET));
     __Pyx_XDECREF(__pyx_t_3); __pyx_t_3 = 0;
     __Pyx_DECREF(__pyx_t_2); __pyx_t_2 = 0;
-    if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 81, __pyx_L1_error)
+    if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 103, __pyx_L1_error)
     __Pyx_GOTREF(__pyx_t_1);
   }
   __pyx_v_digest = __pyx_t_1;
   __pyx_t_1 = 0;
 
-  /* "licensing/machine.py":82
+  /* "licensing/machine.py":104
  *     raw = "|".join(fingerprint_sources()).encode("utf-8", "replace")
  *     digest = hashlib.sha256(raw).hexdigest().upper()
  *     groups = [digest[i:i + 4] for i in range(0, 16, 4)]             # <<<<<<<<<<<<<<
@@ -4782,30 +5413,30 @@ static PyObject *__pyx_pf_9licensing_7machine_6machine_code(CYTHON_UNUSED PyObje
  * 
 */
   { /* enter inner scope */
-    __pyx_t_1 = PyList_New(0); if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 82, __pyx_L1_error)
+    __pyx_t_1 = PyList_New(0); if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 104, __pyx_L1_error)
     __Pyx_GOTREF(__pyx_t_1);
     for (__pyx_t_10 = 0; __pyx_t_10 < 16; __pyx_t_10+=4) {
       __pyx_7genexpr__pyx_v_i = __pyx_t_10;
-      __pyx_t_2 = __Pyx_PyObject_GetSlice(__pyx_v_digest, __pyx_7genexpr__pyx_v_i, (__pyx_7genexpr__pyx_v_i + 4), NULL, NULL, NULL, 1, 1, 1); if (unlikely(!__pyx_t_2)) __PYX_ERR(0, 82, __pyx_L1_error)
+      __pyx_t_2 = __Pyx_PyObject_GetSlice(__pyx_v_digest, __pyx_7genexpr__pyx_v_i, (__pyx_7genexpr__pyx_v_i + 4), NULL, NULL, NULL, 1, 1, 1); if (unlikely(!__pyx_t_2)) __PYX_ERR(0, 104, __pyx_L1_error)
       __Pyx_GOTREF(__pyx_t_2);
       __Pyx_GIVEREF(__pyx_t_2);
-      if (unlikely(__Pyx_ListComp_AppendAndDecref(__pyx_t_1, __pyx_t_2))) __PYX_ERR(0, 82, __pyx_L1_error)
+      if (unlikely(__Pyx_ListComp_AppendAndDecref(__pyx_t_1, __pyx_t_2))) __PYX_ERR(0, 104, __pyx_L1_error)
       __pyx_t_2 = 0;
     }
   } /* exit inner scope */
   __pyx_v_groups = ((PyObject*)__pyx_t_1);
   __pyx_t_1 = 0;
 
-  /* "licensing/machine.py":83
+  /* "licensing/machine.py":105
  *     digest = hashlib.sha256(raw).hexdigest().upper()
  *     groups = [digest[i:i + 4] for i in range(0, 16, 4)]
  *     return "M1-" + "-".join(groups)             # <<<<<<<<<<<<<<
  * 
  * 
 */
-  __pyx_t_1 = PyUnicode_Join(__pyx_mstate_global->__pyx_kp_u__7, __pyx_v_groups); if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 83, __pyx_L1_error)
+  __pyx_t_1 = PyUnicode_Join(__pyx_mstate_global->__pyx_kp_u__8, __pyx_v_groups); if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 105, __pyx_L1_error)
   __Pyx_GOTREF(__pyx_t_1);
-  __pyx_t_2 = __Pyx_PyUnicode_Concat(__pyx_mstate_global->__pyx_kp_u_M1_2, __pyx_t_1); if (unlikely(!__pyx_t_2)) __PYX_ERR(0, 83, __pyx_L1_error)
+  __pyx_t_2 = __Pyx_PyUnicode_Concat(__pyx_mstate_global->__pyx_kp_u_M1_2, __pyx_t_1); if (unlikely(!__pyx_t_2)) __PYX_ERR(0, 105, __pyx_L1_error)
   __Pyx_GOTREF(__pyx_t_2);
   __Pyx_DECREF(__pyx_t_1); __pyx_t_1 = 0;
   {
@@ -4819,7 +5450,7 @@ static PyObject *__pyx_pf_9licensing_7machine_6machine_code(CYTHON_UNUSED PyObje
   __pyx_t_2 = 0;
   goto __pyx_L0;
 
-  /* "licensing/machine.py":78
+  /* "licensing/machine.py":100
  * 
  * 
  * def machine_code() -> str:             # <<<<<<<<<<<<<<
@@ -5301,8 +5932,8 @@ __Pyx_RefNannySetupContext("PyInit_machine", 0);
  * 
  * 
  * def _mac() -> str:             # <<<<<<<<<<<<<<
- *     try:
- *         import uuid
+ *     # /sys/class/net is stable and needs no subprocess; uuid.getnode() falls
+ *     # back to a RANDOM node value per process when no lookup source works
 */
   __pyx_t_4 = __Pyx_PyDict_NewPresized(1); if (unlikely(!__pyx_t_4)) __PYX_ERR(0, 56, __pyx_L1_error)
   __Pyx_GOTREF(__pyx_t_4);
@@ -5317,67 +5948,67 @@ __Pyx_RefNannySetupContext("PyInit_machine", 0);
   if (PyDict_SetItem(__pyx_mstate_global->__pyx_d, __pyx_mstate_global->__pyx_n_u_mac, __pyx_t_2) < (0)) __PYX_ERR(0, 56, __pyx_L1_error)
   __Pyx_DECREF(__pyx_t_2); __pyx_t_2 = 0;
 
-  /* "licensing/machine.py":64
+  /* "licensing/machine.py":86
  * 
  * 
  * def fingerprint_sources() -> List[str]:             # <<<<<<<<<<<<<<
  *     """Ordered list of raw fingerprint inputs (also exposed for display)."""
  *     return [
 */
-  __pyx_t_2 = __Pyx_PyDict_NewPresized(1); if (unlikely(!__pyx_t_2)) __PYX_ERR(0, 64, __pyx_L1_error)
+  __pyx_t_2 = __Pyx_PyDict_NewPresized(1); if (unlikely(!__pyx_t_2)) __PYX_ERR(0, 86, __pyx_L1_error)
   __Pyx_GOTREF(__pyx_t_2);
-  if (PyDict_SetItem(__pyx_t_2, __pyx_mstate_global->__pyx_n_u_return, __pyx_mstate_global->__pyx_kp_u_List_str) < (0)) __PYX_ERR(0, 64, __pyx_L1_error)
-  __pyx_t_4 = __Pyx_CyFunction_New(&__pyx_mdef_9licensing_7machine_5fingerprint_sources, 0, __pyx_mstate_global->__pyx_n_u_fingerprint_sources, NULL, __pyx_mstate_global->__pyx_n_u_licensing_machine, __pyx_mstate_global->__pyx_d, ((PyObject *)__pyx_mstate_global->__pyx_codeobj_tab[2])); if (unlikely(!__pyx_t_4)) __PYX_ERR(0, 64, __pyx_L1_error)
+  if (PyDict_SetItem(__pyx_t_2, __pyx_mstate_global->__pyx_n_u_return, __pyx_mstate_global->__pyx_kp_u_List_str) < (0)) __PYX_ERR(0, 86, __pyx_L1_error)
+  __pyx_t_4 = __Pyx_CyFunction_New(&__pyx_mdef_9licensing_7machine_5fingerprint_sources, 0, __pyx_mstate_global->__pyx_n_u_fingerprint_sources, NULL, __pyx_mstate_global->__pyx_n_u_licensing_machine, __pyx_mstate_global->__pyx_d, ((PyObject *)__pyx_mstate_global->__pyx_codeobj_tab[2])); if (unlikely(!__pyx_t_4)) __PYX_ERR(0, 86, __pyx_L1_error)
   __Pyx_GOTREF(__pyx_t_4);
   #if CYTHON_COMPILING_IN_CPYTHON && PY_VERSION_HEX >= 0x030E0000
   PyUnstable_Object_EnableDeferredRefcount(__pyx_t_4);
   #endif
   __Pyx_CyFunction_SetAnnotationsDict(__pyx_t_4, __pyx_t_2);
   __Pyx_DECREF(__pyx_t_2); __pyx_t_2 = 0;
-  if (PyDict_SetItem(__pyx_mstate_global->__pyx_d, __pyx_mstate_global->__pyx_n_u_fingerprint_sources, __pyx_t_4) < (0)) __PYX_ERR(0, 64, __pyx_L1_error)
+  if (PyDict_SetItem(__pyx_mstate_global->__pyx_d, __pyx_mstate_global->__pyx_n_u_fingerprint_sources, __pyx_t_4) < (0)) __PYX_ERR(0, 86, __pyx_L1_error)
   __Pyx_DECREF(__pyx_t_4); __pyx_t_4 = 0;
 
-  /* "licensing/machine.py":78
+  /* "licensing/machine.py":100
  * 
  * 
  * def machine_code() -> str:             # <<<<<<<<<<<<<<
  *     """Stable machine code, formatted ``M1-XXXX-XXXX-XXXX-XXXX``."""
  *     raw = "|".join(fingerprint_sources()).encode("utf-8", "replace")
 */
-  __pyx_t_4 = __Pyx_PyDict_NewPresized(1); if (unlikely(!__pyx_t_4)) __PYX_ERR(0, 78, __pyx_L1_error)
+  __pyx_t_4 = __Pyx_PyDict_NewPresized(1); if (unlikely(!__pyx_t_4)) __PYX_ERR(0, 100, __pyx_L1_error)
   __Pyx_GOTREF(__pyx_t_4);
-  if (PyDict_SetItem(__pyx_t_4, __pyx_mstate_global->__pyx_n_u_return, __pyx_mstate_global->__pyx_n_u_str) < (0)) __PYX_ERR(0, 78, __pyx_L1_error)
-  __pyx_t_2 = __Pyx_CyFunction_New(&__pyx_mdef_9licensing_7machine_7machine_code, 0, __pyx_mstate_global->__pyx_n_u_machine_code, NULL, __pyx_mstate_global->__pyx_n_u_licensing_machine, __pyx_mstate_global->__pyx_d, ((PyObject *)__pyx_mstate_global->__pyx_codeobj_tab[3])); if (unlikely(!__pyx_t_2)) __PYX_ERR(0, 78, __pyx_L1_error)
+  if (PyDict_SetItem(__pyx_t_4, __pyx_mstate_global->__pyx_n_u_return, __pyx_mstate_global->__pyx_n_u_str) < (0)) __PYX_ERR(0, 100, __pyx_L1_error)
+  __pyx_t_2 = __Pyx_CyFunction_New(&__pyx_mdef_9licensing_7machine_7machine_code, 0, __pyx_mstate_global->__pyx_n_u_machine_code, NULL, __pyx_mstate_global->__pyx_n_u_licensing_machine, __pyx_mstate_global->__pyx_d, ((PyObject *)__pyx_mstate_global->__pyx_codeobj_tab[3])); if (unlikely(!__pyx_t_2)) __PYX_ERR(0, 100, __pyx_L1_error)
   __Pyx_GOTREF(__pyx_t_2);
   #if CYTHON_COMPILING_IN_CPYTHON && PY_VERSION_HEX >= 0x030E0000
   PyUnstable_Object_EnableDeferredRefcount(__pyx_t_2);
   #endif
   __Pyx_CyFunction_SetAnnotationsDict(__pyx_t_2, __pyx_t_4);
   __Pyx_DECREF(__pyx_t_4); __pyx_t_4 = 0;
-  if (PyDict_SetItem(__pyx_mstate_global->__pyx_d, __pyx_mstate_global->__pyx_n_u_machine_code, __pyx_t_2) < (0)) __PYX_ERR(0, 78, __pyx_L1_error)
+  if (PyDict_SetItem(__pyx_mstate_global->__pyx_d, __pyx_mstate_global->__pyx_n_u_machine_code, __pyx_t_2) < (0)) __PYX_ERR(0, 100, __pyx_L1_error)
   __Pyx_DECREF(__pyx_t_2); __pyx_t_2 = 0;
 
-  /* "licensing/machine.py":86
+  /* "licensing/machine.py":108
  * 
  * 
  * if __name__ == "__main__":                             # pragma: no cover             # <<<<<<<<<<<<<<
  *     print(machine_code())
 */
-  __Pyx_GetModuleGlobalName(__pyx_t_2, __pyx_mstate_global->__pyx_n_u_name); if (unlikely(!__pyx_t_2)) __PYX_ERR(0, 86, __pyx_L1_error)
+  __Pyx_GetModuleGlobalName(__pyx_t_2, __pyx_mstate_global->__pyx_n_u_name); if (unlikely(!__pyx_t_2)) __PYX_ERR(0, 108, __pyx_L1_error)
   __Pyx_GOTREF(__pyx_t_2);
-  __pyx_t_5 = __Pyx_PyObject_CompareBoolEq_object_str(__pyx_t_2, __pyx_mstate_global->__pyx_n_u_main, Py_EQ); if (unlikely((__pyx_t_5 < 0))) __PYX_ERR(0, 86, __pyx_L1_error)
+  __pyx_t_5 = __Pyx_PyObject_CompareBoolEq_object_str(__pyx_t_2, __pyx_mstate_global->__pyx_n_u_main, Py_EQ); if (unlikely((__pyx_t_5 < 0))) __PYX_ERR(0, 108, __pyx_L1_error)
   __Pyx_DECREF(__pyx_t_2); __pyx_t_2 = 0;
   if (__pyx_t_5) {
 
 
-    /* "licensing/machine.py":87
+    /* "licensing/machine.py":109
  * 
  * if __name__ == "__main__":                             # pragma: no cover
  *     print(machine_code())             # <<<<<<<<<<<<<<
 */
     __pyx_t_4 = NULL;
     __pyx_t_7 = NULL;
-    __Pyx_GetModuleGlobalName(__pyx_t_8, __pyx_mstate_global->__pyx_n_u_machine_code); if (unlikely(!__pyx_t_8)) __PYX_ERR(0, 87, __pyx_L1_error)
+    __Pyx_GetModuleGlobalName(__pyx_t_8, __pyx_mstate_global->__pyx_n_u_machine_code); if (unlikely(!__pyx_t_8)) __PYX_ERR(0, 109, __pyx_L1_error)
     __Pyx_GOTREF(__pyx_t_8);
     __pyx_t_9 = 1;
     {
@@ -5385,7 +6016,7 @@ __Pyx_RefNannySetupContext("PyInit_machine", 0);
       __pyx_t_6 = __Pyx_PyObject_FastCall((PyObject*)__pyx_t_8, __pyx_callargs+__pyx_t_9, (1-__pyx_t_9) | (__pyx_t_9*__Pyx_PY_VECTORCALL_ARGUMENTS_OFFSET));
       __Pyx_XDECREF(__pyx_t_7); __pyx_t_7 = 0;
       __Pyx_DECREF(__pyx_t_8); __pyx_t_8 = 0;
-      if (unlikely(!__pyx_t_6)) __PYX_ERR(0, 87, __pyx_L1_error)
+      if (unlikely(!__pyx_t_6)) __PYX_ERR(0, 109, __pyx_L1_error)
       __Pyx_GOTREF(__pyx_t_6);
     }
     __pyx_t_9 = 1;
@@ -5394,12 +6025,12 @@ __Pyx_RefNannySetupContext("PyInit_machine", 0);
       __pyx_t_2 = __Pyx_PyObject_FastCall((PyObject*)__pyx_builtin_print, __pyx_callargs+__pyx_t_9, (2-__pyx_t_9) | (__pyx_t_9*__Pyx_PY_VECTORCALL_ARGUMENTS_OFFSET));
       __Pyx_XDECREF(__pyx_t_4); __pyx_t_4 = 0;
       __Pyx_DECREF(__pyx_t_6); __pyx_t_6 = 0;
-      if (unlikely(!__pyx_t_2)) __PYX_ERR(0, 87, __pyx_L1_error)
+      if (unlikely(!__pyx_t_2)) __PYX_ERR(0, 109, __pyx_L1_error)
       __Pyx_GOTREF(__pyx_t_2);
     }
     __Pyx_DECREF(__pyx_t_2); __pyx_t_2 = 0;
 
-    /* "licensing/machine.py":86
+    /* "licensing/machine.py":108
  * 
  * 
  * if __name__ == "__main__":                             # pragma: no cover             # <<<<<<<<<<<<<<
@@ -5460,7 +6091,7 @@ static int __Pyx_InitCachedBuiltins(__pyx_mstatetype *__pyx_mstate) {
   const char *__pyx_filename = NULL;
   int __pyx_clineno = 0;
   CYTHON_UNUSED_VAR(__pyx_mstate);
-  __pyx_builtin_print = __Pyx_GetBuiltinName(__pyx_mstate->__pyx_n_u_print); if (!__pyx_builtin_print) __PYX_ERR(0, 87, __pyx_L1_error)
+  __pyx_builtin_print = __Pyx_GetBuiltinName(__pyx_mstate->__pyx_n_u_print); if (!__pyx_builtin_print) __PYX_ERR(0, 109, __pyx_L1_error)
   __pyx_builtin_open = __Pyx_GetBuiltinName(__pyx_mstate->__pyx_n_u_open); if (!__pyx_builtin_open) __PYX_ERR(0, 26, __pyx_L1_error)
 
   /* Cached unbound methods */
@@ -5529,10 +6160,24 @@ static int __Pyx_InitCachedConstants(__pyx_mstatetype *__pyx_mstate) {
     __Pyx_GOTREF(__pyx_mstate_global->__pyx_tuple[3]);
   }
   __Pyx_GIVEREF(__pyx_mstate_global->__pyx_tuple[3]);
+
+  /* "licensing/machine.py":68
+ *                 with open("/sys/class/net/%s/address" % sysdir, "r",
+ *                           encoding="ascii") as fh:
+ *                     mac = fh.read().strip().replace(":", "")             # <<<<<<<<<<<<<<
+ *                 if mac and mac.strip("0"):           # skip all-zero MACs
+ *                     return mac
+*/
+  {
+    PyObject* __pyx_temp[2] = {__pyx_mstate_global->__pyx_kp_u__4, __pyx_mstate_global->__pyx_kp_u__3};
+    __pyx_mstate_global->__pyx_tuple[4] = __Pyx_PyTuple_FromArray(__pyx_temp, 2); if (unlikely(!__pyx_mstate_global->__pyx_tuple[4])) __PYX_ERR(0, 68, __pyx_L1_error)
+    __Pyx_GOTREF(__pyx_mstate_global->__pyx_tuple[4]);
+  }
+  __Pyx_GIVEREF(__pyx_mstate_global->__pyx_tuple[4]);
   #if CYTHON_IMMORTAL_CONSTANTS
   {
     PyObject **table = __pyx_mstate->__pyx_tuple;
-    for (Py_ssize_t i=0; i<4; ++i) {
+    for (Py_ssize_t i=0; i<5; ++i) {
       #if PY_VERSION_HEX >= 0x030F0000
       PyUnstable_SetImmortal(table[i]);
       #elif CYTHON_COMPILING_IN_CPYTHON_FREETHREADING
@@ -5566,32 +6211,32 @@ static int __Pyx_InitConstants(__pyx_mstatetype *__pyx_mstate) {
   int __pyx_clineno = 0;
   CYTHON_UNUSED_VAR(__pyx_mstate);
   {
-    const struct { const unsigned int length: 5; } str_length_index[] = {{0},{1},{1},{5},{1},{2},{4},{1},{1},{15},{24},{1},{9},{3},{31},{20},{5},{1},{18},{22},{14},{4},{2},{11},{7},{12},{1},{20},{12},{9},{8},{8},{8},{10},{8},{12},{8},{13},{4},{16},{18},{14},{18},{6},{6},{8},{6},{2},{19},{7},{6},{7},{9},{1},{5},{5},{1},{17},{4},{7},{12},{4},{4},{2},{3},{4},{8},{5},{9},{1},{3},{4},{7},{6},{3},{10},{6},{5},{10},{6},{4},{6},{3},{5},{10},{3},{6},{4},{7},{6},{5},{4},{1},{6},{5},{6}};
-    const struct { const unsigned int length: 8; } bytes_length_index[] = {{31},{92},{223},{90}};
+    const struct { const unsigned int length: 5; } str_length_index[] = {{0},{1},{1},{5},{1},{2},{4},{1},{1},{15},{14},{25},{24},{1},{1},{1},{9},{3},{31},{20},{5},{1},{18},{22},{14},{4},{2},{11},{7},{12},{1},{20},{12},{9},{8},{8},{8},{10},{8},{12},{8},{13},{4},{16},{5},{18},{14},{18},{6},{6},{8},{6},{2},{19},{7},{6},{7},{9},{1},{5},{5},{1},{17},{4},{7},{2},{3},{7},{12},{4},{4},{2},{3},{4},{8},{5},{9},{1},{3},{4},{7},{7},{6},{3},{10},{6},{5},{10},{6},{4},{6},{3},{5},{10},{3},{6},{6},{4},{7},{6},{5},{4},{1},{6},{5},{6}};
+    const struct { const unsigned int length: 8; } bytes_length_index[] = {{159},{92},{223},{90}};
     #ifndef CYTHON_COMPRESS_STRINGS
       #define CYTHON_COMPRESS_STRINGS 0
     #endif
-    #if (CYTHON_COMPRESS_STRINGS) == 1 /* compression: zlib (845 bytes) */
-static const char cstring[] = "x\332eRMo\333F\020\265S\271\241\035\245\221?\022\327-\212Vnb\030Ae\225v\232\026\315\241\240%%1b\305\221S\047-\232\200X\223Ci\021\212\244w\227\n\t\364\220#\217{\334#\217<\362\350\237\241#\217\376\t\375\t\0352r\022 \300rgv9\357\315\233\231\375a\363\316\317\372n\324jY-f\353;\3556\010\253=&\326\210z\320\242v{BX\333\245\247m\3734\344\237\334\377qH\271\370\207\013\366\272\257\267\236\037=\374\363\245q\334{\325\247\026\363\271\357\210W\035\026\007\302\0372\022\214b\227Z\340q\352\r/\361;A\034\n\247\365\333\277\217\237\364\3766\017\217:\306\241\3317:\217\017\236\366\016\216\236\271D8>\033\367\242\000\230\350\302\004\321\037oON\016\272e\352\276\336\177\317\365(\244\366Q\000\336\023\210\007!\260\370\005qC\350E\246i>\213#\374\272\324\022\346S\210\30418\246I<\317\027D\000\3766\301\023\300*\047\242\242\264N\350Y\245\035\023\352U\326\267C\267\n\365\310\270\262g!q/}\001\274DQnZ>\363C\201Z\020i\231\014\210m\316\n5\251Mx\354Y\324\337\371\020\304-\022\210\220\201\211\307 \024\226[\305y\246`\304\202Sb\275\261\t{K=\233\0161\001x\226oc\347P\"\027\334\0319\245\317\002F=ar?d\026\360!\010\317\267a\210\364\001\037\021>\302i\215 z\217\247\324g0\244\002\306\374\315\2071\354\314\324\225\231g\356\245^\314\006%\233\217\035\305A\242B\"F\301\254\367U\332\200\371\230\224\373\2141\362\266\254\225\201\013\204\003\003,\312c\241\307A\330\340\220\320\025\250f\367\227\373<p\251\250\2662\037\307\246\3310\3418\004.lL\200O\010\027\rxx:\243\346q\271P\262\300\251\t:\006\214\022q\200\302\303\000\237D\210\003\237L\312)sl\323\336.nX\342\273\257\022R\324\026\212\033\215B\273\221D\222\2515\365W:(\256\325\313\363\331t\356\226$\027\265\245\344\307\344D6\247\253[\251\225\255\347\363\371\306y\263\250]O^\312GJW\335t)\333\314\036\346\325\325 q\244!\217\221hE\355);\275\223\206\231\221=\317k\271Q\324\256%\367\345\212\334\223\200(c:\367\215j\376\367\345\334\302b\242\311\371\351\362\355\324(\264\305b\371\246\034HG\365\322\215\354\247\234\024\2155\271\217\361\273\352E\252\027\215U\251\027k\337*\275\324[\277^\324\256\276\343""\311]\331\221gU\001\213E}E\336E=\363EcYn\250\355t+C\367{5IO\262\255\\;\277\202\262\353\r\251\251/\324\203\024\271W\247\253\267\323NzVr\336\303\250Ajc%\006\222]|F\275\274.#\205\221(\272X{p^\211\271\047\047\352u\326\314\3662$[\227\\5+i\027X\250>\235\373N\r*\257Dk_\253\371B\253\047XbC.\310Ai\264\362\252!\227\220\020\315U\204o\242\366+\351v\266\215\275\324\020\231\354\047 u\331U\365t?\205\354\327\274\231\377~>\370\037\023^\277L";
-    PyObject *data = __Pyx_DecompressString(cstring, 845, 1);
+    #if (CYTHON_COMPRESS_STRINGS) == 1 /* compression: zlib (978 bytes) */
+static const char cstring[] = "x\332eRAS\333F\024\306\211I\0148\305\306\244\024:\235\326$0L\246\306\221I(\223t\246#\300Ih \304\020\222\3514\031\315ZZ\331;\221%\261\2732\366L\0179\352\270\307=\356QG\035}\354O\360QG~B~B\237\204I:\355\214\244\267\373\364\336\267\337\367\275\375iu\355\241\326\030\324jf\215Z\332f\275\216\271Y\357!\263K\\\\#V\235\rY\335t\020cu\027\363\377\354\326X\035Y\026\305\260\355#ZwH\273n\265\003\366\257\366\207O~;$\214\377\3118\375p\244\325N\217\237\275y\247\2374\337\037\021\223z\314\263\371\373=:\364\271\327\241\310\357\016\035bb\227\021\267s\215\260\351\017\003n\327v\376z\361\262\371\207qx\274\247\037\032G\372\336\213\203W\315\203\343\327\016\342\266G{\315\201\217)\337\307}\350\376\232=;;\330O\217>\322\216\256\260\236\007\304:\366\261\373\022\017[\001\246\303\267\310\tps`\030\306\353\341\000\336}br\343\025\036\360\023l\033\006r]\217#\216\341\267\201]\216i\266\030\020\236F;p\3154\366\020q\263\350Y\201\223\225\272\250\227\305\363\0009\327k\216Y\332E\230az\324\0138p\201N\323\240\030Y\306D\250A,\304LB\020\033\272&\3616\277T2\023\371<\240\330\200\255\037p\323\311\212]\203Sd\34262?Z\210^\020\327\"\0358\005\273\246g\201}\300\223qfw\355tM}J\\n0/\240&f\035\314]\317\302\035\200\367Y\027\261.\014\255\213\007W\375\204x\024w\010\307=\366\361\313,6\047\024\235\354e\334\"\324\361 7I_\013\200\223q\212\354\201\3050Y`\213x\327\237\014#\243\340S\017\0100\217R\212.R\361\024;\0301L1\224\231\020@\247K\003\227ana\033\005\016\007\202\215\307\333\314w\010\317>)\005\006fZ\270\317`8\300\005\316\201\253\005\017\361Y\320\236\234\000\227\024\036\340\t_\320\302a\246\234\3640\324\362\241\017\212\002\037.L\000\327\241\337O\357\000\003\377\266\032\360\001\355\237\276\t\321\347\331\251\351[I\241\030\376.l\251\313\0239P\347Q.)\316\207\027\302\224\345\244TN\212w\222\273\313\262<^\331\216\333\243\302\337\271d\345\236\3725:O\026W\344\252l\252\005\265\035-D;\261\0267GP_\021\217\004\227[\322V\272j%\213\337K-\251,\2460s\305\313\374t2_J\n\363!\027;R\273,\314\205\217\305\2648\225y\271+QR\254@\266![Y\345\\\250\215\247""\276\025\3502?\033\336\013\317Du\\YWf\264\024\347\342\345Q5\311\337\t\337\211\347R\223\373j6Z\215\236\305Y\252\025\332B\027\047\202\312\005``\2515\025Dzt\032\347c=\001\304m\261 \266\004\206.}<\265\"\253\237oMM\317\204\005\221\033\227\357+=)\314$\345\273\242\005>4\325r\364s\214\222\322\242\330\205\372\206|\253\264T\231v\245\0074\200\047\371\333\237X\370@\354\211\363L\324LR\\\020\017\200O\016\304\212e\271\241\326\301\307\322\217\262\257\316\242\365\2700\272\001\264\213%Q\2207\345S\005\330\225q\345\276\332S\347)\346#\250j)\013\224\350\000v\371?\350\362\222\030\310\314\361j\262\370t\244]\331\334\227\037\242j\264\025\001\330\222`\262\232Q\233X\367\203le\253\264\273\360\235\314\245#\006\211%\360\273\225\206B\232*\211Y\000\204p\033\332W\201\373\r\265\021m\200\2270\031-\334\r\261\320\304\276,\252]\205\243_\342j\374d\324\372\007\025\037\013)";
+    PyObject *data = __Pyx_DecompressString(cstring, 978, 1);
     #define __Pyx_DecompressString_LZSS_UNUSED
     if (unlikely(!data)) __PYX_ERR(0, 1, __pyx_L1_error)
     const char* const bytes = __Pyx_PyBytes_AsString(data);
     #if !CYTHON_ASSUME_SAFE_MACROS
     if (likely(bytes)); else { Py_DECREF(data); __PYX_ERR(0, 1, __pyx_L1_error) }
     #endif
-    #else /* compression: none (1147 bytes) */
-static const char bytes[] = " \"%012x--c-rd1.//etc/machine-id/var/lib/dbus/machine-id?List[str]M1-SOFTWARE\\Microsoft\\Cryptographylicensing/machine.pyutf-8|HKEY_LOCAL_MACHINEIOPlatformExpertDeviceIOPlatformUUIDListM1MachineGuidOpenKeyQueryValueEx___Pyx_PyDict_NextRef__annotate____enter____exit____func____main____module____name____qualname____test___is_coroutine_mac_read_machine_idasyncio.coroutinescapture_outputcline_in_tracebackdarwindigestencodingexistsfhfingerprint_sourcesgetnodegroupshashlibhexdigestiioregitemsklicensing.machinelinemachinemachine_codenodeopenosoutpathplatformprintprocessorrrawreadreleasereturnrunsetdefaultsha256splitsplitlinesst_devstatstdoutstrstripsubprocesssyssystemtexttimeouttypingupperuuidvvalueswin32winreg\200\016\210a\330\004\005\330\017\020\330\010\017\210x\220r\230\024\230X\240Q\330\013\014\330\010\017\210q\320\000\026\220a\340\004\n\210#\210U\220!\320\023&\240c\250\027\260\001\260\031\270!\330\004\r\210W\220G\2301\230D\240\n\250\"\250F\260!\330\004\r\210Q\210f\220A\220R\220r\230\022\2303\230d\240%\240u\250A\250S\260\004\260A\330\004\013\2106\220\022\2203\220e\2301\230A\320\000\032\230!\360\006\000\005\t\210\010\220\001\320\021$\240A\330\010\t\330\021\025\220Q\220f\230E\240\031\250,\260a\330\020\024\220B\220e\2302\230V\2401\330\020\023\2201\330\024\033\2301\330\017\020\330\014\r\330\004\007\200s\210*\220C\220q\330\017\020\330\010\t\330\014\022\220*\230D\240\001\330\020\021\220\031\230(\240&\250\001\330\020\037\230v\240U\250&\260\010\270\002\270!\330\014\020\220\010\230\003\230;\240a\330\020\023\320\023$\240C\240q\330\024\033\2304\230v\240Q\240d\250\"\250A\330\017\020\340\004\007\200s\210*\220C\220q\330\017\020\330\010\t\330\021\027\220x\230q\330\024\032\230!\330\024;\2701\330\020\023\2204\220v\230]\250!\2503\250a\330\020\027\220s\230!\2301\330\017\020\340\004\013\2101\320\000\035\230Q\340\004\013\2101\330\010\t\330\010\030\230\001\330\010\014\210A\330\010\020\220\005\220Q\330\010\020\220\010\230\001\330\010\020\220\n\230!\330\010\020\220\007\220s\230\"\230D\240""\002\240(\250(\260!\330\010\013\2101\210B\210e\2201\220D\230\014\240B\240e\2507\260!\260:\270Q";
+    #else /* compression: none (1346 bytes) */
+static const char bytes[] = " \"%012x--c-rd1.//etc/machine-id/sys/class/net/sys/class/net/%s/address/var/lib/dbus/machine-id0:?List[str]M1-SOFTWARE\\Microsoft\\Cryptographylicensing/machine.pyutf-8|HKEY_LOCAL_MACHINEIOPlatformExpertDeviceIOPlatformUUIDListM1MachineGuidOpenKeyQueryValueEx___Pyx_PyDict_NextRef__annotate____enter____exit____func____main____module____name____qualname____test___is_coroutine_mac_read_machine_idasciiasyncio.coroutinescapture_outputcline_in_tracebackdarwindigestencodingexistsfhfingerprint_sourcesgetnodegroupshashlibhexdigestiioregitemsklicensing.machinelinelistdirlomacmachinemachine_codenodeopenosoutpathplatformprintprocessorrrawreadreleasereplacereturnrunsetdefaultsha256splitsplitlinesst_devstatstdoutstrstripsubprocesssyssysdirsystemtexttimeouttypingupperuuidvvalueswin32winreg\200\016\210a\360\n\000\005\006\330\010\014\210J\220f\230A\230R\230x\240q\250\001\330\014\017\210w\220c\230\021\330\020\021\330\014\r\330\025\031\230\021\320\0326\260b\270\010\300\001\330\032#\240<\250q\330\024\032\230\"\230E\240\022\2406\250\022\2508\2601\260E\270\021\330\020\023\2204\220t\2303\230f\240A\240Q\330\024\033\2301\330\023\024\330\020\021\330\013\014\340\004\005\330\017\020\330\010\017\210t\2208\2301\340\010\013\2105\220\005\220S\230\004\230B\230a\330\014\023\2208\2302\230Q\330\013\014\340\004\013\2101\320\000\026\220a\340\004\n\210#\210U\220!\320\023&\240c\250\027\260\001\260\031\270!\330\004\r\210W\220G\2301\230D\240\n\250\"\250F\260!\330\004\r\210Q\210f\220A\220R\220r\230\022\2303\230d\240%\240u\250A\250S\260\004\260A\330\004\013\2106\220\022\2203\220e\2301\230A\320\000\032\230!\360\006\000\005\t\210\010\220\001\320\021$\240A\330\010\t\330\021\025\220Q\220f\230E\240\031\250,\260a\330\020\024\220B\220e\2302\230V\2401\330\020\023\2201\330\024\033\2301\330\017\020\330\014\r\330\004\007\200s\210*\220C\220q\330\017\020\330\010\t\330\014\022\220*\230D\240\001\330\020\021\220\031\230(\240&\250\001\330\020\037\230v\240U\250&\260\010\270\002\270!\330\014\020\220\010\230\003\230;\240a\330""\020\023\320\023$\240C\240q\330\024\033\2304\230v\240Q\240d\250\"\250A\330\017\020\340\004\007\200s\210*\220C\220q\330\017\020\330\010\t\330\021\027\220x\230q\330\024\032\230!\330\024;\2701\330\020\023\2204\220v\230]\250!\2503\250a\330\020\027\220s\230!\2301\330\017\020\340\004\013\2101\320\000\035\230Q\340\004\013\2101\330\010\t\330\010\030\230\001\330\010\014\210A\330\010\020\220\005\220Q\330\010\020\220\010\230\001\330\010\020\220\n\230!\330\010\020\220\007\220s\230\"\230D\240\002\240(\250(\260!\330\010\013\2101\210B\210e\2201\220D\230\014\240B\240e\2507\260!\260:\270Q";
     PyObject *data = NULL;
     #define __Pyx_DecompressString_UNUSED
     #define __Pyx_DecompressString_LZSS_UNUSED
     #endif
     PyObject **stringtab = __pyx_mstate->__pyx_string_tab;
     Py_ssize_t pos = 0;
-    for (int i = 0; i < 96; i++) {
+    for (int i = 0; i < 106; i++) {
       Py_ssize_t bytes_length = str_length_index[i].length;
       PyObject *string = PyUnicode_DecodeUTF8(bytes + pos, bytes_length, NULL);
-      if (likely(string) && i >= 18) PyUnicode_InternInPlace(&string);
+      if (likely(string) && i >= 22) PyUnicode_InternInPlace(&string);
       if (unlikely(!string)) {
         Py_XDECREF(data);
         __PYX_ERR(0, 1, __pyx_L1_error)
@@ -5599,8 +6244,8 @@ static const char bytes[] = " \"%012x--c-rd1.//etc/machine-id/var/lib/dbus/machi
       stringtab[i] = string;
       pos += bytes_length;
     }
-    for (int i = 96; i < 100; i++) {
-      Py_ssize_t bytes_length = bytes_length_index[i-96].length;
+    for (int i = 106; i < 110; i++) {
+      Py_ssize_t bytes_length = bytes_length_index[i-106].length;
       PyObject *string = PyBytes_FromStringAndSize(bytes + pos, bytes_length);
       stringtab[i] = string;
       pos += bytes_length;
@@ -5610,14 +6255,14 @@ static const char bytes[] = " \"%012x--c-rd1.//etc/machine-id/var/lib/dbus/machi
       }
     }
     Py_XDECREF(data);
-    for (Py_ssize_t i = 0; i < 100; i++) {
+    for (Py_ssize_t i = 0; i < 110; i++) {
       if (unlikely(PyObject_Hash(stringtab[i]) == -1)) {
         __PYX_ERR(0, 1, __pyx_L1_error)
       }
     }
     #if CYTHON_IMMORTAL_CONSTANTS
     {
-      PyObject **table = stringtab + 96;
+      PyObject **table = stringtab + 106;
       for (Py_ssize_t i=0; i<4; ++i) {
         #if PY_VERSION_HEX >= 0x030F0000
         PyUnstable_SetImmortal(table[i]);
@@ -5641,8 +6286,8 @@ static const char bytes[] = " \"%012x--c-rd1.//etc/machine-id/var/lib/dbus/machi
   }
   {
     PyObject **numbertab = __pyx_mstate->__pyx_number_tab + 0;
-    int8_t const cint_constants_1[] = {5};
-    for (int i = 0; i < 1; i++) {
+    int8_t const cint_constants_1[] = {1,5,40};
+    for (int i = 0; i < 3; i++) {
       numbertab[i] = PyLong_FromLong(cint_constants_1[i - 0]);
       if (unlikely(!numbertab[i])) __PYX_ERR(0, 1, __pyx_L1_error)
     }
@@ -5650,7 +6295,7 @@ static const char bytes[] = " \"%012x--c-rd1.//etc/machine-id/var/lib/dbus/machi
   #if CYTHON_IMMORTAL_CONSTANTS
   {
     PyObject **table = __pyx_mstate->__pyx_number_tab;
-    for (Py_ssize_t i=0; i<1; ++i) {
+    for (Py_ssize_t i=0; i<3; ++i) {
       #if PY_VERSION_HEX >= 0x030F0000
       PyUnstable_SetImmortal(table[i]);
       #elif CYTHON_COMPILING_IN_CPYTHON_FREETHREADING
@@ -5705,21 +6350,21 @@ static int __Pyx_CreateCodeObjects(__pyx_mstatetype *__pyx_mstate) {
   if (unlikely(!tuple_dedup_map)) return -1;
   {
     const __Pyx_PyCode_New_function_description descr = {0, 0, 0, 9, (unsigned int)(CO_OPTIMIZED|CO_NEWLOCALS), 21};
-    PyObject* const varnames[] = {__pyx_mstate->__pyx_n_u_path, __pyx_mstate->__pyx_n_u_fh, __pyx_mstate->__pyx_n_u_v, __pyx_mstate->__pyx_n_u_subprocess, __pyx_mstate->__pyx_n_u_out, __pyx_mstate->__pyx_n_u_line, __pyx_mstate->__pyx_n_u_winreg, __pyx_mstate->__pyx_n_u_k, __pyx_mstate->__pyx_n_u__9};
+    PyObject* const varnames[] = {__pyx_mstate->__pyx_n_u_path, __pyx_mstate->__pyx_n_u_fh, __pyx_mstate->__pyx_n_u_v, __pyx_mstate->__pyx_n_u_subprocess, __pyx_mstate->__pyx_n_u_out, __pyx_mstate->__pyx_n_u_line, __pyx_mstate->__pyx_n_u_winreg, __pyx_mstate->__pyx_n_u_k, __pyx_mstate->__pyx_n_u__10};
     __pyx_mstate_global->__pyx_codeobj_tab[0] = __Pyx_PyCode_New(descr, varnames, __pyx_mstate->__pyx_kp_u_licensing_machine_py, __pyx_mstate->__pyx_n_u_read_machine_id, __pyx_mstate->__pyx_kp_b_iso88591_A_QfE_a_Be2V1_1_1_s_Cq_D_vU_a_C, tuple_dedup_map); if (unlikely(!__pyx_mstate_global->__pyx_codeobj_tab[0])) goto bad;
   }
   {
-    const __Pyx_PyCode_New_function_description descr = {0, 0, 0, 1, (unsigned int)(CO_OPTIMIZED|CO_NEWLOCALS), 56};
-    PyObject* const varnames[] = {__pyx_mstate->__pyx_n_u_uuid};
-    __pyx_mstate_global->__pyx_codeobj_tab[1] = __Pyx_PyCode_New(descr, varnames, __pyx_mstate->__pyx_kp_u_licensing_machine_py, __pyx_mstate->__pyx_n_u_mac, __pyx_mstate->__pyx_kp_b_iso88591_a_xr_XQ_q, tuple_dedup_map); if (unlikely(!__pyx_mstate_global->__pyx_codeobj_tab[1])) goto bad;
+    const __Pyx_PyCode_New_function_description descr = {0, 0, 0, 5, (unsigned int)(CO_OPTIMIZED|CO_NEWLOCALS), 56};
+    PyObject* const varnames[] = {__pyx_mstate->__pyx_n_u_sysdir, __pyx_mstate->__pyx_n_u_fh, __pyx_mstate->__pyx_n_u_mac_2, __pyx_mstate->__pyx_n_u_uuid, __pyx_mstate->__pyx_n_u_node};
+    __pyx_mstate_global->__pyx_codeobj_tab[1] = __Pyx_PyCode_New(descr, varnames, __pyx_mstate->__pyx_kp_u_licensing_machine_py, __pyx_mstate->__pyx_n_u_mac, __pyx_mstate->__pyx_kp_b_iso88591_a_JfARxq_wc_6b_q_E_6_81E_4t3fAQ, tuple_dedup_map); if (unlikely(!__pyx_mstate_global->__pyx_codeobj_tab[1])) goto bad;
   }
   {
-    const __Pyx_PyCode_New_function_description descr = {0, 0, 0, 0, (unsigned int)(CO_OPTIMIZED|CO_NEWLOCALS), 64};
+    const __Pyx_PyCode_New_function_description descr = {0, 0, 0, 0, (unsigned int)(CO_OPTIMIZED|CO_NEWLOCALS), 86};
     PyObject* const varnames[] = {0};
     __pyx_mstate_global->__pyx_codeobj_tab[2] = __Pyx_PyCode_New(descr, varnames, __pyx_mstate->__pyx_kp_u_licensing_machine_py, __pyx_mstate->__pyx_n_u_fingerprint_sources, __pyx_mstate->__pyx_kp_b_iso88591_Q_1_A_Q_s_D_1Be1D_Be7_Q, tuple_dedup_map); if (unlikely(!__pyx_mstate_global->__pyx_codeobj_tab[2])) goto bad;
   }
   {
-    const __Pyx_PyCode_New_function_description descr = {0, 0, 0, 4, (unsigned int)(CO_OPTIMIZED|CO_NEWLOCALS), 78};
+    const __Pyx_PyCode_New_function_description descr = {0, 0, 0, 4, (unsigned int)(CO_OPTIMIZED|CO_NEWLOCALS), 100};
     PyObject* const varnames[] = {__pyx_mstate->__pyx_n_u_raw, __pyx_mstate->__pyx_n_u_digest, __pyx_mstate->__pyx_n_u_groups, __pyx_mstate->__pyx_n_u_i};
     __pyx_mstate_global->__pyx_codeobj_tab[3] = __Pyx_PyCode_New(descr, varnames, __pyx_mstate->__pyx_kp_u_licensing_machine_py, __pyx_mstate->__pyx_n_u_machine_code, __pyx_mstate->__pyx_kp_b_iso88591_a_U_c_WG1D_F_QfARr_3d_uAS_A_6_3, tuple_dedup_map); if (unlikely(!__pyx_mstate_global->__pyx_codeobj_tab[3])) goto bad;
   }
@@ -7173,6 +7818,195 @@ static int __Pyx_IternextUnpackEndCheck(PyObject *retval, Py_ssize_t expected) {
     return __Pyx_IterFinish();
 }
 
+/* RaiseUnboundLocalError */
+static void __Pyx_RaiseUnboundLocalError(const char *varname) {
+    PyErr_Format(PyExc_UnboundLocalError, "local variable '%s' referenced before assignment", varname);
+}
+
+/* PyLongBinop */
+#if !CYTHON_COMPILING_IN_PYPY
+static PyObject* __Pyx_Fallback___Pyx_PyLong_AndObjC(PyObject *op1, PyObject *op2, int inplace) {
+    return (inplace ? PyNumber_InPlaceAnd : PyNumber_And)(op1, op2);
+}
+#if CYTHON_USE_PYLONG_INTERNALS
+static PyObject* __Pyx_Unpacked___Pyx_PyLong_AndObjC(PyObject *op1, PyObject *op2, long intval, int inplace, int zerodivision_check) {
+    CYTHON_MAYBE_UNUSED_VAR(inplace);
+    CYTHON_UNUSED_VAR(zerodivision_check);
+    const long b = intval;
+    long a;
+    const PY_LONG_LONG llb = intval;
+    PY_LONG_LONG lla;
+    if (unlikely(__Pyx_PyLong_IsZero(op1))) {
+        return __Pyx_NewRef(op1);
+    }
+    const int is_positive = __Pyx_PyLong_IsPos(op1);
+    if ((intval & PyLong_MASK) == intval) {
+        long last_digit = (long) __Pyx_PyLong_Digits(op1)[0];
+        long result = intval & (likely(is_positive) ? last_digit : (PyLong_MASK - last_digit + 1));
+        return PyLong_FromLong(result);
+    }
+    const digit* digits = __Pyx_PyLong_Digits(op1);
+    const Py_ssize_t size = __Pyx_PyLong_DigitCount(op1);
+    if (likely(size == 1)) {
+        a = (long) digits[0];
+        if (!is_positive) a *= -1;
+    } else {
+        if (size == 2 && 8 * sizeof(long) - 1 > 2 * PyLong_SHIFT) {
+            a = (long) (((((unsigned long)digits[1]) << PyLong_SHIFT) | (unsigned long)digits[0]));
+            if (!is_positive) a *= -1;
+            goto calculate_long;
+        } else if (size == 2 && 8 * sizeof(PY_LONG_LONG) - 1 > 2 * PyLong_SHIFT) {
+            lla = (PY_LONG_LONG) (((((unsigned PY_LONG_LONG)digits[1]) << PyLong_SHIFT) | (unsigned PY_LONG_LONG)digits[0]));
+            if (!is_positive) lla *= -1;
+            goto calculate_long_long;
+        } else
+        if (size == 3 && 8 * sizeof(long) - 1 > 3 * PyLong_SHIFT) {
+            a = (long) (((((((unsigned long)digits[2]) << PyLong_SHIFT) | (unsigned long)digits[1]) << PyLong_SHIFT) | (unsigned long)digits[0]));
+            if (!is_positive) a *= -1;
+            goto calculate_long;
+        } else if (size == 3 && 8 * sizeof(PY_LONG_LONG) - 1 > 3 * PyLong_SHIFT) {
+            lla = (PY_LONG_LONG) (((((((unsigned PY_LONG_LONG)digits[2]) << PyLong_SHIFT) | (unsigned PY_LONG_LONG)digits[1]) << PyLong_SHIFT) | (unsigned PY_LONG_LONG)digits[0]));
+            if (!is_positive) lla *= -1;
+            goto calculate_long_long;
+        } else
+        if (size == 4 && 8 * sizeof(long) - 1 > 4 * PyLong_SHIFT) {
+            a = (long) (((((((((unsigned long)digits[3]) << PyLong_SHIFT) | (unsigned long)digits[2]) << PyLong_SHIFT) | (unsigned long)digits[1]) << PyLong_SHIFT) | (unsigned long)digits[0]));
+            if (!is_positive) a *= -1;
+            goto calculate_long;
+        } else if (size == 4 && 8 * sizeof(PY_LONG_LONG) - 1 > 4 * PyLong_SHIFT) {
+            lla = (PY_LONG_LONG) (((((((((unsigned PY_LONG_LONG)digits[3]) << PyLong_SHIFT) | (unsigned PY_LONG_LONG)digits[2]) << PyLong_SHIFT) | (unsigned PY_LONG_LONG)digits[1]) << PyLong_SHIFT) | (unsigned PY_LONG_LONG)digits[0]));
+            if (!is_positive) lla *= -1;
+            goto calculate_long_long;
+        } else
+        {}
+        return PyLong_Type.tp_as_number->nb_and(op1, op2);
+    }
+    calculate_long:
+        {
+            long x;
+            x = a & b;
+            return PyLong_FromLong(x);
+        }
+    calculate_long_long:
+        {
+            PY_LONG_LONG llx;
+            llx = lla & llb;
+            return PyLong_FromLongLong(llx);
+        }
+    
+}
+#endif
+static CYTHON_INLINE PyObject* __Pyx_PyLong_AndObjC(PyObject *op1, PyObject *op2, long intval, int inplace, int zerodivision_check) {
+    CYTHON_MAYBE_UNUSED_VAR(intval);
+    CYTHON_UNUSED_VAR(zerodivision_check);
+    #if CYTHON_USE_PYLONG_INTERNALS
+    if (likely(PyLong_CheckExact(op1))) {
+        return __Pyx_Unpacked___Pyx_PyLong_AndObjC(op1, op2, intval, inplace, zerodivision_check);
+    }
+    #endif
+    return __Pyx_Fallback___Pyx_PyLong_AndObjC(op1, op2, inplace);
+}
+#endif
+
+/* PyLongBinop */
+#if !CYTHON_COMPILING_IN_PYPY
+static PyObject* __Pyx_Fallback___Pyx_PyLong_RshiftObjC(PyObject *op1, PyObject *op2, int inplace) {
+    return (inplace ? PyNumber_InPlaceRshift : PyNumber_Rshift)(op1, op2);
+}
+#if CYTHON_USE_PYLONG_INTERNALS
+static PyObject* __Pyx_Unpacked___Pyx_PyLong_RshiftObjC(PyObject *op1, PyObject *op2, long intval, int inplace, int zerodivision_check) {
+    CYTHON_MAYBE_UNUSED_VAR(inplace);
+    CYTHON_UNUSED_VAR(zerodivision_check);
+    const long b = intval;
+    long a;
+    const PY_LONG_LONG llb = intval;
+    PY_LONG_LONG lla;
+#if (defined(__cplusplus) && __cplusplus >= 202002L)\
+        || (defined(__GNUC__) || (defined(__clang__))) &&\
+            (defined(__arm__) || defined(__x86_64__) || defined(__i386__))\
+        || (defined(_MSC_VER) &&\
+            (defined(_M_ARM) || defined(_M_AMD64) || defined(_M_IX86)))
+    const int negative_shift_works = 1;
+#else
+    const int negative_shift_works = 0;
+#endif
+    if (unlikely(__Pyx_PyLong_IsZero(op1))) {
+        return __Pyx_NewRef(op1);
+    }
+    const int is_positive = __Pyx_PyLong_IsPos(op1);
+    const digit* digits = __Pyx_PyLong_Digits(op1);
+    const Py_ssize_t size = __Pyx_PyLong_DigitCount(op1);
+    if (likely(size == 1)) {
+        a = (long) digits[0];
+        if (!is_positive) a *= -1;
+    } else {
+        if (size == 2 && 8 * sizeof(long) - 1 > 2 * PyLong_SHIFT) {
+            a = (long) (((((unsigned long)digits[1]) << PyLong_SHIFT) | (unsigned long)digits[0]));
+            if (!is_positive) a *= -1;
+            goto calculate_long;
+        } else if (size == 2 && 8 * sizeof(PY_LONG_LONG) - 1 > 2 * PyLong_SHIFT) {
+            lla = (PY_LONG_LONG) (((((unsigned PY_LONG_LONG)digits[1]) << PyLong_SHIFT) | (unsigned PY_LONG_LONG)digits[0]));
+            if (!is_positive) lla *= -1;
+            goto calculate_long_long;
+        } else
+        if (size == 3 && 8 * sizeof(long) - 1 > 3 * PyLong_SHIFT) {
+            a = (long) (((((((unsigned long)digits[2]) << PyLong_SHIFT) | (unsigned long)digits[1]) << PyLong_SHIFT) | (unsigned long)digits[0]));
+            if (!is_positive) a *= -1;
+            goto calculate_long;
+        } else if (size == 3 && 8 * sizeof(PY_LONG_LONG) - 1 > 3 * PyLong_SHIFT) {
+            lla = (PY_LONG_LONG) (((((((unsigned PY_LONG_LONG)digits[2]) << PyLong_SHIFT) | (unsigned PY_LONG_LONG)digits[1]) << PyLong_SHIFT) | (unsigned PY_LONG_LONG)digits[0]));
+            if (!is_positive) lla *= -1;
+            goto calculate_long_long;
+        } else
+        if (size == 4 && 8 * sizeof(long) - 1 > 4 * PyLong_SHIFT) {
+            a = (long) (((((((((unsigned long)digits[3]) << PyLong_SHIFT) | (unsigned long)digits[2]) << PyLong_SHIFT) | (unsigned long)digits[1]) << PyLong_SHIFT) | (unsigned long)digits[0]));
+            if (!is_positive) a *= -1;
+            goto calculate_long;
+        } else if (size == 4 && 8 * sizeof(PY_LONG_LONG) - 1 > 4 * PyLong_SHIFT) {
+            lla = (PY_LONG_LONG) (((((((((unsigned PY_LONG_LONG)digits[3]) << PyLong_SHIFT) | (unsigned PY_LONG_LONG)digits[2]) << PyLong_SHIFT) | (unsigned PY_LONG_LONG)digits[1]) << PyLong_SHIFT) | (unsigned PY_LONG_LONG)digits[0]));
+            if (!is_positive) lla *= -1;
+            goto calculate_long_long;
+        } else
+        {}
+        return PyLong_Type.tp_as_number->nb_rshift(op1, op2);
+    }
+    calculate_long:
+        if ((!negative_shift_works) && unlikely(a < 0)) goto fallback;
+        {
+            long x;
+            if (unlikely(b >= (long) (sizeof(long)*8))) {
+                x = (a < 0) ? -1 : 0;
+            } else
+            x = a >> b;
+            return PyLong_FromLong(x);
+        }
+    calculate_long_long:
+        if ((!negative_shift_works) && unlikely(lla < 0)) goto fallback;
+        {
+            PY_LONG_LONG llx;
+            if (unlikely(llb >= (long long) (sizeof(long long)*8))) {
+                llx = (lla < 0) ? -1 : 0;
+            } else
+            llx = lla >> llb;
+            return PyLong_FromLongLong(llx);
+        }
+    fallback:
+        return __Pyx_Fallback___Pyx_PyLong_RshiftObjC(op1, op2, inplace);
+    
+}
+#endif
+static CYTHON_INLINE PyObject* __Pyx_PyLong_RshiftObjC(PyObject *op1, PyObject *op2, long intval, int inplace, int zerodivision_check) {
+    CYTHON_MAYBE_UNUSED_VAR(intval);
+    CYTHON_UNUSED_VAR(zerodivision_check);
+    #if CYTHON_USE_PYLONG_INTERNALS
+    if (likely(PyLong_CheckExact(op1))) {
+        return __Pyx_Unpacked___Pyx_PyLong_RshiftObjC(op1, op2, intval, inplace, zerodivision_check);
+    }
+    #endif
+    return __Pyx_Fallback___Pyx_PyLong_RshiftObjC(op1, op2, inplace);
+}
+#endif
+
 /* RaiseErrorWithObjectTypes (used by PyNumberBinop) */
 static void __Pyx_RaiseErrorWithTypes1(PyObject* exc_type, const char *message, const char *arg, PyTypeObject *type_obj1, PyTypeObject *type_obj2) {
     __Pyx_TypeName type_name1 = __Pyx_PyType_GetFullyQualifiedName(type_obj1);
@@ -7456,7 +8290,7 @@ static PyObject* __Pyx_ImportFrom(PyObject* module, PyObject* name) {
         if (unlikely(!module_name_str)) { goto modbad; }
         module_name = PyUnicode_FromString(module_name_str);
         if (unlikely(!module_name)) { goto modbad; }
-        module_dot = PyUnicode_Concat(module_name, __pyx_mstate_global->__pyx_kp_u__8);
+        module_dot = PyUnicode_Concat(module_name, __pyx_mstate_global->__pyx_kp_u__9);
         if (unlikely(!module_dot)) { goto modbad; }
         full_name = PyUnicode_Concat(module_dot, name);
         if (unlikely(!full_name)) { goto modbad; }

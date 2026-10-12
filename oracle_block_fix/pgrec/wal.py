@@ -23,7 +23,8 @@ from typing import Any, Dict, List, Optional
 from pgrec import types as T
 from pgrec.pages import BLOCKSZ
 
-XLOG_PAGE_MAGIC_V = {0xD087, 0xD10D, 0xD113}   # PG<=14 / PG15 / PG16+
+XLOG_PAGE_MAGIC_V = {0xD087, 0xD10D, 0xD113,   # PG<=14 / PG15 / PG16+
+                     0xD101}   # KingBase V9 (PG12 kernel, own magic)
 XLP_FIRST_IS_CONTRECORD = 0x0001
 XLP_LONG_HEADER = 0x0002
 XLP_FIRST_IS_OVERWRITE_CONTRECORD = 0x0008
@@ -46,7 +47,7 @@ BKPIMAGE_LZ4 = 0x08
 BKPIMAGE_ZSTD = 0x10
 
 RM_XACT_ID = 1
-RM_HEAP2_ID = 5
+RM_HEAP2_ID = 9          # 5 is TABLESPACE - heap2 is 9 (regression fix)
 RM_HEAP_ID = 10
 
 XLOG_HEAP_INSERT = 0x00
@@ -84,6 +85,7 @@ class WalReader:
     def __init__(self, path: str):
         self.path = path
         self.records: List[WalRecord] = []
+        self.kes = False
         self.stats: Dict[str, int] = {}
         self.fpis: List[Dict[str, Any]] = []
         self.warnings: List[str] = []
@@ -101,7 +103,9 @@ class WalReader:
             magic, xlp_info, tli, pageaddr, rem_len = struct.unpack_from(
                 "<H H I Q I", data, page_start)
             if magic not in XLOG_PAGE_MAGIC_V:
-                continue                              # not a WAL page
+                continue
+            if magic == 0xD101:
+                self.kes = True          # KingBase V9: heap rmgr renumbered                              # not a WAL page
             long_hdr = bool(xlp_info & XLP_LONG_HEADER)
             phdr_len = 40 if (long_hdr and pgno == 0) else 24
             pos = page_start + phdr_len
@@ -134,6 +138,25 @@ class WalReader:
                 pos += (tot_len + 7) & ~7
         return self._summary()
 
+    def _reattach_trailing(self, rec: WalRecord, raw: bytes, pos: int) -> None:
+        """Reattach an unmarked trailing section (PG14+/KES heap INSERT):
+        [tuple tail bytes...][xl_heap_insert {offnum, flags}].  Without this
+        the tuple continuation is lost and varlena datums (numeric etc.)
+        decode truncated (100.50 -> 100.00)."""
+        if pos >= len(raw) or raw[pos] in (255, 254, 253):
+            return
+        trailing = raw[pos:]
+        if len(trailing) > 3 and rec.blocks:
+            cont, rec.main_data = trailing[:-3], trailing[-3:]
+            blk = rec.blocks[-1]
+            if blk.get("has_data"):
+                blk["data"] = blk["data"] + cont
+            else:
+                blk["data"] = cont
+                blk["has_data"] = True
+        elif rec.main_data in (None, b""):
+            rec.main_data = trailing
+
     def _finish_record(self, raw: bytes, lsn: int) -> Optional[WalRecord]:
         if len(raw) < SIZEOF_XLOG_RECORD:
             self.warnings.append("short record at lsn %d" % lsn)
@@ -162,6 +185,11 @@ class WalReader:
                     flags = raw[pos + 1]
                     fork = flags & BKPBLOCK_FORK_MASK
                     p = pos + 2
+                    # NOTE (verified against real PG15/16 WAL bytes): the
+                    # data_len field is present on EVERY block reference -
+                    # even bare refs (no HAS_DATA/HAS_IMAGE) and image-only
+                    # refs.  Reading it conditionally desyncs bare refs by
+                    # 2 bytes and loses DELETE records entirely.
                     data_len = struct.unpack_from("<H", raw, p)[0]
                     p += 2
                     has_image = bool(flags & BKPBLOCK_HAS_IMAGE)
@@ -201,9 +229,15 @@ class WalReader:
                     rec.blocks.append(block)
                     pos = p
                 else:
-                    raise WalError("unknown block id %d" % block_id)
+                    # not a known section id: PG14+ heap INSERT ends with an
+                    # UNMARKED trailing section [tuple tail][xl_heap_insert] -
+                    # stop the block loop and let the trailing handler below
+                    # reattach it (verified byte-exact on PG16 + KingBase V9)
+                    break
+            self._reattach_trailing(rec, raw, pos)
         except (WalError, struct.error) as e:
             self.warnings.append("record at lsn %d: %s" % (lsn, e))
+            self._reattach_trailing(rec, raw, pos)
             return rec
         return rec
 
@@ -255,52 +289,103 @@ class WalReader:
 # ---------------------------------------------------------------------------
 # payload -> rows / SQL
 # ---------------------------------------------------------------------------
-def extract_rows(rec: WalRecord, columns: List) -> List[Dict[str, Any]]:
-    """Decode RM_HEAP payloads into row dicts against a column list."""
+def _rebuild_tuple(leading: int, chunk: bytes, overflow: bytes = b"") -> Optional[bytes]:
+    """Rebuild a full tuple image from WAL-logged data.
+
+    PG logs heap tuples *without* the leading ``leading`` bytes of the
+    fixed header, so the image is reconstructed with zeroed xmin/xmax/cid
+    (visibility must come from the WAL context, not the image).
+    ``leading`` is 16 for RM_HEAP insert/update (logged from t_ctid+4:
+    posid tail, infomask2, infomask, hoff, t_bits, body - layout verified
+    against on-disk tuples on PG15/16) and 12 for heap2 multi_insert
+    (logged from t_ctid)."""
+    img = b"\x00" * leading + chunk + overflow
+    if len(img) < 24:
+        return None
+    hoff = img[22]
+    if not (23 <= hoff <= len(img)):
+        return None
+    infomask2 = struct.unpack_from("<H", img, 18)[0]
+    if (infomask2 & 0x07FF) == 0:            # HEAP_NATTS_MASK: no attributes
+        return None
+    return img
+
+
+def extract_rows(rec: WalRecord, columns: List,
+                 kes: bool = False) -> List[Dict[str, Any]]:
+    """Decode RM_HEAP / RM_HEAP2 payloads into row dicts against columns.
+
+    ``kes``: KingBase V9 renumbers resource managers (heap 10->13, heap2
+    9->14 candidates) while keeping the record payload layout identical -
+    verified against a live KES V009R003C011 instance.
+    """
     from pgrec.recover import RowDecoder
     out = []
     dec = RowDecoder(columns)
-    if rec.rmid == RM_HEAP_ID:
-        if rec.op in (0x00, 0x20, 0x30):              # insert/update/hot
+    heap_id = 13 if kes else RM_HEAP_ID
+    heap2_id = 14 if kes else RM_HEAP2_ID
+    if rec.rmid == heap_id:
+        # xl_info carries the op in bits 0x70; XLOG_HEAP_INIT_PAGE (0x80) may
+        # be ORed on top for the first tuple of a fresh page (regression: a
+        # plain INSERT into a new page was missed entirely)
+        base_op = rec.op & 0x70
+        if base_op in (0x00, 0x20, 0x30):         # insert / update / hot update
             blk = next((b for b in rec.blocks if b.get("has_data")), None)
-            payload = blk["data"] if blk else rec.main_data
-            if len(payload) >= 4:
-                infomask2, infomask = struct.unpack_from("<H H", payload, 0)
-                tup_raw = payload[4:]
-                if len(tup_raw) > 23:
-                    from pgrec.pages import HeapTuple
-                    tup = HeapTuple(bytes(tup_raw))
-                    try:
-                        out.append({"op": "INSERT" if rec.op == 0x00
-                                    else "UPDATE",
-                                    "xid": rec.xid, "lsn": rec.lsn,
-                                    "values": dec.decode(tup)})
-                    except Exception:
-                        pass
-        elif rec.op == 0x10:                          # delete: no tuple body
+            # block payload (PG14+ layout, hole_offset handled by the reader):
+            # xl_heap_header{infomask2 u16, infomask u16, hoff u8} + t_bits +
+            # tuple body - the complete tuple from offset 18 on.  Rebuild
+            # with 18 zeroed leading bytes (xmin/xmax/cid/ctid are unknown;
+            # visibility comes from the WAL context).
+            payload = blk["data"] if blk else b""
+            overflow = (rec.main_data or b"")
+            if len(overflow) >= 3:
+                overflow = overflow[:-3]      # strip xl_heap_insert trailer
+            else:
+                overflow = b""
+            img = _rebuild_tuple(16, payload, overflow) if payload else None
+            if img:
+                from pgrec.pages import HeapTuple
+                try:
+                    tup = HeapTuple(img)
+                    out.append({"op": "INSERT" if base_op == 0x00
+                                else "UPDATE",
+                                "xid": rec.xid, "lsn": rec.lsn,
+                                "values": dec.decode(tup)})
+                except Exception:
+                    pass
+        elif base_op == 0x10:                     # delete: no tuple body
             blk = next((b for b in rec.blocks if b["fork"] == 0), None)
             out.append({"op": "DELETE", "xid": rec.xid, "lsn": rec.lsn,
                         "blkno": blk["blkno"] if blk else None,
                         "values": None})
-    elif rec.rmid == RM_HEAP2_ID and rec.op == 0x00:  # multi_insert
-        md = rec.main_data
-        if len(md) >= 4:
-            count = struct.unpack_from("<I", md, 0)[0]
-            offsets = [struct.unpack_from("<H", md, 4 + i * 2)[0]
-                       for i in range(count)]
+    elif rec.rmid == heap2_id and \
+            rec.op in (0x40, 0x50, 0xD0):   # multi_insert (COPY)
+        main = rec.main_data or b""
+        if len(main) >= 3:
+            ntuples = struct.unpack_from("<H", main, 1)[0]
             blk = next((b for b in rec.blocks if b.get("has_data")), None)
-            if blk:
-                base = blk["data"]
+            if blk and ntuples:
+                data = blk["data"]
                 from pgrec.pages import HeapTuple
-                for off in offsets:
-                    if off + 23 <= len(base):
-                        tup = HeapTuple(base[off - 4:])
-                        try:
-                            out.append({"op": "INSERT", "xid": rec.xid,
-                                        "lsn": rec.lsn,
-                                        "values": dec.decode(tup)})
-                        except Exception:
-                            pass
+                p = 2 * ntuples                       # OffsetNumber offsets[]
+                for _ in range(ntuples):
+                    if p + 3 > len(data):
+                        break
+                    datalen = struct.unpack_from("<H", data, p)[0]
+                    p += 3                            # datalen u16 + infobits u8
+                    chunk = data[p:p + datalen]
+                    p += datalen
+                    # logged from t_ctid (offset 12 of the tuple header)
+                    img = _rebuild_tuple(12, chunk)
+                    if not img:
+                        continue
+                    try:
+                        tup = HeapTuple(img)
+                        out.append({"op": "INSERT", "xid": rec.xid,
+                                    "lsn": rec.lsn,
+                                    "values": dec.decode(tup)})
+                    except Exception:
+                        pass
     return out
 
 

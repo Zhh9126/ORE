@@ -593,5 +593,101 @@ class TestCarveFragmentedOnRealExt4(unittest.TestCase):
         self.assertTrue(all(r["segments"] >= 2 for r in frag))
 
 
+class TestDecompressionBombGuard(unittest.TestCase):
+    """A gzip/bz2 magic false positive must not materialise gigabytes.
+
+    Regression: _size_gzip/_size_bz2 used unbounded d.decompress(buf); a magic
+    hit inside random or all-zero data inflated up to DEFAULT_MAX_SIZE of
+    compressed input in one call and OOM-killed the whole carve run.
+    """
+
+    @staticmethod
+    def _zero_gzip_stream(total: int) -> bytes:
+        """A *valid* gzip member whose content is ``total`` zero bytes,
+        built with bounded memory."""
+        raw = zlib.compressobj(9, zlib.DEFLATED, -15)
+        import io as _io
+        body = _io.BytesIO()
+        for _ in range(total // (8 << 20)):
+            body.write(raw.compress(b"\x00" * (8 << 20)))
+        body.write(raw.flush())
+        head = b"\x1f\x8b\x08\x00\x00\x00\x00\x00\x02\x03"
+        return head + body.getvalue()
+
+    def test_gzip_bomb_is_bounded(self):
+        import resource
+        bomb = self._zero_gzip_stream(3 << 30)        # inflates to 3 GB
+        d = tempfile.mkdtemp(prefix="carve_bomb_")
+        try:
+            p = os.path.join(d, "bomb.bin")
+            with open(p, "wb") as f:
+                f.write(b"\xee" * 4096)               # filler before the magic
+                f.write(bomb)
+                f.write(b"\xee" * 4096)
+            rss0 = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+            with ContentCarver(p) as c:
+                cands = c.candidates(types=["gzip"])
+            rss1 = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+            # the bomb must be rejected, not walked to its 3 GB end
+            self.assertEqual([], [c for c in cands
+                                  if c.size > (1 << 30)])
+            # and the process must have stayed small while deciding
+            self.assertLess(rss1 - rss0, 400 << 10,   # < 400 MB growth
+                            "decompression bomb materialised in RAM")
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+
+    def test_real_gzip_still_sized(self):
+        d = tempfile.mkdtemp(prefix="carve_gzb_")
+        try:
+            p = os.path.join(d, "a.gz")
+            data = gzip.compress(b"2026-09-10 recovered line\n" * 12000)
+            open(p, "wb").write(data)
+            with ContentCarver(p) as c:
+                cands = c.candidates(types=["gzip"])
+            self.assertTrue(cands, "real gzip no longer sized")
+            self.assertEqual(len(data), cands[0].size)
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+
+    def test_mp4_found_in_zero_flood(self):
+        """Regression: the old mp4 magic was 3 zero bytes - on a zero-heavy
+        image it hit every position (OOM) and never matched a real mp4."""
+        ftyp = (struct.pack(">I", 24) + b"ftyp" + b"isom"
+                + struct.pack(">I", 0x200) + b"isomiso2avc1mp41")
+        mp4 = ftyp + struct.pack(">I", 16) + b"mdat" + b"\x00" * 8
+        d = tempfile.mkdtemp(prefix="carve_mp4_")
+        try:
+            p = os.path.join(d, "img.bin")
+            with open(p, "wb") as f:
+                f.write(b"\x00" * (2 << 20))
+                f.write(mp4)
+                f.write(b"\x00" * (2 << 20))
+            with ContentCarver(p) as c:
+                cands = c.candidates(types=["mp4"])
+            self.assertEqual(1, len(cands), "mp4 not found in zero flood")
+            self.assertEqual(2 << 20, cands[0].offset)
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+
+    def test_innodb_page_found(self):
+        """Regression: innodb magic anchored on the FIL page-type field."""
+        page = bytearray(16384)
+        struct.pack_into(">H", page, 24, 0x0008)
+        d = tempfile.mkdtemp(prefix="carve_ibd_")
+        try:
+            p = os.path.join(d, "img.bin")
+            with open(p, "wb") as f:
+                f.write(b"\xee" * 4096)
+                f.write(bytes(page))
+                f.write(b"\xee" * 4096)
+            with ContentCarver(p) as c:
+                cands = c.candidates(types=["innodb"])
+            self.assertTrue(cands, "innodb page not found")
+            self.assertEqual(4096, cands[0].offset)
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

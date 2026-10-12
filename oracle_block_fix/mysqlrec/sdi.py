@@ -125,17 +125,36 @@ def _dd_column_to_column(c: Dict[str, Any]) -> Optional[Column]:
     if spec is None or spec[0] is None:
         return None
     kind, size = spec
-    nullable = not c.get("is_nullable", True)
+    # SDI carries is_nullable straight from the data dictionary: false means
+    # NOT NULL (e.g. the PRIMARY key).  Negating it here silently corrupts
+    # every record that contains NULLs (null-bitmap column set wrong).
+    nullable = bool(c.get("is_nullable", True))
     collation_id = int(c.get("collation_id") or 0)
     fsp = int(c.get("datetime_precision") or 0)
     se_priv = _parse_se_private(c.get("se_private_data"))
     version_added = int(se_priv.get("version_added", 0) or 0)
     version_dropped = int(se_priv.get("version_dropped", 0) or 0)
     ct = c.get("column_type") or ""
-    is_unsigned = "unsigned" in ct.lower()
+    # 8.0.46 SDI: column_type is null, the flag lives in is_unsigned
+    is_unsigned = bool(c.get("is_unsigned", False)) or "unsigned" in ct.lower()
     enum_values: List[str] = []
     if kind in ("enum", "set"):
-        enum_values = _elements_from_column_type(ct)
+        # 8.0 SDI carries the labels in "elements" as base64 names with an
+        # index; column_type is null on 8.0.46, so the string parser has
+        # nothing to work with there.
+        elems = c.get("elements") or []
+        if elems:
+            import base64
+            pairs = []
+            for e in elems:
+                try:
+                    nm = base64.b64decode(e.get("name", "")).decode("utf-8")
+                except Exception:
+                    nm = str(e.get("name", ""))
+                pairs.append((int(e.get("index", 0) or 0), nm))
+            enum_values = [nm for _, nm in sorted(pairs)]
+        if not enum_values:
+            enum_values = _elements_from_column_type(ct)
     if kind == "decimal":
         prec = int(c.get("numeric_precision") or 10)
         scale = int(c.get("numeric_scale") or 0)
@@ -146,6 +165,18 @@ def _dd_column_to_column(c: Dict[str, Any]) -> Optional[Column]:
         blen = int(c.get("char_length") or 255)
         if blen <= 0:
             blen = 255
+        # collation 63 = binary: BINARY(n) is a *fixed* byte field (not a
+        # padded char), VARBINARY(n) is variable-length raw bytes.  Treating
+        # them as charset text put BINARY into the varlen length vector and
+        # shifted every following column of the record.
+        if collation_id == 63:
+            if kind == "char":
+                return Column(name, "hex", blen, nullable, 0, 0, 0, 0, [],
+                              is_unsigned, type_id, version_added,
+                              version_dropped)
+            return Column(name, "blob", blen, nullable, 0, 0, 0, 0, [],
+                          is_unsigned, type_id, version_added,
+                          version_dropped)
         return Column(name, kind, blen, nullable, 0, 0, collation_id, fsp,
                       enum_values, is_unsigned, type_id, version_added,
                       version_dropped)

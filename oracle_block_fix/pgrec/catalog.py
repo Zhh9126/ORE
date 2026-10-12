@@ -53,7 +53,9 @@ def read_filenode_map(path: str) -> Dict[int, int]:
     if len(data) < 8:
         return out
     magic, cnt = struct.unpack_from("<I I", data, 0)
-    if magic != RELMAP_MAGIC:
+    # KingBase V9 uses its own map magic (0x00592717) with an otherwise
+    # identical (oid, filenode) pair layout - accept both.
+    if magic != RELMAP_MAGIC and magic != 0x00592717:
         return out
     for i in range(min(cnt, 10000)):
         oid, fn = struct.unpack_from("<I I", data, 8 + i * 8)
@@ -65,7 +67,13 @@ def catalog_file(pgdata: str, dboid: int, cat_oid: int) -> Optional[str]:
     """Locate a catalog heap file: relfilenode map first, then heuristics."""
     d = os.path.join(pgdata, "global") if dboid == 0 else \
         os.path.join(pgdata, "base", str(dboid))
-    mp = read_filenode_map(os.path.join(d, "pg_filenode.map"))
+    # KingBase V9 renames pg_filenode.map -> sys_filenode.map
+    mapf = os.path.join(d, "pg_filenode.map")
+    if not os.path.exists(mapf):
+        alt = os.path.join(d, "sys_filenode.map")
+        if os.path.exists(alt):
+            mapf = alt
+    mp = read_filenode_map(mapf)
     if cat_oid in mp:
         p = os.path.join(d, str(mp[cat_oid]))
         if os.path.exists(p):

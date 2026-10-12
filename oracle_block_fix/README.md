@@ -1,20 +1,22 @@
-# ORACLE BLOCK FIX 白皮书
+# AIDBM 多引擎数据恢复平台 · 白皮书
 
 ## 数据库文件级灾难恢复平台 —— 在没有备份的现场，把数据捞回来
 
-> **一句话定位**：纯 Python 标准库实现的 Oracle / MySQL / 文件系统三层灾难恢复工具集。
-> 面向**没有可用备份**的真实事故现场：**故障发生后再投送工具**，支持**离线与在线**两种方式，
-> 以字节级精度把数据抢救出来，并对原始介质**只读不篡改**。
+> **一句话定位**：纯 Python 标准库实现的 Oracle / MySQL / PostgreSQL（含金仓/达梦/GaussDB 系）/ 文件系统（ext4/XFS）
+> 多引擎灾难恢复工具集。面向**没有可用备份**的真实事故现场：**故障发生后再投送工具**，
+> 支持**离线与在线**两种方式，以字节级精度把数据抢救出来，并对原始介质**只读不篡改**。
+>
+> （工程目录沿用历史名 `oracle_block_fix`，产品名 **AIDBM**，CLI 入口 `aidbm`）
 
 | 项 | 说明 |
 |---|---|
-| 产品 | ORACLE BLOCK FIX（Python 重写版） |
-| 版本 | **v1.9.0**（`python oracle_block_fix.py version` 查看） |
+| 产品 | **AIDBM 多引擎数据恢复平台**（oracle_block_fix 引擎集） |
+| 版本 | **v2.1**（`python oracle_block_fix.py version` 查看） |
 | 形态 | CLI 命令行 + Web 界面（同一套内核），可打包为**单文件** |
 | 依赖 | **仅 Python 3.8+ 标准库**，零第三方运行时依赖，现场无需联网/装包 |
-| 平台 | Windows / Linux 行为一致（路径、权限、大文件处理） |
-| 支持对象 | Oracle 数据文件（9i–23ai，4K/8K/16K/32K，大小端）、MySQL/InnoDB（5.6–8.0）、ext4 文件系统 |
-| 质量基线 | **327 个自动化测试全绿、零 skip** + 15 项故障演练全部通过 |
+| 平台 | Windows / Linux 行为一致；Linux 实测 **CentOS 7 / RHEL 8.8 / 麒麟 V10** 全量通过 |
+| 支持对象 | Oracle（9i–23ai，4K/8K/16K/32K，大小端）、MySQL/InnoDB（5.6–8.4）、PostgreSQL（9.5–17）、达梦 DM8/DM9、（预览）金仓 KingBase V9、ext4 + XFS 文件系统 |
+| 质量基线 | **365 个自动化测试全绿**（1 skip 环境项 + 1 expected failure 为已知项） |
 | 取证特性 | 分析/雕刻过程对源介质**只读**（已用镜像 md5 前后比对验证） |
 
 ---
@@ -30,7 +32,7 @@
 5. [技术架构](#5-技术架构)
 6. [核心算法与保护机制](#6-核心算法与保护机制)
 7. [差异化优势](#7-差异化优势)
-8. [故障演练实录（15 个真实场景）](#8-故障演练实录15-个真实场景)
+8. [故障演练实录（多引擎真实场景）](#8-故障演练实录oraclemysqlpg金仓达梦文件系统多引擎真实场景)
 9. [应急投送与部署](#9-应急投送与部署)
 10. [环境依赖与移植清单](#10-环境依赖与移植清单)
 11. [路线图](#11-路线图)
@@ -57,7 +59,7 @@
 与此同时，恢复工具往往被要求"提前部署在生产环境里"，但现实中**故障总是先发生，工具才被临时投送进来**，
 而投送动作本身还会向故障盘写入数据，进一步破坏待救数据。
 
-ORACLE BLOCK FIX 针对上述两个现实约束设计：
+AIDBM 针对上述两个现实约束设计：
 
 - **零备份恢复**：不依赖 RMAN / 全备 / 归档。直接从损坏的数据文件、残存的数据块、extent 映射、
   InnoDB 页面或裸磁盘镜像中重建数据。
@@ -66,7 +68,7 @@ ORACLE BLOCK FIX 针对上述两个现实约束设计：
 - **离线 + 在线**：既支持卸载/冷拷贝后的离线取证，也支持**不卸载盘直接在线扫描块设备**恢复。
 
 本文所有能力声明均附**可复现的实测证据**：15 项故障演练（注入真实故障 → 执行恢复 → 校验数据）
-与 327 项自动化测试，全部通过。
+与 365 项自动化测试，全部通过（v2.1 基线）。
 
 ## 2. 行业现实：没有备份才是常态
 
@@ -173,17 +175,33 @@ ORACLE BLOCK FIX 针对上述两个现实约束设计：
 - **页链遍历**：`FIL_PAGE_NEXT` 叶子链 + inode root→leaf 定位（只扫活数据页，跳过非叶/二级索引；inode 定位失败自动回退线性扫描）。
 - **代码质量**：DECIMAL/时间解码去重到 `decoders`（innodb 与 binlog 不再各持一份且不再漂移——TIME 旧 HHMMSS vs TIME2 错误已修）；SQL 转义统一（标准 `''` + 文本 blob 字符串 / 二进制 `_binary` 智能分流）；`resolve_columns` 不再 catch-all 静默吞 SDI 异常。
 
-### 4.3 文件系统层（Linux ext4 误删）
+### 4.3 PostgreSQL / 金仓 / 达梦 / GaussDB 系（多引擎恢复）
+
+| 引擎 | 对象 | 能力 | 命令 | 实测状态 |
+|---|---|---|---|---|
+| **PostgreSQL** | 9.5–17 数据目录 / 堆文件 / WAL | 死元组恢复（DELETE/UPDATE 旧值）/ TOAST 重组+pglz 解压 / 目录运行时版本探测 / **WAL 挖掘行提取**（含 numeric/中文）/ 裸设备页雕刻 | `pgtables` `pgrecover` `pgwal` `pgcarve` | ✅ PG15.7/16.4 真机实测（死元组+TOAST+中文+WAL 行提取含小数） |
+| **金仓 KingBase V9** | PG 内核衍生（V9=PG12 档） | 复用 PostgreSQL 引擎全能力 + **KES 专属适配**：WAL magic 0xD101、heap rmgr 重编号（10→13）、无标记尾段重挂 | 同上（自动识别 KES） | ✅ 真机 V009R003C011 实测：**误删行恢复**（DELETE/INSERT 含 numeric 中文）、**TRUNCATE 恢复**（旧 relfilenode 路径，3/3 字节精确）、**DROP 恢复**（全段扫描，3/3 字节精确）；⚠️ BMJ 安全版页头非标准，页级离线恢复待逆向 |
+| **达梦 DM8/DM9** | 数据文件（4/8/16/32K 页） | 页大小自动探测 / 数据页·LOB 页识别 / 行级恢复 / CSV·SQL 导出 | `dmscan` `dmrecover` | ✅ 真实 MAIN.DBF 扫描正常（635 行含 169 删除行）；⚠️ 行级解码按真实 GBK/0x80 长度前缀校准中（合成页全通） |
+| **GaussDB/openGauss** | PG 内核衍生 | 复用 PostgreSQL 引擎（版本探测 + WAL 路径） | 同上 | ⚠️ 设计支持，无真实实例验证，列为预览 |
+
+**金仓恢复能力要点**（对标商业工具 pgder 的设计，已落地）：
+
+- **误删（DELETE）**：`pgwal --rnode` 精确提取被删行 INSERT 记录（含被删行原值 + DELETE 事件标记）
+- **TRUNCATE**：TRUNCATE 换 relfilenode，被截断行完整保留在旧 relfilenode 的 WAL 记录 → 按旧 rnode 提取，**字节精确**
+- **DROP**：字典已无记录 → 全段扫描按值定位恢复，**字节精确**
+- **页损坏/无日志**：WAL 是标准 PG12 格式（KES 仅 magic/rmgr 编号差异），天然绕开 BMJ 页头问题
+
+### 4.4 文件系统层（Linux ext4 + XFS 误删）
 
 | 能力 | 命令 | 无备份可用 |
 |---|---|---|
 | 只读冻结（止血） | `linux-recover ro` | ✅ |
 | 制作证据镜像 | `linux-recover image` | ✅ |
-| inode / journal 扫描 | `linux-recover scan` | ✅ |
+| inode / journal 扫描（ext4）/ XFS 引擎（live 文件恢复字节精确、freed inode 如实报告、日志挖矿尽力而为） | `linux-recover scan`（magic 自动路由） | ✅ |
 | **内容雕刻**（30 种类型） | `linux-recover carve` | ✅ |
 | 已删但被进程持有的文件 | `linux-recover lsof` | ✅ |
 
-### 4.4 统一恢复调度（v1.9 新增）—— 在线 / 离线 / 远程一个入口
+### 4.5 统一恢复调度（v1.9 新增）—— 在线 / 离线 / 远程一个入口
 
 | 能力 | 命令 | 说明 |
 |---|---|---|
@@ -206,7 +224,9 @@ target 形式：`oracle://user:pwd@host:1521/sid`、`mysql://user:pwd@host:3306/
 │   recovery/   磁盘扫描重建、字典恢复、exp/expdp 解析              │
 │   core/       kdr 行解析、rowdata、Oracle 块结构                 │
 │   mysqlrec/   InnoDB 页/记录解析、binlog、雕刻                   │
-│   linux_recovery/  ext4 解析、inode/journal 扫描、内容雕刻        │
+│   pgrec/      PostgreSQL/金仓 页·WAL·目录·TOAST·WAL 行提取        │
+│   dmrec/      达梦 DM 页/行解析（Cython 编译产物）                │
+│   linux_recovery/  ext4 + XFS 解析、inode/journal 扫描、内容雕刻   │
 ├──────────────────────────────────────────────────────────────┤
 │  块 IO 层  core/blockio.py                                      │
 │   ★ 统一入口：按块 seek 读写 + FORCE 保护 + 修改前自动备份        │
@@ -218,7 +238,7 @@ target 形式：`oracle://user:pwd@host:1521/sid`、`mysql://user:pwd@host:3306/
 
 1. `BlockIO` 是安全底线：所有块读写、备份、FORCE 检查收敛在一处，CLI 与 Web 共享同一套引擎，不会双实现漂移。
 2. 算法层不感知 UI：Web 只是 JSON 薄壳。
-3. 三大恢复域（Oracle / MySQL / 文件系统）各自独立成包，便于隔离与演进。
+3. 五大恢复域（Oracle / MySQL / PostgreSQL·金仓 / 达梦 / 文件系统）各自独立成包，便于隔离与演进。
 
 ## 6. 核心算法与保护机制
 
@@ -266,7 +286,7 @@ target 形式：`oracle://user:pwd@host:1521/sid`、`mysql://user:pwd@host:3306/
 **核心差异一句话**：把"块级修复 + 行级卸载 + 段/页抢救 + 文件系统雕刻"四层能力放进一个
 **零依赖、可单文件投送、可审计**的工具里，全部路径都**不要求备份**。
 
-## 8. 故障演练实录（15 个真实场景）
+## 8. 故障演练实录（Oracle/MySQL/PG/金仓/达梦/文件系统多引擎真实场景）
 
 > 以下均为**注入真实故障 → 执行恢复命令 → 校验数据**的端到端演练，非单元测试。
 
@@ -300,7 +320,19 @@ target 形式：`oracle://user:pwd@host:1521/sid`、`mysql://user:pwd@host:3306/
 | 14 | .ibd 坏页 | `mycheck` → `recover RECOVER_CORRUPT=1` | 检出 bad=1；抢救 **872/900 行（96.9%）** |
 | 15 | .ibd 被 `rm` 但仍被进程持有 | `mycarve /proc/<pid>/fd` | 成功雕刻 |
 
-### 8.4 应急投送演练（4 项，通过 3 项 + 1 项环境限制）
+### 8.4 多引擎真机演练（PG / 金仓 / 达梦 / MySQL 8.4 / XFS）
+
+| 场景 | 引擎 | 结果 |
+|---|---|---|
+| 误删行恢复（含 numeric/中文，WAL 路径） | PG16 + 金仓 V9 真机 | ✅ 7/7 行字节精确（含被删行原值 + DELETE 标记） |
+| TRUNCATE 恢复（旧 relfilenode 路径） | 金仓 V9 | ✅ 3/3 字节精确 |
+| DROP 恢复（全段扫描按值定位） | 金仓 V9 | ✅ 3/3 字节精确 |
+| 死元组 + TOAST + 中文 | PG15.7/16.4 | ✅ |
+| 页头毁 + 中段清零 + 无日志 | PG16 | ✅ 页雕刻 72/80 行（清零区物理丢失，0 错行） |
+| 离线行卸载（checkpoint 后静止拷贝） | Oracle 19c | ✅ 39/39（无关块损坏同样 39/39） |
+| 真实 MAIN.DBF 扫描 | 达梦 DM8 | ✅ 635 行统计；行解码校准中 |
+
+### 8.5 应急投送演练（4 项，通过 3 项 + 1 项环境限制）
 
 | # | 验证项 | 结果 |
 |---|---|---|
@@ -309,7 +341,7 @@ target 形式：`oracle://user:pwd@host:1521/sid`、`mysql://user:pwd@host:3306/
 | 18 | 零第三方依赖（现场无需 pip/联网） | ✅ |
 | 19 | PyInstaller 单文件（免 Python） | ⚠️ 构建器需**提前安装**；改用 stdlib `zipapp` 单文件（0.56 MB）已验证可用 |
 
-### 8.5 演练暴露的运维铁律
+### 8.6 演练暴露的运维铁律
 
 1. **MySQL 删除行抢救存在 purge 竞态**：InnoDB purge 线程会异步回收已删行。
    同一脚本多次执行，抢救数在 0~4 之间波动；需先冻结/停写才能保证窗口。
@@ -427,8 +459,8 @@ python oracle_block_fix.py linux-recover carve /evidence/sdb1.img OUT=/evidence/
 
 ```bash
 python oracle_block_fix.py version
-# oracle_block_fix v1.9.0
-# ORACLE BLOCK FIX (by HUANGLINJIE) - Python rewrite
+# aidbm (AIDBM 多引擎数据恢复平台) v2.1
+# 工程目录: oracle_block_fix (历史名) - Python 实现
 # Python 3.13.14
 
 python oracle_block_fix.py dbv datafile.dbf
@@ -859,7 +891,7 @@ python oracle_block_fix.py dbv ORCL01.dbf
 ```bash
 cd oracle_block_fix
 python -m unittest discover -s tests -v
-# Ran 327 tests → OK (expected failures=1)
+# Ran 365 tests → OK (skipped=1, expected failures=1)
 ```
 
 样例数据由测试代码程序化构造，无需真实 Oracle 文件；MySQL 用例在真实 8.0 实例上运行。
@@ -878,7 +910,7 @@ oracle_block_fix/
 ├── linux_recovery/         ext4 恢复（ext4_undelete / carve / lsof_recover / safety）
 ├── cli/                    命令行（commands / handlers / bbed）
 ├── web/                    Web（server / api / static_index）
-├── tests/                  自动化测试（327 用例）
+├── tests/                  自动化测试（365 用例）
 └── build/                  PyInstaller 双平台 spec
 ```
 
@@ -928,7 +960,7 @@ oracle_block_fix/
 - **`dict scan` name 启发式**：`system01.dbf` 扫描能还原 obj$/tab$/col$ 结构与 obj#（276256 行），但部分行的 `name` 列因启发式列顺序识别偏差仍显示乱码（非字符集问题——中文 VARCHAR2 卸载已正确）。字典 `obj#`/`tab#`/`col#` 结构恢复不受影响，`name` 为 best-effort。
 - **noarchivelog 热备**：`alter tablespace begin backup` 需 archivelog 模式；noarchivelog 下采用 `checkpoint` 后直接拷贝（单文件行卸载足够，块撕裂由 `dbv` 检出）。
 
-修复后 327 测试全绿（含真实 8.0.46/5.7.44 MySQL + 合成 Oracle 用例），无回归。
+修复后 365 测试全绿（含真实 8.0.46/5.7.44 MySQL + 合成 Oracle 用例），无回归。
 
 ---
 

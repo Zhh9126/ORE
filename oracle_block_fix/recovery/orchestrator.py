@@ -173,6 +173,21 @@ def _sqlplus() -> str:
               shutil.which("sqlplus") or ""):
         if p and os.path.exists(p):
             return p
+    # zero-config: discover ORACLE_HOME from /etc/oratab so a single
+    # `recover-any oracle://...` works on a stock DB server without exports
+    try:
+        with open("/etc/oratab", "r", encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                line = line.strip()
+                if not line or line.startswith("#"):
+                    continue
+                parts = line.split(":")
+                if len(parts) >= 2 and parts[1]:
+                    p = parts[1].rstrip("/") + "/bin/sqlplus"
+                    if os.path.exists(p):
+                        return p
+    except OSError:
+        pass
     return ""
 
 
@@ -183,23 +198,30 @@ def _probe_oracle(t: DBConn, r: ProbeResult) -> ProbeResult:
         return r
     env = dict(os.environ)
     env.setdefault("ORACLE_SID", t.sid or "orcl")
-    sql = "select version from v$instance; exit;"
+    # when the home was discovered from /etc/oratab (not exported), pass it
+    # down - sqlplus refuses to start without ORACLE_HOME in its environment
+    env.setdefault("ORACLE_HOME", cli[:cli.rfind("/bin/")])
+    # liveness probe: dual works for every user/privilege level; the version
+    # is best-effort (v$version needs catalog access)
+    sql = ("select 'OBF_OK' from dual;\n"
+           "select banner from v$version where rownum = 1;\n"
+           "exit;")
     try:
-        out = subprocess.run([cli, "-S", "%s/%s@%s" % (t.user, t.password,
-                                                       t.oracle_dsn)
+        out = subprocess.run([cli, "-S", "%s/%s@//%s" % (t.user, t.password,
+                                                         t.oracle_dsn)
                               if t.password else "/ as sysdba"],
                              input=sql.encode(), capture_output=True, env=env,
                              timeout=15)
-        txt = out.stdout.decode("utf-8", "replace")
-        if "ORA-" not in txt and out.returncode == 0:
+        txt = (out.stdout + out.stderr).decode("utf-8", "replace")
+        if "ORA-" not in txt and out.returncode == 0 and "OBF_OK" in txt:
             r.reachable = True
             r.db_online = True
             for line in txt.splitlines():
                 line = line.strip()
-                if line and "." in line and line[0].isdigit():
-                    r.db_version = line
+                if line.startswith("Oracle Database"):
+                    r.db_version = line[:60]
                     break
-            r.detail = "oracle online: %s" % r.db_version
+            r.detail = "oracle online: %s" % (r.db_version or "unknown")
         else:
             r.errors.append(txt.strip()[:200])
     except (subprocess.TimeoutExpired, FileNotFoundError) as e:
@@ -477,7 +499,27 @@ def _exec_logical(t: DBConn, s: str, out: str, cols: str, kw) -> Optional[Dict]:
                     r = subprocess.run(args, stdout=fh, capture_output=True, timeout=300)
                     if r.returncode == 0:
                         return {"path": dump}
-        # Oracle logical left to sqlplus / expdp - out of scope for pure-python
+        # Oracle: flashback query logical path (9i..23ai) via local sqlplus
+        if t.kind == KIND_ORACLE and _sqlplus():
+            # (use the same discovery as the probe: ORACLE_HOME or PATH;
+            # shutil.which alone skips a valid ORACLE_HOME install and makes
+            # the logical path silently fall back to physical)
+            try:
+                from recovery.ora_online import flashback_undelete
+                res = flashback_undelete(
+                    t, out, minutes=int(kw.get("minutes", 5)),
+                    table=kw.get("table", "") or t.table,
+                    user=kw.get("user", ""), password=kw.get("password", ""),
+                    dsn=kw.get("dsn", ""),
+                    as_sysdba=str(kw.get("as_sysdba", "")).lower()
+                    in ("1", "yes", "true"))
+                return {"type": "oracle-flashback-query", **res}
+            except Exception as e:
+                LOG.warning("oracle flashback query failed: %s", e,
+                 exc_info=True)
+                return None          # caller falls back to the physical path
+        # Oracle logical without sqlplus: left to the DBA - the physical
+        # fallback works on a datafile copy instead
     except Exception as e:
         LOG.warning("logical path failed: %s", e)
     return None

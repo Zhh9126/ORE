@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""ORACLE BLOCK FIX - cross-platform Oracle datafile block-level tool.
+"""AIDBM 多引擎数据恢复平台 - engine entry (historic dir: oracle_block_fix).
 
 Entry point: parses argv and dispatches to the CLI runner or the Web server.
   * no arguments            -> start Web UI (default port 8080, auto 8080-8090)

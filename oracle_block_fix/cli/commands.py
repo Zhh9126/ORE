@@ -350,6 +350,10 @@ class CliRunner:
         sp.add_argument("--outdir", default="recovered", help="输出目录")
         sp.add_argument("--cols", default="", help="列定义 (离线 MySQL/Oracle 手工指定)")
         sp.add_argument("--types", default="", help="carve 类型过滤 (逗号分隔)")
+        sp.add_argument("--table", default="",
+                        help="在线 Oracle 闪回查询的目标表 schema.table")
+        sp.add_argument("--minutes", default="5",
+                        help="在线 Oracle 闪回回溯的分钟数 (默认 5)")
         sp.add_argument("--probe-only", action="store_true", help="只探测不执行")
 
         sp = sub.add_parser("markcorrupt", help="mark a block corrupt (test)")
@@ -460,6 +464,9 @@ class CliRunner:
         pw.add_argument("--cols", default="")
         pw.add_argument("--table", default="")
         pw.add_argument("--out", default="")
+        pw.add_argument("--rnode", default="",
+                        help="only rows of this relation: spc,db,rel "
+                             "(e.g. 1663,16384,16385)")
         pc = sub.add_parser("pgcarve", help="carve PG pages from raw device")
         pc.add_argument("file")
         pc.add_argument("--cols", required=True)
@@ -475,6 +482,11 @@ class CliRunner:
         dr.add_argument("--format", default="csv", help="csv|sql")
         dr.add_argument("--out", default="dm_recovered")
         dr.add_argument("--table", default="")
+        dr.add_argument("--layout", default="real", choices=["real", "dmdul"],
+                        help="row layout: real=DM8 server-calibrated, "
+                             "dmdul=legacy distilled model")
+        dr.add_argument("--charset", default="gbk",
+                        help="DM instance charset (gbk/utf8)")
         kb = sub.add_parser("kbdiagnose",
                             help="diagnose a KingBase data directory")
         kb.add_argument("--pgdata", required=True)
@@ -597,7 +609,9 @@ class CliRunner:
         "scantab", "pgcarve",
     }
     # commands that record their own detailed audit entry (avoid duplicates)
-    _AUDITED_SELF = {"myflash", "pgrecover", "pgwal", "pgtables"}
+    _AUDITED_SELF = {"myflash", "pgrecover", "pgwal", "pgtables",
+                     "dmscan", "dmrecover", "kbdiagnose", "recover-any",
+                     "mysql-recover", "unload"}
 
     def _audit(self, args, code: int) -> None:
         """Record an audited CLI command into the operation trail."""

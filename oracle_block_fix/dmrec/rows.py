@@ -45,9 +45,10 @@ def split_metadata(body: bytes, ncols: int):
     return out, nbytes
 
 
-def strip_trx_tail(body: bytes) -> bytes:
-    """Remove the 19-byte transaction/MVCC tail, returning the value area
-    plus the decoded tail facts (trx_id etc.)."""
+def strip_trx_tail(body: bytes):
+    """Remove the 19-byte transaction/MVCC tail.  Returns
+    ``(value_area, facts)`` where facts carries clu_rowid / roll pointer /
+    trx_id."""
     if len(body) < TRX_TAIL_SIZE:
         raise DmRowError("row shorter than the transaction tail")
     tail = body[-TRX_TAIL_SIZE:]
@@ -98,6 +99,112 @@ def _fixed_read(kind: str, buf: bytes, off: int) -> "tuple[Any, int]":
     if kind == "byte":
         return buf[off], 1
     raise DmRowError("unknown fixed type: %s" % kind)
+
+
+def _dm_format(digits: str, n_exp: int, sign: int) -> str:
+    """digits = digit pairs concatenated; value = 0.digits * 10**(2*n_exp)."""
+    e = 2 * n_exp - len(digits)
+    mag = digits.lstrip("0") or "0"
+    if e >= 0:
+        s = mag + "0" * e
+    else:
+        e = -e
+        if e >= len(mag):
+            s = "0." + "0" * (e - len(mag)) + mag
+        else:
+            s = mag[:len(mag) - e] + "." + mag[len(mag) - e:]
+    return ("-" if sign < 0 and s != "0" else "") + s
+
+
+def _dm_number(raw: bytes) -> str:
+    """Decode the DM8 binary DECIMAL (calibrated on a live DM8 server with
+    controlled values 0.01/1.00/2.00/10.00/123.45/999999.99 - all verified).
+
+    Layout: [byte0 = 0xC0 + digit-pair exponent][pair bytes, each = the
+    two-digit decimal pair + 1].  value = 0.<pairs> * 10**(2*exp).
+    Zero rows are all-zero bytes.  Negative numbers use a different
+    (complement) first-byte range and are returned as 0x-hex for now.
+    """
+    if not raw or raw[0] == 0x80:
+        return "0"                       # empty / zero marker
+    if all(b == 0 for b in raw):
+        return "0"
+    b0 = raw[0]
+    if b0 >= 0xC0:
+        n_exp = b0 - 0xC0
+        digits = "".join("%02d" % (b - 1) for b in raw[1:])
+        return _dm_format(digits, n_exp, 1)
+    if b0 < 0x40:
+        # negative: byte0 = 0x3F - n (bitwise NOT of the positive marker),
+        # pair bytes = 101 - pair, terminator 0x66 marks the implicit -1 pair
+        # (calibrated: -0.01/-1.00/-123.45/-999999.99 all verified)
+        n_exp = 0x3F - b0
+        pairs = []
+        for b in raw[1:]:
+            p = 101 - b
+            if p < 0:
+                break                      # 0x66 terminator
+            pairs.append(p)
+        digits = "".join("%02d" % p for p in pairs)
+        return _dm_format(digits, n_exp, -1)
+    return "0x" + raw.hex()
+
+
+def decode_row_real(body: bytes, cols: List[dict],
+                    charset: str = "gbk") -> dict:
+    """Decode one row body in the REAL DM8 layout (calibrated against a live
+    DM8 server, docs/dmrec_calibration.md).
+
+    body = row bytes AFTER the length/status word:
+        [flag 1B] [columns...] [19B trx tail]
+    Columns are stored back-to-back:
+      * fixed ints: little-endian machine width
+      * varchars / numerics / everything else: 1-byte prefix = 0x80 | len,
+        followed by ``len`` raw bytes (strings decoded with ``charset``;
+        unknown types are emitted as 0x-hex so no data is ever dropped)
+    A prefix byte < 0x80 decodes as NULL (nothing consumed - verified on
+    real rows; all observed prefixes carry the 0x80 bit).
+    """
+    TRX = 19
+    out: List[Any] = []
+    # calibrated on a real DM8 MAIN.DBF (t_recov, page 88): the row body
+    # starts DIRECTLY with the first column value - there is no flag byte
+    # (the old off=1 shifted every column by one and garbled all rows)
+    off = 0
+    end = max(0, len(body) - TRX)
+    for col in cols:
+        kind = col["type"]
+        if off >= end:
+            out.append(None)
+            continue
+        if kind in ("int", "int4"):
+            out.append(struct.unpack_from("<i", body, off)[0])
+            off += 4
+        elif kind in ("int8", "bigint"):
+            out.append(struct.unpack_from("<q", body, off)[0])
+            off += 8
+        elif kind == "int2":
+            out.append(struct.unpack_from("<h", body, off)[0])
+            off += 2
+        elif kind in ("varchar", "char", "text"):
+            n = body[off] & 0x7F
+            off += 1
+            out.append(body[off:off + n].decode(charset, "replace"))
+            off += n
+        elif kind in ("numeric", "decimal", "number") or \
+                kind.startswith("decimal") or kind.startswith("numeric"):
+            n = body[off] & 0x7F
+            off += 1
+            out.append(_dm_number(body[off:off + n]))
+            off += n
+        else:
+            # unknown type: length-prefixed hex fallback - the row is never
+            # abandoned, matching the pgder "decode('hex')" doctrine
+            n = body[off] & 0x7F
+            off += 1
+            out.append("0x" + body[off:off + n].hex())
+            off += n
+    return {"values": out, "trx": body[end:][:TRX].hex()}
 
 
 def decode_row(body: bytes, cols: List[dict]) -> dict:

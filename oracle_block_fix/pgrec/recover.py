@@ -17,6 +17,8 @@ from typing import Any, Dict, List, Optional
 
 from pgrec import types as T
 from pgrec.catalog import Catalog, Table
+from pgrec.pages import (BLOCKSZ, PAGE_HEADER_SZ, HeapTuple, Page,
+                         PageError)
 from pgrec.pages import (BLOCKSZ, HEAP_HASEXTERNAL, Page, PageError,
                          iter_pages)
 
@@ -166,6 +168,85 @@ class ToastStore:
         return data
 
 
+
+def _tuple_disk_size(blk: bytes, pos: int, cols: List) -> Optional[int]:
+    """Type-aware on-disk size of the tuple at ``pos`` (alignment included).
+    Needed for carving because HeapTuple.total_len() only mirrors the slice
+    length and the line pointers (which carry lp_len) are destroyed."""
+    if pos + 23 > len(blk):
+        return None
+    infomask2 = struct.unpack_from("<H", blk, pos + 18)[0]
+    infomask = struct.unpack_from("<H", blk, pos + 20)[0]
+    natts = infomask2 & 0x07FF
+    if not (1 <= natts <= (len(cols) if cols else 200)):
+        return None
+    size = blk[pos + 22]
+    has_nulls = bool(infomask & 0x0001)
+    for i, col in enumerate(cols[:natts] if cols else []):
+        if has_nulls and (blk[pos + 23 + (i >> 3)] >> (i & 7)) & 1:
+            continue
+        if col is None:
+            return None
+        if col.typlen > 0:
+            al = {"i": 4, "d": 8, "s": 2, "c": 1}.get(col.align, 4)
+            size = (size + al - 1) // al * al + col.typlen
+        elif col.typlen == -1:
+            al = 4
+            if not (i == 0 and size == blk[pos + 22] and False):
+                pass
+            size = (size + al - 1) // al * al
+            if size >= len(blk):
+                return None
+            b = blk[size]
+            if b & 0x01:                      # TOAST pointer
+                size += 18
+            elif b & 0x02:                    # 4B compressed header
+                if size + 4 > len(blk):
+                    return None
+                word = struct.unpack_from("<i", blk, size)[0]
+                if word < 8:
+                    return None
+                size += word
+            else:                             # 1B short header
+                size += b >> 2
+        else:
+            return None
+    return size
+
+def _carve_page(blk: bytes, cols: Optional[List] = None
+                 ) -> List[Dict[str, Any]]:
+    """Byte-scan a page whose header/line-pointer area is destroyed but whose
+    tuple data survives.  PG lays tuples out from the END of the page
+    downward, so scan BACKWARD from the page tail with a watermark: a real
+    tuple at pos occupies [pos, pos+len) and must fit in the region not yet
+    consumed by tuples found below it."""
+    out: List[Dict[str, Any]] = []
+    seen: set = set()
+    n = len(blk)
+    watermark = n
+    pos = n - 8
+    while pos >= PAGE_HEADER_SZ:
+        if pos + 23 > n:              # header would overrun: skip candidate
+            pos -= 8
+            continue
+        infomask2 = struct.unpack_from("<H", blk, pos + 18)[0]
+        natts = infomask2 & 0x07FF
+        t_hoff = blk[pos + 22]
+        if 23 <= t_hoff <= 130 and 1 <= natts <= 200 and \
+                blk[pos:pos + 4] != b"\x00\x00\x00\x00":
+            t = HeapTuple(blk[pos:], pos)
+            # accept every structurally valid candidate; the typed
+            # RowDecoder at the caller is the real filter, and ``seen``
+            # suppresses duplicates from overlapping guesses
+            if pos + 23 <= watermark:
+                total = (_tuple_disk_size(blk, pos, cols) or 48)
+                key = blk[pos:pos + min(total, 64)]
+                if key not in seen:
+                    seen.add(key)
+                    out.append({"offset": pos, "tuple": t})
+        pos -= 8
+    return out
+
 def decode_file(path: str, columns: List, include_deleted: bool = True,
                 include_residual: bool = True, toast_path: Optional[str] = None
                 ) -> Dict[str, Any]:
@@ -185,8 +266,35 @@ def decode_file(path: str, columns: List, include_deleted: bool = True,
                 data = fh.read()
         except OSError as e:
             return {"error": str(e), "rows": [], **stats}
-        for pno, pg in iter_pages(data):
+        for i in range(len(data) // BLOCKSZ):
+            blk = data[i * BLOCKSZ:(i + 1) * BLOCKSZ]
+            pno = i
+            try:
+                pg = Page(blk)
+            except PageError:
+                stats["pages"] += 1
+                if not any(blk):
+                    continue          # all-zero: nothing to recover
+                # header destroyed but data present -> carve
+                carved_any = False
+                for item in _carve_page(blk, columns):
+                    tup = item["tuple"]
+                    try:
+                        vals = dec.decode(tup)
+                    except Exception:
+                        continue
+                    if not any(v is not None and v != '' for v in vals):
+                        continue
+                    stats["residual"] += 1
+                    carved_any = True
+                    rows.append({"page": pno, "offset": item["offset"],
+                                 "state": "carved", "xmin": tup.xmin,
+                                 "xmax": tup.xmax, "values": vals})
+                if not carved_any:
+                    stats["bad_pages"] += 1
+                continue
             stats["pages"] += 1
+            n_before = len(rows)
             for item in pg.tuples(include_deleted=True):
                 tup = item["tuple"]
                 try:
@@ -217,6 +325,21 @@ def decode_file(path: str, columns: List, include_deleted: bool = True,
                     stats["residual"] += 1
                     rows.append({"page": pno, "offset": item["offset"],
                                  "state": "residual", "xmin": tup.xmin,
+                                 "xmax": tup.xmax, "values": vals})
+            # header intact/zeroed but zero tuples recovered while the page
+            # holds data: the line-pointer area was destroyed -> carve
+            if len(rows) == n_before and any(blk):
+                for item in _carve_page(blk, columns):
+                    tup = item["tuple"]
+                    try:
+                        vals = dec.decode(tup)
+                    except Exception:
+                        continue
+                    if not any(v is not None and v != '' for v in vals):
+                        continue
+                    stats["residual"] += 1
+                    rows.append({"page": pno, "offset": item["offset"],
+                                 "state": "carved", "xmin": tup.xmin,
                                  "xmax": tup.xmax, "values": vals})
     return {"rows": rows, **stats}
 

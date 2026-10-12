@@ -3,12 +3,16 @@
 /* BEGIN: Cython Metadata
 {
     "distutils": {
-        "name": "dmrec.__init__",
+        "extra_compile_args": [
+            "-std=gnu99",
+            "-O2"
+        ],
+        "name": "dmrec",
         "sources": [
             "dmrec/__init__.py"
         ]
     },
-    "module_name": "dmrec.__init__"
+    "module_name": "dmrec"
 }
 END: Cython Metadata */
 
@@ -2010,9 +2014,9 @@ static int __Pyx_State_RemoveModule(void*);
 /* Module declarations from "dmrec" */
 /* #### Code section: typeinfo ### */
 /* #### Code section: before_global_var ### */
-#define __Pyx_MODULE_NAME "dmrec.__init__"
-extern int __pyx_module_is_main_dmrec____init__;
-int __pyx_module_is_main_dmrec____init__ = 0;
+#define __Pyx_MODULE_NAME "dmrec"
+extern int __pyx_module_is_main_dmrec;
+int __pyx_module_is_main_dmrec = 0;
 
 /* Implementation of "dmrec" */
 /* #### Code section: global_var ### */
@@ -2076,13 +2080,13 @@ static __pyx_mstatetype * const __pyx_mstate_global = &__pyx_mstate_global_stati
 #endif
 /* #### Code section: constant_name_defines ### */
 #define __pyx_kp_u_ __pyx_string_tab[0]
-#define __pyx_kp_u_dmrec___init __pyx_string_tab[1]
-#define __pyx_n_u_main __pyx_string_tab[2]
-#define __pyx_n_u_module __pyx_string_tab[3]
-#define __pyx_n_u_name __pyx_string_tab[4]
-#define __pyx_n_u_qualname __pyx_string_tab[5]
-#define __pyx_n_u_test __pyx_string_tab[6]
-#define __pyx_n_u_cline_in_traceback __pyx_string_tab[7]
+#define __pyx_n_u_main __pyx_string_tab[1]
+#define __pyx_n_u_module __pyx_string_tab[2]
+#define __pyx_n_u_name __pyx_string_tab[3]
+#define __pyx_n_u_qualname __pyx_string_tab[4]
+#define __pyx_n_u_test __pyx_string_tab[5]
+#define __pyx_n_u_cline_in_traceback __pyx_string_tab[6]
+#define __pyx_n_u_dmrec __pyx_string_tab[7]
 #define __pyx_n_u_setdefault __pyx_string_tab[8]
 /* #### Code section: module_state_clear ### */
 #if CYTHON_USE_MODULE_STATE
@@ -2446,11 +2450,11 @@ __Pyx_RefNannySetupContext("PyInit_dmrec", 0);
   if (__Pyx_InitConstants(__pyx_mstate) < (0)) __PYX_ERR(0, 1, __pyx_L1_error)
   stringtab_initialized = 1;
   if (__Pyx_InitGlobals() < (0)) __PYX_ERR(0, 1, __pyx_L1_error)
-  if (__pyx_module_is_main_dmrec____init__) {
+  if (__pyx_module_is_main_dmrec) {
     if (PyObject_SetAttr(__pyx_m, __pyx_mstate_global->__pyx_n_u_name, __pyx_mstate_global->__pyx_n_u_main) < (0)) __PYX_ERR(0, 1, __pyx_L1_error)
   }
   if (!CYTHON_PEP489_MULTI_PHASE_INIT) {
-    if (unlikely((__Pyx_SetPackagePathFromImportLib(__pyx_mstate_global->__pyx_kp_u_dmrec___init) < 0))) __PYX_ERR(0, 1, __pyx_L1_error)
+    if (unlikely((__Pyx_SetPackagePathFromImportLib(__pyx_mstate_global->__pyx_n_u_dmrec) < 0))) __PYX_ERR(0, 1, __pyx_L1_error)
   }
   {
     PyObject *modules = PyImport_GetModuleDict(); if (unlikely(!modules)) __PYX_ERR(0, 1, __pyx_L1_error)
@@ -2539,16 +2543,16 @@ static int __Pyx_InitConstants(__pyx_mstatetype *__pyx_mstate) {
   int __pyx_clineno = 0;
   CYTHON_UNUSED_VAR(__pyx_mstate);
   {
-    const struct { const unsigned int length: 5; } str_length_index[] = {{1},{14},{8},{10},{8},{12},{8},{18},{10}};
-    /* compression: none (89 bytes) */
-static const char bytes[] = "?dmrec.__init____main____module____name____qualname____test__cline_in_tracebacksetdefault";
+    const struct { const unsigned int length: 5; } str_length_index[] = {{1},{8},{10},{8},{12},{8},{18},{5},{10}};
+    /* compression: none (80 bytes) */
+static const char bytes[] = "?__main____module____name____qualname____test__cline_in_tracebackdmrecsetdefault";
     PyObject *data = NULL;
     PyObject **stringtab = __pyx_mstate->__pyx_string_tab;
     Py_ssize_t pos = 0;
     for (int i = 0; i < 9; i++) {
       Py_ssize_t bytes_length = str_length_index[i].length;
       PyObject *string = PyUnicode_DecodeUTF8(bytes + pos, bytes_length, NULL);
-      if (likely(string) && i >= 2) PyUnicode_InternInPlace(&string);
+      if (likely(string) && i >= 1) PyUnicode_InternInPlace(&string);
       if (unlikely(!string)) {
         Py_XDECREF(data);
         __PYX_ERR(0, 1, __pyx_L1_error)

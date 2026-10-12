@@ -54,11 +54,33 @@ def _read_machine_id() -> str:
 
 
 def _mac() -> str:
+    # /sys/class/net is stable and needs no subprocess; uuid.getnode() falls
+    # back to a RANDOM node value per process when no lookup source works
+    # (common on hardened/container hosts), which made machine_code()
+    # non-deterministic and every issued license invalid.
+    try:
+        for sysdir in sorted(os.listdir("/sys/class/net")):
+            if sysdir == "lo":
+                continue
+            try:
+                with open("/sys/class/net/%s/address" % sysdir, "r",
+                          encoding="ascii") as fh:
+                    mac = fh.read().strip().replace(":", "")
+                if mac and mac.strip("0"):           # skip all-zero MACs
+                    return mac
+            except OSError:
+                continue
+    except OSError:
+        pass
     try:
         import uuid
-        return "%012x" % uuid.getnode()
+        node = uuid.getnode()
+        # detect the random fallback: multicast bit set = random node
+        if not (node >> 40) & 0x01:
+            return "%012x" % node
     except Exception:
-        return ""
+        pass
+    return ""
 
 
 def fingerprint_sources() -> List[str]:

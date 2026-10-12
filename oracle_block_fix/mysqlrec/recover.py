@@ -143,6 +143,12 @@ def detect_page_size(data: bytes) -> int:
     for ps in (16384, 4096, 8192, 32768, 65536):
         if len(data) < ps:
             continue
+        # a real tablespace is an exact multiple of its page size - this
+        # rejects a 16K view of a COMPRESSED (KEY_BLOCK_SIZE) file whose
+        # physical pages are 8K (the stale FSP_HDR header bytes still parse
+        # at 16K, but the file length betrays the true size)
+        if len(data) % ps:
+            continue
         pg = data[:ps]
         rep = page_report(pg, ps)
         if rep["type"] == 0x0008 and rep["ok"]:      # FSP_HDR + good checksum
@@ -314,6 +320,13 @@ def _heuristic_records(pg: bytes, page_size: int,
     return out
 
 
+def _dmp_default(o):
+    """JSON fallback for raw column values (BLOB/TEXT stay bytes on-page)."""
+    if isinstance(o, (bytes, bytearray)):
+        return "0x" + bytes(o).hex()
+    return str(o)
+
+
 # ---------------------------------------------------------------------------
 # the orchestrator
 # ---------------------------------------------------------------------------
@@ -375,7 +388,8 @@ class MysqlRecovery:
             import json
             with open(out, "w", encoding="utf-8") as fh:
                 for r in rows:
-                    fh.write(json.dumps(r, ensure_ascii=False) + "\n")
+                    fh.write(json.dumps(r, ensure_ascii=False,
+                                        default=_dmp_default) + "\n")
         live = sum(1 for r in rows if not r.get("_deleted"))
         deleted = len(rows) - live
         LOG.info("unload %s.%s: %d rows (%d live, %d deleted) -> %s",

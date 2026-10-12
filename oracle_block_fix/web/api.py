@@ -98,6 +98,10 @@ class ApiHandler:
         "/api/dm/scan": "handle_dm_scan",
         "/api/dm/recover": "handle_dm_recover",
         "/api/kb/diagnose": "handle_kb_diagnose",
+        # kingbase recovery = PG-compatible engine (sys_ naming adapted)
+        "/api/kb/tables": "handle_pg_tables",
+        "/api/kb/recover": "handle_pg_recover",
+        "/api/kb/wal": "handle_pg_wal",
     }
 
     def __init__(self) -> None:

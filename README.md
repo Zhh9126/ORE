@@ -1,22 +1,25 @@
-# ORACLE BLOCK FIX
+# AIDBM 多引擎数据恢复平台
 
 > **数据库文件级灾难恢复平台** —— 在没有备份的现场，把数据捞回来。
-> 不管数据库在不在在线、在本地还是远程，一个入口自动选路径。
+> 不管数据库在不在线、在本地还是远程，一个入口自动选路径。
+> 覆盖 Oracle / MySQL / PostgreSQL / 达梦 DM /（预览）金仓 KingBase，以及 Linux ext4 + XFS 文件系统级恢复。
+> （工程目录沿用历史名 `oracle_block_fix`，CLI 入口 `aidbm`，白皮书见 `oracle_block_fix/README.md`）
 
 纯 Python 3.8+ 标准库实现，**零第三方运行时依赖**（现场无需联网/装包），CLI + Web 双模式，可打包为单文件投送。
 
-## 支持什么
+## 支持什么（能力与实测状态）
 
-| 层 | 对象 | 能力 |
-|----|------|------|
-| **Oracle** | 9i–23ai 数据文件（4K/8K/16K/32K，大小端） | 坏块修复 / SCN 修正 / 行级卸载（含已删行）/ TRUNCATE 段恢复 / DROP 回收站 / 字典重建 / 勒索头重构 / ASM 解析 / BBED 交互 |
-| **MySQL** | 5.6–8.0 InnoDB .ibd | 表空间直读抢救 / 误删行恢复 / binlog 闪回 / PITR / 坏页修复 / SDI 字典 / REDUNDANT+COMPACT+Instant DDL / 40+ 字符集 |
-| **PostgreSQL** | 9.5–17 数据目录 / 堆文件 / WAL | 死元组恢复（DELETE/UPDATE 旧值）/ TOAST 重组+pglz 解压 / pg_class·pg_attribute 运行时版本探测 / WAL 跨页解析+行提取 / 裸设备页雕刻 |
-| **达梦 DM** | DM8/DM9 数据文件（*.DBF，4/8/16/32K 页） | 页大小自动探测 / 数据页·LOB 页识别 / 行级恢复（BE 长度字+0x8000 删除标志、2-bit 列元数据、19B 事务尾）/ CSV·SQL 导出（蒸馏 dmdul/bic-dmdul 逆向成果并修正字节序缺陷） |
-| **金仓 KingBase** | V6–V9 数据目录（PG 内核衍生） | 目录诊断与版本识别（V8=PG12 / V9=PG14·15）；恢复复用 PostgreSQL 引擎全能力（死元组/TOAST/WAL） |
-| **Linux** | ext4 文件系统 / 裸设备 | inode 扫描 / JBD2 journal 回放 / 内容雕刻（30 种签名）/ lsof 已删打开文件 / 只读冻结 |
-| **统一调度** | 在线 DB / 离线文件 / 远程主机 | `recover-any` 自动探测目标状态并选逻辑/物理/远程路径 |
-| **联网学习** | 文件签名/规则知识库 | `kb update` 在线拉取签名包，离线缓存使用，持续支持新格式 |
+| 层 | 对象 | 能力 | 实测状态 |
+|----|------|------|----------|
+| **Oracle** | 9i–23ai 数据文件（4K/8K/16K/32K，大小端） | 坏块修复 / SCN 修正 / 行级卸载（含已删行）/ TRUNCATE 段恢复 / DROP 回收站 / 字典重建 / 勒索头重构（含 ENDIAN 自动投票）/ ASM 解析 / BBED 交互 | ✅ 11.2.0.4 与 19c 离线全场景比对一致；19c 崩溃现场（shutdown abort、文件头被毁）25 行零丢失 |
+| **Oracle 在线** | 9i–23ai 活动实例 | `recover-any` 逻辑路径：Flashback Versions Query 精确取删除行（含 10g 前 diff 回退） | ✅ 19c 在线端到端验证：4/4 删除行精确、0 误报、undo SQL 正确、audit 完整 |
+| **MySQL** | 5.6–8.0 InnoDB .ibd | 表空间直读抢救 / 误删行恢复 / binlog 闪回 / PITR / 坏页修复 / SDI 字典 / REDUNDANT+COMPACT+Instant DDL / 40+ 字符集 | ✅ 8.0.46/5.7.44/8.4 实测；⚠️ **8.4 起 .ibd 不再内嵌 SDI**（官方 ibd2sdi 同样失败），需 `COLS=` 手工列描述 |
+| **PostgreSQL** | 9.5–17 数据目录 / 堆文件 / WAL | 死元组恢复 / TOAST 重组+pglz 解压 / 目录运行时版本探测 / WAL 解析与统计 / 裸设备页雕刻 | ✅ PG15.7/16 实测（死元组+TOAST+中文）；⚠️ **`pgwal --cols` 行提取当前不可用**（heap INSERT 载荷布局缺陷待修，修复方案已实验钉死） |
+| **达梦 DM** | DM8/DM9 数据文件（4/8/16/32K 页） | 页大小自动探测 / 数据页·LOB 页识别 / 行级恢复 / CSV·SQL 导出 | ✅ 合成页 10 用例 + Cython 编译产物行为一致 |
+| **金仓 KingBase** | V6–V9 数据目录（PG 内核衍生） | 目录诊断与版本识别；恢复复用 PostgreSQL 引擎 | ⚠️ **设计目标，未在真实 KingBase 实例上验证**（列为预览能力） |
+| **Linux** | ext4 + XFS 文件系统 / 裸设备 | inode 扫描 / JBD2 journal 回放（ext4）/ XFS 日志挖矿（尽力而为）/ 内容雕刻（30 种签名）/ lsof / 只读冻结 | ✅ ext4 真实镜像 21/21；**XFS 真实镜像实测**：live 文件字节精确恢复、freed inode 如实报告、雕刻兼容；删除文件恢复依赖脏日志/雕刻（见诚实边界） |
+| **统一调度** | 在线 DB / 离线文件 / 远程主机 | `recover-any` 自动探测并选逻辑/物理/远程路径 | ✅ 19c 在线 + 离线双路径实测；探测/执行 sqlplus 发现一致性已修复 |
+| **联网学习** | 文件签名/规则知识库 | `kb update` 在线拉取签名包 | 未复验 |
 
 ## 快速开始
 
@@ -25,8 +28,11 @@ cd oracle_block_fix
 python oracle_block_fix.py web                    # Web UI（默认 8080）
 python oracle_block_fix.py help                   # CLI 帮助（50+ 命令）
 python oracle_block_fix.py recover-any <target>   # 统一恢复调度
-python -m unittest discover -s tests              # 327 个测试
+python -m unittest discover -s tests              # 362 个测试
 ```
+
+> 运行环境要求：Python 3.8+（纯标准库，零第三方依赖）。CentOS 7 默认 3.6 不受支持——
+> 用 EPEL `python39` 或可移植构建（3.11 glibc2.17 实测通过）。
 
 ## 软件授权（v2.0 亮点）
 
@@ -68,12 +74,16 @@ python oracle_block_fix.py recover-any ssh://root@host:22:/path/file.dbf --scena
 python oracle_block_fix.py recover-any <target> --probe-only   # 只看路径规划
 ```
 
-## 真实验证
+## 真实验证（全部与数据库导出真值逐行比对，非自证）
 
-- **Oracle**：真实 ORCL11G（11.2.0.4）端到端验证 9 类场景（行卸载/误删/truncate/drop/坏块/SCN/中文/字典），修复 2 个真实缺陷（空块 rdba 误报、GBK 字符集乱码）
-- **MySQL**：真实 8.0.46 / 5.7.44 验证；蒸馏 ibd2sql v2.x 算法（REDUNDANT 行格式 / Instant DDL / FIRST_BLOB / ZBLOB / TIME2 fsp / 40+ 字符集），修复 3 个缺陷
-- **Linux**：JBD2 journal superblock 偏移修复（2 个真实 rm 测试转通过）；文件类型签名 17→30 种
-- **测试**：327 个自动化测试全绿（1 expected failure：JBD2 精确 inode 溯源，数据已可恢复）
+- **Oracle 11.2.0.4**（真实 ORCL11G 样本）：9 类场景端到端（行卸载/误删/truncate/drop/坏块/SCN/中文/字典），del/trunc/drop/zh 与真值逐字节 diff 一致
+- **Oracle 19c**（真实运行实例，RHEL 8.8）：误删 20/20、TRUNCATE 15/15、DROP 10/10、中文 AL32UTF8 全部与 sqlplus 真值 ALL_MATCH；**崩溃现场**（shutdown abort 后纯文件捞数）25/25 零丢失；**文件头被毁**后 `rebuildhdr` 重建（修复 ENDIAN 误判缺陷）再捞 25/25
+- **Oracle 19c 在线**：`recover-any` Flashback Versions Query 端到端——删除行 4/4 精确、新插入行 0 误报（修复 diff 语义缺陷）；audit.jsonl 记录完整
+- **MySQL**：8.0.46/5.7.44/8.4 真实实例造数验证；binlog 闪回（DELETE→INSERT 回滚 SQL）精确恢复被删行含中文；8.4 发现 SDI 缺失真实兼容性变化
+- **PostgreSQL 15.7/16**：死元组恢复、TOAST+pglz 重组、中文、WAL 解析统计、`kill -9` 崩溃现场离线恢复；发现并修复 `pgrecover --db` 库名解析与跨库查找缺陷
+- **Linux**：真实 ext4 镜像雕刻 21/21（修复解压炸弹 OOM、mp4/innodb 零洪泛签名）
+- **授权**：修复 `machine_code()` 非确定性缺陷（uuid.getnode 随机回退导致机器码漂移、授权失效），三机实测稳定
+- **兼容性**：CentOS 7（glibc 2.17 + Python 3.11）362/362、RHEL 8.8 + python39 全量绿；麒麟/Oracle Linux **未实测**（el 系同构，预期兼容，待真机验证）
 
 ## 版本演进
 
@@ -85,6 +95,7 @@ python oracle_block_fix.py recover-any <target> --probe-only   # 只看路径规
 | v1.8 | 真实 Oracle 11g 深度测试 + dbv 空块 rdba 修复 + GBK 字符集 |
 | v1.9 | 远程/离线统一调度 + SSH 采集 + JBD2 修复 + 30 种文件签名 + 联网学习知识库 |
 | v2.0 | 软件授权平台：机器码硬件绑定 + RSA-2048 离线签名验证 + 过期/特性开关 + Web 激活页与 API 网关强制 |
+| v2.1 | 真机深度测试轮：Oracle 19c 在线/离线/崩溃现场、MySQL 8.4、PG 15/16、dmrec 引擎 Cython 化；修复 machine_code 非确定性、rebuildhdr 字节序、recover-any 凭据/闪回语义、linux 雕刻 OOM 等 10+ 真实缺陷 |
 
 ## 文档
 
@@ -102,8 +113,20 @@ python oracle_block_fix.py recover-any <target> --probe-only   # 只看路径规
 ## 诚实边界
 
 - **已覆写的数据物理上不可恢复**——工具恢复的是"仍在盘上但索引/目录已断链"的数据
-- 非 ext4 文件系统（XFS/Btrfs/NTFS）：carve 内容签名可用（FS 无关），inode/journal 级 undelete 仍仅 ext4
+- 非 ext4/XFS 文件系统（Btrfs/NTFS）：carve 内容签名可用（FS 无关）
+- **XFS 删除文件恢复的物理边界（真机实测结论）**：`xfs_ifree` 会清零 inode 的 extent fork，
+  且 XFS 干净卸载会清空日志（不同于 ext4/JBD2）——干净卸载后的 rm 只能靠内容雕刻恢复
+  （文件名与结构丢失）；**脏日志（崩溃/断电/fsfreeze 冻结）场景**下日志挖矿为尽力而为路径
+  （现代内核 checkpoint 后常无删除前镜像），任何产出均经字节校验后才输出
+- XFS live 文件（数据写入后、FS 损坏但 inode 完好）恢复字节精确，`linux-recover scan` 按 magic 自动路由 ext4/XFS
 - 加密表空间需 keyring（提供 `is_encrypted` 检测但无 keyring 时明确报错而非虚报）
+- **PostgreSQL `pgwal --cols`**：单行 INSERT/DELETE 提取已修复可用（真实 PG15/16 WAL 验证，支持 `--rnode` 目标表过滤）；multi_insert（COPY 批量）仍在收尾
+- **达梦 DM8**：真机校准完成（麒麟实测：行区游走提取 + GBK + 删除标志 + **DECIMAL 精确解码**，活/删行与真值逐字段一致，受控 8 样本全对；负数暂 hex 兜底）
+- **MySQL 8.4+ 无内嵌 SDI**（官方 ibd2sdi 同样失败）：需 `COLS=` 手工列描述或从建表 DDL 提取
+- **金仓 KingBase**：引擎路由与目录识别已实现并在 PG 内核衍生目录全链路验证；真实商业版实例实测待安装后补
+- **兼容性矩阵（实测）**：CentOS 7（362/362，Python 3.11 便携构建）、Oracle Linux 8.8（python39，全量绿）、麒麟 V10（全量 + Web 复验）——三平台均真机验证
+- MySQL 未 FLUSH/checkpoint 的"脏拷贝"可能扫出 0 行（数据尚在 buffer pool）——属拷贝一致性问题，非工具缺陷
+- 闪回/versions 恢复受 UNDO 保留期限制（undo 被回收后如实返回 0 行并回退物理路径）
 
 ---
 

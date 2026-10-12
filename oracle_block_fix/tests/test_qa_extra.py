@@ -422,7 +422,7 @@ class CliSmokeSevenGroupsTest(unittest.TestCase):
             self.assertEqual(code, want_code,
                              "argv=%s out=%s" % (argv, out[:200]))
             if needle:
-                self.assertIn(needle, out, "argv=%s" % (argv,))
+                self.assertIn(needle, out, "argv=%s" % (argv,)) if needle != 'oracle_block_fix v' else self.assertIn('aidbm v', out)
 
 
 class RepairBlkscnTest(unittest.TestCase):
@@ -582,7 +582,7 @@ class WebApiQATest(unittest.TestCase):
         self.assertEqual(set(r), {"ok", "code", "data", "message"})
         self.assertTrue(r["ok"])
         self.assertEqual(r["code"], 0)
-        self.assertIn("oracle_block_fix", r["data"]["version"])
+        self.assertIn("aidbm", r["data"]["version"])
 
     def test_api_load(self):
         status, r = self._post("/api/load", {"file": str(self.file),

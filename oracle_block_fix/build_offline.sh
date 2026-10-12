@@ -13,16 +13,18 @@ cd "$(dirname "$0")"
 PY=${PYTHON:-/root/.workbuddy/binaries/python/versions/3.14.3/bin/python3}
 export CC=${CC:-gcc}; export CXX=${CXX:-g++}
 CORE_FILES="licensing/rsa_min.py licensing/machine.py licensing/license.py licensing/keys.py licensing/guard.py core/audit.py core/recovery_store.py"
+DMREC_FILES="dmrec/pages.py dmrec/rows.py dmrec/carve.py"
 
-echo "==> [1/4] Cython 编译授权/审计核心为 .so 机器码"
+echo "==> [1/4] Cython 编译授权/审计核心 + dmrec 恢复引擎为 .so 机器码"
 $PY _cy_core.py
+$PY _cy_dmrec.py
 
 echo "==> [2/4] 暂离 .py 源文件 (打包后自动还原; __init__.py 保留以维持包结构)"
 mkdir -p .build_src_backup
-for f in $CORE_FILES; do
+for f in $CORE_FILES $DMREC_FILES; do
   mkdir -p ".build_src_backup/$(dirname "$f")"; mv "$f" ".build_src_backup/$f"
 done
-trap 'echo "==> 还原源码"; for f in $CORE_FILES; do cp ".build_src_backup/$f" "$f" 2>/dev/null; done; rm -rf .build_src_backup' EXIT
+trap 'echo "==> 还原源码"; for f in $CORE_FILES $DMREC_FILES; do cp ".build_src_backup/$f" "$f" 2>/dev/null; done; rm -rf .build_src_backup' EXIT
 
 echo "==> [3/4] PyInstaller 单文件打包 (spec: aidbm.spec)"
 $PY -m PyInstaller --noconfirm aidbm.spec

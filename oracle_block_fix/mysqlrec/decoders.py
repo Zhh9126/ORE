@@ -235,7 +235,7 @@ def decode_bit(raw: bytes, nbits: int = 0) -> str:
     """BIT(n) stored as ceil(n/8) bytes big-endian.  Return a 0b string."""
     v = int.from_bytes(raw, "big") if raw else 0
     width = nbits if nbits else len(raw) * 8
-    return "0b" + format(v, "0%d b" % width).replace(" ", "")
+    return "0b" + format(v, "0%db" % width)
 
 
 def decode_enum(raw: bytes, elements: Sequence[str]) -> str:
@@ -287,136 +287,159 @@ _JSON_LITERAL_NULL = b"\x00\x00\x00\x00"
 
 
 def _json_value(buf: bytes, pos: int) -> Tuple[Any, int]:
+    """Parse one MySQL binary JSON value (little-endian, per json_binary.cc).
+
+    Layout (verified against real 8.0.46 output): one type byte, then for
+    object/array a u16 count + u16 payload-size (small) / u32+u32 (large),
+    then key entries ([off u16, len u16] small), then value entries
+    ([type u8, data u16] small) - "data" is an *inline* value for the
+    16-bit types and literals, else an offset relative to ``pos + 1``.
+    """
     if pos >= len(buf):
         return None, pos
     t = buf[pos]
-    pos += 1
-    if t in (0x00, 0x02):                      # small / large object
+    payload = pos + 1                       # offsets are relative to here
+    if t in (0x00, 0x02):                   # object: small / large
         large = t == 0x02
-        sz = struct.unpack_from(">H" if not large else ">I", buf, pos)[0]
-        pos += 4 if large else 2
-        n = struct.unpack_from(">I" if large else ">H", buf, pos)[0]
-        pos += 4 if large else 2
-        obj = {}
-        keys, vals = [], []
-        kbase = pos
+        n = struct.unpack_from("<I" if large else "<H", buf, pos + 1)[0]
+        kes = 8 if large else 4
+        ves = 5 if large else 3
+        kent = payload + (8 if large else 4)
+        vent = kent + n * kes
+        keys = []
         for i in range(n):
-            klen = struct.unpack_from(">H", buf, kbase + i * 2)[0]
-            kpos = kbase + n * 2 + sum(keys) if keys else kbase + n * 2
-            keys.append(klen)
-            obj[buf[kpos:kpos + klen].decode("utf-8", "replace")] = None
-        vpos = kbase + n * 2 + sum(keys)
-        for k in list(obj):
-            val, vpos = _json_value(buf, vpos)
-            obj[k] = val
-        return obj, vpos
-    if t in (0x01, 0x03):                      # small / large array
+            off, ln = struct.unpack_from("<H H" if not large else "<I I",
+                                         buf, kent + i * kes)
+            keys.append(buf[payload + off:payload + off + ln]
+                        .decode("utf-8", "replace"))
+        obj = {}
+        for i in range(n):
+            vt = buf[vent + i * ves]
+            data = buf[vent + i * ves + 1:vent + i * ves + (5 if large else 3)]
+            obj[keys[i]] = _json_leaf_or_ref(buf, payload, vt, data, large)
+        return obj, len(buf) if n else vent
+    if t in (0x01, 0x03):                   # array: small / large
         large = t == 0x03
-        sz = struct.unpack_from(">H" if not large else ">I", buf, pos)[0]
-        pos += 4 if large else 2
-        n = struct.unpack_from(">I" if large else ">H", buf, pos)[0]
-        pos += 4 if large else 2
+        n = struct.unpack_from("<I" if large else "<H", buf, pos + 1)[0]
+        ves = 5 if large else 3
+        vent = payload + (8 if large else 4)
         arr = []
-        for _ in range(n):
-            val, pos = _json_value(buf, pos)
-            arr.append(val)
-        return arr, pos
-    if t == 0x04:                              # literal
-        lit = buf[pos:pos + 4]
-        pos += 4
-        if lit == _JSON_LITERAL_TRUE:
-            return True, pos
-        if lit == _JSON_LITERAL_FALSE:
-            return False, pos
-        return None, pos
-    if t == 0x05:                              # int16
-        v = struct.unpack_from(">h", buf, pos)[0]; pos += 2; return v, pos
-    if t == 0x06:                              # uint16
-        v = struct.unpack_from(">H", buf, pos)[0]; pos += 2; return v, pos
-    if t == 0x07:                              # int32
-        v = struct.unpack_from(">i", buf, pos)[0]; pos += 4; return v, pos
-    if t == 0x08:                              # uint32
-        v = struct.unpack_from(">I", buf, pos)[0]; pos += 4; return v, pos
-    if t == 0x09:                              # int64
-        v = struct.unpack_from(">q", buf, pos)[0]; pos += 8; return v, pos
-    if t == 0x0a:                              # uint64
-        v = struct.unpack_from(">Q", buf, pos)[0]; pos += 8; return v, pos
-    if t == 0x0b:                              # double
-        v = struct.unpack_from(">d", buf, pos)[0]; pos += 8; return v, pos
-    if t == 0x0f:                              # string
-        ln = struct.unpack_from(">H", buf, pos)[0]; pos += 2
-        s = buf[pos:pos + ln].decode("utf-8", "replace"); pos += ln
-        return s, pos
-    return None, pos                            # unknown json type byte
+        for i in range(n):
+            vt = buf[vent + i * ves]
+            data = buf[vent + i * ves + 1:vent + i * ves + (5 if large else 3)]
+            arr.append(_json_leaf_or_ref(buf, payload, vt, data, large))
+        return arr, len(buf)
+    return _json_leaf(buf, pos, t)
+
+
+def _json_leaf_or_ref(buf: bytes, payload: int, vt: int, data: bytes,
+                      large: bool):
+    """Interpret a value entry: inline for 16-bit types and literals,
+    else a reference to a nested value."""
+    if vt == 0x05:
+        return struct.unpack_from("<h", data, 0)[0]
+    if vt == 0x06:
+        return struct.unpack_from("<H", data, 0)[0]
+    if vt == 0x04:
+        lit = data[0] if data else 0
+        return {0: None, 1: True, 2: False}.get(lit)
+    off = struct.unpack_from("<I" if large else "<H", data, 0)[0]
+    val, _ = _json_value(buf, payload + off)
+    return val
+
+
+def _json_leaf(buf: bytes, pos: int, t: int) -> Tuple[Any, int]:
+    if t == 0x04:                           # literal (null/true/false)
+        lit = buf[pos + 1] if len(buf) > pos + 1 else 0
+        return {0: None, 1: True, 2: False}.get(lit), pos + 2
+    if t == 0x05:
+        return struct.unpack_from("<h", buf, pos + 1)[0], pos + 3
+    if t == 0x06:
+        return struct.unpack_from("<H", buf, pos + 1)[0], pos + 3
+    if t == 0x07:
+        return struct.unpack_from("<i", buf, pos + 1)[0], pos + 5
+    if t == 0x08:
+        return struct.unpack_from("<I", buf, pos + 1)[0], pos + 5
+    if t == 0x09:
+        return struct.unpack_from("<q", buf, pos + 1)[0], pos + 9
+    if t == 0x0a:
+        return struct.unpack_from("<Q", buf, pos + 1)[0], pos + 9
+    if t == 0x0b:
+        return struct.unpack_from("<d", buf, pos + 1)[0], pos + 9
+    if t == 0x0f:                           # string
+        ln = struct.unpack_from("<H", buf, pos + 1)[0]
+        s = buf[pos + 3:pos + 3 + ln].decode("utf-8", "replace")
+        return s, pos + 3 + ln
+    if t == 0x1f:                           # opaque (custom type)
+        ln = struct.unpack_from("<H", buf, pos + 1)[0] if len(buf) > pos + 3 else 0
+        return {"_opaque": buf[pos + 3:pos + 3 + ln].hex()}, pos + 3 + ln
+    return "0x" + buf[pos:pos + 16].hex(), pos + 1
 
 
 # ---------------------------------------------------------------------------
 # character sets  (collation id -> python codec name)
 # ---------------------------------------------------------------------------
-# Distilled from ibd2sql charset tables + MySQL 8.0 collations.  Python's
-# builtin codecs already know all of these names, so we only map id->name.
+# Generated from a live MySQL 8.0.46 information_schema.COLLATIONS dump:
+# id -> charset_name (primary collation id == charset id for the default).
+# The previous hand-written table was wrong for most ids (e.g. 63=binary
+# mapped to cp1250, 28=gbk to cp1257) and silently mojibake'd every non-utf8
+# character set.
 _COLLATION_TO_CHARSET = {
+# Generated from a live MySQL 8.0.46 information_schema.COLLATIONS dump:
+# id -> charset_name (primary collation id == charset id for the default).
+# The previous hand-written table was wrong for most ids (e.g. 63=binary
+# mapped to cp1250, 28=gbk to cp1257) and silently mojibake'd every non-utf8
+# character set.
     1: "big5", 2: "latin2", 3: "dec8", 4: "cp850", 5: "latin1", 6: "hp8",
-    7: "koi8_r", 8: "latin1", 9: "latin2", 10: "swe7", 11: "ascii",
-    12: "euc_jp", 13: "cp932", 14: "cp1251", 15: "hebrew", 16: "tis620",
-    17: "gbk", 18: "cp1250", 19: "gbk", 20: "latin2", 21: "cp1047",
-    22: "latin1", 23: "cp1250", 24: "cp1250", 25: "cp1257", 26: "latin5",
-    27: "latin5", 28: "cp1257", 29: "cp1257", 30: "latin1", 31: "latin1",
-    32: "latin1", 33: "cp1250", 34: "cp1257", 35: "cp1257", 36: "cp1257",
-    37: "cp1257", 38: "cp1250", 39: "cp1250", 40: "cp1250", 41: "utf8mb3",
-    42: "cp1251", 43: "cp1251", 44: "cp1251", 45: "utf8mb4", 46: "utf8mb4",
-    47: "latin1", 48: "latin1", 49: "latin1", 50: "cp1251", 51: "cp1251",
-    52: "cp1251", 53: "utf8mb3", 54: "utf8mb3", 55: "utf8mb3", 56: "cp1250",
-    57: "cp1250", 58: "cp1250", 59: "cp1250", 60: "cp1250", 61: "cp1250",
-    62: "cp1250", 63: "cp1250", 64: "cp1250", 65: "cp1250", 66: "cp1250",
-    67: "cp1250", 68: "cp1250", 69: "cp1250", 70: "cp1250", 71: "cp1250",
-    72: "cp1250", 73: "cp1250", 74: "cp1250", 75: "cp1250", 76: "cp1250",
-    77: "cp1250", 78: "cp1250", 79: "cp1250", 80: "cp1250", 81: "cp1250",
-    82: "cp1250", 83: "utf8mb3", 84: "utf8mb3", 85: "utf8mb4", 86: "utf8mb4",
-    87: "utf8mb3", 88: "utf8mb3", 89: "utf8mb3", 90: "utf8mb3", 91: "utf8mb3",
-    92: "utf8mb3", 93: "utf8mb3", 94: "utf8mb3", 95: "utf8mb3", 96: "utf8mb3",
-    97: "utf8mb3", 98: "utf8mb3", 99: "utf8mb3", 100: "utf8mb3",
-    101: "utf8mb3", 102: "utf8mb3", 103: "utf8mb3", 104: "utf8mb3",
-    105: "utf8mb3", 106: "utf8mb3", 107: "utf8mb3", 108: "utf8mb3",
-    109: "utf8mb3", 110: "utf8mb3", 111: "utf8mb3", 112: "utf8mb3",
-    113: "utf8mb3", 114: "utf8mb3", 115: "utf8mb3", 116: "utf8mb3",
-    117: "utf8mb3", 118: "utf8mb3", 119: "utf8mb3", 120: "utf8mb3",
-    121: "utf8mb3", 122: "utf8mb3", 123: "utf8mb3", 124: "utf8mb3",
-    125: "utf8mb3", 126: "utf8mb3", 127: "utf8mb3", 128: "utf8mb3",
-    129: "utf8mb3", 130: "utf8mb3", 131: "utf8mb3", 132: "utf8mb3",
-    133: "utf8mb3", 134: "utf8mb3", 135: "utf8mb3", 136: "utf8mb3",
-    137: "utf8mb3", 138: "utf8mb3", 139: "utf8mb3", 140: "utf8mb3",
-    141: "utf8mb3", 142: "utf8mb3", 143: "utf8mb3", 144: "utf8mb3",
-    145: "utf8mb3", 146: "utf8mb3", 147: "utf8mb3", 148: "utf8mb3",
-    149: "utf8mb3", 150: "utf8mb3", 151: "utf8mb3", 152: "utf8mb3",
-    153: "utf8mb3", 154: "utf8mb3", 155: "utf8mb3", 156: "utf8mb3",
-    157: "utf8mb3", 158: "utf8mb3", 159: "utf8mb3", 160: "utf8mb3",
-    161: "utf8mb3", 162: "utf8mb3", 163: "utf8mb3", 164: "utf8mb3",
-    165: "utf8mb3", 166: "utf8mb3", 167: "utf8mb3", 168: "utf8mb3",
-    169: "utf8mb3", 170: "utf8mb3", 171: "utf8mb3", 172: "utf8mb3",
-    173: "utf8mb3", 174: "utf8mb3", 175: "utf8mb3", 176: "utf8mb3",
-    177: "utf8mb3", 178: "utf8mb3", 179: "utf8mb3", 180: "utf8mb3",
-    181: "utf8mb3", 182: "utf8mb3", 183: "utf8mb3", 184: "utf8mb3",
-    185: "utf8mb3", 186: "utf8mb3", 187: "utf8mb3", 188: "utf8mb3",
-    189: "utf8mb3", 190: "utf8mb3", 191: "utf8mb3", 192: "utf8mb3",
-    193: "utf8mb3", 194: "utf8mb3", 195: "utf8mb3", 196: "utf8mb3",
-    197: "utf8mb3", 198: "utf8mb3", 199: "utf8mb3", 200: "utf8mb3",
-    201: "utf8mb3", 202: "utf8mb3", 203: "utf8mb3", 204: "utf8mb3",
-    205: "utf8mb3", 206: "utf8mb3", 207: "utf8mb3", 208: "utf8mb3",
-    209: "utf8mb3", 210: "utf8mb3", 211: "utf8mb3", 212: "utf8mb3",
-    213: "utf8mb3", 214: "utf8mb3", 215: "utf8mb3", 216: "utf8mb3",
-    217: "utf8mb3", 218: "utf8mb3", 219: "utf8mb3", 220: "utf8mb3",
-    221: "utf8mb3", 222: "utf8mb3", 223: "utf8mb3", 224: "utf8mb3",
-    225: "utf8mb3", 226: "utf8mb3", 227: "utf8mb3", 228: "utf8mb3",
-    229: "utf8mb3", 230: "utf8mb3", 231: "utf8mb3", 232: "utf8mb3",
-    233: "utf8mb3", 234: "utf8mb3", 235: "utf8mb3", 236: "utf8mb3",
-    237: "utf8mb3", 238: "utf8mb3", 239: "utf8mb3", 240: "utf8mb3",
-    241: "utf8mb3", 242: "utf8mb3", 243: "utf8mb3", 244: "utf8mb3",
-    245: "utf8mb3", 246: "utf8mb4", 247: "utf8mb4", 248: "utf8mb4",
-    249: "utf8mb4", 250: "utf8mb4", 255: "utf8mb4",
-    # 8.0 utf8mb4 family (0..255 used above; 8.0 adds 0..255 already).  extras:
-    56: "cp1250",
+    7: "koi8r", 8: "latin1", 9: "latin2", 10: "swe7", 11: "ascii", 12: "ujis",
+    13: "sjis", 14: "cp1251", 15: "latin1", 16: "hebrew", 18: "tis620", 19: "euckr",
+    20: "latin7", 21: "latin2", 22: "koi8u", 23: "cp1251", 24: "gb2312", 25: "greek",
+    26: "cp1250", 27: "latin2", 28: "gbk", 29: "cp1257", 30: "latin5", 31: "latin1",
+    32: "armscii8", 33: "utf8mb3", 34: "cp1250", 35: "ucs2", 36: "cp866", 37: "keybcs2",
+    38: "macce", 39: "macroman", 40: "cp852", 41: "latin7", 42: "latin7", 43: "macce",
+    44: "cp1250", 45: "utf8mb4", 46: "utf8mb4", 47: "latin1", 48: "latin1", 49: "latin1",
+    50: "cp1251", 51: "cp1251", 52: "cp1251", 53: "macroman", 54: "utf16", 55: "utf16",
+    56: "utf16le", 57: "cp1256", 58: "cp1257", 59: "cp1257", 60: "utf32", 61: "utf32",
+    62: "utf16le", 63: "binary", 64: "armscii8", 65: "ascii", 66: "cp1250", 67: "cp1256",
+    68: "cp866", 69: "dec8", 70: "greek", 71: "hebrew", 72: "hp8", 73: "keybcs2",
+    74: "koi8r", 75: "koi8u", 76: "utf8mb3", 77: "latin2", 78: "latin5", 79: "latin7",
+    80: "cp850", 81: "cp852", 82: "swe7", 83: "utf8mb3", 84: "big5", 85: "euckr",
+    86: "gb2312", 87: "gbk", 88: "sjis", 89: "tis620", 90: "ucs2", 91: "ujis",
+    92: "geostd8", 93: "geostd8", 94: "latin1", 95: "cp932", 96: "cp932", 97: "eucjpms",
+    98: "eucjpms", 99: "cp1250", 101: "utf16", 102: "utf16", 103: "utf16", 104: "utf16",
+    105: "utf16", 106: "utf16", 107: "utf16", 108: "utf16", 109: "utf16", 110: "utf16",
+    111: "utf16", 112: "utf16", 113: "utf16", 114: "utf16", 115: "utf16", 116: "utf16",
+    117: "utf16", 118: "utf16", 119: "utf16", 120: "utf16", 121: "utf16", 122: "utf16",
+    123: "utf16", 124: "utf16", 128: "ucs2", 129: "ucs2", 130: "ucs2", 131: "ucs2",
+    132: "ucs2", 133: "ucs2", 134: "ucs2", 135: "ucs2", 136: "ucs2", 137: "ucs2",
+    138: "ucs2", 139: "ucs2", 140: "ucs2", 141: "ucs2", 142: "ucs2", 143: "ucs2",
+    144: "ucs2", 145: "ucs2", 146: "ucs2", 147: "ucs2", 148: "ucs2", 149: "ucs2",
+    150: "ucs2", 151: "ucs2", 159: "ucs2", 160: "utf32", 161: "utf32", 162: "utf32",
+    163: "utf32", 164: "utf32", 165: "utf32", 166: "utf32", 167: "utf32", 168: "utf32",
+    169: "utf32", 170: "utf32", 171: "utf32", 172: "utf32", 173: "utf32", 174: "utf32",
+    175: "utf32", 176: "utf32", 177: "utf32", 178: "utf32", 179: "utf32", 180: "utf32",
+    181: "utf32", 182: "utf32", 183: "utf32", 192: "utf8mb3", 193: "utf8mb3", 194: "utf8mb3",
+    195: "utf8mb3", 196: "utf8mb3", 197: "utf8mb3", 198: "utf8mb3", 199: "utf8mb3", 200: "utf8mb3",
+    201: "utf8mb3", 202: "utf8mb3", 203: "utf8mb3", 204: "utf8mb3", 205: "utf8mb3", 206: "utf8mb3",
+    207: "utf8mb3", 208: "utf8mb3", 209: "utf8mb3", 210: "utf8mb3", 211: "utf8mb3", 212: "utf8mb3",
+    213: "utf8mb3", 214: "utf8mb3", 215: "utf8mb3", 223: "utf8mb3", 224: "utf8mb4", 225: "utf8mb4",
+    226: "utf8mb4", 227: "utf8mb4", 228: "utf8mb4", 229: "utf8mb4", 230: "utf8mb4", 231: "utf8mb4",
+    232: "utf8mb4", 233: "utf8mb4", 234: "utf8mb4", 235: "utf8mb4", 236: "utf8mb4", 237: "utf8mb4",
+    238: "utf8mb4", 239: "utf8mb4", 240: "utf8mb4", 241: "utf8mb4", 242: "utf8mb4", 243: "utf8mb4",
+    244: "utf8mb4", 245: "utf8mb4", 246: "utf8mb4", 247: "utf8mb4", 248: "gb18030", 249: "gb18030",
+    250: "gb18030", 255: "utf8mb4", 256: "utf8mb4", 257: "utf8mb4", 258: "utf8mb4", 259: "utf8mb4",
+    260: "utf8mb4", 261: "utf8mb4", 262: "utf8mb4", 263: "utf8mb4", 264: "utf8mb4", 265: "utf8mb4",
+    266: "utf8mb4", 267: "utf8mb4", 268: "utf8mb4", 269: "utf8mb4", 270: "utf8mb4", 271: "utf8mb4",
+    273: "utf8mb4", 274: "utf8mb4", 275: "utf8mb4", 277: "utf8mb4", 278: "utf8mb4", 279: "utf8mb4",
+    280: "utf8mb4", 281: "utf8mb4", 282: "utf8mb4", 283: "utf8mb4", 284: "utf8mb4", 285: "utf8mb4",
+    286: "utf8mb4", 287: "utf8mb4", 288: "utf8mb4", 289: "utf8mb4", 290: "utf8mb4", 291: "utf8mb4",
+    292: "utf8mb4", 293: "utf8mb4", 294: "utf8mb4", 296: "utf8mb4", 297: "utf8mb4", 298: "utf8mb4",
+    300: "utf8mb4", 303: "utf8mb4", 304: "utf8mb4", 305: "utf8mb4", 306: "utf8mb4", 307: "utf8mb4",
+    308: "utf8mb4", 309: "utf8mb4", 310: "utf8mb4", 311: "utf8mb4", 312: "utf8mb4", 313: "utf8mb4",
+    314: "utf8mb4", 315: "utf8mb4", 316: "utf8mb4", 317: "utf8mb4", 318: "utf8mb4", 319: "utf8mb4",
+    320: "utf8mb4", 321: "utf8mb4", 322: "utf8mb4", 323: "utf8mb4",
 }
+
 
 # python codec aliases for MySQL charset names that differ
 _PY_CODEC = {

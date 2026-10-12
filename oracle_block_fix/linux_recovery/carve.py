@@ -110,6 +110,27 @@ def _size_zip(fh: BinaryIO, off: int) -> Optional[int]:
     return rel + 18 + struct.unpack("<H", raw)[0]
 
 
+_DECOMP_CHUNK = 1 << 20     # decompressed bytes materialised per call
+_DECOMP_TOTAL = 1 << 30     # cap on total output we are willing to walk past
+
+
+def _bounded_decompress_gzip(d: "zlib._Decompress", buf: bytes) -> bool:
+    """Feed ``buf`` to the gzip decompressor without ever materialising more
+    than _DECOMP_CHUNK of output.  Returns False when the total output
+    exceeds _DECOMP_TOTAL (a decompression bomb / garbage false positive)."""
+    fed_total = 0
+    while True:
+        fed_total += len(d.decompress(buf, _DECOMP_CHUNK))
+        if fed_total > _DECOMP_TOTAL:
+            return False
+        if d.eof:
+            return True
+        if d.unconsumed_tail:
+            buf = d.unconsumed_tail
+            continue
+        return True
+
+
 def _size_gzip(fh: BinaryIO, off: int) -> Optional[int]:
     """Stream the deflate stream until it ends; size = header + data + 8."""
     head = _read_at(fh, off, 10)
@@ -139,7 +160,8 @@ def _size_gzip(fh: BinaryIO, off: int) -> Optional[int]:
         if not buf:
             return None
         fed += len(buf)
-        d.decompress(buf)
+        if not _bounded_decompress_gzip(d, buf):
+            return None
         if d.eof:
             return (p + fed - len(d.unused_data)) + 8   # + crc32 + isize
     return None
@@ -162,7 +184,14 @@ def _size_bz2(fh: BinaryIO, off: int) -> Optional[int]:
             return None
         fed += len(buf)
         try:
-            d.decompress(buf)
+            out_total = 0
+            while not d.eof:
+                out_total += len(d.decompress(buf, _DECOMP_CHUNK))
+                if out_total > _DECOMP_TOTAL:
+                    return None               # decompression bomb
+                if d.eof or d.needs_input:
+                    break
+                buf = b""                     # drain buffered input
         except OSError:                              # not a valid bz2 stream
             return None
         if d.eof:
@@ -489,9 +518,11 @@ SIGNATURES: List[Signature] = _oracle_signatures() + [
               check=lambda fh, off, size: _read_at(fh, off + 8, 4) == b"AVI "),
     Signature("mp3", "mp3", b"ID3", 0.70, footer=None,
               validator=lambda h: h[:3] == b"ID3" or (h[0] == 0xFF and (h[1] & 0xE0) == 0xE0)),
-    Signature("mp4", "mp4", b"\x00\x00\x00", 0.65, magic_offset=4,
-              validator=lambda h: h[4:8] in (b"ftyp", b"moov", b"mdat"),
-              check=lambda fh, off, size: _read_at(fh, off + 4, 4) in (b"ftyp", b"moov", b"mdat")),
+    # anchor on the box type: the 4-byte size prefix is mostly zeros on real
+    # files, so a zero-byte magic would hit every zero run in the image
+    Signature("mp4", "mp4", b"ftyp", 0.65, magic_offset=4,
+              validator=lambda h: h[4:8] == b"ftyp",
+              check=lambda fh, off, size: _read_at(fh, off + 4, 4) == b"ftyp"),
     Signature("flac", "flac", b"fLaC", 0.85, footer=None,
               validator=lambda h: h[:4] == b"fLaC"),
     Signature("ogg", "ogg", b"OggS", 0.85, footer=b"OggS",
@@ -500,8 +531,10 @@ SIGNATURES: List[Signature] = _oracle_signatures() + [
     Signature("ole2", "doc", b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1", 0.90,
               footer=None,
               validator=lambda h: h[:8] == b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"),
-    # InnoDB .ibd page (MySQL data) - FIL header page_type 0x0008 @24-25
-    Signature("innodb", "ibd", b"\x00\x00\x00\x00\x00\x00\x00\x00", 0.40,
+    # InnoDB .ibd page (MySQL data) - FIL header page_type 0x0008 @24-25.
+    # Anchor on the page-type bytes themselves: an 8-zero-byte magic would
+    # match every position inside a zero run and flood the scanner.
+    Signature("innodb", "ibd", b"\x00\x08", 0.40, magic_offset=24,
               validator=lambda h: len(h) >= 26 and h[24] == 0x00 and h[25] == 0x08,
               check=lambda fh, off, size: _read_at(fh, off + 24, 2) == b"\x00\x08"),
     # plain text / source - low confidence, ASCII printable run
@@ -799,9 +832,13 @@ class ContentCarver:
                         off = wpos + p
                         if off in seen_off:
                             continue
-                        seen_off.add(off)
                         cand = self._evaluate(off, sig)
                         if cand and cand.confidence >= min_confidence:
+                            # remember only *validated* offsets: high-frequency
+                            # magics can hit millions of times on images with
+                            # large zero runs, and remembering every raw hit
+                            # would balloon this set into an OOM
+                            seen_off.add(off)
                             out.append(cand)
                 if progress:
                     progress(min(wpos, self.size), self.size)

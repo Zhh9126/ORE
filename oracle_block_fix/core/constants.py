@@ -10,9 +10,9 @@ import logging
 import sys
 from typing import Dict, List, Optional, Tuple
 
-PROG = "oracle_block_fix"
-VERSION = "1.9.0"
-COPYRIGHT = "ORACLE BLOCK FIX (by HUANGLINJIE) - Python rewrite"
+PROG = "aidbm"
+VERSION = "2.1.0"
+COPYRIGHT = "AIDBM 多引擎数据恢复平台 (engine set: oracle_block_fix)"
 
 # ---------------------------------------------------------------------------
 # Logging (v1.3): diagnostics go to stderr; stdout stays the output contract.

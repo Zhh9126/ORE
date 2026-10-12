@@ -34,7 +34,7 @@ from __future__ import annotations
 
 import struct
 from dataclasses import dataclass, field
-from typing import List, Optional
+from typing import List, Optional, Tuple
 
 PAGE_KIND_DATA = 0x14
 PAGE_KIND_BTREE_INTERNAL = 0x15
@@ -87,11 +87,86 @@ class DMPage:
         return self.page_kind == PAGE_KIND_DATA
 
 
-def _row_state_word(raw: bytes, off: int) -> "tuple[int, bool]":
+def _row_state_word(raw: bytes, off: int):
     """Row length/status word is BIG-ENDIAN: low 15 bits = length,
     bit 15 = deleted flag.  (Both reference tools read it LE - wrong.)"""
     w = struct.unpack_from(">H", raw, off)[0]
     return w & 0x7FFF, bool(w & 0x8000)
+
+
+def _row_state_word(raw: bytes, off: int, page_size: int = 32768):
+    """Row length/status word.  Byte order is not fixed across page
+    rewrites (same logical page observed both ``25 00`` and ``00 25``);
+    accept whichever order yields a plausible length."""
+    wle = struct.unpack_from("<H", raw, off)[0]
+    wbe = struct.unpack_from(">H", raw, off)[0]
+    for w in (wle, wbe):
+        if 8 <= (w & 0x7FFF) <= page_size:
+            return w & 0x7FFF, bool(w & 0x8000)
+    return wle & 0x7FFF, bool(wle & 0x8000)
+
+
+def _walk_rows(pg: bytes, n_rec: int, free_end: int):
+    """Contiguous row-area walk for REAL DM8 server pages.
+
+    Rows live back-to-back after the page header, each preceded by a u16
+    length/status word (bit 15 = deleted).  The word's byte order is NOT
+    fixed across page rewrites (the same logical page was observed with
+    ``25 00`` on one copy and ``00 25`` on another after a DM checkpoint),
+    so we try BOTH orders and keep whichever chain closes over more rows.
+    The slot-directory model does not apply to these pages (all slots read
+    as garbage), so we walk and resync instead.
+    """
+    # +4 slack: the last row may abut the free-space boundary exactly
+    limit = free_end + 4 if 0 < free_end <= len(pg) - 4 else len(pg)
+    best: List[dict] = []
+    for strict in (True, False):
+        for order in (">H", "<H"):
+            rows = _walk_rows_order(pg, n_rec, limit, order, strict)
+            key = (len(rows), sum(r["length"] for r in rows))
+            if key > (len(best), sum(r["length"] for r in best)):
+                best = rows
+    return best
+
+
+def _walk_rows_order(pg: bytes, n_rec: int, limit: int,
+                     fmt: str, strict: bool = True) -> List[dict]:
+    best: List[dict] = []
+    start = 0x40
+    want = n_rec if 0 < n_rec <= 4096 else 10 ** 9
+    while start + 2 <= limit and len(best) < want:
+        rows: List[dict] = []
+        pos = start
+        misses = 0
+        while pos + 2 <= limit and misses < 0x40:
+            w = struct.unpack_from(fmt, pg, pos)[0]
+            length = w & 0x7FFF
+            deleted = bool(w & 0x8000)
+            if 20 <= length <= limit - pos:
+                body = pg[pos + 2:pos + 2 + length]
+                # strict (real-server): fixed-int first column and the first
+                # varlen prefix exactly at body[4] - rejects the 1-byte
+                # shifted false starts.  lenient: the synthetic-page layout
+                # (older dmdul-style rows) keeps any 0x80 prefix in the
+                # first 12 bytes.
+                if strict:
+                    ok = (len(body) >= 8 and 0 < body[0] < 100 and
+                          body[1] == 0 and body[2] == 0 and body[3] == 0 and
+                          (body[4] & 0x80) and (body[4] & 0x7F) >= 1)
+                else:
+                    ok = (len(body) >= 6 and body[0] in (0, 1, 2, 3) and
+                          any(body[i] & 0x80
+                              for i in range(4, min(12, len(body)))))
+                if ok:
+                    continue
+            pos += 1
+            misses += 1
+        if len(rows) > len(best):
+            best = rows
+        start += 1
+        if len(best) >= 2:
+            break
+    return best
 
 
 def parse_page(data: bytes, off: int, page_size: int,
@@ -120,13 +195,44 @@ def parse_page(data: bytes, off: int, page_size: int,
                free_end=free_end, free_row_head=free_row_head,
                tree_level=tree_level, storage_id=storage_id,
                page_size=page_size, slot_start=slot_start)
-    # rows
+    # rows - real DM8 server pages keep rows in a contiguous area walked
+    # below (works for free_row_head=0xFFFF AND for reorganised pages whose
+    # slot directory does not match the page-tail model); the dmdul-style
+    # slot directory is tried first when it validates
+    if free_row_head != 0xFFFF:
+        for i in range(n_slot):
+            r_off = struct.unpack_from("<H", pg, slot_start + i * 2)[0]
+            if r_off < 0x40 or r_off >= slot_start:
+                p.bad_slots += 1
+                continue
+            length, deleted = _row_state_word(pg, r_off, page_size)
+            if length < TRX_TAIL_SIZE + 1 or r_off + length > slot_start:
+                p.bad_slots += 1
+                continue
+            body = pg[r_off + 2:r_off + length]  # strip the 2-byte state word
+            p.rows.append({"offset": r_off, "length": length,
+                           "deleted": deleted, "body": body,
+                           "slot": i})
+        if p.bad_slots < n_slot and p.rows:
+            return p
+        # slot directory invalid (all slots garbage) or empty: fall back to
+        # the contiguous walk - calibrated on a live MAIN.DBF whose slot
+        # directory sits at page offset 0x30, not at the page tail
+        if free_end and 0 < free_end <= page_size:
+            p.rows = _walk_rows(pg, n_rec, free_end)
+            p.bad_slots = 0
+            if p.rows:
+                return p
+        return None
+    if n_rec:
+        p.rows = _walk_rows(pg, n_rec, free_end)
+        return p
     for i in range(n_slot):
         r_off = struct.unpack_from("<H", pg, slot_start + i * 2)[0]
         if r_off < 0x40 or r_off >= slot_start:
             p.bad_slots += 1
             continue
-        length, deleted = _row_state_word(pg, r_off)
+        length, deleted = _row_state_word(pg, r_off, page_size)
         if length < TRX_TAIL_SIZE + 1 or r_off + length > slot_start:
             p.bad_slots += 1
             continue

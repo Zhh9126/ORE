@@ -58,6 +58,37 @@ def _parse_int_arg(value, name: str) -> int:
         raise C.ArgError("Error: invalid %s: %r" % (name, value))
 
 
+def _vote_endian(path: str, blksize: int) -> str:
+    """Pick the byte order from surviving data blocks.
+
+    Used when the datafile header is destroyed: BlockIO's default is big
+    endian, which silently mis-parses little-endian files (x86) and makes a
+    rebuilt header useless for row recovery.  Votes by parsing data blocks
+    with each order and trusting the one that yields valid kcbh structures.
+    """
+    from core.rowdata import TableDataBlock
+    votes = {"<": 0, ">": 0}
+    try:
+        size = os.path.getsize(path)
+    except OSError:
+        return ">"
+    bs = blksize or 8192
+    n = min(size // bs, 500)
+    if n < 3:
+        return ">"
+    with open(path, "rb") as fh:
+        for i in range(2, n):
+            fh.seek(i * bs)
+            raw = fh.read(bs)
+            if len(raw) < bs:
+                break
+            for e in ("<", ">"):
+                odb = TableDataBlock(raw, bs, e)
+                if odb.valid:
+                    votes[e] += 1
+    return "<" if votes["<"] > votes[">"] else ">"
+
+
 # ---------------------------------------------------------------------------
 # info group
 # ---------------------------------------------------------------------------
@@ -616,11 +647,22 @@ def cmd_dumppump(args) -> int:
 def cmd_rebuildhdr(args) -> int:
     kw = parse_kwargs(args.kwargs, {"VERS", "DBNAME", "TSNAME", "FNO", "RFN",
                                     "TSN", "DBID", "CSC", "CRS", "RLS",
-                                    "RLC", "CRT", "STA", "AUTO", "BLKSIZE"})
+                                    "RLC", "CRT", "STA", "AUTO", "BLKSIZE",
+                                    "ENDIAN"})
     # a destroyed header defeats block-size auto-detection, so BLKSIZE= is
     # the reliable way to pin it down
     blksize = _parse_int_arg(kw["BLKSIZE"], "BLKSIZE") if kw.get("BLKSIZE") else 0
-    io = open_io(args.file, block_size=blksize,
+    endian = str(kw.get("ENDIAN", "") or "").strip()
+    if endian:
+        endian = "<" if endian.upper().startswith("L") else ">"
+    else:
+        # a destroyed header also defeats endian auto-detection; vote from
+        # the surviving data blocks instead of silently assuming big endian
+        endian = _vote_endian(args.file, blksize)
+        print("rebuildhdr: endian auto-voted from surviving blocks: %s "
+              "(override with ENDIAN=LITTLE|BIG)" %
+              ("little" if endian == "<" else "big"))
+    io = open_io(args.file, block_size=blksize, endian=endian,
                  force=getattr(args, "force", False))
     try:
         eng = ModifyEngine(io)
@@ -797,6 +839,15 @@ def cmd_unload_block(args) -> int:
             include_deleted=kw.get("DELETED", "").lower() in ("1", "yes", "true"),
         )
         _print_unload_result(res)
+        from core.audit import record as _ar
+        _ar(action="unload-block", source="cli", user=_cli_user(),
+            target=args.file, ok=True,
+            detail={"blocks": "%s-%s" % (args.start, args.end or "end"),
+                    "rows": res.get("rows"),
+                    "deleted_skipped": res.get("deleted_skipped"),
+                    "output": res.get("output"),
+                    "include_deleted":
+                        kw.get("DELETED", "").lower() in ("1", "yes", "true")})
     finally:
         io.close()
     return C.EXIT_OK
@@ -1610,6 +1661,17 @@ def cmd_myrecover(args) -> int:
             print("recover %s.%s: %d rows (conf 100/50/30 = %d/%d/%d) -> %s"
                   % (r["db"], r["table"], r["rows"], r["confidence"][100],
                      r["confidence"][50], r["confidence"][30], r["out"]))
+            from core.audit import record as _ar
+            _ar(action="mysql-recover", source="cli", user=_cli_user(),
+                target=path, ok=True,
+                detail={"db": r.get("db"), "table": r.get("table"),
+                        "rows": r.get("rows"),
+                        "conf100": r["confidence"][100],
+                        "conf50": r["confidence"][50],
+                        "conf30": r["confidence"][30],
+                        "output": r.get("out"),
+                        "recover_deleted":
+                            kw.get("RECOVER_DELETED", "1") == "1"})
             return C.EXIT_OK
 
         if mode == "droptab":
@@ -1725,6 +1787,11 @@ def _parse_recovery_target(s: str):
         rest = s[len("oracle://"):]
         creds, _, hostpart = rest.partition("@")
         user, _, pwd = creds.partition(":")
+        if pwd == "" and "/" in creds:
+            # tolerate user/pwd (slash) - the documented form is user:pwd,
+            # but a slash makes the probe fall back to "/ as sysdba" and fail
+            # with a misleading ORA-01017
+            user, pwd = creds.split("/", 1)
         host, _, sid = hostpart.rpartition("/")
         port = 1521
         if ":" in host:
@@ -1878,6 +1945,8 @@ def cmd_recoverany(args) -> int:
         return 0
     print("=== execute ===")
     kw = {"types": [t.strip() for t in types.split(",") if t.strip()]} if types else {}
+    kw["table"] = getattr(args, "table", "")
+    kw["minutes"] = getattr(args, "minutes", 5)
     res = execute(target, scenario, outdir, cols, **kw)
     print("executed    : %s" % res.get("executed"))
     print("outdir      : %s" % res.get("outdir"))
@@ -1887,6 +1956,23 @@ def cmd_recoverany(args) -> int:
             print("  %s: %s" % (k, v))
     else:
         print("result      : %s" % r)
+    from core.audit import record as _ar
+    detail = {"scenario": scenario, "strategy": pl.strategy,
+              "db_online": pr.db_online, "db_kind": pr.db_kind,
+              "db_version": pr.db_version,
+              "target": getattr(args, "target", ""),
+              "executed": res.get("executed"),
+              "fallback_used": res.get("fallback_used", False),
+              "outdir": res.get("outdir")}
+    if isinstance(r, dict):
+        detail.update({k: r.get(k) for k in
+                       ("rows", "type", "path", "undo_rows", "undo_sql",
+                        "as_of", "error") if k in r})
+        if "columns" in r:
+            detail["columns"] = r["columns"]
+    _ar(action="recover-any", source="cli", user=_cli_user(),
+        target=getattr(args, "target", ""), ok=True, detail=detail,
+        message="probe_only" if probe_only else "")
     return 0
 
 
@@ -1976,9 +2062,28 @@ def cmd_linuxrecover(args) -> int:
             return C.EXIT_OK
 
         if mode == "scan":
+            outdir = kw.get("OUT") or tempfile.mkdtemp(prefix="lxscan_")
+            # filesystem autodetect: XFS superblock magic "XFSB" at 0,
+            # ext magic 0xEF53 at offset 1024+56
+            with open(path, "rb") as fh:
+                head = fh.read(1082)
+            is_xfs = head[:4] == b"XFSB"
+            is_ext = len(head) >= 1082 \
+                and struct.unpack_from("<H", head, 1024 + 56)[0] == 0xEF53
+            if is_xfs:
+                from linux_recovery.xfs_undelete import XfsUndelete
+
+                with XfsUndelete(path) as u:
+                    res = u.scan(outdir)
+                _lr_emit(_lr_table(
+                    res, "xfs scan %s -> %s" % (path, outdir)), report)
+                return C.EXIT_OK
+            if not is_ext:
+                print("Error: not an ext2/3/4 or XFS filesystem image "
+                      "(no XFSB / ext magic)")
+                return C.EXIT_ARG
             from linux_recovery.ext4_undelete import Ext4Undelete
 
-            outdir = kw.get("OUT") or tempfile.mkdtemp(prefix="lxscan_")
             with Ext4Undelete(path) as u:
                 res = u.scan(outdir)
                 res += u.scan_journal(outdir)
@@ -2143,10 +2248,17 @@ def _cli_user() -> str:
 def cmd_pgtables(args) -> int:
     """List databases and user tables of a PGDATA directory."""
     from pgrec.catalog import Catalog
+    from pgrec.kingbase import detect_kingbase, kb_version
     pgdata = getattr(args, "pgdata", "")
     if not os.path.isdir(pgdata):
         print("Error: not a directory: %s" % pgdata)
         return C.EXIT_IO
+    # KingBase ES is PG-kernel derived: same engine, different packaging.
+    # Surface the identification so operators see which engine is in use.
+    if detect_kingbase(pgdata):
+        print("engine        : KingBase (%s)" %
+              (kb_version(pgdata) or "unknown version"))
+        print("recovery path : PG-compatible engine (pgrecover/pgwal)")
     dbs = Catalog.list_databases(pgdata)
     print("databases:")
     for d in dbs:
@@ -2155,11 +2267,21 @@ def cmd_pgtables(args) -> int:
     _ar(action="pgtables", source="cli", user=_cli_user(),
         target=pgdata, ok=True,
         detail={"databases": [d["name"] for d in dbs]})
-    dboid = getattr(args, "db", "") or ""
-    if dboid:
-        dboid = int(dboid)
+    dbspec = str(getattr(args, "db", "") or "")
+    if dbspec:
+        if dbspec.isdigit():
+            dboid = int(dbspec)
+        else:
+            match = [d for d in dbs if d["name"] == dbspec]
+            if not match:
+                print("Error: database not found: %s" % dbspec)
+                return C.EXIT_ARG
+            dboid = match[0]["oid"]
     elif dbs:
         dboid = dbs[0]["oid"]
+    if not dbs:
+        print("Error: no databases found under %s (catalog unreadable)" % pgdata)
+        return C.EXIT_IO
     cat = Catalog(pgdata, dboid)
     cat.bootstrap()
     print("tables (oid schema.name relfilenode kind cols):")
@@ -2180,7 +2302,26 @@ def _pg_columns_from_spec(spec: str):
     from pgrec.types import TYPE_NAMES
     name2oid = {v: k for k, v in TYPE_NAMES.items()}
     cols = []
-    for part in (spec or "").split(","):
+
+    def _split_cols(spec: str):
+        """Split a COLS spec on commas that are *outside* parentheses, so
+        numeric(10,2) survives (regression: naive split broke the type)."""
+        out, buf, depth = [], [], 0
+        for ch in spec or "":
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth = max(0, depth - 1)
+            if ch == "," and depth == 0:
+                out.append("".join(buf))
+                buf = []
+            else:
+                buf.append(ch)
+        if buf:
+            out.append("".join(buf))
+        return out
+
+    for part in _split_cols(spec):
         part = part.strip()
         if not part or ":" not in part:
             continue
@@ -2216,8 +2357,26 @@ def cmd_pgrecover(args) -> int:
     """Offline recovery of one PG heap file (dictionary or COLS driven)."""
     from pgrec.catalog import Catalog, toast_file
     from pgrec.recover import decode_file, write_csv, write_sql, write_json
+    from pgrec.kingbase import detect_kingbase, kb_version
     pgdata = getattr(args, "pgdata", "") or ""
-    dboid = int(getattr(args, "db", "0") or 0)
+    if pgdata and detect_kingbase(pgdata):
+        print("engine        : KingBase (%s) -> PG-compatible engine" %
+              (kb_version(pgdata) or "unknown version"))
+    dbspec = str(getattr(args, "db", "") or "")
+    dboid = 0
+    if dbspec:
+        if dbspec.isdigit():
+            dboid = int(dbspec)
+        elif pgdata:
+            match = [d for d in Catalog.list_databases(pgdata)
+                     if d["name"] == dbspec]
+            if not match:
+                print("Error: database not found: %s" % dbspec)
+                return C.EXIT_ARG
+            dboid = match[0]["oid"]
+        else:
+            print("Error: --db needs a database oid (no --pgdata given)")
+            return C.EXIT_ARG
     table = getattr(args, "table", "")
     fmt = getattr(args, "format", "csv")
     out = getattr(args, "out", "") or "pgrecovered"
@@ -2225,13 +2384,22 @@ def cmd_pgrecover(args) -> int:
     deleted = str(getattr(args, "deleted", "1") or "1") in ("1", "yes", "true")
     columns = _pg_columns_from_spec(spec)
     tab = None
+    cat = None
     if pgdata and table and not columns:
         dbs = Catalog.list_databases(pgdata)
-        if not dboid and dbs:
-            dboid = dbs[0]["oid"]
-        cat = Catalog(pgdata, dboid)
-        cat.bootstrap()
-        tab = next((t for t in cat.tables.values() if t.name == table), None)
+        if dboid:
+            candidates = [d for d in dbs if d["oid"] == dboid]
+        else:
+            candidates = [d for d in dbs
+                          if not d["name"].startswith("template")]
+        for d in candidates:
+            c = Catalog(pgdata, d["oid"])
+            c.bootstrap()
+            hit = next((t for t in c.tables.values() if t.name == table),
+                       None)
+            if hit is not None:
+                cat, dboid, tab = c, d["oid"], hit
+                break
         if tab is None:
             print("Error: table not found in dictionary: %s" % table)
             return C.EXIT_ARG
@@ -2299,10 +2467,75 @@ def cmd_pgwal(args) -> int:
                          "warnings": len(r.warnings)})
     if spec and out:
         columns = _pg_columns_from_spec(spec)
+        rnode_filter = str(getattr(args, "rnode", "") or "").strip()
+        want_rnode = None
+        if rnode_filter:
+            try:
+                want_rnode = tuple(int(x) for x in rnode_filter.split(","))
+            except ValueError:
+                print("Error: --rnode expects spc,db,rel")
+                return C.EXIT_ARG
         rows = []
+        seen_vals = set()
+        heap_rmids = (13, 14) if getattr(r, "kes", False) else (9, 10)
         for rec in r.records:
-            if rec.rmid in (5, 10):
-                rows += extract_rows(rec, columns)
+            if rec.rmid not in heap_rmids:
+                continue
+            if want_rnode is not None:
+                rns = [b.get("rnode") for b in rec.blocks if b.get("rnode")]
+                if not rns or want_rnode not in rns:
+                    continue
+            produced = 0
+            for wr in extract_rows(rec, columns,
+                                   kes=getattr(r, "kes", False)):
+                # WAL rows carry op/xid/lsn, not page/state: adapt them to
+                # the write_csv shape (regression: this path crashed with
+                # KeyError before it ever produced output)
+                vals = wr.get("values")
+                key = tuple(str(v) for v in (vals or []))
+                if key in seen_vals:
+                    continue
+                seen_vals.add(key)
+                produced += 1
+                rows.append({
+                    "values": vals if vals is not None else
+                              [""] * len(columns),
+                    "page": wr.get("blkno", ""),
+                    "state": "%s/xid=%s" % (wr.get("op", ""),
+                                            wr.get("xid", "")),
+                })
+            if produced == 0:
+                # FPI fallback: heap2 batch records (e.g. COPY multi_insert)
+                # carry the rows inside their full-page image - decode the
+                # restored image directly so batch rows are not lost
+                from pgrec.pages import Page
+                from pgrec.recover import RowDecoder
+                dec2 = RowDecoder(columns)
+                for b in rec.blocks:
+                    fpi = b.get("fpi")
+                    if not fpi:
+                        continue
+                    if want_rnode is not None and \
+                            b.get("rnode") != want_rnode:
+                        continue
+                    try:
+                        items = Page(fpi).tuples(include_deleted=True)
+                    except Exception:
+                        continue
+                    for it in items:
+                        try:
+                            vals = dec2.decode(it["tuple"])
+                        except Exception:
+                            continue
+                        key = tuple(str(v) for v in (vals or []))
+                        if key in seen_vals:
+                            continue
+                        seen_vals.add(key)
+                        rows.append({
+                            "values": vals,
+                            "page": b.get("blkno", ""),
+                            "state": "FPI/xid=%s" % rec.xid,
+                        })
         from pgrec.recover import write_csv
         write_csv(out, columns, rows)
         print("rows: %d -> %s" % (len(rows), out))
@@ -2402,7 +2635,9 @@ def cmd_dmrecover(args) -> int:
               "(e.g. COLS=id:int4,name:varchar,salary:float8)")
         return C.EXIT_ARG
     try:
-        res = scan_file(path, cols)
+        res = scan_file(path, cols,
+                        layout=getattr(args, "layout", "real"),
+                        charset=getattr(args, "charset", "gbk"))
     except ValueError as e:
         print("Error: %s" % e)
         return C.EXIT_IO

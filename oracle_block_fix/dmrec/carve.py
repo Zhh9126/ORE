@@ -5,7 +5,7 @@ import os
 from typing import Callable, Dict, List, Optional
 
 from dmrec.pages import PAGE_KIND_NAMES, parse_page
-from dmrec.rows import decode_row, DmRowError
+from dmrec.rows import decode_row, decode_row_real, DmRowError
 
 
 def probe_page_size(data: bytes) -> Optional[int]:
@@ -40,8 +40,8 @@ def probe_page_size(data: bytes) -> Optional[int]:
 
 
 def scan_file(path: str, cols: List[dict],
-              progress: Optional[Callable[[int, int], None]] = None
-              ) -> Dict:
+              progress: Optional[Callable[[int, int], None]] = None,
+              layout: str = "dmdul", charset: str = "gbk") -> Dict:
     """Scan a DM data file: auto page size, extract rows (live + deleted)."""
     with open(path, "rb") as fh:
         data = fh.read()
@@ -60,13 +60,29 @@ def scan_file(path: str, cols: List[dict],
             continue
         for r in pg.rows:
             try:
-                decoded = decode_row(r["body"], cols)
+                if layout == "real":
+                    decoded = decode_row_real(r["body"], cols, charset)
+                    trx_id = decoded["trx"]
+                    # deleted flag (calibrated on a real DM8 MAIN.DBF):
+                    # live rows carry an all-0xFF roll pointer in the trx
+                    # tail; deleted rows show their undo chain there
+                    # (alice: ff*7; 张三/李四: 4f010000/6a00eb...)
+                    trx_hex = decoded["trx"]
+                    if isinstance(trx_hex, str):
+                        deleted = "ffffffff7fffff" not in trx_hex
+                    else:
+                        deleted = (b"\xff\xff\xff\xff\x7f\xff\xff"
+                                   not in bytes(trx_hex))
+                else:
+                    decoded = decode_row(r["body"], cols)
+                    trx_id = decoded["trx"]["trx_id"]
+                    deleted = r["deleted"]
             except DmRowError:
                 bad += 1
                 continue
             rows.append({"values": decoded["values"],
-                         "trx_id": decoded["trx"]["trx_id"],
-                         "deleted": r["deleted"],
+                         "trx_id": trx_id,
+                         "deleted": deleted,
                          "page": i, "slot": r["slot"]})
         if progress:
             progress(i + 1, pages_seen)

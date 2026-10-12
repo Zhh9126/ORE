@@ -42,7 +42,7 @@ def kb_version(pgdata: str) -> Optional[str]:
     except OSError:
         return None
     mapping = {"8": "V6 (PG8.x)", "9": "V7 (PG9.x)", "12": "V8 (PG12)",
-               "14": "V9 (PG14)", "15": "V9 (PG15)"}
+               "14": "V9 (PG14)", "15": "V9 (PG15)", "16": "V9R2 (PG16)"}
     return mapping.get(ver.split(".")[0], "PG " + ver)
 
 
@@ -58,9 +58,13 @@ def diagnose(pgdata: str) -> Dict[str, Any]:
     else:
         out["engine"] = "PostgreSQL"
         out["pg_version"] = kb_version(pgdata)
-    for sub in ("base", "global", "pg_wal", "pg_tblspc"):
+    # KingBase V9 renames pg_wal/pg_tblspc/pg_control to sys_*
+    for sub in ("base", "global", "pg_wal", "pg_tblspc",
+                "sys_wal", "sys_tblspc"):
         out[sub] = os.path.isdir(os.path.join(pgdata, sub))
     pc = os.path.join(pgdata, "global", "pg_control")
+    if not os.path.exists(pc):
+        pc = os.path.join(pgdata, "global", "sys_control")
     out["pg_control"] = os.path.exists(pc)
     if out["pg_control"]:
         out["pg_control_size"] = os.path.getsize(pc)

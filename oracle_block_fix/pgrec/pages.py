@@ -59,7 +59,8 @@ class PageError(Exception):
 class Page:
     """One parsed 8 KB heap page."""
 
-    __slots__ = ("data", "lower", "upper", "flags", "version", "items")
+    __slots__ = ("data", "lower", "upper", "flags", "version", "items",
+                 "shift")
 
     def __init__(self, data: bytes):
         self.data = data
@@ -68,6 +69,22 @@ class Page:
             raise PageError("page too small: %d" % len(data))
         (_lsn_hi, _lsn_lo, _cks, flags, lower, upper, special, pv,
          _prune) = struct.unpack_from("<I I H H H H H H I", data, 0)
+        self.shift = 0
+        if (pv & 0xFF) != PAGE_LAYOUT_VSN and len(data) > 54:
+            # KingBase V9 (BMJ security build): a 30-byte KES block sits
+            # between pd_lsn and the rest of the standard header - every
+            # field shifts by +30 and the page version nibble reads 5.
+            # (verified: lower/upper/special/version at +42/+44/+46/+48 on
+            # global/sys_database and base relations)
+            kflags, klower, kupper, kspecial, kpv = \
+                struct.unpack_from("<H H H H H", data, 40)
+            if (kpv & 0xFF) in (PAGE_LAYOUT_VSN, 5) and \
+                    0 < klower <= kupper <= kspecial <= BLOCKSZ:
+                # KES V9 marks its pages version 5 (PG is 4) - normalise
+                self.shift = 30
+                flags, lower, upper, special = \
+                    kflags, klower, kupper, kspecial
+                pv = (pv & 0xFF00) | PAGE_LAYOUT_VSN
         self.flags = flags
         self.lower = lower
         self.upper = upper
@@ -78,9 +95,10 @@ class Page:
                 or upper > special:
             raise PageError("bad page header (lower=%d upper=%d special=%d)"
                             % (lower, upper, special))
-        n_items = (lower - PAGE_HEADER_SZ) // 4
+        hdr = PAGE_HEADER_SZ + self.shift
+        n_items = (lower - hdr) // 4
         for i in range(n_items):
-            raw = struct.unpack_from("<I", data, PAGE_HEADER_SZ + i * 4)[0]
+            raw = struct.unpack_from("<I", data, hdr + i * 4)[0]
             lp_off = raw & 0x7FFF
             lp_flags = (raw >> 15) & 0x03
             lp_len = (raw >> 17) & 0x7FFF
