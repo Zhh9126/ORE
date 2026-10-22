@@ -126,6 +126,7 @@ TYPE_TIMESTAMP2 = 17
 TYPE_DATETIME2 = 18
 TYPE_TIME2 = 19
 TYPE_NEWDECIMAL = 246
+TYPE_JSON = 245
 TYPE_ENUM = 247
 TYPE_SET = 248
 TYPE_TINY_BLOB = 249
@@ -135,6 +136,15 @@ TYPE_BLOB = 252
 TYPE_VAR_STRING = 253
 TYPE_STRING = 254
 TYPE_GEOMETRY = 255
+
+class JsonText(str):
+    """A JSON column value as JSON text (already serialised).
+
+    Keeping the text form means a scalar document such as ``"str"`` is still
+    written back as ``'"str"'`` - a bare Python str would be embedded as
+    ``'str'`` and MySQL would reject it as invalid JSON.
+    """
+
 
 # number of metadata bytes stored per column in the TABLE_MAP event
 META_SIZE: Dict[int, int] = {
@@ -147,6 +157,7 @@ META_SIZE: Dict[int, int] = {
     TYPE_DATETIME2: 1,
     TYPE_TIME2: 1,
     TYPE_NEWDECIMAL: 2,
+    TYPE_JSON: 1,
     TYPE_ENUM: 2,
     TYPE_SET: 2,
     TYPE_TINY_BLOB: 1,
@@ -249,6 +260,28 @@ def _unpack_datetime(v: int) -> Optional[str]:
         timepart % 100)
 
 
+def _json_scalar(raw: bytes):
+    """Decode a *top-level* MySQL binary-JSON scalar (last-resort path)."""
+    if not raw:
+        return None
+    t = raw[0]
+    if t == 0x0C:                                   # string: varint len + bytes
+        ln, p = _read_lenenc(raw, 1)
+        if ln is None:
+            return None
+        return raw[p:p + ln].decode("utf-8", "replace")
+    if t == 0x04:                                   # literal null/true/false
+        return {0: None, 1: True, 2: False}.get(raw[1] if len(raw) > 1 else 0)
+    if t in (0x05, 0x06):
+        return int.from_bytes(raw[1:3], "little", signed=(t == 0x05))
+    if t in (0x07, 0x08):
+        return int.from_bytes(raw[1:5], "little", signed=(t == 0x07))
+    if t == 0x0B:
+        import struct as _struct
+        return _struct.unpack("<d", raw[1:9])[0]
+    return None
+
+
 def _frac(buf: bytes, pos: int, fsp: int) -> Tuple[int, int]:
     if fsp <= 0:
         return 0, pos
@@ -281,9 +314,10 @@ def _timestamp2(buf: bytes, pos: int, fsp: int) -> Tuple[Optional[str], int]:
     secs = int.from_bytes(buf[pos:pos + 4], "big")
     frac, pos = _frac(buf, pos + 4, fsp)
     try:
-        out = (_EPOCH + datetime.timedelta(seconds=secs)).strftime(
+        # TIMESTAMP2 has the same UTC-epoch storage; format in local time.
+        out = datetime.datetime.fromtimestamp(secs).strftime(
             "%Y-%m-%d %H:%M:%S")
-    except (OverflowError, ValueError):
+    except (OverflowError, ValueError, OSError):
         out = None
     if out and fsp:
         out += ".%0*d" % (fsp, frac)
@@ -372,9 +406,13 @@ def decode_value(ctype: int, meta: bytes, buf: bytes, pos: int
     if ctype == TYPE_TIMESTAMP:
         v = _u32(buf, pos)
         try:
-            return (_EPOCH + datetime.timedelta(seconds=v)).strftime(
+            # The binlog stores UTC seconds while the server displays
+            # TIMESTAMP in the session timezone: formatting the epoch as UTC
+            # shifted every restored TIMESTAMP by the UTC offset (regression
+            # seen as 2019-12-31 16:00:01 for a stored 2020-01-01 00:00:01).
+            return datetime.datetime.fromtimestamp(v).strftime(
                 "%Y-%m-%d %H:%M:%S"), pos + 4
-        except (OverflowError, ValueError):
+        except (OverflowError, ValueError, OSError):
             return None, pos + 4
     if ctype == TYPE_YEAR:
         return buf[pos] + 1900, pos + 1
@@ -393,9 +431,41 @@ def decode_value(ctype: int, meta: bytes, buf: bytes, pos: int
     if ctype == TYPE_NEWDECIMAL:
         size = _decimal_size(meta[0], meta[1]) if len(meta) >= 2 else 0
         try:
-            return _decimal(buf[pos:pos + size], meta[0], meta[1]), pos + size
+            # mysqlrec.decoders.decode_decimal is the verified implementation
+            # (negative values are stored 1's-complemented); the local copy
+            # below read the complemented bytes directly and turned e.g.
+            # -0.0000000001 into -12742949672954294967295.42949...
+            from mysqlrec.decoders import decode_decimal as _dec_dec
+            return (_dec_dec(buf[pos:pos + size], meta[0], meta[1]),
+                    pos + size)
         except Exception:                                    # pragma: no cover
             return "0x" + buf[pos:pos + size].hex(), pos + size
+    if ctype == TYPE_JSON:
+        # meta[0] = width of the length prefix (1..4).  Treating 245 as
+        # "unknown" used to consume nothing here, desynchronising every
+        # column AFTER the JSON one and finally dropping whole row events
+        # with "index out of range" - silently, with rows: N>0 still reported.
+        nbytes = min(max(int(meta[0]) if meta else 4, 1), 4)
+        ln = int.from_bytes(buf[pos:pos + nbytes], "little")
+        pos += nbytes
+        raw = buf[pos:pos + ln]
+        try:
+            from mysqlrec.decoders import decode_json as _dec_json
+            val = _dec_json(raw)
+        except Exception:                                    # pragma: no cover
+            val = None
+        if isinstance(val, str) and val.startswith("0x"):
+            # decoders._json_value only understands objects/arrays; fall back
+            # to a top-level scalar (string / literal / int / double).
+            scalar = _json_scalar(raw)
+            if scalar is not None or raw[:1] in (b"\x04", b"\x0c"):
+                val = scalar
+        import json as _json
+        try:
+            txt = _json.dumps(val, ensure_ascii=False, separators=(",", ":"))
+        except Exception:                                    # pragma: no cover
+            txt = "0x" + raw.hex()
+        return JsonText(txt), pos + ln
     if ctype in (TYPE_VARCHAR, TYPE_VAR_STRING):
         maxlen = _u16(meta) if len(meta) >= 2 else 255
         nbytes = 2 if maxlen > 255 else 1
@@ -410,8 +480,14 @@ def decode_value(ctype: int, meta: bytes, buf: bytes, pos: int
         pos += nbytes
         return _as_text(buf[pos:pos + ln]), pos + ln
     if ctype == TYPE_STRING:
-        # metadata = (real type, packed length).  Best effort: 1-byte length
-        # prefix unless it obviously cannot fit the remaining buffer.
+        # metadata = (real type, packed length).  ENUM/SET are transmitted as
+        # STRING with the real type in meta[0] and are *integer indexes* in
+        # the row image: replaying the index is what MySQL expects (it maps
+        # it back to the member), while reading it as text produced "" / \x02.
+        real = meta[0] if len(meta) >= 1 else 0
+        if real in (TYPE_ENUM, TYPE_SET):
+            size = min(max(int(meta[1]) if len(meta) >= 2 else 1, 1), 8)
+            return int.from_bytes(buf[pos:pos + size], "little"), pos + size
         maxlen = meta[1] if len(meta) >= 2 else 255
         nbytes = 2 if maxlen > 255 else 1
         ln = _u16(buf, pos) if nbytes == 2 else buf[pos]
@@ -604,6 +680,13 @@ class BinlogReader:
             try:
                 self._decode(ev, body)
             except Exception as e:                            # keep streaming
+                # Record the failure on the event as well: a damaged/unknown
+                # row event used to vanish with only a stderr warning while
+                # the run still reported "rows: N", i.e. silently missing
+                # data in the recovery output.
+                ev.decode_error = str(e)
+                ev.rows = []
+                self.decode_errors = getattr(self, "decode_errors", 0) + 1
                 LOG.warning("binlog: cannot decode %s at %d: %s",
                             ev.type_name, pos, e)
             yield ev

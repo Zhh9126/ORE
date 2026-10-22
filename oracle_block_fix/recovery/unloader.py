@@ -19,7 +19,9 @@ from typing import Dict, List, Optional, Tuple
 from core import constants as C
 from core.blockio import BlockIO
 from core.rowdata import (TableDataBlock, decode_column_value, decode_text,
-                          looks_like_number, looks_like_text)
+                          looks_like_number, looks_like_text,
+                          ROW_FLAG_HEAD, ROW_FLAG_FIRST, ROW_FLAG_LAST,
+                          ROW_FLAG_CONT_PREV)
 
 FORMATS = ("csv", "sqlldr")
 
@@ -74,31 +76,124 @@ class Unloader:
     def _collect_rows(self, blocks_iter, objd: Optional[int], types,
                       include_deleted: bool, limit: int
                       ) -> Tuple[List[List[str]], int, int, int, int]:
-        """Shared row collection: returns (rows, scanned, hit, del_skip, ncols)."""
+        """Shared row collection: returns (rows, scanned, hit, del_skip, ncols).
+
+        Chained / multi-piece rows are reassembled: every piece that is not
+        the last data piece carries an nrid pointer, so a logical row is
+        head -> nrid -> ... -> LAST.  Without this, a 10-piece row was emitted
+        as 10 bogus rows (1 -> 10) and every column was 6 bytes misaligned.
+        """
         rows_out: List[List[str]] = []
         blocks_hit = 0
         blocks_scanned = 0
         deleted_skipped = 0
         ncols_max = 0
+        chained = 0
+        orphans = 0
+
+        # A chained row's pieces live in other blocks (and in other slots of
+        # the same block), so buffer the pieces first, then follow the chain.
+        pieces = []
         for bno, odb in blocks_iter:
             blocks_scanned += 1
             if objd is not None and odb.sid != objd:
                 continue
             blocks_hit += 1
             for row in odb.rows:
-                if row.deleted and not include_deleted:
-                    deleted_skipped += 1
-                    continue
-                vals = [odb.rowid(row)]
-                for i, raw in enumerate(row.cols):
-                    tc = types[i] if types and i < len(types) else 0
-                    vals.append(decode_column_value(raw, tc, self.io.endian))
-                ncols_max = max(ncols_max, len(vals) - 1)
-                rows_out.append(vals)
-                if limit and len(rows_out) >= limit:
+                pieces.append((odb, row))
+
+        by_addr = {}
+        for odb_i, row_i in pieces:
+            by_addr[(odb_i.rdba & 0x3FFFFF, row_i.slot)] = (odb_i, row_i)
+
+        def load(blk: int, slot: int):
+            key = (blk, slot)
+            if key in by_addr:
+                return by_addr[key]
+            odb2 = self.parse_block(blk)
+            if odb2 is None:
+                return None
+            for r in odb2.rows:
+                if r.slot == slot:
+                    by_addr[key] = (odb2, r)
+                    return by_addr[key]
+            return None
+
+        def merge(chain) -> List[Optional[bytes]]:
+            cols: List[Optional[bytes]] = []
+            for _odb, row_i in chain:
+                pc = list(row_i.cols)
+                if (row_i.fb & ROW_FLAG_CONT_PREV) and cols and pc:
+                    # first column of this piece continues the previous one
+                    frag = pc.pop(0)
+                    prev = cols[-1]
+                    if prev is None:
+                        cols[-1] = frag
+                    elif frag is not None:
+                        cols[-1] = prev + frag
+                cols.extend(pc)
+            return cols
+
+        def emit(odb_i, row_i, cols) -> None:
+            nonlocal ncols_max
+            vals = [odb_i.rowid(row_i)]
+            for i, raw in enumerate(cols):
+                tc = types[i] if types and i < len(types) else 0
+                vals.append(decode_column_value(raw, tc, self.io.endian))
+            ncols_max = max(ncols_max, len(vals) - 1)
+            rows_out.append(vals)
+
+        # pass 1: follow the nrid chain from every head piece (HEAD or FIRST
+        # bit).  Middle pieces carry KDRHFP/KDRHFN = 0 in this Oracle version
+        # (fb == 0x00), so they must NOT be treated as heads.
+        logical = []
+        consumed = set()
+        for odb, row in pieces:
+            if not (row.fb & ROW_FLAG_HEAD or row.fb & ROW_FLAG_FIRST):
+                continue
+            key = (odb.rdba & 0x3FFFFF, row.slot)
+            if key in consumed:
+                continue
+            consumed.add(key)
+            chain = [(odb, row)]
+            nxt = row.nrid
+            guard = 0
+            while nxt is not None and guard < 8192:
+                guard += 1
+                tgt = load(nxt[0], nxt[1])
+                if tgt is None:
                     break
+                t_odb, t_row = tgt
+                tkey = (t_odb.rdba & 0x3FFFFF, t_row.slot)
+                if tkey in consumed:
+                    break
+                consumed.add(tkey)
+                chain.append(tgt)
+                if t_row.fb & ROW_FLAG_LAST:
+                    break
+                nxt = t_row.nrid
+            logical.append((odb, row, chain))
+
+        # pass 2: pieces nobody points at (head outside the scanned range)
+        for odb, row in pieces:
+            key = (odb.rdba & 0x3FFFFF, row.slot)
+            if key in consumed:
+                continue
+            consumed.add(key)
+            orphans += 1
+            logical.append((odb, row, [(odb, row)]))
+
+        for odb, row, chain in logical:
+            if row.deleted and not include_deleted:
+                deleted_skipped += 1
+                continue
+            if len(chain) > 1:
+                chained += 1
+            emit(odb, row, merge(chain))
             if limit and len(rows_out) >= limit:
                 break
+
+        self.last_chain_stats = {"chained": chained, "orphans": orphans}
         return rows_out, blocks_scanned, blocks_hit, deleted_skipped, ncols_max
 
     @staticmethod
@@ -158,6 +253,8 @@ class Unloader:
             "blocks_scanned": scanned,
             "blocks_hit": hit,
             "deleted_skipped": dskip,
+            "chained": getattr(self, "last_chain_stats", {}).get("chained", 0),
+            "orphans": getattr(self, "last_chain_stats", {}).get("orphans", 0),
             "output": out_path,
             "ctl": ctl_path,
             "fmt": fmt,
@@ -202,6 +299,8 @@ class Unloader:
             "blocks_scanned": scanned,
             "blocks_hit": hit,
             "deleted_skipped": dskip,
+            "chained": getattr(self, "last_chain_stats", {}).get("chained", 0),
+            "orphans": getattr(self, "last_chain_stats", {}).get("orphans", 0),
             "blocks_requested": len(ordered),
             "output": out_path,
             "ctl": ctl_path,

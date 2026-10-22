@@ -31,17 +31,52 @@ def sql_literal(v: Any) -> str:
         return "NULL"
     if isinstance(v, bool):
         return "1" if v else "0"
+    if isinstance(v, (bytes, bytearray, memoryview)):
+        # binary columns (BLOB / VARBINARY / GEOMETRY): a hex literal replays
+        # byte-exactly and is immune to charset conversions.  The old path
+        # emitted the raw bytes inside a quoted string, so x'00' became '\0'
+        # and any 0x5C byte was interpreted as a backslash escape.
+        return "x'%s'" % bytes(v).hex()
+    if isinstance(v, (dict, list)):
+        # MySQL JSON columns decode to Python objects; re-serialise compactly.
+        import json as _json
+        return "'%s'" % escape(_json.dumps(v, ensure_ascii=False,
+                                           separators=(",", ":")))
     if isinstance(v, (int, float)):
-        return str(v)
-    if isinstance(v, (bytes, bytearray)):
-        return "_binary '%s'" % escape(bytes(v).decode("latin-1"))
-    if isinstance(v, datetime.datetime):
-        return "'%s'" % v.strftime("%Y-%m-%d %H:%M:%S")
-    if isinstance(v, datetime.date):
-        return "'%s'" % v.isoformat()
+        if isinstance(v, float) and (v != v or v in (float("inf"),
+                                                     float("-inf"))):
+            return "NULL"
+        return repr(v) if isinstance(v, float) else str(v)
+    if isinstance(v, str) and any(ord(c) < 0x20 and c not in "\t\n\r"
+                                  for c in v):
+        # binary data that happened to be valid UTF-8 (BLOB / VARBINARY) and
+        # any other control characters: escape() only knows \\0 \\n \\r, so a
+        # raw \\x01 would corrupt or truncate the statement -> use hex.
+        return "x'%s'" % v.encode("utf-8").hex()
+    if isinstance(v, (datetime.datetime, datetime.date, datetime.time)):
+        return "'%s'" % v.isoformat(sep=" ") if isinstance(
+            v, datetime.datetime) else "'%s'" % v.isoformat()
     return "'%s'" % escape(str(v))
 
 
+def _quoted(names: Sequence[str]) -> str:
+    return ",".join("`%s`" % n for n in names)
+
+
+def _where(names: Sequence[str], vals: Sequence[Any]) -> str:
+    """NULL-safe equality so rows containing NULLs can still be matched."""
+    return " AND ".join("`%s` <=> %s" % (n, sql_literal(v))
+                        for n, v in zip(names, vals))
+
+
+def _skip(target: str, what: str) -> str:
+    return ("-- SKIP %s on %s: column names unknown (enable "
+            "binlog_row_metadata=FULL or pass COLS=)" % (what, target))
+
+
+# ---------------------------------------------------------------------------
+# statement builders
+# ---------------------------------------------------------------------------
 # ---------------------------------------------------------------------------
 # column naming
 # ---------------------------------------------------------------------------

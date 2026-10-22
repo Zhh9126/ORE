@@ -820,6 +820,24 @@ def _print_unload_result(res: dict) -> None:
     print("unloaded %d row(s) from %d/%d table block(s) (deleted skipped: %d)"
           % (res["rows"], res["blocks_hit"], res["blocks_scanned"],
              res["deleted_skipped"]))
+    if res.get("chained"):
+        print("chained rows reassembled: %d (row pieces merged by nrid)"
+              % res["chained"])
+    if res.get("orphans"):
+        print("WARNING: %d orphan row piece(s) - head piece outside the "
+              "scanned block range; re-run over the whole segment"
+              % res["orphans"])
+    if not res.get("blocks_hit"):
+        # Hit=0 is easy to misread as "no rows": the blocks may be index
+        # leaf blocks (IOT), bitmap/free-space blocks or unformatted blocks.
+        print("NOTE: no table data block (Oracle block type 0x06) in this "
+              "range - nothing to unload. Index-organized tables (IOT) keep "
+              "rows in index leaf blocks (type 0x0a) and are NOT supported "
+              "by block scraping yet; bitmap (0x20-0x23) and unformatted "
+              "blocks hold no rows.")
+    elif not res.get("rows") and res.get("deleted_skipped"):
+        print("NOTE: %d row(s) are marked deleted in these blocks; add "
+              "DELETED=1 to unload them." % res["deleted_skipped"])
     print("output: %s" % res["output"])
     if res.get("ctl"):
         print("control file: %s" % res["ctl"])

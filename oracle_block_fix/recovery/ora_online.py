@@ -106,6 +106,16 @@ def _parse_csv(text: str) -> List[List[str]]:
     return out
 
 
+def _age_seconds(created: str) -> Optional[float]:
+    """Seconds between now and an all_objects.CREATED value (local time)."""
+    import time as _t
+    try:
+        return _t.time() - _t.mktime(_t.strptime((created or "").strip(),
+                                                 "%Y-%m-%d %H:%M:%S"))
+    except (ValueError, OverflowError, AttributeError):
+        return None
+
+
 def flashback_undelete(conn, outdir: str, minutes: int = 5,
                        table: str = "", user: str = "",
                        password: str = "", dsn: str = "",
@@ -151,14 +161,18 @@ EXIT
         os.unlink(cpath)
     _run_sqlplus(cmd, cscript, timeout=timeout)
     cols: List[str] = []
+    coltypes: List[str] = []
     if os.path.exists(cpath):
         for ln in open(cpath, encoding="utf-8", errors="replace"):
             ln = ln.rstrip("\r\n")
             if sep not in ln:
                 continue
-            name = ln.split(sep, 1)[0].strip().strip('"')
+            parts = ln.split(sep)
+            name = parts[0].strip().strip('"')
+            dtype = parts[1].strip() if len(parts) > 1 else ""
             if name and name.upper() != "COLUMN_NAME":
                 cols.append(name.lower())
+                coltypes.append(dtype)
     if not cols:
         raise RuntimeError("flashback: column metadata unavailable for %s.%s"
                            % (schema, table))
@@ -193,23 +207,41 @@ EXIT
     # fall back to a COLSEP-free explicit concatenation with a NULL sentinel.
     _markup = _supports_csv_markup(cmd)
 
-    _expr = ("||'%s'||" % sep).join(
-        "NVL(TO_CHAR(%s),'~N~')" % _quote_ident(c) for c in cols)
+    def _disp_expr(name: str, dtype: str) -> str:
+        """Display expression for one column.
 
-    def _build_query(mode: str, asof_expr: str) -> str:
+        RAW cannot be concatenated with CHAR (ORA-00932 - observed on 11.2),
+        which killed the whole logical path for any table with a RAW/BLOB
+        column.  Hex RAW instead; LOB/LONG values are only informational (the
+        undo SQL re-selects the real column), so a placeholder is enough.
+        """
+        d = (dtype or "").upper()
+        q = _quote_ident(name)
+        if d in ("RAW", "LONG RAW"):
+            return "NVL(RAWTOHEX(%s),'~N~')" % q
+        if d in ("BLOB", "CLOB", "NCLOB", "BFILE", "LONG"):
+            return "'<LOB>'"
+        return "NVL(TO_CHAR(%s),'~N~')" % q
+
+    _expr = ("||'%s'||" % sep).join(
+        _disp_expr(c, t) for c, t in zip(cols, coltypes))
+
+    def _build_query(mode: str, asof_expr: str,
+                     kind: str = "TIMESTAMP") -> str:
         sel = "SELECT *" if _markup else "SELECT %s" % _expr
         if mode == "versions":
-            q = ("%s FROM %s VERSIONS BETWEEN TIMESTAMP %s AND LOCALTIMESTAMP "
+            q = ("%s FROM %s VERSIONS BETWEEN %s %s AND LOCALTIMESTAMP "
                  "WHERE versions_operation = 'D'"
-                 % (sel, qtab, asof_expr))
+                 % (sel, qtab, kind, asof_expr))
         else:
             # pre-10g / VERSIONS-denied fallback.  Snapshot diff can also
             # surface rows INSERTed after the snapshot (documented caveat).
-            q = ("%s FROM %s AS OF TIMESTAMP %s MINUS %s FROM %s"
-                 % (sel, qtab, asof_expr, sel, qtab))
+            q = ("%s FROM %s AS OF %s %s MINUS %s FROM %s"
+                 % (sel, qtab, kind, asof_expr, sel, qtab))
         return q
 
-    def _run_diff(mode: str, asof_expr: str) -> List[List[str]]:
+    def _run_diff(mode: str, asof_expr: str,
+                  kind: str = "TIMESTAMP") -> List[List[str]]:
         path = os.path.join(outdir, "deleted_rows.csv")
         if os.path.exists(path):
             os.unlink(path)
@@ -217,12 +249,13 @@ EXIT
 SET PAGESIZE 0 FEEDBACK OFF HEADING OFF TRIMSPOOL ON LINESIZE 32767
 %(markup)sALTER SESSION SET NLS_DATE_FORMAT='YYYY-MM-DD HH24:MI:SS';
 ALTER SESSION SET NLS_TIMESTAMP_FORMAT='YYYY-MM-DD HH24:MI:SS.FF6';
+ALTER SESSION SET NLS_TIMESTAMP_TZ_FORMAT='YYYY-MM-DD HH24:MI:SS.FF6 TZH:TZM';
 SPOOL %(dir)s/deleted_rows.csv
 %(query)s;
 SPOOL OFF
 EXIT
 """ % {"markup": "SET MARKUP CSV ON\n" if _markup else "",
-       "dir": outdir, "query": _build_query(mode, asof_expr)}
+       "dir": outdir, "query": _build_query(mode, asof_expr, kind)}
         _run_sqlplus(cmd, script, timeout=timeout)
         if not os.path.exists(path):
             return []
@@ -239,30 +272,50 @@ EXIT
             rows.append(["" if v == "~N~" else v for v in vals])
         return rows
 
-    # auto-probe the flashback window OLDEST-first.  The VERSIONS query pins
-    # rows whose *last version in the window* is a DELETE, so unrelated rows
-    # inserted after the snapshot are NOT misreported (regression: the old
-    # snapshot-diff counted new INSERTs as "deleted").
-    candidates = sorted(set([int(minutes)] +
-                            [120, 60, 30, 15, 10, 5, 2]), reverse=True)
-    bases = ["LOCALTIMESTAMP - INTERVAL '%d' MINUTE" % m for m in candidates]
-    # very fresh tables (created seconds ago) can only be queried inside a
-    # window that starts after the real creation SCN - add second-level ones
-    bases += ["LOCALTIMESTAMP - INTERVAL '%d' SECOND" % s
-              for s in (30, 10, 5, 2, 1)]
+    def _probe_exprs() -> List[str]:
+        """Oldest-first snapshot ladder, never earlier than now - minutes.
+
+        The previous code wrapped every probe in
+        ``GREATEST(now-N, created+1s)``.  For a table created minutes ago all
+        coarse probes collapsed onto ``created+1s``, which Oracle rejects with
+        ORA-01466, while the remaining second-level probes were already AFTER
+        the delete -> the tool reported a silent "rows: 0".  Walk forward from
+        creation instead and keep the requested window as a hard lower bound.
+        """
+        minutes_eff = max(1, int(minutes))
+        budget = minutes_eff * 60
+        items = [(budget, "LOCALTIMESTAMP - INTERVAL '%d' MINUTE"
+                  % minutes_eff)]
+        for s in (3600, 2700, 1800, 900, 600, 300, 180, 120, 60, 30, 15, 10,
+                  5, 2, 1):
+            if s < budget:
+                items.append((s, "LOCALTIMESTAMP - INTERVAL '%d' SECOND" % s))
+        if created:
+            age_now = _age_seconds(created)
+            if age_now is not None:
+                for s in (1, 2, 3, 5, 8, 12, 20, 30, 45, 60, 90, 120, 180,
+                          240, 300, 450, 600, 900, 1200, 1800):
+                    age = age_now - s
+                    if 0 < age <= budget:
+                        items.append(
+                            (age, "TIMESTAMP '%s' + INTERVAL '%d' SECOND"
+                             % (created, s)))
+        items.sort(key=lambda t: -t[0])
+        out: List[str] = []
+        for _age, expr in items:
+            if expr not in out:
+                out.append(expr)
+        return out
+
     rows: List[List[str]] = []
-    asof = "LOCALTIMESTAMP - INTERVAL '%d' MINUTE" % int(minutes)
+    asof = "LOCALTIMESTAMP - INTERVAL '%d' MINUTE" % max(1, int(minutes))
     last_err: Optional[Exception] = None
     ok_any = False
     only_01466 = True
-    for base in bases:
-        asof = base
-        if created:
-            # all_objects.created is a DATE (whole seconds) and can be a
-            # fraction BEFORE the real creation SCN -> +1s keeps the window
-            # legal without losing realistic deletes.
-            asof = ("GREATEST(%s, TIMESTAMP '%s' + INTERVAL '1' SECOND)"
-                    % (base, created))
+    probed: List[str] = []
+    for expr in _probe_exprs():
+        asof = expr
+        probed.append(expr)
         for mode in ("versions", "minus"):
             try:
                 rows = _run_diff(mode, asof)
@@ -274,24 +327,106 @@ EXIT
                 continue
             break                      # query ran (rows may legitimately be 0)
         if rows:
-            break                      # oldest snapshot with the rows
+            break                      # oldest snapshot holding the rows
+
+    # SCN fallback.  ORA-01466 on *every* timestamp probe means the
+    # SCN<->TIME mapping (SMON_SCN_TIME) cannot resolve any timestamp inside
+    # the life of the table - the normal case for "create table, insert,
+    # delete, recover" seconds later, where AS OF TIMESTAMP is useless until
+    # the mapping advances (~5 min).  Rows are still in UNDO though: walk the
+    # SCN back from now until the snapshot shows the deleted rows.
+    scn_used = 0
+
+    def _scn_of(expr: str) -> int:
+        script = ("SET PAGESIZE 0 FEEDBACK OFF HEADING OFF TRIMSPOOL ON "
+                  "LINESIZE 60\nSELECT TIMESTAMP_TO_SCN(%s) FROM dual;\n"
+                  "EXIT\n" % expr)
+        try:
+            out = _run_sqlplus(cmd, script, timeout=timeout)
+        except RuntimeError:
+            return 0
+        for ln in out.splitlines():
+            ln = ln.strip()
+            if ln.isdigit():
+                return int(ln)
+        return 0
+
+    if not rows:
+        cur_scn = _scn_of("SYSTIMESTAMP")
+        if cur_scn:
+            for delta in (1, 2, 3, 5, 8, 12, 20, 30, 50, 80, 120, 200, 300,
+                          500, 800, 1200, 2000, 3000, 5000, 8000, 12000,
+                          20000, 50000, 100000):
+                target = cur_scn - delta
+                if target <= 0:
+                    continue
+                try:
+                    r2 = _run_diff("minus", str(target), kind="SCN")
+                    ok_any = True
+                except RuntimeError as e:
+                    last_err = e
+                    continue
+                if r2:
+                    rows = r2
+                    scn_used = target
+                    asof = "SCN %d (current_scn %d - %d)" % (target, cur_scn,
+                                                             delta)
+                    probed.append(asof)
+                    break
     if not ok_any:
         if only_01466:
             raise RuntimeError(
-                "flashback: ORA-01466 - table %s.%s was (re)created inside "
-                "the whole probed window; Oracle has no version data before "
-                "creation, retry after the delete or use the physical path"
+                "flashback: ORA-01466 - every probed snapshot (TIMESTAMP and "
+                "SCN) precedes the creation of %s.%s, so the table was "
+                "created/re-created inside Oracle's SCN<->TIME mapping "
+                "horizon (~5 min) and no timestamp inside the table's own "
+                "lifetime can be mapped: the DELETE itself is fine, the "
+                "snapshot is not addressable yet.  The pre-delete image is "
+                "still in UNDO -> retry in ~5 minutes, or recover from the "
+                "blocks by passing the datafile (.dbf) as the target (the "
+                "physical path does not need any mapping)"
                 % (schema, table))
         raise RuntimeError("flashback query unavailable: %s" % last_err)
 
     csv_path = os.path.join(outdir, "undo_rows.csv")
+
     def _padded(r: List[str]) -> List[str]:
         return [r[i] if i < len(r) else "" for i in range(len(cols))]
 
-    with open(csv_path, "w", encoding="utf-8") as fh:
-        fh.write(",".join(cols) + "\n")
+    # real CSV writer: a value containing "," or a newline corrupted the
+    # header/column alignment of undo_rows.csv (the old code used join(",")).
+    import csv as _csvmod
+    with open(csv_path, "w", encoding="utf-8", newline="") as fh:
+        w = _csvmod.writer(fh)
+        w.writerow(cols)
         for r in rows:
-            fh.write(",".join(_padded(r)) + "\n")
+            w.writerow(_padded(r))
+
+    def _rowids_asof(asof_expr: str, kind: str = "TIMESTAMP") -> List[str]:
+        """Rowids present at the snapshot but gone now (the deleted rows)."""
+        path = os.path.join(outdir, "deleted_rowids.txt")
+        if os.path.exists(path):
+            os.unlink(path)
+        script = """
+SET PAGESIZE 0 FEEDBACK OFF HEADING OFF TRIMSPOOL ON LINESIZE 200
+SPOOL %(dir)s/deleted_rowids.txt
+SELECT ROWID FROM %(tab)s AS OF %(kind)s %(asof)s
+ MINUS SELECT ROWID FROM %(tab)s;
+SPOOL OFF
+EXIT
+""" % {"dir": outdir, "tab": qtab, "asof": asof_expr, "kind": kind}
+        try:
+            _run_sqlplus(cmd, script, timeout=timeout)
+        except RuntimeError:
+            return []
+        if not os.path.exists(path):
+            return []
+        out: List[str] = []
+        for ln in open(path, encoding="utf-8", errors="replace"):
+            ln = ln.strip()
+            if ln and len(ln) <= 20 and " " not in ln:
+                out.append(ln)
+        return out
 
     def sql_lit(v: str) -> str:
         if v is None or v == "":
@@ -300,16 +435,77 @@ EXIT
             return v
         return "'%s'" % v.replace("'", "''")
 
+    def _abs_asof(expr: str) -> str:
+        """Freeze the relative snapshot expression into a literal timestamp.
+
+        "AS OF TIMESTAMP LOCALTIMESTAMP - INTERVAL '10' MINUTE" re-evaluates
+        when the undo file is replayed later, so a replay after the undo
+        retention moved on silently returned nothing.  Freeze it once.
+        """
+        script = ("SET PAGESIZE 0 FEEDBACK OFF HEADING OFF TRIMSPOOL ON "
+                  "LINESIZE 120\nSELECT TO_CHAR(%s,'YYYY-MM-DD "
+                  "HH24:MI:SS.FF6') FROM dual;\nEXIT\n" % expr)
+        try:
+            out = _run_sqlplus(cmd, script, timeout=timeout)
+        except RuntimeError:
+            return ""
+        for ln in out.splitlines():
+            ln = ln.strip()
+            if len(ln) >= 19 and ln[:4].isdigit():
+                return ln
+        return ""
+
+    abs_asof = _abs_asof(asof) if (rows and not scn_used) else ""
+    if scn_used:
+        asof_sql = str(scn_used)
+    else:
+        asof_sql = ("TO_TIMESTAMP('%s','YYYY-MM-DD HH24:MI:SS.FF6')"
+                    % abs_asof) if abs_asof else asof
+    asof_kind = "SCN" if scn_used else "TIMESTAMP"
+    collist = ", ".join(_quote_ident(c) for c in cols)
+    rowids = _rowids_asof(asof_sql, asof_kind) if rows else []
     sql_path = os.path.join(outdir, "undo_insert.sql")
     with open(sql_path, "w", encoding="utf-8") as fh:
-        fh.write("-- flashback query undo for %s (as of %s)\n"
-                 % (qtab, asof))
-        for r in rows:
-            fh.write("INSERT INTO %s (%s) VALUES (%s);\n"
-                     % (qtab, ", ".join(_quote_ident(c) for c in cols),
-                        ", ".join(sql_lit(v) for v in _padded(r))))
-    return {"undo_rows": csv_path, "undo_sql": sql_path,
-            "rows": len(rows), "columns": cols, "as_of": asof}
+        fh.write("-- flashback query undo for %s\n-- as of %s %s%s\n"
+                 % (qtab, asof_kind, asof_sql,
+                    ("  (= %s)" % asof) if abs_asof else ""))
+        if rowids:
+            # exact replay: re-select the pre-delete image by ROWID, so DATE /
+            # TIMESTAMP / RAW / LOB values survive and the replay session's
+            # NLS_DATE_FORMAT does not matter.
+            fh.write("-- rowid + AS OF TIMESTAMP: exact for DATE/TIMESTAMP/"
+                     "RAW/LOB and NLS-independent.\n")
+            step = 400
+            for i in range(0, len(rowids), step):
+                chunk = rowids[i:i + step]
+                fh.write("INSERT INTO %s (%s)\n  SELECT %s FROM %s "
+                         "AS OF %s %s\n  WHERE ROWID IN (%s);\n"
+                         % (qtab, collist, collist, qtab, asof_kind,
+                            asof_sql, ", ".join("'%s'" % r for r in chunk)))
+        else:
+            fh.write("-- value-based fallback (rowids unavailable): implicit\n"
+                     "-- conversions apply, set NLS_DATE_FORMAT to match.\n")
+            for r in rows:
+                fh.write("INSERT INTO %s (%s) VALUES (%s);\n"
+                         % (qtab, collist,
+                            ", ".join(sql_lit(v) for v in _padded(r))))
+    res: Dict[str, Any] = {"undo_rows": csv_path, "undo_sql": sql_path,
+                           "rows": len(rows), "columns": cols, "as_of": asof,
+                           "as_of_frozen": (scn_used and str(scn_used))
+                           or abs_asof or asof,
+                           "undo_rowids": len(rowids), "probes": len(probed)}
+    if not rows:
+        res["note"] = ("no deleted row found within the last %d minute(s); "
+                       "%d snapshot(s) probed (earliest: %s) - the delete may "
+                       "be older than the requested window or UNDO may have "
+                       "wrapped.  If the table was created only seconds "
+                       "before the delete, Oracle's SCN<->TIME mapping cannot "
+                       "address the pre-delete snapshot yet: retry in ~5 "
+                       "minutes, or pass the datafile (.dbf) to use the "
+                       "physical path"
+                       % (max(1, int(minutes)), len(probed),
+                          probed[0] if probed else "-"))
+    return res
 
 
 def _looks_numeric(v: str) -> bool:

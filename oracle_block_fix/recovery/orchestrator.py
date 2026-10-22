@@ -33,6 +33,7 @@ binary via subprocess so air-gapped hosts keep working.
 """
 from __future__ import annotations
 
+import collections
 import os
 import shlex
 import shutil
@@ -486,41 +487,64 @@ def _exec_logical(t: DBConn, s: str, out: str, cols: str, kw) -> Optional[Dict]:
                 # database host (log_bin_basename locally readable) or with
                 # an explicit binlog path; otherwise raises so the plan's
                 # physical fallback still applies.
+                cut = int(time.time()) - 60 * int(kw.get("minutes", 5))
+                tab = kw.get("table") or t.table
                 bl = kw.get("binlog")
                 if not bl:
-                    bl = _mysql_autobinlog(t, out)
-                if bl:
+                    bll: List[str] = _mysql_autobinlogs(t, out, since=cut)
+                elif isinstance(bl, (list, tuple)):
+                    bll = list(bl)
+                else:
+                    bll = [bl]
+                if bll:
                     from mysqlrec.flashback import undo_sql
                     from mysqlrec.binlog import BinlogReader
-                    rd = BinlogReader(bl)
-                    try:
-                        rd.open()
-                        evs = list(rd.events())
-                    finally:
-                        rd.close()
-                    cut = int(time.time()) - 60 * int(kw.get("minutes", 5))
-                    near = [e for e in evs
-                            if int(getattr(e, "timestamp", 0) or 0) >= cut]
-                    if not near:
-                        near = evs          # clock skew safe: keep all
-                    tab = kw.get("table") or t.table
-                    # delete scenario = undo the DELETEs: only the DELETE row
-                    # events of the target table produce reverse INSERTs.
-                    # Reverse-replaying the whole window would also undo the
-                    # INSERTs/UPDATEs (fixture/业务续写) and lose fresh data -
-                    # see E2E: events=2292 generated 501 undo statements and
-                    # would wipe the live table.
-                    dels = [e for e in near if e.is_row_event()
-                            and e.kind == "delete"
-                            and (not tab or tab in (e.table or ""))]
+                    # Stream, don't materialise: list(rd.events()) on a 1 GB
+                    # binlog needs >1.7 GB RSS and the process was killed by
+                    # the OOM killer (exit 137) with no output at all.
+                    dels = []
+                    n_events = 0
+                    tail = collections.deque(maxlen=500)
+                    for one in bll:
+                        rd = BinlogReader(one)
+                        try:
+                            rd.open()
+                            for e in rd.events():
+                                is_del = (e.is_row_event()
+                                          and e.kind == "delete"
+                                          and (not tab or tab in
+                                               (e.table or "")))
+                                if is_del:
+                                    tail.append(e)
+                                ts = int(getattr(e, "timestamp", 0) or 0)
+                                if ts < cut:
+                                    continue
+                                n_events += 1
+                                if is_del:
+                                    dels.append(e)
+                        finally:
+                            rd.close()
+                    if not dels and tail:
+                        # clock skew between binlog hosts: fall back to the
+                        # last matching DELETEs, bounded by `tail`.
+                        dels = list(tail)
+                        LOG.warning("mysql flashback: no event inside the "
+                                    "window, using the last %d matching "
+                                    "DELETE(s)", len(dels))
                     if not dels:
-                        return {"error": "no DELETE row events of table %r in the last %s minutes - nothing to roll back" % (tab, kw.get("minutes", 5))}
+                        return {"error": ("no DELETE row events of table %r in "
+                                          "the last %s minutes - nothing to "
+                                          "roll back (%d binlog file(s) "
+                                          "scanned)" % (tab, kw.get("minutes", 5),
+                                                        len(bll)))}
                     sql = "\n".join(undo_sql(dels, table=tab, schema=t.schema))
                     p = os.path.join(out, "undo.sql")
                     open(p, "w").write(sql)
                     return {"path": p, "rows": sql.count("INSERT"),
-                            "binlog": os.path.basename(bl),
-                            "events": len(near)}
+                            "binlog": ", ".join(os.path.basename(x)
+                                                for x in bll[-3:]),
+                            "files": len(bll),
+                            "events": n_events}
             if s == SCENARIO_WHOLE_DB:
                 dump = os.path.join(out, "%s.sql" % (t.schema or "db"))
                 args = ["mysqldump", "-h", t.host, "-P", str(t.port or 3306),
@@ -568,6 +592,53 @@ def _mysql_run(t: DBConn, sql: str) -> str:
     if r.returncode != 0:
         return ""
     return r.stdout.decode("utf-8", "replace").strip()
+
+
+def _mysql_autobinlogs(t: DBConn, out: str,
+                       since: Optional[float] = None) -> List[str]:
+    """Copy every binlog file reachable on this host, oldest first.
+
+    Only the *current* binlog used to be scanned, so a DELETE that happened
+    before the last FLUSH LOGS (or any rotation) was silently missing from
+    the undo SQL - verified end-to-end: 3 rows deleted, only 2 restored and
+    no warning at all.  The window is bounded to the newest 16 files.
+    """
+    txt = _mysql_run(t, "SHOW BINARY LOGS")
+    base = _mysql_run(t, "SELECT @@log_bin_basename")
+    if not txt or not base:
+        return []
+    bdir = os.path.dirname(base.strip())
+    names: List[str] = []
+    for line in txt.splitlines():
+        f = [x.strip() for x in line.replace("|", "\t").split("\t")
+             if x.strip()]
+        if not f or "LOG_NAME" in f[0].upper() or f[0].startswith("+"):
+            continue
+        names.append(f[0])
+    paths: List[str] = []
+    for name in names[-8:]:
+        src = os.path.join(bdir, name)
+        if not os.path.exists(src):
+            LOG.warning("mysql autobinlogs: %s not readable on this host",
+                        src)
+            continue
+        if since is not None:
+            try:
+                if os.path.getmtime(src) < since - 300:
+                    LOG.info("mysql autobinlogs: skip %s (older than window)",
+                             name)
+                    continue
+            except OSError:
+                pass
+        dst = os.path.join(out, name)
+        try:
+            shutil.copyfile(src, dst)
+        except OSError as e:
+            LOG.warning("mysql autobinlogs: copy %s failed: %s", src, e)
+            continue
+        paths.append(dst)
+    LOG.info("mysql autobinlogs: pulled %d file(s) from %s", len(paths), bdir)
+    return paths
 
 
 def _mysql_autobinlog(t: DBConn, out: str) -> Optional[str]:

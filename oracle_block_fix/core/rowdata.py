@@ -54,8 +54,13 @@ TYPE_DATE = 12
 TYPE_RAW = 23
 TYPE_LONG_RAW = 24
 TYPE_TIMESTAMP = 180
+TYPE_CHAR = 96
+TYPE_NCHAR = 109
+TYPE_NVARCHAR2 = 119
 TYPE_CLOB = 112
 TYPE_BLOB = 113
+TYPE_TIMESTAMP_TZ = 181
+TYPE_TIMESTAMP_LTZ = 231
 
 _ROWID_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
 
@@ -135,14 +140,27 @@ def decode_oracle_date(raw: bytes) -> str:
 
 
 def decode_oracle_timestamp(raw: bytes, endian: str = ">") -> str:
-    """Decode TIMESTAMP: 7-byte DATE + up to 4 fraction bytes (u32 fraction of
-    a second, value / 2^32)."""
+    """Decode TIMESTAMP: 7-byte DATE + 4 fraction bytes.
+
+    The fraction is an unsigned BIG-endian 32-bit *nanosecond* count (verified
+    against "alter system dump": 28 77 35 08 -> 678901000 ns -> .678901).
+    The old code read it little-endian and treated it as a fraction of 2**32,
+    so ".678901" came out as ".032066" on every timestamp.
+
+    Oracle trims trailing zero bytes of the fraction, so 7..10 bytes are valid
+    and the stored bytes are the HIGH bytes of the 32-bit value.
+    """
     base = decode_oracle_date(raw[:7])
-    if len(raw) < 11:
+    if len(raw) < 8:
         return base
-    frac = struct.unpack(endian + "I", raw[7:11])[0]
-    micros = int(round(frac * 1e6 / (1 << 32)))
-    return "%s.%06d" % (base, min(micros, 999999))
+    frac_bytes = raw[7:11]
+    if not frac_bytes:
+        return base
+    ns = int.from_bytes(frac_bytes, "big")
+    ns <<= 8 * (4 - len(frac_bytes))          # left-align trimmed bytes
+    if ns > 999999999:
+        return base
+    return "%s.%06d" % (base, ns // 1000)
 
 
 def decode_inline_lob(raw: bytes, type_code: int, endian: str = ">") -> str:
@@ -229,11 +247,11 @@ def decode_column_value(raw: Optional[bytes], type_code: int = 0,
         return ""                      # explicit NULL (zero-length column)
     if type_code == TYPE_NUMBER:
         return decode_oracle_number_str(raw)
-    if type_code == TYPE_VARCHAR2:
+    if type_code in (TYPE_VARCHAR2, TYPE_CHAR, TYPE_NCHAR, TYPE_NVARCHAR2):
         return decode_text(raw)
     if type_code == TYPE_DATE:
         return decode_oracle_date(raw)
-    if type_code == TYPE_TIMESTAMP:
+    if type_code in (TYPE_TIMESTAMP, TYPE_TIMESTAMP_TZ, TYPE_TIMESTAMP_LTZ):
         return decode_oracle_timestamp(raw, endian)
     if type_code in (TYPE_CLOB, TYPE_BLOB):
         return decode_inline_lob(raw, type_code, endian)
@@ -267,7 +285,7 @@ class RowPiece:
     """One row piece (a full single-piece row is one piece)."""
 
     __slots__ = ("slot", "offset", "length", "fb", "lb", "cc", "cols",
-                 "corrupt", "trailing_nulls")
+                 "corrupt", "trailing_nulls", "nrid")
 
     def __init__(self) -> None:
         self.slot = 0
@@ -279,6 +297,7 @@ class RowPiece:
         self.cols: List[Optional[bytes]] = []
         self.corrupt = False
         self.trailing_nulls = False
+        self.nrid = None          # (block, slot) of the next row piece
 
     @property
     def deleted(self) -> bool:
@@ -287,6 +306,22 @@ class RowPiece:
     @property
     def head(self) -> bool:
         return bool(self.fb & ROW_FLAG_HEAD)
+
+    @property
+    def first(self) -> bool:
+        return bool(self.fb & ROW_FLAG_FIRST)
+
+    @property
+    def last(self) -> bool:
+        return bool(self.fb & ROW_FLAG_LAST)
+
+    @property
+    def cont_prev(self) -> bool:
+        return bool(self.fb & ROW_FLAG_CONT_PREV)
+
+    @property
+    def cont_next(self) -> bool:
+        return bool(self.fb & ROW_FLAG_CONT_NEXT)
 
     def flags_str(self) -> str:
         # logical dump order (e.g. "--H-FL--"): K C H D F L P N
@@ -623,6 +658,22 @@ class TableDataBlock:
             # own 1-byte cc)
             p.cc = self._u8(fb_off + 2)
             col_off = fb_off + 3
+            # Chained / multi-piece row: EVERY piece that is not the last data
+            # piece carries a 6-byte "nrid" (next piece: BE dba(4) + BE
+            # slot(2)) right after the row header and BEFORE the column list.
+            # Verified against "alter system dump datafile 8 block 188":
+            #   tl: 192 fb: --H-F--- cc: 46
+            #   nrid: 0x020000bc.0
+            #   col 0: [ 3] c2 0b 2f
+            # Without this skip, all columns of chained rows (>255 columns or
+            # rows wider than a block) were shifted by 6 bytes -> garbage.
+            if row_end_hint and not (p.fb & ROW_FLAG_LAST):
+                if col_off + 6 <= off + p.length:
+                    dba = int.from_bytes(self.data[col_off:col_off + 4], "big")
+                    p.nrid = (dba & 0x3FFFFF,
+                              int.from_bytes(self.data[col_off + 4:col_off + 6],
+                                             "big"))
+                    col_off += 6
             row_end = off + p.length
             cols: List[Optional[bytes]] = []
             remaining = p.cc
