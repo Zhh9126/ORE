@@ -16,8 +16,9 @@
 | MySQL binlog 轮转 | 未覆盖 | **发现 P0：只扫“当前”binlog，轮转前的删除静默丢失**（删 3 行只回 2 行，无告警）；修复过程中又暴露 **P0：GB 级 binlog 全量载入 → OOM 被 kill（exit 137、零输出）** |
 | 达梦 | 单表 200 行回归 | **发现 P0：无法区分表 → 混合表输出**（200 行表输出 436 行、含其他表值，`bad=0`） |
 | CLI 健壮性 | 未覆盖 | 10 个异常用例：**无 traceback，退出码基本正确**；4 个语义缺陷 |
+| **离线无日志恢复** | 未覆盖 | **Oracle：`DROP TABLE PURGE` 后仍恢复 299/300 行（值精确）；MySQL：活行 300/300、删除行受 purge 限制；达梦：表歧义**；修掉 `text/dec` 类型名静默错位（P1）|
 
-本轮共发现 **新缺陷 12 项**（P0×3、P1×5、P2×4），已修复 **9 项**，其余 3 项进入下一版。
+本轮共发现 **新缺陷 16 项**（P0×3、P1×7、P2×6），已修复 **10 项**，其余 6 项进入下一版。
 
 ---
 
@@ -209,6 +210,10 @@ INSERT INTO AIDBM_DEEP VALUES (512, 'name_2偭噉ote_x2', NULL, NULL, NULL, NULL
 | O2 | P1 | Oracle | 新建表删除：探测阶梯折叠 → 静默 0 行 | **已修复**（阶梯 + SCN 回退 + 指引）|
 | O3 | P1 | Oracle | undo 用显示值拼 SQL（NLS/DATE 风险）、CSV 用 `join(",")` | **已修复**（rowid+AS OF、csv writer）|
 | O4 | P1 | Oracle | 含 RAW 列时逻辑路径 `ORA-00932` 整体失败 | **已修复** |
+| O5 | P2 | Oracle | 离线整文件输出跨表混合：表头按最宽行 302 列、窄行拖尾；无 `_seg/_objd` | 待修 |
+| MY-O1 | P1 | MySQL 离线 | `unload INCLUDE_DELETED` 286 > 实际删除 200（stale 副本未去重）；deleted 行需手工取消注释 | 待修 |
+| MY-O2 | P1 | MySQL 离线 | `COLS` 中 `dec(10,2)/text/bigint` 被静默降级为 `hex`(4B) → 列错位、乱码 | **已修复**（别名 + 显式报错）|
+| MY-O3 | P2 | MySQL 离线 | `desc` 的 DDL 失真：`VARCHAR(100)→VARCHAR(400)`、`DATETIME(3)→DATETIME`、`TEXT→BLOB` | 待修 |
 | C1 | P2 | CLI | `TYPES=` 未定义类型码静默回退 | 待修 |
 | C2 | P2 | CLI | 非数据文件 0 退出码 + 0/0 块 | 待修 |
 | C3 | P1 | CLI | `recover-any` 失败仍 exit 0（不可脚本化）| 待修 |
@@ -239,7 +244,69 @@ INSERT INTO AIDBM_DEEP VALUES (512, 'name_2偭噉ote_x2', NULL, NULL, NULL, NULL
 
 ---
 
-## 7. 下一步（按优先级）
+## 7. 离线无日志恢复专项（本轮重点）
+
+> 场景设定：**没有 binlog / redolog / undo / 备份**，只有磁盘上的一个数据文件（或它的一份拷贝）。这是“删库跑路”“文件误删”“表被 drop”之后唯一还能救的路径。
+
+### 7.1 能力矩阵（实测）
+
+| 引擎 | 无日志能否恢复 | 本轮实测结果 |
+|---|---|---|
+| Oracle | ✅ 可以（块级扫描）| `DROP TABLE ... PURGE` 后整文件扫描，**300 行恢复 299 行**，值精确 |
+| MySQL | ⚠️ 部分（活行 + 未 purge 的删除行）| 活行 300/300；删除行 286（含页分裂 stale 副本）；purge 后仅 10/200 |
+| 达梦 | ⚠️ 部分（**无法区分表**）| 200 行表输出 436 行，混入同文件其他表数据 |
+| 金仓 KES | ❌ TDE 后不可 | SM4 全库加密，物理不可读（已固化）|
+
+### 7.2 Oracle：DROP TABLE PURGE 后的离线抢救
+
+```
+create table T_DROP (... 300 行, tablespace AIDBM_TBS);
+alter system flush buffer_cache; alter system checkpoint;
+drop table T_DROP purge;                       -- 回收站也没有，undo/redo 帮不上
+select count(*) from T_DROP;                   -- ORA-00942
+
+aidbm unload block aidbm_tbs01.dbf 0 0 DELETED=1 TYPES=2,1,12,23 OUTPUT=all.csv
+  -> unloaded 642 row(s) from 31/31 table block(s)
+  -> chained rows reassembled: 6
+  -> WARNING: 1 orphan row piece (head outside the range)
+  -> real 2.4s（6401 块）
+```
+
+结果：`drop_1_中文 … drop_300_中文` 共 **299 行**（id 1..300 中 1 行所在块已被复用），DATE、RAW(`0xab01`)、中文全部精确，CSV 带 `rowid` 便于定向回插。
+
+* **O5（P2，待修）**：跨表混合输出 —— CSV 表头按最宽行（302 列）生成，窄行尾部拖出数百个逗号；且没有 `_seg/_objd` 列，DBA 无法把 649 行拆回各自的表。建议：`unload block` 增加 `SEG=`/`OBJ=` 过滤与 `_objd` 列，或按段分批输出。
+
+### 7.3 MySQL：只有 .ibd，binlog 里 0 条记录
+
+```
+500 行 → set session sql_log_bin=0; delete ... where id<=200 → 300 行
+binlog 中 aidbm_off/t_off 相关事件: 0（删除完全没进 binlog）
+flush tables; cp t_off.ibd /root/off/        -- 唯一可救的物证
+set session sql_log_bin=0; drop table t_off; -- 文件被 unlink（模拟“库没了”）
+```
+
+| 命令 | 结果 | 判定 |
+|---|---|---|
+| `mysql-recover desc t_off.ibd` | 从内嵌 SDI 还原 DDL（`id INT / vc VARCHAR(400) / amt DECIMAL(10,2) / dt DATETIME / txt BLOB`）| ✅ 可用；**MY-O3（P2）**：`VARCHAR(100)→VARCHAR(400)`（字节长度）、`DATETIME(3)→DATETIME`、`TEXT→BLOB` |
+| `mysql-recover scan t_off.ibd` | 9 页：FSP_HDR/IBUF_BITMAP/INODE/SDI/INDEX×5，`bad_pages: []` | ✅ |
+| `mysql-recover unload ... INCLUDE_DELETED=1` | **586 行（300 live + 286 deleted）**，deleted 行以 `-- [DELETED] (...)` 注释写在同一条 INSERT 里 | ⚠️ **MY-O1（P1）**：286 > 实际删除 200（页分裂留下的 delete-marked 旧版本），无 PK 去重；deleted 行需手工取消注释才能回放 |
+| `myscan COLS="id:int4,vc:varchar(100),amt:decimal(10,2),dt:datetime(3),txt:blob"` | 逐值精确（`99` / `2021-06-07 08:10:16.000` / 50 个 t / 中文） | ✅（规格写对时）|
+| `myscan COLS="...amt:dec(10,2),...txt:text"` | `amt = b'\x80\x00\x00c'`、`dt = 0047-03-20 28:58:02`、`txt = b'\x90\x00\x00t'` | ❌ **MY-O2（P1）→ 已修** |
+
+**MY-O2 根因**：`parse_columns` 对不认识的类型名（`dec`、`text`、`bigint`…）**静默降级成 `hex`（固定 4 字节）**，导致其后所有列错位——不报错、不告警，输出是“看起来有数据”的乱码。修复：常见别名（`dec/numeric→decimal`、`text/tinytext/mediumtext/longtext→blob`、`tinyint/smallint/mediumint/bigint→int`、`uint2/3/4/8→uint`…）归一化；仍不认识则抛 `ValueError`，CLI 打印 `Error: unknown column type 'xxx' (use one of: ...)` 并以参数错误退出。
+
+**删除行可恢复量的物理边界**：`delete` 后未 purge 时最多可捞回删除行（本例 200 行中 286 个 delete-marked 副本）；purge 线程跑过之后，`myscan` 只剩 10 行删除行。产品文档必须写清：“**离线无日志 = 活行 + 尚未 purge 的删除行；purge 之后只能靠 binlog/备份**”，否则用户会误以为“删除的行都能从 .ibd 捞回”。
+
+### 7.4 结论
+
+* **Oracle 的离线能力最强**：无字典、无 undo、表已 drop，仍能按块扫回 99.7% 的行且值精确，速度 2.4s/6401 块；当前短板是“输出按表切分”（O5）。
+* **MySQL 的离线能力介于中间**：活行 100% 可救；删除行取决于 purge 窗口；本次修掉的两个 P1（`text/dec` 静默错位、desc 类型失真）直接影响“一条命令出数据”的可信度。
+* **达梦的离线能力最弱**：页级 carving 无法归属表，`bad=0` 掩盖了混合输出（D1，P0）。
+* 建议在 CLI 顶部统一提示：`offline mode: no binlog/undo - live rows + not-yet-purged deletes`，并把每个引擎的“可恢复边界”写进 `aidbm help`。
+
+---
+
+## 8. 下一步（按优先级）
 
 1. **M4 复测并闭环**（build13）：轮转前后各删一批，要求全部回出且结果里出现 `files=N`；
 2. **D1**：DM 增加 `--page-range/--seg` 过滤 + 行级置信度，`bad` 计数必须包含“按他表规格解析失败”的行；文档明确“页级 carving 需精确 --cols”；

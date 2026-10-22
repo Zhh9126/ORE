@@ -282,13 +282,40 @@ def parse_columns(spec: str) -> List[Column]:
                 size = int(sz_raw)
             except ValueError:
                 size = 0       # e.g. decimal(10,2) - handled below
-        kind = "hex"
-        # longest first, otherwise "datetime"/"timestamp" would be swallowed
-        # by the "date"/"time" prefixes
-        for k in sorted(Column.KINDS, key=len, reverse=True):
-            if typ.startswith(k):
-                kind = k
-                break
+        # Common SQL spellings that are NOT canonical InnoDB kinds.  They
+        # used to fall through to kind="hex" (fixed 4 bytes), which silently
+        # shifted every following column: "amt:dec(10,2)" produced
+        # b'\x80\x00\x00c' and "txt:text" produced raw bytes instead of an
+        # error.  Aliases first, then an explicit error for the unknown rest.
+        _ALIAS = {"dec": "decimal", "numeric": "decimal", "number": "decimal",
+                  "text": "blob", "tinytext": "blob", "mediumtext": "blob",
+                  "longtext": "blob", "blob2": "blob", "real": "double",
+                  "bool": "int", "boolean": "int", "tinyint": "int",
+                  "smallint": "int", "mediumint": "int", "int2": "int",
+                  "int3": "int", "int8": "int", "bigint": "int",
+                  "uint2": "uint", "uint3": "uint", "uint4": "uint",
+                  "uint8": "uint", "long": "int", "datetime2": "datetime",
+                  "timestamp2": "timestamp", "time2": "time"}
+        _INTSZ = {"tinyint": 1, "int2": 2, "smallint": 2, "int3": 3,
+                  "mediumint": 3, "int4": 4, "int8": 8, "bigint": 8,
+                  "long": 8, "uint2": 2, "uint3": 3, "uint4": 4,
+                  "uint8": 8, "bool": 1, "boolean": 1}
+        kind = ""
+        if typ in _ALIAS:
+            kind = _ALIAS[typ]
+            if typ in _INTSZ and not size:
+                size = _INTSZ[typ]
+        else:
+            # longest first, otherwise "datetime"/"timestamp" would be
+            # swallowed by the "date"/"time" prefixes
+            for k in sorted(Column.KINDS, key=len, reverse=True):
+                if typ.startswith(k):
+                    kind = k
+                    break
+        if not kind:
+            raise ValueError("unknown column type %r (use one of: %s, or "
+                             "dec(p,s)/text aliases)"
+                             % (typ, ", ".join(Column.KINDS)))
         if kind in ("int", "uint") and not size:
             _m = re.fullmatch(r"(u?int)([0-9]+)", typ)
             if _m:

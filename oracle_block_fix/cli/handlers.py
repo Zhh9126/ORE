@@ -1406,7 +1406,11 @@ def cmd_myscan(args) -> int:
     kw = parse_kwargs(getattr(args, "kwargs", None),
                       ("COLS", "PK", "PAGESIZE", "LIMIT", "OUT", "ALL", "UNIQ",
                        "PAGES", "CSV"))
-    cols = parse_columns(kw.get("COLS", ""))
+    try:
+        cols = parse_columns(kw.get("COLS", ""))
+    except ValueError as e:
+        print("Error: %s" % e)
+        return C.EXIT_ARG
     if not cols:
         print("Error: COLS=<name:type,...> is required, e.g. "
               "COLS=id:int4!,name:varchar(20)")
