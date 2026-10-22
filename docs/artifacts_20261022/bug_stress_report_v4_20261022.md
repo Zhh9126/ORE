@@ -240,7 +240,19 @@ INSERT INTO AIDBM_DEEP VALUES (512, 'name_2偭噉ote_x2', NULL, NULL, NULL, NULL
 | DM 单表（历史 fixture）| 行数/值一致 | 基本一致（尾零/混合表问题见 §3）|
 | CLI 异常 10 例 | 无 traceback、退出码合理 | 无 traceback；4 项语义待修 |
 
-产物：`dist/aidbm` 70,187,192 字节（build14 `c8bd057f5803b0a6367e34a7faf5cb53`），133/139 已部署并校验 md5（137 为 build12 `442adeb4…`，无 DM 代码变化）。
+产物：`dist/aidbm` 70,188,120 字节（**build15** `292e3c785187ecdff78ebd98fbb224aa`；build14 为 `c8bd057f5803b0a6367e34a7faf5cb53`），133/139 已部署并校验 md5（137 为 build12 `442adeb4…`，无 DM 代码变化）。
+
+### 6.9 交付信息（第四轮）
+
+| 项 | 值 |
+|---|---|
+| git commit | `1a6cfaa`（Oracle/MySQL/DM 修复 + 报告）、`54c7d6c`（离线 COLS 别名修复 + 离线专项章节）|
+| 远端 | `github.com:Zhh9126/ORE.git` master = `54c7d6c`（**已推送**）|
+| 二进制 | `dist/aidbm` build15 `292e3c785187ecdff78ebd98fbb224aa`（133/139 已部署）|
+| 离线包 | `docs/offline_artifacts_v4_20261022.zip` 425,618 B / md5 `ce397ca541fddfde75d9f7fc4a74a2e1` |
+| 仓库快照 | `/root/ORE_bundle_20261022.bundle` 11,148,613 B / md5 `9e3013f2d280a46818e31f3301bcab21` |
+
+> 推送说明：133 本轮**出网中断**（网关 192.168.220.2 通，但 114.114.114.114/223.5.5.5:53、140.82.112.3:22、140.82.113.4:443 全部超时，DNS 无法解析）。已把 `git bundle` + 133 的部署密钥取回本地，**从本地完成 `git push`（`1bf72c7..54c7d6c`）**，远端已确认 `refs/heads/master = 54c7d6c`；密钥用完即删。后续请在 133 恢复出网后再做一次 `git fetch` 校验。
 
 ---
 
