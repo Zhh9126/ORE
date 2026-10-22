@@ -249,7 +249,7 @@ INSERT INTO AIDBM_DEEP VALUES (512, 'name_2偭噉ote_x2', NULL, NULL, NULL, NULL
 | git commit | `1a6cfaa`（Oracle/MySQL/DM 修复 + 报告）、`54c7d6c`（离线 COLS 别名修复 + 离线专项章节）|
 | 远端 | `github.com:Zhh9126/ORE.git` master = `54c7d6c`（**已推送**）|
 | 二进制 | `dist/aidbm` build15 `292e3c785187ecdff78ebd98fbb224aa`（133/139 已部署）|
-| 离线包 | `docs/offline_artifacts_v4_20261022.zip` 425,618 B / md5 `ce397ca541fddfde75d9f7fc4a74a2e1` |
+| 离线包 | `docs/offline_artifacts_v4_20261022.zip` 425 KB，md5 见同目录 `offline_artifacts_v4_20261022.zip.md5` |
 | 仓库快照 | `/root/ORE_bundle_20261022.bundle` 11,148,613 B / md5 `9e3013f2d280a46818e31f3301bcab21` |
 
 > 推送说明：133 本轮**出网中断**（网关 192.168.220.2 通，但 114.114.114.114/223.5.5.5:53、140.82.112.3:22、140.82.113.4:443 全部超时，DNS 无法解析）。已把 `git bundle` + 133 的部署密钥取回本地，**从本地完成 `git push`（`1bf72c7..54c7d6c`）**，远端已确认 `refs/heads/master = 54c7d6c`；密钥用完即删。后续请在 133 恢复出网后再做一次 `git fetch` 校验。
