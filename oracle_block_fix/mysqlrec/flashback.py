@@ -117,9 +117,9 @@ def build_insert(target: str, vals: Sequence[Any],
                  names: Sequence[str]) -> str:
     lits = ", ".join(sql_literal(v) for v in vals)
     if names and len(names) == len(vals):
-        return "INSERT INTO %s (%s) VALUES (%s);" % (target, _quoted(names),
+        return "INSERT IGNORE INTO %s (%s) VALUES (%s);" % (target, _quoted(names),
                                                      lits)
-    return "INSERT INTO %s VALUES (%s);" % (target, lits)
+    return "INSERT IGNORE INTO %s VALUES (%s);" % (target, lits)
 
 
 def build_delete(target: str, vals: Sequence[Any],

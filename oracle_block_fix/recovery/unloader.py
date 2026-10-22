@@ -74,7 +74,8 @@ class Unloader:
 
     # ---------------------------------------------------------------- unload
     def _collect_rows(self, blocks_iter, objd: Optional[int], types,
-                      include_deleted: bool, limit: int
+                      include_deleted: bool, limit: int,
+                      extra_objd: bool = False
                       ) -> Tuple[List[List[str]], int, int, int, int]:
         """Shared row collection: returns (rows, scanned, hit, del_skip, ncols).
 
@@ -136,12 +137,16 @@ class Unloader:
 
         def emit(odb_i, row_i, cols) -> None:
             nonlocal ncols_max
-            vals = [odb_i.rowid(row_i)]
+            data = []
             for i, raw in enumerate(cols):
                 tc = types[i] if types and i < len(types) else 0
-                vals.append(decode_column_value(raw, tc, self.io.endian))
-            ncols_max = max(ncols_max, len(vals) - 1)
-            rows_out.append(vals)
+                data.append(decode_column_value(raw, tc, self.io.endian))
+            ncols_max = max(ncols_max, len(data))
+            # keep the metadata OUT of the variable-width data part: in a
+            # mixed scan rows have different column counts, so a trailing
+            # _OBJD would land on a different CSV column for every row
+            rows_out.append((odb_i.rowid(row_i), data,
+                             odb_i.sid if extra_objd else None))
 
         # pass 1: follow the nrid chain from every head piece (HEAD or FIRST
         # bit).  Middle pieces carry KDRHFP/KDRHFN = 0 in this Oracle version
@@ -194,7 +199,16 @@ class Unloader:
                 break
 
         self.last_chain_stats = {"chained": chained, "orphans": orphans}
-        return rows_out, blocks_scanned, blocks_hit, deleted_skipped, ncols_max
+        # final layout: ROWID | COL_0..COL_n | [_OBJD]  (fixed positions)
+        final: List[List[str]] = []
+        for rid, data, objd in rows_out:
+            row = [rid] + list(data)
+            if len(row) - 1 < ncols_max:
+                row += [""] * (ncols_max - (len(row) - 1))
+            if extra_objd:
+                row.append(objd if objd is not None else "")
+            final.append(row)
+        return final, blocks_scanned, blocks_hit, deleted_skipped, ncols_max
 
     @staticmethod
     def _header_for(colnames, ncols_max: int) -> List[str]:
@@ -225,6 +239,7 @@ class Unloader:
         return str(out_path), ctl_path
 
     def unload_blocks(self, start: int, end: int, objd: Optional[int] = None,
+                      with_objd: bool = False,
                       output: str = "", fmt: str = "csv",
                       types: Optional[List[int]] = None,
                       colnames: Optional[List[str]] = None,
@@ -242,8 +257,10 @@ class Unloader:
             raise C.ArgError("Error: unknown format: %s (use csv|sqlldr)" % fmt)
         rows_out, scanned, hit, dskip, ncols = self._collect_rows(
             self.iter_table_blocks(start, end), objd, types,
-            include_deleted, limit)
+            include_deleted, limit, extra_objd=with_objd)
         header = self._header_for(colnames, ncols)
+        if with_objd:
+            header = header + ["_OBJD"]
         out_path, ctl_path = self._write_rows(
             rows_out, header, output, fmt,
             "%s_%d_rows.csv" % (table_label.lower(), objd or start),

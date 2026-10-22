@@ -13,3 +13,8 @@ vendor/
 *.pem
 *.key
 docs/offline_artifacts_v4_20261022.zip
+
+# editor/build backups and scratch
+*.bak
+*.bak_*
+bakblk/

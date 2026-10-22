@@ -104,7 +104,7 @@ def _elements_from_column_type(ct: str) -> List[str]:
     return out
 
 
-def _dd_column_to_column(c: Dict[str, Any]) -> Optional[Column]:
+def _dd_column_to_column_raw(c: Dict[str, Any]) -> Optional[Column]:
     """Map one SDI ``columns[]`` entry to a salvage :class:`Column`.
 
     ``hidden`` semantics in the 8.0 data dictionary: 0/absent = visible user
@@ -190,6 +190,25 @@ def _dd_column_to_column(c: Dict[str, Any]) -> Optional[Column]:
                   enum_values, is_unsigned, type_id, version_added,
                   version_dropped)
 
+
+
+def _dd_column_to_column(c: Dict[str, Any]) -> Optional[Column]:
+    """Same as :func:`_dd_column_to_column_raw` plus the declared type text.
+
+    8.0.46+/9.x SDI keeps the *declared* type in ``column_type_utf8``
+    ("varchar(100)", "text", "datetime(3)") while ``char_length`` holds the
+    BYTE length (400 for VARCHAR(100) utf8mb4).  Keeping the declared text
+    makes the recovered DDL exact (MY-O3) instead of guessed.
+    """
+    col = _dd_column_to_column_raw(c)
+    if col is not None:
+        ct = (c.get("column_type_utf8") or c.get("column_type") or "").strip()
+        if ct:
+            try:
+                col.decl_type = ct
+            except AttributeError:
+                pass
+    return col
 
 def _primary_key_count(table: Dict[str, Any]) -> int:
     """User columns in the PRIMARY key.
@@ -307,32 +326,77 @@ class SdiExtractor:
         if table is None:
             table = self.first_table()
         cols, pk = self.columns_for(table)
-        return build_ddl(_schema_name(table), table.get("name", "table"),
-                         cols, pk, table.get("engine", "InnoDB"))
+        return build_ddl(_schema_name(table), table.get("name", "table"), cols, pk, table.get("engine", "InnoDB"), mb=_mb_maxlen(table))
 
 
-def _sql_type(col: Column) -> str:
+# max bytes per char for the table charset (SDI "charset" is a
+# collation id).  DD VARCHAR/CHAR lengths are BYTES, so
+# VARCHAR(100) utf8mb4 printed VARCHAR(400) (MY-O3).
+_MB = {1: 4, 26: 2, 28: 2, 36: 2, 44: 2, 46: 2, 47: 2, 56: 2,
+       60: 2, 40: 3, 45: 4, 224: 4, 255: 4}
+
+
+def _mb_maxlen(table: Dict[str, Any]) -> int:
+    cid = (table.get("charset") or table.get("charset_collation")
+           or table.get("collation_id") or 0)
+    try:
+        cid = int(cid)
+    except (TypeError, ValueError):
+        cid = 0
+    mb = _MB.get(cid, 0)
+    if mb:
+        return mb
+    if 200 <= cid < 300:               # modern utf8mb4 collations
+        return 4
+    return 0
+
+
+def _sql_type(col: Column, mb: int = 0) -> str:
+    decl = (getattr(col, "decl_type", "") or "").strip()
+    if decl:
+        # the SDI already knows the declared type - trust it
+        up = decl.upper()
+        if up.startswith("VARCHAR(") or up.startswith("CHAR(") or \
+                up.startswith("DECIMAL(") or up.startswith("NUMERIC(") or \
+                up.startswith("DATETIME(") or up.startswith("TIMESTAMP(") or \
+                up.startswith("TIME(") or up in ("TEXT", "TINYTEXT",
+                                                  "MEDIUMTEXT", "LONGTEXT",
+                                                  "BLOB", "TINYBLOB",
+                                                  "MEDIUMBLOB", "LONGBLOB",
+                                                  "JSON", "DATE"):
+            return up
     if col.kind == "decimal":
         return "DECIMAL(%d,%d)" % (col.precision, col.scale)
     if col.kind == "varchar":
-        return "VARCHAR(%d)" % max(1, col.size)
+        size = col.size
+        if mb > 1 and size >= mb and size % mb == 0:
+            size //= mb
+        return "VARCHAR(%d)" % max(1, size)
     if col.kind == "char":
-        return "CHAR(%d)" % max(1, col.size)
+        size = col.size
+        if mb > 1 and size >= mb and size % mb == 0:
+            size //= mb
+        return "CHAR(%d)" % max(1, size)
     if col.kind == "blob":
+        # a TEXT column keeps a real charset collation; BLOB is binary
+        if getattr(col, "collation_id", 0) not in (0, 63):
+            return "TEXT"
         return "BLOB"
     if col.kind == "int":
         names = {1: "TINYINT", 2: "SMALLINT", 3: "MEDIUMINT",
                  4: "INT", 8: "BIGINT"}
         return names.get(col.size, "INT")
+    if col.kind in ("datetime", "timestamp") and col.fsp:
+        return "%s(%d)" % (col.kind.upper(), col.fsp)
     return col.kind.upper()
 
 
 def build_ddl(schema: str, table: str, cols: List[Column], pk: int,
-              engine: str = "InnoDB") -> str:
+              engine: str = "InnoDB", mb: int = 0) -> str:
     """Emit a best-effort ``CREATE TABLE`` from recovered columns."""
     lines = []
     for c in cols:
-        line = "  `%s` %s" % (c.name, _sql_type(c))
+        line = "  `%s` %s" % (c.name, _sql_type(c, mb))
         if not c.nullable:
             line += " NOT NULL"
         lines.append(line)

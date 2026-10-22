@@ -238,6 +238,59 @@ def _sql_literal(col: Column, val: Any) -> str:
     return _fb_sql_literal(val)
 
 
+def _split_rows(rows, cols: Sequence[Column], pk: int, out_path: str,
+                rows_per_txn: int, include_deleted: bool,
+                db: str = "", table: str = ""):
+    """Split recovered rows: live vs deleted, deduped by the PK prefix.
+
+    Raw pages keep *stale* delete-marked copies of rows that a page split
+    moved elsewhere (observed: 200 deleted rows -> 286 delete-marked
+    records).  Feeding those back produces primary-key clashes and inflate
+    counts (MY-O1).  Here: dedupe by the first ``max(1, pk)`` column values
+    (a live copy always wins), drop deleted rows that also exist live, and
+    store the remaining deleted rows in a SEPARATE file ``<out>.deleted.sql``
+    instead of commenting them inside the replayable script (M6).
+    """
+    def key_of(r):
+        return tuple(repr(r.get(c.name)) for c in cols[:max(1, pk)])
+
+    live = [r for r in rows if not r.get("_deleted")]
+    dead = [r for r in rows if r.get("_deleted")]
+    seen_l, live_d = set(), []
+    for r in live:
+        k = key_of(r)
+        if k in seen_l:
+            continue
+        seen_l.add(k)
+        live_d.append(r)
+    seen_d, dead_d = set(), []
+    for r in dead:
+        k = key_of(r)
+        if k in seen_d or k in seen_l:
+            continue
+        seen_d.add(k)
+        dead_d.append(r)
+    stale = len(rows) - len(live_d) - len(dead_d)   # dropped duplicates
+    dead_out = ""
+    if include_deleted and dead_d:
+        dead_out = out_path + ".deleted.sql"
+        # deleted rows must be rendered as REAL inserts - rows_to_sql
+        # comments every _deleted row out (that produced an empty script)
+        dead_render = []
+        for r in dead_d:
+            r2 = dict(r)
+            r2["_deleted"] = False
+            dead_render.append(r2)
+        with open(dead_out, "w", encoding="utf-8") as fh:
+            fh.write("-- recovered DELETED rows for %s.%s\n"
+                     "-- stale page-split copies already dropped; "
+                     "%d row(s)\n"
+                     "-- INSERT IGNORE: replaying this file twice is safe\n"
+                     % (db or "db", table or "table", len(dead_render)))
+            fh.write(rows_to_sql(dead_render, cols, db, table, rows_per_txn))
+    return live_d, len(dead_d), stale, dead_out
+
+
 def rows_to_sql(rows: Sequence[Dict[str, Any]], cols: Sequence[Column],
                 db: str, table: str, rows_per_txn: int = 1000,
                 charset: str = "utf8mb4") -> str:
@@ -257,7 +310,7 @@ def rows_to_sql(rows: Sequence[Dict[str, Any]], cols: Sequence[Column],
     def flush():
         nonlocal txn
         if buf:
-            out.append("INSERT INTO `%s`.`%s` (%s) VALUES\n" % (db, table, col_names)
+            out.append("INSERT IGNORE INTO `%s`.`%s` (%s) VALUES\n" % (db, table, col_names)
                        + ",\n".join(buf) + ";\n")
             buf.clear()
             txn += 1
@@ -379,22 +432,26 @@ class MysqlRecovery:
             dict_dir, sdi_dir, cols_spec)
         rows = self._collect(cols, pk, include_deleted, skip_corrupt,
                              target_index_id)
+        live_rows, deleted, stale, dead_out = _split_rows(
+            rows, cols, pk, out, rows_per_txn, include_deleted,
+            db=db_name, table=table_name)
         os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
         if fmt == "sql":
             with open(out, "w", encoding="utf-8") as fh:
-                fh.write(rows_to_sql(rows, cols, db_name, table_name,
+                fh.write(rows_to_sql(live_rows, cols, db_name, table_name,
                                      rows_per_txn))
         else:       # dmp / raw: one JSON-ish line per row, human friendly
             import json
             with open(out, "w", encoding="utf-8") as fh:
-                for r in rows:
+                for r in live_rows:
                     fh.write(json.dumps(r, ensure_ascii=False,
                                         default=_dmp_default) + "\n")
-        live = sum(1 for r in rows if not r.get("_deleted"))
-        deleted = len(rows) - live
-        LOG.info("unload %s.%s: %d rows (%d live, %d deleted) -> %s",
-                 db_name, table_name, len(rows), live, deleted, out)
+        live = len(live_rows)
+        LOG.info("unload %s.%s: %d rows (%d live, %d deleted, %d stale "
+                 "dropped) -> %s", db_name, table_name, len(rows), live,
+                 deleted, stale, out)
         return {"rows": len(rows), "live": live, "deleted": deleted,
+                "stale_dropped": stale, "deleted_out": dead_out,
                 "columns": len(cols), "pk": pk, "out": out,
                 "db": db_name, "table": table_name}
 
@@ -419,6 +476,10 @@ class MysqlRecovery:
                              target_index_id=target_index_id,
                              corrupt_heuristic=recover_corrupt,
                              blob_recovery=blob_recovery)
+        live_rows, n_del, n_stale, dead_out = _split_rows(
+            rows, cols, pk, out, rows_per_txn, recover_deleted,
+            db=db_name, table=table_name)
+        rows = live_rows
         os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
         with open(out, "w", encoding="utf-8") as fh:
             fh.write(rows_to_sql(rows, cols, db_name, table_name,

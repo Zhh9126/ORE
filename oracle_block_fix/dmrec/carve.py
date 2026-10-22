@@ -93,6 +93,7 @@ def scan_file(path: str, cols: List[dict],
                 vals[0] = clu
                 bad_rowid_fixed += 1
             rows.append({"values": vals,
+                         "seg": pg.storage_id,
                          "trx_id": trx_id,
                          "deleted": deleted,
                          "stale": bool(r.get("stale")),
@@ -119,10 +120,14 @@ def scan_file(path: str, cols: List[dict],
         elif prev["deleted"] and not row["deleted"] and row["stale"]:
             prev.update(row)
     rows = deduped
+    segs = {}
+    for r in rows:
+        segs[r.get("seg", 0)] = segs.get(r.get("seg", 0), 0) + 1
     live = sum(1 for r in rows if not r["deleted"])
     stale_rows = sum(1 for r in rows if r.get("stale"))
     oversize = sum(1 for r in rows if r.get("oversize"))
-    res = {"path": path, "page_size": ps, "pages_seen": pages_seen,
+    res = {"segs": segs,
+            "path": path, "page_size": ps, "pages_seen": pages_seen,
            "pages_hit": pages_hit, "rows": rows, "live": live,
            "deleted": len(rows) - live, "bad_rows": bad,
            "id_fixed": bad_rowid_fixed,
@@ -145,11 +150,36 @@ def parse_stream(data: bytes, ps: int, protected: bool = False):
             yield i, p
 
 
+def write_csv_grouped(out: str, cols: List[dict],
+                      rows: List[dict]) -> List[str]:
+    """Mixed output plus one CSV per segment (storage id).
+
+    Offline DM carving has no dictionary, so different tables can land in
+    one output (D1: a 200-row table printed 436 rows incl. other-table
+    rows).  The page header field ``storage_id`` (u32 @0x3A) separated the
+    3 tables of the reference MAIN.DBF with zero conflicts - grouping on it
+    makes every output file single-table without parsing DM dictionaries.
+    """
+    import os as _os
+    files = [write_csv(out, cols, rows)]
+    groups = {}
+    for r in rows:
+        groups.setdefault(r.get("seg", 0), []).append(r)
+    if len(groups) > 1:
+        ext = _os.path.splitext(out)[1] or ".csv"
+        for seg, rs in sorted(groups.items()):
+            fname = "%s.seg%d%s" % (_os.path.splitext(out)[0], seg, ext)
+            files.append(write_csv(fname, cols, rs))
+    return files
+
+
 def write_csv(out: str, cols: List[dict], rows: List[dict]) -> str:
     import csv
     with open(out, "w", newline="", encoding="utf-8") as fh:
         w = csv.writer(fh)
-        w.writerow([c["name"] for c in cols] + ["_page", "_deleted", "_trx"])
+        w.writerow([c["name"] for c in cols] +
+                   ["_page", "_deleted", "_trx", "_seg"])
+        ncols = len(cols)
         for r in rows:
             vals = []
             for v in r["values"]:
@@ -159,8 +189,14 @@ def write_csv(out: str, cols: List[dict], rows: List[dict]) -> str:
                     vals.append("0x" + v["_lob"])
                 else:
                     vals.append(v)
+            # metadata columns must stay at a FIXED position: a row whose
+            # decode produced fewer values must not shift _seg/_trx
+            if len(vals) < ncols:
+                vals = vals + [""] * (ncols - len(vals))
+            elif len(vals) > ncols:
+                vals = vals[:ncols]
             w.writerow(vals + [r.get("page", ""), r["deleted"],
-                               r.get("trx_id", "")])
+                               r.get("trx_id", ""), r.get("seg", "")])
     return out
 
 
@@ -181,6 +217,6 @@ def write_sql(out: str, table: str, cols: List[dict], rows: List[dict]) -> str:
         for r in rows:
             if r["deleted"]:
                 fh.write("-- deleted row: ")
-            fh.write("INSERT INTO %s VALUES (%s);\n"
+            fh.write("INSERT IGNORE INTO %s VALUES (%s);\n"
                      % (table, ", ".join(lit(v) for v in r["values"])))
     return out

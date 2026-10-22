@@ -849,8 +849,11 @@ def cmd_unload_block(args) -> int:
     io = open_io(args.file)
     try:
         u = Unloader(io)
+        objd = _parse_int_arg(kw["OBJ"], "OBJ") if kw.get("OBJ") else None
         res = u.unload_blocks(
             args.start, args.end or 0,
+            objd=objd,
+            with_objd=(objd is None),
             output=kw.get("OUTPUT", ""),
             fmt=kw.get("FORMAT", "csv"),
             types=types,
@@ -1405,15 +1408,34 @@ def cmd_myscan(args) -> int:
 
     kw = parse_kwargs(getattr(args, "kwargs", None),
                       ("COLS", "PK", "PAGESIZE", "LIMIT", "OUT", "ALL", "UNIQ",
-                       "PAGES", "CSV"))
-    try:
-        cols = parse_columns(kw.get("COLS", ""))
-    except ValueError as e:
-        print("Error: %s" % e)
-        return C.EXIT_ARG
+                       "PAGES", "CSV", "DICT"))
+    dict_pk = int(kw.get("PK", "1") or 1)
+    cols = None
+    if kw.get("DICT", "0").lower() in ("1", "yes", "true") and not kw.get("COLS"):
+        # DICT=1: take the column layout straight from the embedded SDI -
+        # no hand-written COLS spec, so type-mismatch drift is impossible
+        try:
+            from mysqlrec.recover import SdiExtractor
+            sd = SdiExtractor(
+                args.file,
+                page_size=int(kw.get("PAGESIZE", "0") or 0) or 16384)
+            cols, dict_pk = sd.columns_for()
+            print("dictionary: %d column(s), pk=%d (from embedded SDI)"
+                  % (len(cols), dict_pk))
+        except Exception as e:
+            print("Error: cannot read in-file dictionary: %s "
+                  "(5.x .ibd? provide COLS=)" % e)
+            return C.EXIT_ARG
+    if cols is None:
+        try:
+            cols = parse_columns(kw.get("COLS", ""))
+        except ValueError as e:
+            print("Error: %s" % e)
+            return C.EXIT_ARG
     if not cols:
         print("Error: COLS=<name:type,...> is required, e.g. "
-              "COLS=id:int4!,name:varchar(20)")
+              "COLS=id:int4!,name:varchar(20) (or DICT=1 to use the "
+              "embedded dictionary)")
         return C.EXIT_ARG
     try:
         scanner = InnodbScanner(args.file,
@@ -1447,13 +1469,13 @@ def cmd_myscan(args) -> int:
     try:
         if write_header:
             aout.write(",".join(names) + "\n")
-        pk_n = int(kw.get("PK", "1") or 1)
+        pk_n = int(kw["PK"]) if kw.get("PK") else max(1, dict_pk)
         for r in scanner.iter_rows(cols, pk_count=pk_n,
                                    include_deleted=include_deleted,
                                    limit=0, pages=pages,
                                    skip_corrupt=True):
             if uniq:
-                key = tuple(r.get(c.name) for c in cols[:pk_n])
+                key = tuple(r.get(c.name) for c in cols[:max(1, pk_n)])
                 if key in seen:
                     continue
                 seen.add(key)
@@ -1700,6 +1722,9 @@ def cmd_myrecover(args) -> int:
                            include_deleted=(kw.get("INCLUDE_DELETED") == "1"))
             print("unload %s.%s: %d rows (%d live, %d deleted) -> %s"
                   % (r["db"], r["table"], r["rows"], r["live"], r["deleted"], r["out"]))
+            if r.get("deleted_out"):
+                print("deleted rows -> %s (stale copies dropped: %d)"
+                      % (r["deleted_out"], r.get("stale_dropped", 0)))
             return C.EXIT_OK
 
         if mode == "recover":
@@ -2679,7 +2704,7 @@ def cmd_dmscan(args) -> int:
 
 def cmd_dmrecover(args) -> int:
     """Recover rows from a DM data file (COLS-driven, incl. deleted)."""
-    from dmrec.carve import scan_file, write_csv, write_sql
+    from dmrec.carve import scan_file, write_csv, write_csv_grouped, write_sql
     path = getattr(args, "file", "")
     out = getattr(args, "out", "") or "dm_recovered"
     fmt = getattr(args, "format", "csv")
@@ -2697,11 +2722,22 @@ def cmd_dmrecover(args) -> int:
         return C.EXIT_IO
     print("page_size=%(page_size)d pages=%(pages_seen)d rows=%(live)d "
           "deleted=%(deleted)d bad=%(bad_rows)d" % res)
+    segs = res.get("segs") or {}
+    if len(segs) > 1:
+        print("segments: " + ", ".join("%s=%d" % ("0x%x" % k if isinstance(
+            k, int) else k, v) for k, v in sorted(segs.items())))
+        print("note: multiple segments = rows from different tables (D1); "
+              "split by page-header storage id (@0x3A)")
     if fmt == "sql":
         p = write_sql(out, getattr(args, "table", "") or
                       "recovered_table", cols, res["rows"])
     else:
-        p = write_csv(out, cols, res["rows"])
+        _rt = write_csv_grouped(out, cols, res["rows"])
+        p = _rt[0]
+        if len(_rt) > 1:
+            print("per-segment files:")
+            for f in _rt[1:]:
+                print("  %s" % f)
     print("written: %s" % p)
     from core.audit import record as _ar
     _ar(action="dmrecover", source="cli", user=_cli_user(), target=path,
