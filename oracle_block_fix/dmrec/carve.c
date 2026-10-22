@@ -1674,16 +1674,18 @@ static const char* const __pyx_f[] = {
 
 /*--- Type declarations ---*/
 struct __pyx_obj_5dmrec_5carve___pyx_scope_struct__genexpr;
-struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_1_parse_stream;
-struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_2_write_sql;
-struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_3_genexpr;
+struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_1_genexpr;
+struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_2_genexpr;
+struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_3_parse_stream;
+struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_4_write_sql;
+struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_5_genexpr;
 
-/* "dmrec/carve.py":89
- *         if progress:
- *             progress(i + 1, pages_seen)
+/* "dmrec/carve.py":122
+ *             prev.update(row)
+ *     rows = deduped
  *     live = sum(1 for r in rows if not r["deleted"])             # <<<<<<<<<<<<<<
- *     return {"path": path, "page_size": ps, "pages_seen": pages_seen,
- *             "pages_hit": pages_hit, "rows": rows, "live": live,
+ *     stale_rows = sum(1 for r in rows if r.get("stale"))
+ *     oversize = sum(1 for r in rows if r.get("oversize"))
 */
 struct __pyx_obj_5dmrec_5carve___pyx_scope_struct__genexpr {
   PyObject_HEAD
@@ -1694,14 +1696,46 @@ struct __pyx_obj_5dmrec_5carve___pyx_scope_struct__genexpr {
 };
 
 
-/* "dmrec/carve.py":95
+/* "dmrec/carve.py":123
+ *     rows = deduped
+ *     live = sum(1 for r in rows if not r["deleted"])
+ *     stale_rows = sum(1 for r in rows if r.get("stale"))             # <<<<<<<<<<<<<<
+ *     oversize = sum(1 for r in rows if r.get("oversize"))
+ *     res = {"path": path, "page_size": ps, "pages_seen": pages_seen,
+*/
+struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_1_genexpr {
+  PyObject_HEAD
+  PyObject *__pyx_genexpr_arg_0;
+  PyObject *__pyx_v_r;
+  PyObject *__pyx_t_0;
+  Py_ssize_t __pyx_t_1;
+};
+
+
+/* "dmrec/carve.py":124
+ *     live = sum(1 for r in rows if not r["deleted"])
+ *     stale_rows = sum(1 for r in rows if r.get("stale"))
+ *     oversize = sum(1 for r in rows if r.get("oversize"))             # <<<<<<<<<<<<<<
+ *     res = {"path": path, "page_size": ps, "pages_seen": pages_seen,
+ *            "pages_hit": pages_hit, "rows": rows, "live": live,
+*/
+struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_2_genexpr {
+  PyObject_HEAD
+  PyObject *__pyx_genexpr_arg_0;
+  PyObject *__pyx_v_r;
+  PyObject *__pyx_t_0;
+  Py_ssize_t __pyx_t_1;
+};
+
+
+/* "dmrec/carve.py":141
  * 
  * 
  * def parse_stream(data: bytes, ps: int, protected: bool = False):             # <<<<<<<<<<<<<<
  *     for i in range(len(data) // ps):
  *         p = parse_page(data, i * ps, ps, protected)
 */
-struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_1_parse_stream {
+struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_3_parse_stream {
   PyObject_HEAD
   PyObject *__pyx_v_data;
   PyObject *__pyx_v_i;
@@ -1713,28 +1747,28 @@ struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_1_parse_stream {
 };
 
 
-/* "dmrec/carve.py":121
+/* "dmrec/carve.py":167
  * 
  * 
  * def write_sql(out: str, table: str, cols: List[dict], rows: List[dict]) -> str:             # <<<<<<<<<<<<<<
  *     def lit(v):
  *         if v is None:
 */
-struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_2_write_sql {
+struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_4_write_sql {
   PyObject_HEAD
   PyObject *__pyx_v_lit;
 };
 
 
-/* "dmrec/carve.py":139
+/* "dmrec/carve.py":185
  *                 fh.write("-- deleted row: ")
  *             fh.write("INSERT INTO %s VALUES (%s);\n"
  *                      % (table, ", ".join(lit(v) for v in r["values"])))             # <<<<<<<<<<<<<<
  *     return out
 */
-struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_3_genexpr {
+struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_5_genexpr {
   PyObject_HEAD
-  struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_2_write_sql *__pyx_outer_scope;
+  struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_4_write_sql *__pyx_outer_scope;
   PyObject *__pyx_genexpr_arg_0;
   PyObject *__pyx_v_v;
 };
@@ -2368,6 +2402,21 @@ static int __Pyx_GetException(PyObject **type, PyObject **value, PyObject **tb);
 /* pep479.proto */
 static void __Pyx_Generator_Replace_StopIteration(int in_async_gen);
 
+/* dict_getitem_default.proto */
+static PyObject* __Pyx_PyDict_GetItemDefault(PyObject* d, PyObject* key, PyObject* default_value);
+
+/* PyObjectCall2Args.proto (used by CallUnboundCMethod1) */
+static CYTHON_INLINE PyObject* __Pyx_PyObject_Call2Args(PyObject* function, PyObject* arg1, PyObject* arg2);
+
+/* CallUnboundCMethod1.proto */
+CYTHON_UNUSED
+static PyObject* __Pyx__CallUnboundCMethod1(__Pyx_CachedCFunction* cfunc, PyObject* self, PyObject* arg);
+#if CYTHON_COMPILING_IN_CPYTHON
+static CYTHON_INLINE PyObject* __Pyx_CallUnboundCMethod1(__Pyx_CachedCFunction* cfunc, PyObject* self, PyObject* arg);
+#else
+#define __Pyx_CallUnboundCMethod1(cfunc, self, arg)  __Pyx__CallUnboundCMethod1(cfunc, self, arg)
+#endif
+
 /* PyObjectLookupSpecial.proto */
 #if CYTHON_USE_PYTYPE_LOOKUP && CYTHON_USE_TYPE_SLOTS
 #define __Pyx_PyObject_LookupSpecialNoError(obj, attr_name)  __Pyx__PyObject_LookupSpecial(obj, attr_name, 0)
@@ -2425,11 +2474,58 @@ static CYTHON_INLINE int __Pyx_PySequence_ContainsTF(PyObject* item, PyObject* s
     return unlikely(result < 0) ? result : (result == (eq == Py_EQ));
 }
 
+/* GetItemInt.proto */
+#define __Pyx_GetItemInt(o, i, type, is_signed, to_py_func, wraparound, boundscheck, has_gil, unsafe_shared)\
+    (__Pyx_fits_Py_ssize_t(i, type, is_signed) ?\
+    __Pyx_GetItemInt_Fast(o, (Py_ssize_t)i, wraparound, boundscheck, unsafe_shared) :\
+    __Pyx_GetItemInt_Generic(o, to_py_func(i)))
+#define __Pyx_GetItemInt_List(o, i, type, is_signed, to_py_func, wraparound, boundscheck, has_gil, unsafe_shared)\
+    (__Pyx_fits_Py_ssize_t(i, type, is_signed) ?\
+    __Pyx_GetItemInt_List_Fast(o, (Py_ssize_t)i, wraparound, boundscheck, unsafe_shared) :\
+    (PyErr_SetString(PyExc_IndexError, "list index out of range"), (PyObject*)NULL))
+static CYTHON_INLINE PyObject *__Pyx_GetItemInt_List_Fast(PyObject *o, Py_ssize_t i,
+                                                              int wraparound, int boundscheck, int unsafe_shared);
+#define __Pyx_GetItemInt_Tuple(o, i, type, is_signed, to_py_func, wraparound, boundscheck, has_gil, unsafe_shared)\
+    (__Pyx_fits_Py_ssize_t(i, type, is_signed) ?\
+    __Pyx_GetItemInt_Tuple_Fast(o, (Py_ssize_t)i, wraparound, boundscheck, unsafe_shared) :\
+    (PyErr_SetString(PyExc_IndexError, "tuple index out of range"), (PyObject*)NULL))
+static CYTHON_INLINE PyObject *__Pyx_GetItemInt_Tuple_Fast(PyObject *o, Py_ssize_t i,
+                                                              int wraparound, int boundscheck, int unsafe_shared);
+static PyObject *__Pyx_GetItemInt_Generic(PyObject *o, PyObject* j);
+static CYTHON_INLINE PyObject *__Pyx_GetItemInt_Fast(PyObject *o, Py_ssize_t i,
+                                                     int wraparound, int boundscheck, int unsafe_shared);
+
+/* PyObjectCompare.proto */
+static CYTHON_INLINE int __Pyx_PyObject_CompareBoolLt_int_object(PyObject *op1, PyObject *op2, int pyop);
+
+/* PyObjectCompare.proto */
+static CYTHON_INLINE int __Pyx_PyObject_CompareBoolLe_object_int(PyObject *op1, PyObject *op2, int pyop);
+
+/* PyObjectCompare.proto */
+static CYTHON_INLINE int __Pyx_PyObject_CompareBoolNe_object_object(PyObject *op1, PyObject *op2, int pyop);
+
+/* SetItemInt.proto */
+#define __Pyx_SetItemInt(o, i, v, type, is_signed, to_py_func, wraparound, boundscheck, has_gil, unsafe_shared)\
+    (__Pyx_fits_Py_ssize_t(i, type, is_signed) ?\
+    __Pyx_SetItemInt_Fast(o, (Py_ssize_t)i, v, wraparound, boundscheck, unsafe_shared) :\
+    __Pyx_SetItemInt_Generic(o, to_py_func(i), v))
+static int __Pyx_SetItemInt_Generic(PyObject *o, PyObject *j, PyObject *v);
+static CYTHON_INLINE int __Pyx_SetItemInt_Fast(PyObject *o, Py_ssize_t i, PyObject *v,
+                                               int wraparound, int boundscheck, int unsafe_shared);
+
 /* ListAppend.proto */
 #if CYTHON_USE_PYLIST_INTERNALS && CYTHON_ASSUME_SAFE_MACROS && CYTHON_ASSUME_SAFE_SIZE
 static CYTHON_INLINE int __Pyx_PyList_Append(PyObject* list, PyObject* x);
 #else
 #define __Pyx_PyList_Append(L,x) PyList_Append(L,x)
+#endif
+
+/* PyLongBinop.proto */
+#if !CYTHON_COMPILING_IN_PYPY
+static CYTHON_INLINE PyObject* __Pyx_PyLong_FloorDivideObjC(PyObject *op1, PyObject *op2, long intval, int inplace, int zerodivision_check);
+#else
+#define __Pyx_PyLong_FloorDivideObjC(op1, op2, intval, inplace, zerodivision_check)\
+    (inplace ? PyNumber_InPlaceFloorDivide(op1, op2) : PyNumber_FloorDivide(op1, op2))
 #endif
 
 /* PyNumberBinop.proto */
@@ -2441,6 +2537,17 @@ static CYTHON_INLINE int __Pyx_PyList_Append(PyObject* list, PyObject* x);
 #define __Pyx_PyNumber_InPlaceSubtract_int_object(op1, op2)  __Pyx__PyNumber_Subtract_int_object(op1, op2, 1)
 static CYTHON_INLINE PyObject* __Pyx__PyNumber_Subtract_int_object(PyObject *op1, PyObject *op2, int inplace);
 #endif
+
+/* PyObjectFormatAndDecref.proto */
+static CYTHON_INLINE PyObject* __Pyx_PyObject_FormatSimpleAndDecref(PyObject* s, PyObject* f);
+static CYTHON_INLINE PyObject* __Pyx_PyObject_FormatAndDecref(PyObject* s, PyObject* f);
+
+/* JoinPyUnicode.proto */
+#define __Pyx_PyUnicode_Join_CAN_USE_KIND_AND_LENGTH\
+    (!CYTHON_COMPILING_IN_GRAAL && !CYTHON_COMPILING_IN_PYPY && !CYTHON_COMPILING_IN_LIMITED_API)
+
+/* JoinPyUnicode.export */
+static PyObject* __Pyx_PyUnicode_Join(PyObject** values, Py_ssize_t value_count, Py_ssize_t result_ulength, int kind);
 
 /* HasAttr.proto (used by ImportImpl) */
 #if __PYX_LIMITED_VERSION_HEX >= 0x030d0000
@@ -2464,21 +2571,6 @@ static CYTHON_INLINE PyObject *__Pyx_Import(PyObject *name, PyObject *const *imp
 
 /* ListCompAppendAndDecref.proto */
 static CYTHON_INLINE int __Pyx_ListComp_AppendAndDecref(PyObject* list, PyObject* x);
-
-/* dict_getitem_default.proto */
-static PyObject* __Pyx_PyDict_GetItemDefault(PyObject* d, PyObject* key, PyObject* default_value);
-
-/* PyObjectCall2Args.proto (used by CallUnboundCMethod1) */
-static CYTHON_INLINE PyObject* __Pyx_PyObject_Call2Args(PyObject* function, PyObject* arg1, PyObject* arg2);
-
-/* CallUnboundCMethod1.proto */
-CYTHON_UNUSED
-static PyObject* __Pyx__CallUnboundCMethod1(__Pyx_CachedCFunction* cfunc, PyObject* self, PyObject* arg);
-#if CYTHON_COMPILING_IN_CPYTHON
-static CYTHON_INLINE PyObject* __Pyx_CallUnboundCMethod1(__Pyx_CachedCFunction* cfunc, PyObject* self, PyObject* arg);
-#else
-#define __Pyx_CallUnboundCMethod1(cfunc, self, arg)  __Pyx__CallUnboundCMethod1(cfunc, self, arg)
-#endif
 
 /* RaiseErrorWithObjectType.proto (used by SliceObject) */
 #define __Pyx_RaiseTypeErrorWithObjectType(message, obj)  __Pyx_RaiseErrorWithObjectType(PyExc_TypeError, message, obj)
@@ -2651,13 +2743,6 @@ static PyObject *__Pyx_CyFunction_New(PyMethodDef *ml,
                                       PyObject *module, PyObject *globals,
                                       PyObject* code);
 static PyTypeObject *__Pyx_Get_CyFunction_Type(void);
-
-/* JoinPyUnicode.proto */
-#define __Pyx_PyUnicode_Join_CAN_USE_KIND_AND_LENGTH\
-    (!CYTHON_COMPILING_IN_GRAAL && !CYTHON_COMPILING_IN_PYPY && !CYTHON_COMPILING_IN_LIMITED_API)
-
-/* JoinPyUnicode.export */
-static PyObject* __Pyx_PyUnicode_Join(PyObject** values, Py_ssize_t value_count, Py_ssize_t result_ulength, int kind);
 
 /* CheckTypeForFreelists.proto */
 #if CYTHON_USE_FREELISTS
@@ -2964,6 +3049,8 @@ static const char __pyx_k_dmrec_carve_page_size_auto_probe[] = "dmrec.carve: pag
 /* #### Code section: decls ### */
 static PyObject *__pyx_pf_5dmrec_5carve_probe_page_size(CYTHON_UNUSED PyObject *__pyx_self, PyObject *__pyx_v_data); /* proto */
 static PyObject *__pyx_pf_5dmrec_5carve_9scan_file_genexpr(CYTHON_UNUSED PyObject *__pyx_self, PyObject *__pyx_genexpr_arg_0); /* proto */
+static PyObject *__pyx_pf_5dmrec_5carve_9scan_file_3genexpr(CYTHON_UNUSED PyObject *__pyx_self, PyObject *__pyx_genexpr_arg_0); /* proto */
+static PyObject *__pyx_pf_5dmrec_5carve_9scan_file_6genexpr(CYTHON_UNUSED PyObject *__pyx_self, PyObject *__pyx_genexpr_arg_0); /* proto */
 static PyObject *__pyx_pf_5dmrec_5carve_2scan_file(CYTHON_UNUSED PyObject *__pyx_self, PyObject *__pyx_v_path, PyObject *__pyx_v_cols, PyObject *__pyx_v_progress, PyObject *__pyx_v_layout, PyObject *__pyx_v_charset); /* proto */
 static PyObject *__pyx_pf_5dmrec_5carve_4parse_stream(CYTHON_UNUSED PyObject *__pyx_self, PyObject *__pyx_v_data, PyObject *__pyx_v_ps, int __pyx_v_protected); /* proto */
 static PyObject *__pyx_pf_5dmrec_5carve_7write_csv(CYTHON_UNUSED PyObject *__pyx_self, PyObject *__pyx_v_out, PyObject *__pyx_v_cols, PyObject *__pyx_v_rows); /* proto */
@@ -2993,14 +3080,14 @@ static PyObject *__pyx_tp_new_5dmrec_5carve___pyx_scope_struct__genexpr(PyTypeOb
 #if CYTHON_VECTORCALL_TPNEW
 static PyObject *__pyx_tp_vectorcall_5dmrec_5carve___pyx_scope_struct__genexpr(PyObject *t, PyObject *const *args, size_t nargsf, PyObject *kwnames); /*proto*/
 #endif
-static PyObject *__pyx_tp_new__initialisation_5dmrec_5carve___pyx_scope_struct_1_parse_stream(PyObject *o, 
+static PyObject *__pyx_tp_new__initialisation_5dmrec_5carve___pyx_scope_struct_1_genexpr(PyObject *o, 
 #if CYTHON_VECTORCALL_TPNEW
     PyObject *const *args, Py_ssize_t nargs, PyObject *kwnames
 #else
     PyObject *a, PyObject *k
 #endif
 ); /*proto*/
-static PyObject *__pyx_tp_new_vectorcall_5dmrec_5carve___pyx_scope_struct_1_parse_stream(PyTypeObject *t, 
+static PyObject *__pyx_tp_new_vectorcall_5dmrec_5carve___pyx_scope_struct_1_genexpr(PyTypeObject *t, 
 #if CYTHON_VECTORCALL_TPNEW
     PyObject *const *args, Py_ssize_t nargs, PyObject *kwnames
 #else
@@ -3008,59 +3095,105 @@ static PyObject *__pyx_tp_new_vectorcall_5dmrec_5carve___pyx_scope_struct_1_pars
 #endif
 ); /*proto*/
 #if CYTHON_VECTORCALL_TPNEW
-static PyObject *__pyx_tp_new_5dmrec_5carve___pyx_scope_struct_1_parse_stream(PyTypeObject *t, PyObject *a, PyObject *k); /*proto*/
+static PyObject *__pyx_tp_new_5dmrec_5carve___pyx_scope_struct_1_genexpr(PyTypeObject *t, PyObject *a, PyObject *k); /*proto*/
 #endif
 #if !CYTHON_VECTORCALL_TPNEW
-#define __pyx_tp_new_5dmrec_5carve___pyx_scope_struct_1_parse_stream __pyx_tp_new_vectorcall_5dmrec_5carve___pyx_scope_struct_1_parse_stream
+#define __pyx_tp_new_5dmrec_5carve___pyx_scope_struct_1_genexpr __pyx_tp_new_vectorcall_5dmrec_5carve___pyx_scope_struct_1_genexpr
 #endif
 #if CYTHON_VECTORCALL_TPNEW
-static PyObject *__pyx_tp_vectorcall_5dmrec_5carve___pyx_scope_struct_1_parse_stream(PyObject *t, PyObject *const *args, size_t nargsf, PyObject *kwnames); /*proto*/
+static PyObject *__pyx_tp_vectorcall_5dmrec_5carve___pyx_scope_struct_1_genexpr(PyObject *t, PyObject *const *args, size_t nargsf, PyObject *kwnames); /*proto*/
 #endif
-static PyObject *__pyx_tp_new__initialisation_5dmrec_5carve___pyx_scope_struct_2_write_sql(PyObject *o, 
-#if CYTHON_VECTORCALL_TPNEW
-    PyObject *const *args, Py_ssize_t nargs, PyObject *kwnames
-#else
-    PyObject *a, PyObject *k
-#endif
-); /*proto*/
-static PyObject *__pyx_tp_new_vectorcall_5dmrec_5carve___pyx_scope_struct_2_write_sql(PyTypeObject *t, 
+static PyObject *__pyx_tp_new__initialisation_5dmrec_5carve___pyx_scope_struct_2_genexpr(PyObject *o, 
 #if CYTHON_VECTORCALL_TPNEW
     PyObject *const *args, Py_ssize_t nargs, PyObject *kwnames
 #else
     PyObject *a, PyObject *k
 #endif
 ); /*proto*/
+static PyObject *__pyx_tp_new_vectorcall_5dmrec_5carve___pyx_scope_struct_2_genexpr(PyTypeObject *t, 
 #if CYTHON_VECTORCALL_TPNEW
-static PyObject *__pyx_tp_new_5dmrec_5carve___pyx_scope_struct_2_write_sql(PyTypeObject *t, PyObject *a, PyObject *k); /*proto*/
+    PyObject *const *args, Py_ssize_t nargs, PyObject *kwnames
+#else
+    PyObject *a, PyObject *k
+#endif
+); /*proto*/
+#if CYTHON_VECTORCALL_TPNEW
+static PyObject *__pyx_tp_new_5dmrec_5carve___pyx_scope_struct_2_genexpr(PyTypeObject *t, PyObject *a, PyObject *k); /*proto*/
 #endif
 #if !CYTHON_VECTORCALL_TPNEW
-#define __pyx_tp_new_5dmrec_5carve___pyx_scope_struct_2_write_sql __pyx_tp_new_vectorcall_5dmrec_5carve___pyx_scope_struct_2_write_sql
+#define __pyx_tp_new_5dmrec_5carve___pyx_scope_struct_2_genexpr __pyx_tp_new_vectorcall_5dmrec_5carve___pyx_scope_struct_2_genexpr
 #endif
 #if CYTHON_VECTORCALL_TPNEW
-static PyObject *__pyx_tp_vectorcall_5dmrec_5carve___pyx_scope_struct_2_write_sql(PyObject *t, PyObject *const *args, size_t nargsf, PyObject *kwnames); /*proto*/
+static PyObject *__pyx_tp_vectorcall_5dmrec_5carve___pyx_scope_struct_2_genexpr(PyObject *t, PyObject *const *args, size_t nargsf, PyObject *kwnames); /*proto*/
 #endif
-static PyObject *__pyx_tp_new__initialisation_5dmrec_5carve___pyx_scope_struct_3_genexpr(PyObject *o, 
-#if CYTHON_VECTORCALL_TPNEW
-    PyObject *const *args, Py_ssize_t nargs, PyObject *kwnames
-#else
-    PyObject *a, PyObject *k
-#endif
-); /*proto*/
-static PyObject *__pyx_tp_new_vectorcall_5dmrec_5carve___pyx_scope_struct_3_genexpr(PyTypeObject *t, 
+static PyObject *__pyx_tp_new__initialisation_5dmrec_5carve___pyx_scope_struct_3_parse_stream(PyObject *o, 
 #if CYTHON_VECTORCALL_TPNEW
     PyObject *const *args, Py_ssize_t nargs, PyObject *kwnames
 #else
     PyObject *a, PyObject *k
 #endif
 ); /*proto*/
+static PyObject *__pyx_tp_new_vectorcall_5dmrec_5carve___pyx_scope_struct_3_parse_stream(PyTypeObject *t, 
 #if CYTHON_VECTORCALL_TPNEW
-static PyObject *__pyx_tp_new_5dmrec_5carve___pyx_scope_struct_3_genexpr(PyTypeObject *t, PyObject *a, PyObject *k); /*proto*/
+    PyObject *const *args, Py_ssize_t nargs, PyObject *kwnames
+#else
+    PyObject *a, PyObject *k
+#endif
+); /*proto*/
+#if CYTHON_VECTORCALL_TPNEW
+static PyObject *__pyx_tp_new_5dmrec_5carve___pyx_scope_struct_3_parse_stream(PyTypeObject *t, PyObject *a, PyObject *k); /*proto*/
 #endif
 #if !CYTHON_VECTORCALL_TPNEW
-#define __pyx_tp_new_5dmrec_5carve___pyx_scope_struct_3_genexpr __pyx_tp_new_vectorcall_5dmrec_5carve___pyx_scope_struct_3_genexpr
+#define __pyx_tp_new_5dmrec_5carve___pyx_scope_struct_3_parse_stream __pyx_tp_new_vectorcall_5dmrec_5carve___pyx_scope_struct_3_parse_stream
 #endif
 #if CYTHON_VECTORCALL_TPNEW
-static PyObject *__pyx_tp_vectorcall_5dmrec_5carve___pyx_scope_struct_3_genexpr(PyObject *t, PyObject *const *args, size_t nargsf, PyObject *kwnames); /*proto*/
+static PyObject *__pyx_tp_vectorcall_5dmrec_5carve___pyx_scope_struct_3_parse_stream(PyObject *t, PyObject *const *args, size_t nargsf, PyObject *kwnames); /*proto*/
+#endif
+static PyObject *__pyx_tp_new__initialisation_5dmrec_5carve___pyx_scope_struct_4_write_sql(PyObject *o, 
+#if CYTHON_VECTORCALL_TPNEW
+    PyObject *const *args, Py_ssize_t nargs, PyObject *kwnames
+#else
+    PyObject *a, PyObject *k
+#endif
+); /*proto*/
+static PyObject *__pyx_tp_new_vectorcall_5dmrec_5carve___pyx_scope_struct_4_write_sql(PyTypeObject *t, 
+#if CYTHON_VECTORCALL_TPNEW
+    PyObject *const *args, Py_ssize_t nargs, PyObject *kwnames
+#else
+    PyObject *a, PyObject *k
+#endif
+); /*proto*/
+#if CYTHON_VECTORCALL_TPNEW
+static PyObject *__pyx_tp_new_5dmrec_5carve___pyx_scope_struct_4_write_sql(PyTypeObject *t, PyObject *a, PyObject *k); /*proto*/
+#endif
+#if !CYTHON_VECTORCALL_TPNEW
+#define __pyx_tp_new_5dmrec_5carve___pyx_scope_struct_4_write_sql __pyx_tp_new_vectorcall_5dmrec_5carve___pyx_scope_struct_4_write_sql
+#endif
+#if CYTHON_VECTORCALL_TPNEW
+static PyObject *__pyx_tp_vectorcall_5dmrec_5carve___pyx_scope_struct_4_write_sql(PyObject *t, PyObject *const *args, size_t nargsf, PyObject *kwnames); /*proto*/
+#endif
+static PyObject *__pyx_tp_new__initialisation_5dmrec_5carve___pyx_scope_struct_5_genexpr(PyObject *o, 
+#if CYTHON_VECTORCALL_TPNEW
+    PyObject *const *args, Py_ssize_t nargs, PyObject *kwnames
+#else
+    PyObject *a, PyObject *k
+#endif
+); /*proto*/
+static PyObject *__pyx_tp_new_vectorcall_5dmrec_5carve___pyx_scope_struct_5_genexpr(PyTypeObject *t, 
+#if CYTHON_VECTORCALL_TPNEW
+    PyObject *const *args, Py_ssize_t nargs, PyObject *kwnames
+#else
+    PyObject *a, PyObject *k
+#endif
+); /*proto*/
+#if CYTHON_VECTORCALL_TPNEW
+static PyObject *__pyx_tp_new_5dmrec_5carve___pyx_scope_struct_5_genexpr(PyTypeObject *t, PyObject *a, PyObject *k); /*proto*/
+#endif
+#if !CYTHON_VECTORCALL_TPNEW
+#define __pyx_tp_new_5dmrec_5carve___pyx_scope_struct_5_genexpr __pyx_tp_new_vectorcall_5dmrec_5carve___pyx_scope_struct_5_genexpr
+#endif
+#if CYTHON_VECTORCALL_TPNEW
+static PyObject *__pyx_tp_vectorcall_5dmrec_5carve___pyx_scope_struct_5_genexpr(PyObject *t, PyObject *const *args, size_t nargsf, PyObject *kwnames); /*proto*/
 #endif
 /* #### Code section: late_includes ### */
 /* #### Code section: module_state ### */
@@ -3086,22 +3219,26 @@ namespace {
     PyObject *__pyx_empty_bytes;
     PyObject *__pyx_empty_unicode;
     PyObject *__pyx_type_5dmrec_5carve___pyx_scope_struct__genexpr;
-    PyObject *__pyx_type_5dmrec_5carve___pyx_scope_struct_1_parse_stream;
-    PyObject *__pyx_type_5dmrec_5carve___pyx_scope_struct_2_write_sql;
-    PyObject *__pyx_type_5dmrec_5carve___pyx_scope_struct_3_genexpr;
+    PyObject *__pyx_type_5dmrec_5carve___pyx_scope_struct_1_genexpr;
+    PyObject *__pyx_type_5dmrec_5carve___pyx_scope_struct_2_genexpr;
+    PyObject *__pyx_type_5dmrec_5carve___pyx_scope_struct_3_parse_stream;
+    PyObject *__pyx_type_5dmrec_5carve___pyx_scope_struct_4_write_sql;
+    PyObject *__pyx_type_5dmrec_5carve___pyx_scope_struct_5_genexpr;
     PyTypeObject *__pyx_ptype_5dmrec_5carve___pyx_scope_struct__genexpr;
-    PyTypeObject *__pyx_ptype_5dmrec_5carve___pyx_scope_struct_1_parse_stream;
-    PyTypeObject *__pyx_ptype_5dmrec_5carve___pyx_scope_struct_2_write_sql;
-    PyTypeObject *__pyx_ptype_5dmrec_5carve___pyx_scope_struct_3_genexpr;
+    PyTypeObject *__pyx_ptype_5dmrec_5carve___pyx_scope_struct_1_genexpr;
+    PyTypeObject *__pyx_ptype_5dmrec_5carve___pyx_scope_struct_2_genexpr;
+    PyTypeObject *__pyx_ptype_5dmrec_5carve___pyx_scope_struct_3_parse_stream;
+    PyTypeObject *__pyx_ptype_5dmrec_5carve___pyx_scope_struct_4_write_sql;
+    PyTypeObject *__pyx_ptype_5dmrec_5carve___pyx_scope_struct_5_genexpr;
     __Pyx_CachedCFunction __pyx_umethod_PyDict_Type_get;
     __Pyx_CachedCFunction __pyx_umethod_PyDict_Type_items;
     __Pyx_CachedCFunction __pyx_umethod_PyDict_Type_pop;
     __Pyx_CachedCFunction __pyx_umethod_PyDict_Type_values;
     PyObject *__pyx_slice[1];
-    PyObject *__pyx_tuple[8];
-    PyObject *__pyx_codeobj_tab[8];
-    PyObject *__pyx_string_tab[152];
-    PyObject *__pyx_number_tab[9];
+    PyObject *__pyx_tuple[9];
+    PyObject *__pyx_codeobj_tab[10];
+    PyObject *__pyx_string_tab[176];
+    PyObject *__pyx_number_tab[12];
 /* #### Code section: module_state_contents ### */
 /* PyFrozenDict.module_state_decls */
 #if CYTHON_COMPILING_IN_LIMITED_API
@@ -3126,18 +3263,28 @@ int __pyx_freecount_5dmrec_5carve___pyx_scope_struct__genexpr;
 #endif
 
 #if CYTHON_USE_FREELISTS
-struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_1_parse_stream *__pyx_freelist_5dmrec_5carve___pyx_scope_struct_1_parse_stream[8];
-int __pyx_freecount_5dmrec_5carve___pyx_scope_struct_1_parse_stream;
+struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_1_genexpr *__pyx_freelist_5dmrec_5carve___pyx_scope_struct_1_genexpr[8];
+int __pyx_freecount_5dmrec_5carve___pyx_scope_struct_1_genexpr;
 #endif
 
 #if CYTHON_USE_FREELISTS
-struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_2_write_sql *__pyx_freelist_5dmrec_5carve___pyx_scope_struct_2_write_sql[8];
-int __pyx_freecount_5dmrec_5carve___pyx_scope_struct_2_write_sql;
+struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_2_genexpr *__pyx_freelist_5dmrec_5carve___pyx_scope_struct_2_genexpr[8];
+int __pyx_freecount_5dmrec_5carve___pyx_scope_struct_2_genexpr;
 #endif
 
 #if CYTHON_USE_FREELISTS
-struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_3_genexpr *__pyx_freelist_5dmrec_5carve___pyx_scope_struct_3_genexpr[8];
-int __pyx_freecount_5dmrec_5carve___pyx_scope_struct_3_genexpr;
+struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_3_parse_stream *__pyx_freelist_5dmrec_5carve___pyx_scope_struct_3_parse_stream[8];
+int __pyx_freecount_5dmrec_5carve___pyx_scope_struct_3_parse_stream;
+#endif
+
+#if CYTHON_USE_FREELISTS
+struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_4_write_sql *__pyx_freelist_5dmrec_5carve___pyx_scope_struct_4_write_sql[8];
+int __pyx_freecount_5dmrec_5carve___pyx_scope_struct_4_write_sql;
+#endif
+
+#if CYTHON_USE_FREELISTS
+struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_5_genexpr *__pyx_freelist_5dmrec_5carve___pyx_scope_struct_5_genexpr[8];
+int __pyx_freecount_5dmrec_5carve___pyx_scope_struct_5_genexpr;
 #endif
 /* CodeObjectCache.module_state_decls */
 struct __Pyx_CodeObjectCache __pyx_code_cache;
@@ -3180,165 +3327,192 @@ static __pyx_mstatetype * const __pyx_mstate_global = &__pyx_mstate_global_stati
 /* #### Code section: constant_name_defines ### */
 #define __pyx_kp_u__3 __pyx_string_tab[0]
 #define __pyx_kp_u_VALUES __pyx_string_tab[1]
-#define __pyx_kp_u__4 __pyx_string_tab[2]
-#define __pyx_kp_u_s __pyx_string_tab[3]
-#define __pyx_kp_u__5 __pyx_string_tab[4]
-#define __pyx_kp_u__7 __pyx_string_tab[5]
-#define __pyx_kp_u__6 __pyx_string_tab[6]
-#define __pyx_kp_u_DM_recovery_generated_by_oracle __pyx_string_tab[7]
-#define __pyx_kp_u_deleted_row __pyx_string_tab[8]
-#define __pyx_kp_u__8 __pyx_string_tab[9]
-#define __pyx_kp_u_0x __pyx_string_tab[10]
-#define __pyx_kp_u_ __pyx_string_tab[11]
-#define __pyx_kp_u_INSERT_INTO __pyx_string_tab[12]
-#define __pyx_kp_u_List_dict __pyx_string_tab[13]
-#define __pyx_kp_u_NULL_LOB_0x_s_manual_recovery __pyx_string_tab[14]
-#define __pyx_kp_u_Note_that_Cython_is_deliberately __pyx_string_tab[15]
-#define __pyx_kp_u_Optional_Callable_int_int_None __pyx_string_tab[16]
-#define __pyx_kp_u_Optional_int __pyx_string_tab[17]
-#define __pyx_kp_u_add_note __pyx_string_tab[18]
-#define __pyx_kp_u_disable __pyx_string_tab[19]
-#define __pyx_kp_u_dmrec_carve_py __pyx_string_tab[20]
-#define __pyx_kp_u_enable __pyx_string_tab[21]
-#define __pyx_kp_u_gc __pyx_string_tab[22]
-#define __pyx_kp_u_isenabled __pyx_string_tab[23]
-#define __pyx_kp_u_not_a_DM_data_file_no_valid_page __pyx_string_tab[24]
-#define __pyx_kp_u_utf_8 __pyx_string_tab[25]
-#define __pyx_n_u_Callable __pyx_string_tab[26]
-#define __pyx_n_u_Dict __pyx_string_tab[27]
-#define __pyx_n_u_DmRowError __pyx_string_tab[28]
-#define __pyx_n_u_List __pyx_string_tab[29]
-#define __pyx_n_u_NULL __pyx_string_tab[30]
-#define __pyx_n_u_Optional __pyx_string_tab[31]
-#define __pyx_n_u_PAGE_KIND_NAMES __pyx_string_tab[32]
-#define __pyx_n_u_Pyx_PyDict_NextRef __pyx_string_tab[33]
-#define __pyx_n_u_annotate __pyx_string_tab[34]
-#define __pyx_n_u_enter __pyx_string_tab[35]
-#define __pyx_n_u_exit __pyx_string_tab[36]
-#define __pyx_n_u_func __pyx_string_tab[37]
-#define __pyx_n_u_main __pyx_string_tab[38]
-#define __pyx_n_u_module __pyx_string_tab[39]
-#define __pyx_n_u_name_2 __pyx_string_tab[40]
-#define __pyx_n_u_qualname __pyx_string_tab[41]
-#define __pyx_n_u_test __pyx_string_tab[42]
-#define __pyx_n_u_deleted_2 __pyx_string_tab[43]
-#define __pyx_n_u_is_coroutine __pyx_string_tab[44]
-#define __pyx_n_u_lob __pyx_string_tab[45]
-#define __pyx_n_u_page_2 __pyx_string_tab[46]
-#define __pyx_n_u_trx_2 __pyx_string_tab[47]
-#define __pyx_n_u_asyncio_coroutines __pyx_string_tab[48]
-#define __pyx_n_u_bad __pyx_string_tab[49]
-#define __pyx_n_u_bad_rows __pyx_string_tab[50]
-#define __pyx_n_u_best __pyx_string_tab[51]
-#define __pyx_n_u_best_score __pyx_string_tab[52]
-#define __pyx_n_u_body __pyx_string_tab[53]
-#define __pyx_n_u_bool __pyx_string_tab[54]
-#define __pyx_n_u_bytes __pyx_string_tab[55]
-#define __pyx_n_u_c __pyx_string_tab[56]
-#define __pyx_n_u_charset __pyx_string_tab[57]
-#define __pyx_n_u_cline_in_traceback __pyx_string_tab[58]
-#define __pyx_n_u_close __pyx_string_tab[59]
-#define __pyx_n_u_cols __pyx_string_tab[60]
-#define __pyx_n_u_csv __pyx_string_tab[61]
-#define __pyx_n_u_data __pyx_string_tab[62]
-#define __pyx_n_u_decode __pyx_string_tab[63]
-#define __pyx_n_u_decode_row __pyx_string_tab[64]
-#define __pyx_n_u_decode_row_real __pyx_string_tab[65]
-#define __pyx_n_u_decoded __pyx_string_tab[66]
-#define __pyx_n_u_deleted __pyx_string_tab[67]
-#define __pyx_n_u_dmdul __pyx_string_tab[68]
-#define __pyx_n_u_dmrec_carve __pyx_string_tab[69]
-#define __pyx_n_u_dmrec_pages __pyx_string_tab[70]
-#define __pyx_n_u_dmrec_rows __pyx_string_tab[71]
-#define __pyx_n_u_encoding __pyx_string_tab[72]
-#define __pyx_n_u_ffffffff7fffff __pyx_string_tab[73]
-#define __pyx_n_u_fh __pyx_string_tab[74]
-#define __pyx_n_u_gbk __pyx_string_tab[75]
-#define __pyx_n_u_genexpr __pyx_string_tab[76]
-#define __pyx_n_u_get __pyx_string_tab[77]
-#define __pyx_n_u_hits __pyx_string_tab[78]
-#define __pyx_n_u_i __pyx_string_tab[79]
-#define __pyx_n_u_int __pyx_string_tab[80]
-#define __pyx_n_u_is_data_page __pyx_string_tab[81]
-#define __pyx_n_u_items __pyx_string_tab[82]
-#define __pyx_n_u_layout __pyx_string_tab[83]
-#define __pyx_n_u_lit __pyx_string_tab[84]
-#define __pyx_n_u_live __pyx_string_tab[85]
-#define __pyx_n_u_monotonic __pyx_string_tab[86]
-#define __pyx_n_u_name __pyx_string_tab[87]
-#define __pyx_n_u_newline __pyx_string_tab[88]
-#define __pyx_n_u_next __pyx_string_tab[89]
-#define __pyx_n_u_npages __pyx_string_tab[90]
-#define __pyx_n_u_open __pyx_string_tab[91]
-#define __pyx_n_u_os __pyx_string_tab[92]
-#define __pyx_n_u_out __pyx_string_tab[93]
-#define __pyx_n_u_p __pyx_string_tab[94]
-#define __pyx_n_u_page __pyx_string_tab[95]
-#define __pyx_n_u_page_no __pyx_string_tab[96]
-#define __pyx_n_u_page_size __pyx_string_tab[97]
-#define __pyx_n_u_pages_hit __pyx_string_tab[98]
-#define __pyx_n_u_pages_seen __pyx_string_tab[99]
-#define __pyx_n_u_parse_page __pyx_string_tab[100]
-#define __pyx_n_u_parse_stream __pyx_string_tab[101]
-#define __pyx_n_u_path __pyx_string_tab[102]
-#define __pyx_n_u_pg __pyx_string_tab[103]
-#define __pyx_n_u_pop __pyx_string_tab[104]
-#define __pyx_n_u_prev_no __pyx_string_tab[105]
-#define __pyx_n_u_probe_page_size __pyx_string_tab[106]
-#define __pyx_n_u_progress __pyx_string_tab[107]
-#define __pyx_n_u_protected __pyx_string_tab[108]
-#define __pyx_n_u_ps __pyx_string_tab[109]
-#define __pyx_n_u_r __pyx_string_tab[110]
-#define __pyx_n_u_rb __pyx_string_tab[111]
-#define __pyx_n_u_read __pyx_string_tab[112]
-#define __pyx_n_u_real __pyx_string_tab[113]
-#define __pyx_n_u_replace __pyx_string_tab[114]
-#define __pyx_n_u_return __pyx_string_tab[115]
-#define __pyx_n_u_rows __pyx_string_tab[116]
-#define __pyx_n_u_scan_file __pyx_string_tab[117]
-#define __pyx_n_u_scan_file_locals_genexpr __pyx_string_tab[118]
-#define __pyx_n_u_score __pyx_string_tab[119]
-#define __pyx_n_u_send __pyx_string_tab[120]
-#define __pyx_n_u_setdefault __pyx_string_tab[121]
-#define __pyx_n_u_slot __pyx_string_tab[122]
-#define __pyx_n_u_str __pyx_string_tab[123]
-#define __pyx_n_u_sum __pyx_string_tab[124]
-#define __pyx_n_u_table __pyx_string_tab[125]
-#define __pyx_n_u_throw __pyx_string_tab[126]
-#define __pyx_n_u_trx __pyx_string_tab[127]
-#define __pyx_n_u_trx_hex __pyx_string_tab[128]
-#define __pyx_n_u_trx_id __pyx_string_tab[129]
-#define __pyx_n_u_typing __pyx_string_tab[130]
-#define __pyx_n_u_v __pyx_string_tab[131]
-#define __pyx_n_u_vals __pyx_string_tab[132]
-#define __pyx_n_u_value __pyx_string_tab[133]
-#define __pyx_n_u_values __pyx_string_tab[134]
-#define __pyx_n_u_w __pyx_string_tab[135]
-#define __pyx_n_u_write __pyx_string_tab[136]
-#define __pyx_n_u_write_csv __pyx_string_tab[137]
-#define __pyx_n_u_write_sql __pyx_string_tab[138]
-#define __pyx_n_u_write_sql_locals_genexpr __pyx_string_tab[139]
-#define __pyx_n_u_write_sql_locals_lit __pyx_string_tab[140]
-#define __pyx_n_u_writer __pyx_string_tab[141]
-#define __pyx_n_u_writerow __pyx_string_tab[142]
-#define __pyx_kp_b_iso88591_A_2S_1_Qd_7_AWAYj_a_Qc_t7_Q_2Qaw __pyx_string_tab[143]
-#define __pyx_kp_b_iso88591_q __pyx_string_tab[144]
-#define __pyx_kp_b_iso88591_A __pyx_string_tab[145]
-#define __pyx_kp_b_iso88591_0_q_Qe5_I_Cwaq_1AQhd_vRq_Q_E_1 __pyx_string_tab[146]
-#define __pyx_kp_b_iso88591_O1_Qe5_Q_E_q_fAQ_t5_A_1 __pyx_string_tab[147]
-#define __pyx_kp_b_iso88591_Kq_oY_a_QfIQ_r_a_s_Q_j_1_q_AV3a __pyx_string_tab[148]
-#define __pyx_kp_b_iso88591__9 __pyx_string_tab[149]
-#define __pyx_kp_b_iso88591_A_1_avWG1_3avRs_A_AS_s_a_q_A_1 __pyx_string_tab[150]
-#define __pyx_kp_b__2 __pyx_string_tab[151]
+#define __pyx_kp_u_wide_rows_exceed __pyx_string_tab[2]
+#define __pyx_kp_u__4 __pyx_string_tab[3]
+#define __pyx_kp_u_s __pyx_string_tab[4]
+#define __pyx_kp_u__5 __pyx_string_tab[5]
+#define __pyx_kp_u__7 __pyx_string_tab[6]
+#define __pyx_kp_u__6 __pyx_string_tab[7]
+#define __pyx_kp_u_DM_recovery_generated_by_oracle __pyx_string_tab[8]
+#define __pyx_kp_u_deleted_row __pyx_string_tab[9]
+#define __pyx_kp_u__8 __pyx_string_tab[10]
+#define __pyx_kp_u_0x __pyx_string_tab[11]
+#define __pyx_kp_u_ __pyx_string_tab[12]
+#define __pyx_kp_u_B_quarter_page_possible_chained __pyx_string_tab[13]
+#define __pyx_kp_u_INSERT_INTO __pyx_string_tab[14]
+#define __pyx_kp_u_List_dict __pyx_string_tab[15]
+#define __pyx_kp_u_NULL_LOB_0x_s_manual_recovery __pyx_string_tab[16]
+#define __pyx_kp_u_Note_that_Cython_is_deliberately __pyx_string_tab[17]
+#define __pyx_kp_u_Optional_Callable_int_int_None __pyx_string_tab[18]
+#define __pyx_kp_u_Optional_int __pyx_string_tab[19]
+#define __pyx_kp_u_add_note __pyx_string_tab[20]
+#define __pyx_kp_u_disable __pyx_string_tab[21]
+#define __pyx_kp_u_dmrec_adaptive_page_dB_walk_chai __pyx_string_tab[22]
+#define __pyx_kp_u_dmrec_carve_py __pyx_string_tab[23]
+#define __pyx_kp_u_enable __pyx_string_tab[24]
+#define __pyx_kp_u_gc __pyx_string_tab[25]
+#define __pyx_kp_u_isenabled __pyx_string_tab[26]
+#define __pyx_kp_u_not_a_DM_data_file_no_valid_page __pyx_string_tab[27]
+#define __pyx_kp_u_utf_8 __pyx_string_tab[28]
+#define __pyx_n_u_Callable __pyx_string_tab[29]
+#define __pyx_n_u_Dict __pyx_string_tab[30]
+#define __pyx_n_u_DmRowError __pyx_string_tab[31]
+#define __pyx_n_u_List __pyx_string_tab[32]
+#define __pyx_n_u_NULL __pyx_string_tab[33]
+#define __pyx_n_u_Optional __pyx_string_tab[34]
+#define __pyx_n_u_PAGE_KIND_NAMES __pyx_string_tab[35]
+#define __pyx_n_u_Pyx_PyDict_NextRef __pyx_string_tab[36]
+#define __pyx_n_u_annotate __pyx_string_tab[37]
+#define __pyx_n_u_enter __pyx_string_tab[38]
+#define __pyx_n_u_exit __pyx_string_tab[39]
+#define __pyx_n_u_func __pyx_string_tab[40]
+#define __pyx_n_u_main __pyx_string_tab[41]
+#define __pyx_n_u_module __pyx_string_tab[42]
+#define __pyx_n_u_name_2 __pyx_string_tab[43]
+#define __pyx_n_u_qualname __pyx_string_tab[44]
+#define __pyx_n_u_test __pyx_string_tab[45]
+#define __pyx_n_u_deleted_2 __pyx_string_tab[46]
+#define __pyx_n_u_is_coroutine __pyx_string_tab[47]
+#define __pyx_n_u_lob __pyx_string_tab[48]
+#define __pyx_n_u_page_2 __pyx_string_tab[49]
+#define __pyx_n_u_trx_2 __pyx_string_tab[50]
+#define __pyx_n_u_asyncio_coroutines __pyx_string_tab[51]
+#define __pyx_n_u_bad __pyx_string_tab[52]
+#define __pyx_n_u_bad_rowid_fixed __pyx_string_tab[53]
+#define __pyx_n_u_bad_rows __pyx_string_tab[54]
+#define __pyx_n_u_best __pyx_string_tab[55]
+#define __pyx_n_u_best_score __pyx_string_tab[56]
+#define __pyx_n_u_body __pyx_string_tab[57]
+#define __pyx_n_u_bool __pyx_string_tab[58]
+#define __pyx_n_u_bytes __pyx_string_tab[59]
+#define __pyx_n_u_c __pyx_string_tab[60]
+#define __pyx_n_u_charset __pyx_string_tab[61]
+#define __pyx_n_u_cline_in_traceback __pyx_string_tab[62]
+#define __pyx_n_u_close __pyx_string_tab[63]
+#define __pyx_n_u_clu __pyx_string_tab[64]
+#define __pyx_n_u_clu_rowid __pyx_string_tab[65]
+#define __pyx_n_u_cols __pyx_string_tab[66]
+#define __pyx_n_u_csv __pyx_string_tab[67]
+#define __pyx_n_u_d __pyx_string_tab[68]
+#define __pyx_n_u_data __pyx_string_tab[69]
+#define __pyx_n_u_decode __pyx_string_tab[70]
+#define __pyx_n_u_decode_row __pyx_string_tab[71]
+#define __pyx_n_u_decode_row_real __pyx_string_tab[72]
+#define __pyx_n_u_decoded __pyx_string_tab[73]
+#define __pyx_n_u_deduped __pyx_string_tab[74]
+#define __pyx_n_u_deleted __pyx_string_tab[75]
+#define __pyx_n_u_dmdul __pyx_string_tab[76]
+#define __pyx_n_u_dmrec_carve __pyx_string_tab[77]
+#define __pyx_n_u_dmrec_pages __pyx_string_tab[78]
+#define __pyx_n_u_dmrec_rows __pyx_string_tab[79]
+#define __pyx_n_u_encoding __pyx_string_tab[80]
+#define __pyx_n_u_engine_note __pyx_string_tab[81]
+#define __pyx_n_u_ffffffff7fffff __pyx_string_tab[82]
+#define __pyx_n_u_fh __pyx_string_tab[83]
+#define __pyx_n_u_gbk __pyx_string_tab[84]
+#define __pyx_n_u_genexpr __pyx_string_tab[85]
+#define __pyx_n_u_get __pyx_string_tab[86]
+#define __pyx_n_u_hits __pyx_string_tab[87]
+#define __pyx_n_u_i __pyx_string_tab[88]
+#define __pyx_n_u_id_fixed __pyx_string_tab[89]
+#define __pyx_n_u_int __pyx_string_tab[90]
+#define __pyx_n_u_is_data_page __pyx_string_tab[91]
+#define __pyx_n_u_items __pyx_string_tab[92]
+#define __pyx_n_u_key __pyx_string_tab[93]
+#define __pyx_n_u_layout __pyx_string_tab[94]
+#define __pyx_n_u_length __pyx_string_tab[95]
+#define __pyx_n_u_lit __pyx_string_tab[96]
+#define __pyx_n_u_live __pyx_string_tab[97]
+#define __pyx_n_u_monotonic __pyx_string_tab[98]
+#define __pyx_n_u_name __pyx_string_tab[99]
+#define __pyx_n_u_newline __pyx_string_tab[100]
+#define __pyx_n_u_next __pyx_string_tab[101]
+#define __pyx_n_u_npages __pyx_string_tab[102]
+#define __pyx_n_u_open __pyx_string_tab[103]
+#define __pyx_n_u_os __pyx_string_tab[104]
+#define __pyx_n_u_out __pyx_string_tab[105]
+#define __pyx_n_u_oversize __pyx_string_tab[106]
+#define __pyx_n_u_oversize_rows __pyx_string_tab[107]
+#define __pyx_n_u_p __pyx_string_tab[108]
+#define __pyx_n_u_page __pyx_string_tab[109]
+#define __pyx_n_u_page_no __pyx_string_tab[110]
+#define __pyx_n_u_page_size __pyx_string_tab[111]
+#define __pyx_n_u_pages_hit __pyx_string_tab[112]
+#define __pyx_n_u_pages_seen __pyx_string_tab[113]
+#define __pyx_n_u_parse_page __pyx_string_tab[114]
+#define __pyx_n_u_parse_stream __pyx_string_tab[115]
+#define __pyx_n_u_path __pyx_string_tab[116]
+#define __pyx_n_u_pg __pyx_string_tab[117]
+#define __pyx_n_u_pop __pyx_string_tab[118]
+#define __pyx_n_u_prev __pyx_string_tab[119]
+#define __pyx_n_u_prev_no __pyx_string_tab[120]
+#define __pyx_n_u_probe_page_size __pyx_string_tab[121]
+#define __pyx_n_u_progress __pyx_string_tab[122]
+#define __pyx_n_u_protected __pyx_string_tab[123]
+#define __pyx_n_u_ps __pyx_string_tab[124]
+#define __pyx_n_u_r __pyx_string_tab[125]
+#define __pyx_n_u_rb __pyx_string_tab[126]
+#define __pyx_n_u_read __pyx_string_tab[127]
+#define __pyx_n_u_real __pyx_string_tab[128]
+#define __pyx_n_u_replace __pyx_string_tab[129]
+#define __pyx_n_u_res __pyx_string_tab[130]
+#define __pyx_n_u_return __pyx_string_tab[131]
+#define __pyx_n_u_row __pyx_string_tab[132]
+#define __pyx_n_u_rows __pyx_string_tab[133]
+#define __pyx_n_u_scan_file __pyx_string_tab[134]
+#define __pyx_n_u_scan_file_locals_genexpr __pyx_string_tab[135]
+#define __pyx_n_u_score __pyx_string_tab[136]
+#define __pyx_n_u_seen __pyx_string_tab[137]
+#define __pyx_n_u_send __pyx_string_tab[138]
+#define __pyx_n_u_setdefault __pyx_string_tab[139]
+#define __pyx_n_u_slot __pyx_string_tab[140]
+#define __pyx_n_u_stale __pyx_string_tab[141]
+#define __pyx_n_u_stale_rows __pyx_string_tab[142]
+#define __pyx_n_u_str __pyx_string_tab[143]
+#define __pyx_n_u_sum __pyx_string_tab[144]
+#define __pyx_n_u_table __pyx_string_tab[145]
+#define __pyx_n_u_throw __pyx_string_tab[146]
+#define __pyx_n_u_trx __pyx_string_tab[147]
+#define __pyx_n_u_trx_hex __pyx_string_tab[148]
+#define __pyx_n_u_trx_id __pyx_string_tab[149]
+#define __pyx_n_u_typing __pyx_string_tab[150]
+#define __pyx_n_u_update __pyx_string_tab[151]
+#define __pyx_n_u_v __pyx_string_tab[152]
+#define __pyx_n_u_vals __pyx_string_tab[153]
+#define __pyx_n_u_value __pyx_string_tab[154]
+#define __pyx_n_u_values __pyx_string_tab[155]
+#define __pyx_n_u_w __pyx_string_tab[156]
+#define __pyx_n_u_warn __pyx_string_tab[157]
+#define __pyx_n_u_write __pyx_string_tab[158]
+#define __pyx_n_u_write_csv __pyx_string_tab[159]
+#define __pyx_n_u_write_sql __pyx_string_tab[160]
+#define __pyx_n_u_write_sql_locals_genexpr __pyx_string_tab[161]
+#define __pyx_n_u_write_sql_locals_lit __pyx_string_tab[162]
+#define __pyx_n_u_writer __pyx_string_tab[163]
+#define __pyx_n_u_writerow __pyx_string_tab[164]
+#define __pyx_kp_b_iso88591_A_2S_1_Qd_7_AWAYj_a_Qc_t7_Q_2Qaw __pyx_string_tab[165]
+#define __pyx_kp_b_iso88591_q __pyx_string_tab[166]
+#define __pyx_kp_b_iso88591_1 __pyx_string_tab[167]
+#define __pyx_kp_b_iso88591_Q __pyx_string_tab[168]
+#define __pyx_kp_b_iso88591_A __pyx_string_tab[169]
+#define __pyx_kp_b_iso88591_0_q_Qe5_I_Cwaq_1AQhd_vRq_Q_E_1 __pyx_string_tab[170]
+#define __pyx_kp_b_iso88591_O1_Qe5_Q_E_q_fAQ_t5_A_1 __pyx_string_tab[171]
+#define __pyx_kp_b_iso88591_Kq_oY_a_QfIQ_r_a_s_Q_j_1_q_a_AV __pyx_string_tab[172]
+#define __pyx_kp_b_iso88591__9 __pyx_string_tab[173]
+#define __pyx_kp_b_iso88591_A_1_avWG1_3avRs_A_AS_s_a_q_A_1 __pyx_string_tab[174]
+#define __pyx_kp_b__2 __pyx_string_tab[175]
 #define __pyx_int_0 __pyx_number_tab[0]
 #define __pyx_int_neg_1 __pyx_number_tab[1]
 #define __pyx_int_1 __pyx_number_tab[2]
 #define __pyx_int_2 __pyx_number_tab[3]
-#define __pyx_int_64 __pyx_number_tab[4]
-#define __pyx_int_4096 __pyx_number_tab[5]
-#define __pyx_int_8192 __pyx_number_tab[6]
-#define __pyx_int_16384 __pyx_number_tab[7]
-#define __pyx_int_32768 __pyx_number_tab[8]
+#define __pyx_int_4 __pyx_number_tab[4]
+#define __pyx_int_64 __pyx_number_tab[5]
+#define __pyx_int_4096 __pyx_number_tab[6]
+#define __pyx_int_8192 __pyx_number_tab[7]
+#define __pyx_int_16384 __pyx_number_tab[8]
+#define __pyx_int_32768 __pyx_number_tab[9]
+#define __pyx_int_65536 __pyx_number_tab[10]
+#define __pyx_int_0xffffffffffff __pyx_number_tab[11]
 /* #### Code section: module_state_clear ### */
 #if CYTHON_USE_MODULE_STATE
 static CYTHON_SMALL_CODE int __pyx_m_clear(PyObject *m) {
@@ -3355,21 +3529,25 @@ static CYTHON_SMALL_CODE int __pyx_m_clear(PyObject *m) {
   #endif
   Py_CLEAR(clear_module_state->__pyx_ptype_5dmrec_5carve___pyx_scope_struct__genexpr);
   Py_CLEAR(clear_module_state->__pyx_type_5dmrec_5carve___pyx_scope_struct__genexpr);
-  Py_CLEAR(clear_module_state->__pyx_ptype_5dmrec_5carve___pyx_scope_struct_1_parse_stream);
-  Py_CLEAR(clear_module_state->__pyx_type_5dmrec_5carve___pyx_scope_struct_1_parse_stream);
-  Py_CLEAR(clear_module_state->__pyx_ptype_5dmrec_5carve___pyx_scope_struct_2_write_sql);
-  Py_CLEAR(clear_module_state->__pyx_type_5dmrec_5carve___pyx_scope_struct_2_write_sql);
-  Py_CLEAR(clear_module_state->__pyx_ptype_5dmrec_5carve___pyx_scope_struct_3_genexpr);
-  Py_CLEAR(clear_module_state->__pyx_type_5dmrec_5carve___pyx_scope_struct_3_genexpr);
+  Py_CLEAR(clear_module_state->__pyx_ptype_5dmrec_5carve___pyx_scope_struct_1_genexpr);
+  Py_CLEAR(clear_module_state->__pyx_type_5dmrec_5carve___pyx_scope_struct_1_genexpr);
+  Py_CLEAR(clear_module_state->__pyx_ptype_5dmrec_5carve___pyx_scope_struct_2_genexpr);
+  Py_CLEAR(clear_module_state->__pyx_type_5dmrec_5carve___pyx_scope_struct_2_genexpr);
+  Py_CLEAR(clear_module_state->__pyx_ptype_5dmrec_5carve___pyx_scope_struct_3_parse_stream);
+  Py_CLEAR(clear_module_state->__pyx_type_5dmrec_5carve___pyx_scope_struct_3_parse_stream);
+  Py_CLEAR(clear_module_state->__pyx_ptype_5dmrec_5carve___pyx_scope_struct_4_write_sql);
+  Py_CLEAR(clear_module_state->__pyx_type_5dmrec_5carve___pyx_scope_struct_4_write_sql);
+  Py_CLEAR(clear_module_state->__pyx_ptype_5dmrec_5carve___pyx_scope_struct_5_genexpr);
+  Py_CLEAR(clear_module_state->__pyx_type_5dmrec_5carve___pyx_scope_struct_5_genexpr);
   Py_CLEAR(clear_module_state->__pyx_umethod_PyDict_Type_get.method);
   Py_CLEAR(clear_module_state->__pyx_umethod_PyDict_Type_items.method);
   Py_CLEAR(clear_module_state->__pyx_umethod_PyDict_Type_pop.method);
   Py_CLEAR(clear_module_state->__pyx_umethod_PyDict_Type_values.method);
   for (int i=0; i<1; ++i) { Py_CLEAR(clear_module_state->__pyx_slice[i]); }
-  for (int i=0; i<8; ++i) { Py_CLEAR(clear_module_state->__pyx_tuple[i]); }
-  for (int i=0; i<8; ++i) { Py_CLEAR(clear_module_state->__pyx_codeobj_tab[i]); }
-  for (int i=0; i<152; ++i) { Py_CLEAR(clear_module_state->__pyx_string_tab[i]); }
-  for (int i=0; i<9; ++i) { Py_CLEAR(clear_module_state->__pyx_number_tab[i]); }
+  for (int i=0; i<9; ++i) { Py_CLEAR(clear_module_state->__pyx_tuple[i]); }
+  for (int i=0; i<10; ++i) { Py_CLEAR(clear_module_state->__pyx_codeobj_tab[i]); }
+  for (int i=0; i<176; ++i) { Py_CLEAR(clear_module_state->__pyx_string_tab[i]); }
+  for (int i=0; i<12; ++i) { Py_CLEAR(clear_module_state->__pyx_number_tab[i]); }
 /* #### Code section: module_state_clear_contents ### */
 /* CommonTypesMetaclass.module_state_clear */
 Py_CLEAR(clear_module_state->__pyx_CommonTypesMetaclassType);
@@ -3397,21 +3575,25 @@ static CYTHON_SMALL_CODE int __pyx_m_traverse(PyObject *m, visitproc visit, void
   __Pyx_VISIT_CONST(traverse_module_state->__pyx_empty_unicode);
   Py_VISIT(traverse_module_state->__pyx_ptype_5dmrec_5carve___pyx_scope_struct__genexpr);
   Py_VISIT(traverse_module_state->__pyx_type_5dmrec_5carve___pyx_scope_struct__genexpr);
-  Py_VISIT(traverse_module_state->__pyx_ptype_5dmrec_5carve___pyx_scope_struct_1_parse_stream);
-  Py_VISIT(traverse_module_state->__pyx_type_5dmrec_5carve___pyx_scope_struct_1_parse_stream);
-  Py_VISIT(traverse_module_state->__pyx_ptype_5dmrec_5carve___pyx_scope_struct_2_write_sql);
-  Py_VISIT(traverse_module_state->__pyx_type_5dmrec_5carve___pyx_scope_struct_2_write_sql);
-  Py_VISIT(traverse_module_state->__pyx_ptype_5dmrec_5carve___pyx_scope_struct_3_genexpr);
-  Py_VISIT(traverse_module_state->__pyx_type_5dmrec_5carve___pyx_scope_struct_3_genexpr);
+  Py_VISIT(traverse_module_state->__pyx_ptype_5dmrec_5carve___pyx_scope_struct_1_genexpr);
+  Py_VISIT(traverse_module_state->__pyx_type_5dmrec_5carve___pyx_scope_struct_1_genexpr);
+  Py_VISIT(traverse_module_state->__pyx_ptype_5dmrec_5carve___pyx_scope_struct_2_genexpr);
+  Py_VISIT(traverse_module_state->__pyx_type_5dmrec_5carve___pyx_scope_struct_2_genexpr);
+  Py_VISIT(traverse_module_state->__pyx_ptype_5dmrec_5carve___pyx_scope_struct_3_parse_stream);
+  Py_VISIT(traverse_module_state->__pyx_type_5dmrec_5carve___pyx_scope_struct_3_parse_stream);
+  Py_VISIT(traverse_module_state->__pyx_ptype_5dmrec_5carve___pyx_scope_struct_4_write_sql);
+  Py_VISIT(traverse_module_state->__pyx_type_5dmrec_5carve___pyx_scope_struct_4_write_sql);
+  Py_VISIT(traverse_module_state->__pyx_ptype_5dmrec_5carve___pyx_scope_struct_5_genexpr);
+  Py_VISIT(traverse_module_state->__pyx_type_5dmrec_5carve___pyx_scope_struct_5_genexpr);
   Py_VISIT(traverse_module_state->__pyx_umethod_PyDict_Type_get.method);
   Py_VISIT(traverse_module_state->__pyx_umethod_PyDict_Type_items.method);
   Py_VISIT(traverse_module_state->__pyx_umethod_PyDict_Type_pop.method);
   Py_VISIT(traverse_module_state->__pyx_umethod_PyDict_Type_values.method);
   for (int i=0; i<1; ++i) { __Pyx_VISIT_CONST(traverse_module_state->__pyx_slice[i]); }
-  for (int i=0; i<8; ++i) { __Pyx_VISIT_CONST(traverse_module_state->__pyx_tuple[i]); }
-  for (int i=0; i<8; ++i) { __Pyx_VISIT_CONST(traverse_module_state->__pyx_codeobj_tab[i]); }
-  for (int i=0; i<152; ++i) { __Pyx_VISIT_CONST(traverse_module_state->__pyx_string_tab[i]); }
-  for (int i=0; i<9; ++i) { __Pyx_VISIT_CONST(traverse_module_state->__pyx_number_tab[i]); }
+  for (int i=0; i<9; ++i) { __Pyx_VISIT_CONST(traverse_module_state->__pyx_tuple[i]); }
+  for (int i=0; i<10; ++i) { __Pyx_VISIT_CONST(traverse_module_state->__pyx_codeobj_tab[i]); }
+  for (int i=0; i<176; ++i) { __Pyx_VISIT_CONST(traverse_module_state->__pyx_string_tab[i]); }
+  for (int i=0; i<12; ++i) { __Pyx_VISIT_CONST(traverse_module_state->__pyx_number_tab[i]); }
 /* #### Code section: module_state_traverse_contents ### */
 /* CommonTypesMetaclass.module_state_traverse */
 Py_VISIT(traverse_module_state->__pyx_CommonTypesMetaclassType);
@@ -3933,7 +4115,7 @@ static PyObject *__pyx_pf_5dmrec_5carve_probe_page_size(CYTHON_UNUSED PyObject *
  *             prev_no = p.page_no
  *         if hits < 2 or monotonic != hits:             # <<<<<<<<<<<<<<
  *             continue                             # weak/fragmented evidence
- *         score = hits * 2 + ps                   # larger size wins ties
+ *         score = hits * 65536 + ps               # hits dominate: real row
 */
     __pyx_t_14 = __Pyx_PyObject_CompareBoolLt_int_int(__pyx_v_hits, __pyx_mstate_global->__pyx_int_2, Py_LT); if (unlikely((__pyx_t_14 < 0))) __PYX_ERR(0, 33, __pyx_L1_error)
     if (!__pyx_t_14) {
@@ -3956,8 +4138,8 @@ static PyObject *__pyx_pf_5dmrec_5carve_probe_page_size(CYTHON_UNUSED PyObject *
  *             prev_no = p.page_no
  *         if hits < 2 or monotonic != hits:
  *             continue                             # weak/fragmented evidence             # <<<<<<<<<<<<<<
- *         score = hits * 2 + ps                   # larger size wins ties
- *         if score > best_score:
+ *         score = hits * 65536 + ps               # hits dominate: real row
+ *         # pages are sparse; a wrong larger stride must not outrank them
 */
       goto __pyx_L3_continue;
 
@@ -3966,18 +4148,18 @@ static PyObject *__pyx_pf_5dmrec_5carve_probe_page_size(CYTHON_UNUSED PyObject *
  *             prev_no = p.page_no
  *         if hits < 2 or monotonic != hits:             # <<<<<<<<<<<<<<
  *             continue                             # weak/fragmented evidence
- *         score = hits * 2 + ps                   # larger size wins ties
+ *         score = hits * 65536 + ps               # hits dominate: real row
 */
     }
 
     /* "dmrec/carve.py":35
  *         if hits < 2 or monotonic != hits:
  *             continue                             # weak/fragmented evidence
- *         score = hits * 2 + ps                   # larger size wins ties             # <<<<<<<<<<<<<<
- *         if score > best_score:
- *             best_score = score
+ *         score = hits * 65536 + ps               # hits dominate: real row             # <<<<<<<<<<<<<<
+ *         # pages are sparse; a wrong larger stride must not outrank them
+ *         # (DMTEST MAIN.DBF: 3 pages/186 rows @8K lost to 0 rows @32K before)
 */
-    __pyx_t_5 = __Pyx_PyLong_MultiplyObjC(__pyx_v_hits, __pyx_mstate_global->__pyx_int_2, 2, 0, 0); if (unlikely(!__pyx_t_5)) __PYX_ERR(0, 35, __pyx_L1_error)
+    __pyx_t_5 = __Pyx_PyLong_MultiplyObjC(__pyx_v_hits, __pyx_mstate_global->__pyx_int_65536, 0x10000, 0, 0); if (unlikely(!__pyx_t_5)) __PYX_ERR(0, 35, __pyx_L1_error)
     __Pyx_GOTREF(__pyx_t_5);
     __pyx_t_3 = __Pyx_PyNumber_Add_int_int(__pyx_t_5, __pyx_v_ps); if (unlikely(!__pyx_t_3)) __PYX_ERR(0, 35, __pyx_L1_error)
     __Pyx_GOTREF(__pyx_t_3);
@@ -3985,19 +4167,19 @@ static PyObject *__pyx_pf_5dmrec_5carve_probe_page_size(CYTHON_UNUSED PyObject *
     __Pyx_XDECREF_SET(__pyx_v_score, ((PyObject*)__pyx_t_3));
     __pyx_t_3 = 0;
 
-    /* "dmrec/carve.py":36
- *             continue                             # weak/fragmented evidence
- *         score = hits * 2 + ps                   # larger size wins ties
+    /* "dmrec/carve.py":38
+ *         # pages are sparse; a wrong larger stride must not outrank them
+ *         # (DMTEST MAIN.DBF: 3 pages/186 rows @8K lost to 0 rows @32K before)
  *         if score > best_score:             # <<<<<<<<<<<<<<
  *             best_score = score
  *             best = ps
 */
-    __pyx_t_6 = __Pyx_PyObject_CompareBoolGt_int_int(__pyx_v_score, __pyx_v_best_score, Py_GT); if (unlikely((__pyx_t_6 < 0))) __PYX_ERR(0, 36, __pyx_L1_error)
+    __pyx_t_6 = __Pyx_PyObject_CompareBoolGt_int_int(__pyx_v_score, __pyx_v_best_score, Py_GT); if (unlikely((__pyx_t_6 < 0))) __PYX_ERR(0, 38, __pyx_L1_error)
     if (__pyx_t_6) {
 
 
-      /* "dmrec/carve.py":37
- *         score = hits * 2 + ps                   # larger size wins ties
+      /* "dmrec/carve.py":39
+ *         # (DMTEST MAIN.DBF: 3 pages/186 rows @8K lost to 0 rows @32K before)
  *         if score > best_score:
  *             best_score = score             # <<<<<<<<<<<<<<
  *             best = ps
@@ -4006,7 +4188,7 @@ static PyObject *__pyx_pf_5dmrec_5carve_probe_page_size(CYTHON_UNUSED PyObject *
       __Pyx_INCREF(__pyx_v_score);
       __Pyx_DECREF_SET(__pyx_v_best_score, __pyx_v_score);
 
-      /* "dmrec/carve.py":38
+      /* "dmrec/carve.py":40
  *         if score > best_score:
  *             best_score = score
  *             best = ps             # <<<<<<<<<<<<<<
@@ -4016,9 +4198,9 @@ static PyObject *__pyx_pf_5dmrec_5carve_probe_page_size(CYTHON_UNUSED PyObject *
       __Pyx_INCREF(__pyx_v_ps);
       __Pyx_DECREF_SET(__pyx_v_best, __pyx_v_ps);
 
-      /* "dmrec/carve.py":36
- *             continue                             # weak/fragmented evidence
- *         score = hits * 2 + ps                   # larger size wins ties
+      /* "dmrec/carve.py":38
+ *         # pages are sparse; a wrong larger stride must not outrank them
+ *         # (DMTEST MAIN.DBF: 3 pages/186 rows @8K lost to 0 rows @32K before)
  *         if score > best_score:             # <<<<<<<<<<<<<<
  *             best_score = score
  *             best = ps
@@ -4036,7 +4218,7 @@ static PyObject *__pyx_pf_5dmrec_5carve_probe_page_size(CYTHON_UNUSED PyObject *
   }
   __Pyx_DECREF(__pyx_t_1); __pyx_t_1 = 0;
 
-  /* "dmrec/carve.py":39
+  /* "dmrec/carve.py":41
  *             best_score = score
  *             best = ps
  *     return best             # <<<<<<<<<<<<<<
@@ -4091,7 +4273,7 @@ static PyObject *__pyx_pf_5dmrec_5carve_probe_page_size(CYTHON_UNUSED PyObject *
   return __pyx_r;
 }
 
-/* "dmrec/carve.py":42
+/* "dmrec/carve.py":44
  * 
  * 
  * def scan_file(path: str, cols: List[dict],             # <<<<<<<<<<<<<<
@@ -4143,36 +4325,36 @@ PyObject *__pyx_args, PyObject *__pyx_kwds
   {
     PyObject ** const __pyx_pyargnames[] = {&__pyx_mstate_global->__pyx_n_u_path,&__pyx_mstate_global->__pyx_n_u_cols,&__pyx_mstate_global->__pyx_n_u_progress,&__pyx_mstate_global->__pyx_n_u_layout,&__pyx_mstate_global->__pyx_n_u_charset,0};
     const Py_ssize_t __pyx_kwds_len = (__pyx_kwds) ? __Pyx_NumKwargs_FASTCALL(__pyx_kwds) : 0;
-    if (unlikely(__pyx_kwds_len < 0)) __PYX_ERR(0, 42, __pyx_L3_error)
+    if (unlikely(__pyx_kwds_len < 0)) __PYX_ERR(0, 44, __pyx_L3_error)
     if (__pyx_kwds_len > 0) {
       switch (__pyx_nargs) {
         case  5:
         values[4] = __Pyx_ArgRef_FASTCALL(__pyx_args, 4);
-        if (!CYTHON_ASSUME_SAFE_MACROS && unlikely(!values[4])) __PYX_ERR(0, 42, __pyx_L3_error)
+        if (!CYTHON_ASSUME_SAFE_MACROS && unlikely(!values[4])) __PYX_ERR(0, 44, __pyx_L3_error)
         CYTHON_FALLTHROUGH;
         case  4:
         values[3] = __Pyx_ArgRef_FASTCALL(__pyx_args, 3);
-        if (!CYTHON_ASSUME_SAFE_MACROS && unlikely(!values[3])) __PYX_ERR(0, 42, __pyx_L3_error)
+        if (!CYTHON_ASSUME_SAFE_MACROS && unlikely(!values[3])) __PYX_ERR(0, 44, __pyx_L3_error)
         CYTHON_FALLTHROUGH;
         case  3:
         values[2] = __Pyx_ArgRef_FASTCALL(__pyx_args, 2);
-        if (!CYTHON_ASSUME_SAFE_MACROS && unlikely(!values[2])) __PYX_ERR(0, 42, __pyx_L3_error)
+        if (!CYTHON_ASSUME_SAFE_MACROS && unlikely(!values[2])) __PYX_ERR(0, 44, __pyx_L3_error)
         CYTHON_FALLTHROUGH;
         case  2:
         values[1] = __Pyx_ArgRef_FASTCALL(__pyx_args, 1);
-        if (!CYTHON_ASSUME_SAFE_MACROS && unlikely(!values[1])) __PYX_ERR(0, 42, __pyx_L3_error)
+        if (!CYTHON_ASSUME_SAFE_MACROS && unlikely(!values[1])) __PYX_ERR(0, 44, __pyx_L3_error)
         CYTHON_FALLTHROUGH;
         case  1:
         values[0] = __Pyx_ArgRef_FASTCALL(__pyx_args, 0);
-        if (!CYTHON_ASSUME_SAFE_MACROS && unlikely(!values[0])) __PYX_ERR(0, 42, __pyx_L3_error)
+        if (!CYTHON_ASSUME_SAFE_MACROS && unlikely(!values[0])) __PYX_ERR(0, 44, __pyx_L3_error)
         CYTHON_FALLTHROUGH;
         case  0: break;
         default: goto __pyx_L5_argtuple_error;
       }
       const Py_ssize_t kwd_pos_args = __pyx_nargs;
-      if (__Pyx_ParseKeywords(__pyx_kwds, __pyx_kwvalues, __pyx_pyargnames, 0, values, kwd_pos_args, __pyx_kwds_len, "scan_file", 0) < (0)) __PYX_ERR(0, 42, __pyx_L3_error)
+      if (__Pyx_ParseKeywords(__pyx_kwds, __pyx_kwvalues, __pyx_pyargnames, 0, values, kwd_pos_args, __pyx_kwds_len, "scan_file", 0) < (0)) __PYX_ERR(0, 44, __pyx_L3_error)
 
-      /* "dmrec/carve.py":43
+      /* "dmrec/carve.py":45
  * 
  * def scan_file(path: str, cols: List[dict],
  *               progress: Optional[Callable[[int, int], None]] = None,             # <<<<<<<<<<<<<<
@@ -4183,27 +4365,27 @@ PyObject *__pyx_args, PyObject *__pyx_kwds
       if (!values[3]) values[3] = __Pyx_NewRef(((PyObject*)((PyObject*)__pyx_mstate_global->__pyx_n_u_dmdul)));
       if (!values[4]) values[4] = __Pyx_NewRef(((PyObject*)((PyObject*)__pyx_mstate_global->__pyx_n_u_gbk)));
       for (Py_ssize_t i = __pyx_nargs; i < 2; i++) {
-        if (unlikely(!values[i])) { __Pyx_RaiseArgtupleInvalid("scan_file", 0, 2, 5, i); __PYX_ERR(0, 42, __pyx_L3_error) }
+        if (unlikely(!values[i])) { __Pyx_RaiseArgtupleInvalid("scan_file", 0, 2, 5, i); __PYX_ERR(0, 44, __pyx_L3_error) }
       }
     } else {
       switch (__pyx_nargs) {
         case  5:
         values[4] = __Pyx_ArgRef_FASTCALL(__pyx_args, 4);
-        if (!CYTHON_ASSUME_SAFE_MACROS && unlikely(!values[4])) __PYX_ERR(0, 42, __pyx_L3_error)
+        if (!CYTHON_ASSUME_SAFE_MACROS && unlikely(!values[4])) __PYX_ERR(0, 44, __pyx_L3_error)
         CYTHON_FALLTHROUGH;
         case  4:
         values[3] = __Pyx_ArgRef_FASTCALL(__pyx_args, 3);
-        if (!CYTHON_ASSUME_SAFE_MACROS && unlikely(!values[3])) __PYX_ERR(0, 42, __pyx_L3_error)
+        if (!CYTHON_ASSUME_SAFE_MACROS && unlikely(!values[3])) __PYX_ERR(0, 44, __pyx_L3_error)
         CYTHON_FALLTHROUGH;
         case  3:
         values[2] = __Pyx_ArgRef_FASTCALL(__pyx_args, 2);
-        if (!CYTHON_ASSUME_SAFE_MACROS && unlikely(!values[2])) __PYX_ERR(0, 42, __pyx_L3_error)
+        if (!CYTHON_ASSUME_SAFE_MACROS && unlikely(!values[2])) __PYX_ERR(0, 44, __pyx_L3_error)
         CYTHON_FALLTHROUGH;
         case  2:
         values[1] = __Pyx_ArgRef_FASTCALL(__pyx_args, 1);
-        if (!CYTHON_ASSUME_SAFE_MACROS && unlikely(!values[1])) __PYX_ERR(0, 42, __pyx_L3_error)
+        if (!CYTHON_ASSUME_SAFE_MACROS && unlikely(!values[1])) __PYX_ERR(0, 44, __pyx_L3_error)
         values[0] = __Pyx_ArgRef_FASTCALL(__pyx_args, 0);
-        if (!CYTHON_ASSUME_SAFE_MACROS && unlikely(!values[0])) __PYX_ERR(0, 42, __pyx_L3_error)
+        if (!CYTHON_ASSUME_SAFE_MACROS && unlikely(!values[0])) __PYX_ERR(0, 44, __pyx_L3_error)
         break;
         default: goto __pyx_L5_argtuple_error;
       }
@@ -4219,7 +4401,7 @@ PyObject *__pyx_args, PyObject *__pyx_kwds
   }
   goto __pyx_L6_skip;
   __pyx_L5_argtuple_error:;
-  __Pyx_RaiseArgtupleInvalid("scan_file", 0, 2, 5, __pyx_nargs); __PYX_ERR(0, 42, __pyx_L3_error)
+  __Pyx_RaiseArgtupleInvalid("scan_file", 0, 2, 5, __pyx_nargs); __PYX_ERR(0, 44, __pyx_L3_error)
   __pyx_L6_skip:;
   goto __pyx_L4_argument_unpacking_done;
   __pyx_L3_error:;
@@ -4230,13 +4412,13 @@ PyObject *__pyx_args, PyObject *__pyx_kwds
   __Pyx_RefNannyFinishContext();
   return NULL;
   __pyx_L4_argument_unpacking_done:;
-  if (unlikely(!__Pyx_ArgTypeTest(((PyObject *)__pyx_v_path), (&PyUnicode_Type), 0, "path", 2))) __PYX_ERR(0, 42, __pyx_L1_error)
-  if (unlikely(!__Pyx_ArgTypeTest(((PyObject *)__pyx_v_cols), (&PyList_Type), 0, "cols", 2))) __PYX_ERR(0, 42, __pyx_L1_error)
-  if (unlikely(!__Pyx_ArgTypeTest(((PyObject *)__pyx_v_layout), (&PyUnicode_Type), 0, "layout", 2))) __PYX_ERR(0, 44, __pyx_L1_error)
-  if (unlikely(!__Pyx_ArgTypeTest(((PyObject *)__pyx_v_charset), (&PyUnicode_Type), 0, "charset", 2))) __PYX_ERR(0, 44, __pyx_L1_error)
+  if (unlikely(!__Pyx_ArgTypeTest(((PyObject *)__pyx_v_path), (&PyUnicode_Type), 0, "path", 2))) __PYX_ERR(0, 44, __pyx_L1_error)
+  if (unlikely(!__Pyx_ArgTypeTest(((PyObject *)__pyx_v_cols), (&PyList_Type), 0, "cols", 2))) __PYX_ERR(0, 44, __pyx_L1_error)
+  if (unlikely(!__Pyx_ArgTypeTest(((PyObject *)__pyx_v_layout), (&PyUnicode_Type), 0, "layout", 2))) __PYX_ERR(0, 46, __pyx_L1_error)
+  if (unlikely(!__Pyx_ArgTypeTest(((PyObject *)__pyx_v_charset), (&PyUnicode_Type), 0, "charset", 2))) __PYX_ERR(0, 46, __pyx_L1_error)
   __pyx_r = __pyx_pf_5dmrec_5carve_2scan_file(__pyx_self, __pyx_v_path, __pyx_v_cols, __pyx_v_progress, __pyx_v_layout, __pyx_v_charset);
 
-  /* "dmrec/carve.py":42
+  /* "dmrec/carve.py":44
  * 
  * 
  * def scan_file(path: str, cols: List[dict],             # <<<<<<<<<<<<<<
@@ -4262,12 +4444,12 @@ PyObject *__pyx_args, PyObject *__pyx_kwds
 }
 static PyObject *__pyx_gb_5dmrec_5carve_9scan_file_2generator1(__pyx_CoroutineObject *__pyx_generator, CYTHON_UNUSED PyThreadState *__pyx_tstate, PyObject *__pyx_sent_value); /* proto */
 
-/* "dmrec/carve.py":89
- *         if progress:
- *             progress(i + 1, pages_seen)
+/* "dmrec/carve.py":122
+ *             prev.update(row)
+ *     rows = deduped
  *     live = sum(1 for r in rows if not r["deleted"])             # <<<<<<<<<<<<<<
- *     return {"path": path, "page_size": ps, "pages_seen": pages_seen,
- *             "pages_hit": pages_hit, "rows": rows, "live": live,
+ *     stale_rows = sum(1 for r in rows if r.get("stale"))
+ *     oversize = sum(1 for r in rows if r.get("oversize"))
 */
 
 static PyObject *__pyx_pf_5dmrec_5carve_9scan_file_genexpr(CYTHON_UNUSED PyObject *__pyx_self, PyObject *__pyx_genexpr_arg_0) {
@@ -4282,7 +4464,7 @@ static PyObject *__pyx_pf_5dmrec_5carve_9scan_file_genexpr(CYTHON_UNUSED PyObjec
   if (unlikely(!__pyx_cur_scope)) {
     __pyx_cur_scope = ((struct __pyx_obj_5dmrec_5carve___pyx_scope_struct__genexpr *)Py_None);
     __Pyx_INCREF(Py_None);
-    __PYX_ERR(0, 89, __pyx_L1_error)
+    __PYX_ERR(0, 122, __pyx_L1_error)
   } else {
     __Pyx_GOTREF((PyObject *)__pyx_cur_scope);
   }
@@ -4290,7 +4472,7 @@ static PyObject *__pyx_pf_5dmrec_5carve_9scan_file_genexpr(CYTHON_UNUSED PyObjec
   __Pyx_INCREF(__pyx_cur_scope->__pyx_genexpr_arg_0);
   __Pyx_GIVEREF(__pyx_cur_scope->__pyx_genexpr_arg_0);
   {
-    __pyx_CoroutineObject *gen = __Pyx_Generator_New((__pyx_coroutine_body_t) __pyx_gb_5dmrec_5carve_9scan_file_2generator1, ((PyObject *)__pyx_mstate_global->__pyx_codeobj_tab[0]), (PyObject *) __pyx_cur_scope, __pyx_mstate_global->__pyx_n_u_genexpr, __pyx_mstate_global->__pyx_n_u_scan_file_locals_genexpr, __pyx_mstate_global->__pyx_n_u_dmrec_carve); if (unlikely(!gen)) __PYX_ERR(0, 89, __pyx_L1_error)
+    __pyx_CoroutineObject *gen = __Pyx_Generator_New((__pyx_coroutine_body_t) __pyx_gb_5dmrec_5carve_9scan_file_2generator1, ((PyObject *)__pyx_mstate_global->__pyx_codeobj_tab[0]), (PyObject *) __pyx_cur_scope, __pyx_mstate_global->__pyx_n_u_genexpr, __pyx_mstate_global->__pyx_n_u_scan_file_locals_genexpr, __pyx_mstate_global->__pyx_n_u_dmrec_carve); if (unlikely(!gen)) __PYX_ERR(0, 122, __pyx_L1_error)
     __Pyx_DECREF(__pyx_cur_scope);
     __Pyx_RefNannyFinishContext();
     return (PyObject *) gen;
@@ -4330,35 +4512,35 @@ static PyObject *__pyx_gb_5dmrec_5carve_9scan_file_2generator1(__pyx_CoroutineOb
   __pyx_L3_first_run:;
   if (unlikely(__pyx_sent_value != Py_None)) {
     if (unlikely(__pyx_sent_value)) PyErr_SetString(PyExc_TypeError, "can't send non-None value to a just-started generator");
-    __PYX_ERR(0, 89, __pyx_L1_error)
+    __PYX_ERR(0, 122, __pyx_L1_error)
   }
-  if (unlikely(!__pyx_cur_scope->__pyx_genexpr_arg_0)) { __Pyx_RaiseUnboundLocalError(".0"); __PYX_ERR(0, 89, __pyx_L1_error) }
+  if (unlikely(!__pyx_cur_scope->__pyx_genexpr_arg_0)) { __Pyx_RaiseUnboundLocalError(".0"); __PYX_ERR(0, 122, __pyx_L1_error) }
   __pyx_t_1 = __pyx_cur_scope->__pyx_genexpr_arg_0; __Pyx_INCREF(__pyx_t_1);
   __pyx_t_2 = 0;
   for (;;) {
     {
       Py_ssize_t __pyx_temp = __Pyx_PyList_GET_SIZE(__pyx_t_1);
       #if !CYTHON_ASSUME_SAFE_SIZE
-      if (unlikely((__pyx_temp < 0))) __PYX_ERR(0, 89, __pyx_L1_error)
+      if (unlikely((__pyx_temp < 0))) __PYX_ERR(0, 122, __pyx_L1_error)
       #endif
       if (__pyx_t_2 >= __pyx_temp) break;
     }
     __pyx_t_3 = __Pyx_PyList_GET_ITEM_REF(__pyx_t_1, __pyx_t_2, __Pyx_ReferenceSharing_OwnStrongReference);
     ++__pyx_t_2;
-    if (unlikely(!__pyx_t_3)) __PYX_ERR(0, 89, __pyx_L1_error)
+    if (unlikely(!__pyx_t_3)) __PYX_ERR(0, 122, __pyx_L1_error)
     __Pyx_GOTREF(__pyx_t_3);
-    if (!(likely(PyDict_CheckExact(__pyx_t_3))||((__pyx_t_3) == Py_None) || __Pyx_RaiseUnexpectedTypeError("dict", __pyx_t_3))) __PYX_ERR(0, 89, __pyx_L1_error)
+    if (!(likely(PyDict_CheckExact(__pyx_t_3))||((__pyx_t_3) == Py_None) || __Pyx_RaiseUnexpectedTypeError("dict", __pyx_t_3))) __PYX_ERR(0, 122, __pyx_L1_error)
     __Pyx_XGOTREF(__pyx_cur_scope->__pyx_v_r);
     __Pyx_XDECREF_SET(__pyx_cur_scope->__pyx_v_r, ((PyObject*)__pyx_t_3));
     __Pyx_GIVEREF(__pyx_t_3);
     __pyx_t_3 = 0;
     if (unlikely(__pyx_cur_scope->__pyx_v_r == Py_None)) {
       PyErr_SetString(PyExc_TypeError, "\047NoneType\047 object is not subscriptable");
-      __PYX_ERR(0, 89, __pyx_L1_error)
+      __PYX_ERR(0, 122, __pyx_L1_error)
     }
-    __pyx_t_3 = __Pyx_PyDict_GetItem(__pyx_cur_scope->__pyx_v_r, __pyx_mstate_global->__pyx_n_u_deleted); if (unlikely(!__pyx_t_3)) __PYX_ERR(0, 89, __pyx_L1_error)
+    __pyx_t_3 = __Pyx_PyDict_GetItem(__pyx_cur_scope->__pyx_v_r, __pyx_mstate_global->__pyx_n_u_deleted); if (unlikely(!__pyx_t_3)) __PYX_ERR(0, 122, __pyx_L1_error)
     __Pyx_GOTREF(__pyx_t_3);
-    __pyx_t_4 = __Pyx_PyObject_IsTrue(__pyx_t_3); if (unlikely((__pyx_t_4 < 0))) __PYX_ERR(0, 89, __pyx_L1_error)
+    __pyx_t_4 = __Pyx_PyObject_IsTrue(__pyx_t_3); if (unlikely((__pyx_t_4 < 0))) __PYX_ERR(0, 122, __pyx_L1_error)
     __Pyx_DECREF(__pyx_t_3); __pyx_t_3 = 0;
     __pyx_t_5 = (!__pyx_t_4);
 
@@ -4382,7 +4564,295 @@ static PyObject *__pyx_gb_5dmrec_5carve_9scan_file_2generator1(__pyx_CoroutineOb
       __pyx_cur_scope->__pyx_t_0 = 0;
       __Pyx_XGOTREF(__pyx_t_1);
       __pyx_t_2 = __pyx_cur_scope->__pyx_t_1;
-      if (unlikely(!__pyx_sent_value)) __PYX_ERR(0, 89, __pyx_L1_error)
+      if (unlikely(!__pyx_sent_value)) __PYX_ERR(0, 122, __pyx_L1_error)
+    }
+  }
+  __Pyx_DECREF(__pyx_t_1); __pyx_t_1 = 0;
+  CYTHON_MAYBE_UNUSED_VAR(__pyx_cur_scope);
+
+  /* function exit code */
+  __pyx_r = Py_None; __Pyx_INCREF(Py_None);
+  goto __pyx_L0;
+  __pyx_L1_error:;
+  __Pyx_XDECREF(__pyx_t_1);
+  __Pyx_XDECREF(__pyx_t_3);
+  if (__Pyx_PyErr_Occurred()) {
+    __Pyx_Generator_Replace_StopIteration(0);
+    __Pyx_AddTraceback("genexpr", __pyx_clineno, __pyx_lineno, __pyx_filename);
+  }
+  __pyx_L0:;
+  __Pyx_XGIVEREF(__pyx_r);
+  #if !CYTHON_USE_EXC_INFO_STACK
+  __Pyx_Coroutine_ResetAndClearException(__pyx_generator);
+  #endif
+  __pyx_generator->resume_label = -1;
+  __Pyx_Coroutine_clear((PyObject*)__pyx_generator);
+  __Pyx_RefNannyFinishContext();
+  return __pyx_r;
+}
+static PyObject *__pyx_gb_5dmrec_5carve_9scan_file_5generator2(__pyx_CoroutineObject *__pyx_generator, CYTHON_UNUSED PyThreadState *__pyx_tstate, PyObject *__pyx_sent_value); /* proto */
+
+/* "dmrec/carve.py":123
+ *     rows = deduped
+ *     live = sum(1 for r in rows if not r["deleted"])
+ *     stale_rows = sum(1 for r in rows if r.get("stale"))             # <<<<<<<<<<<<<<
+ *     oversize = sum(1 for r in rows if r.get("oversize"))
+ *     res = {"path": path, "page_size": ps, "pages_seen": pages_seen,
+*/
+
+static PyObject *__pyx_pf_5dmrec_5carve_9scan_file_3genexpr(CYTHON_UNUSED PyObject *__pyx_self, PyObject *__pyx_genexpr_arg_0) {
+  struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_1_genexpr *__pyx_cur_scope;
+  PyObject *__pyx_r = NULL;
+  __Pyx_RefNannyDeclarations
+  int __pyx_lineno = 0;
+  const char *__pyx_filename = NULL;
+  int __pyx_clineno = 0;
+  __Pyx_RefNannySetupContext("genexpr", 0);
+  __pyx_cur_scope = (struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_1_genexpr *)__pyx_tp_new_5dmrec_5carve___pyx_scope_struct_1_genexpr(__pyx_mstate_global->__pyx_ptype_5dmrec_5carve___pyx_scope_struct_1_genexpr, __pyx_mstate_global->__pyx_empty_tuple, NULL);
+  if (unlikely(!__pyx_cur_scope)) {
+    __pyx_cur_scope = ((struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_1_genexpr *)Py_None);
+    __Pyx_INCREF(Py_None);
+    __PYX_ERR(0, 123, __pyx_L1_error)
+  } else {
+    __Pyx_GOTREF((PyObject *)__pyx_cur_scope);
+  }
+  __pyx_cur_scope->__pyx_genexpr_arg_0 = __pyx_genexpr_arg_0;
+  __Pyx_INCREF(__pyx_cur_scope->__pyx_genexpr_arg_0);
+  __Pyx_GIVEREF(__pyx_cur_scope->__pyx_genexpr_arg_0);
+  {
+    __pyx_CoroutineObject *gen = __Pyx_Generator_New((__pyx_coroutine_body_t) __pyx_gb_5dmrec_5carve_9scan_file_5generator2, ((PyObject *)__pyx_mstate_global->__pyx_codeobj_tab[1]), (PyObject *) __pyx_cur_scope, __pyx_mstate_global->__pyx_n_u_genexpr, __pyx_mstate_global->__pyx_n_u_scan_file_locals_genexpr, __pyx_mstate_global->__pyx_n_u_dmrec_carve); if (unlikely(!gen)) __PYX_ERR(0, 123, __pyx_L1_error)
+    __Pyx_DECREF(__pyx_cur_scope);
+    __Pyx_RefNannyFinishContext();
+    return (PyObject *) gen;
+  }
+
+  /* function exit code */
+  __pyx_L1_error:;
+  __Pyx_AddTraceback("dmrec.carve.scan_file.genexpr", __pyx_clineno, __pyx_lineno, __pyx_filename);
+  __pyx_r = NULL;
+  __Pyx_DECREF((PyObject *)__pyx_cur_scope);
+  __Pyx_XGIVEREF(__pyx_r);
+  __Pyx_RefNannyFinishContext();
+  return __pyx_r;
+}
+
+static PyObject *__pyx_gb_5dmrec_5carve_9scan_file_5generator2(__pyx_CoroutineObject *__pyx_generator, CYTHON_UNUSED PyThreadState *__pyx_tstate, PyObject *__pyx_sent_value) /* generator body */
+{
+  struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_1_genexpr *__pyx_cur_scope = ((struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_1_genexpr *)__pyx_generator->closure);
+  PyObject *__pyx_r = NULL;
+  PyObject *__pyx_t_1 = NULL;
+  Py_ssize_t __pyx_t_2;
+  PyObject *__pyx_t_3 = NULL;
+  int __pyx_t_4;
+  int __pyx_lineno = 0;
+  const char *__pyx_filename = NULL;
+  int __pyx_clineno = 0;
+  __Pyx_RefNannyDeclarations
+  __Pyx_RefNannySetupContext("genexpr", 0);
+  switch (__pyx_generator->resume_label) {
+    case 0: goto __pyx_L3_first_run;
+    case 1: goto __pyx_L7_resume_from_yield;
+    default: /* CPython raises the right error here */
+    __Pyx_RefNannyFinishContext();
+    return NULL;
+  }
+  __pyx_L3_first_run:;
+  if (unlikely(__pyx_sent_value != Py_None)) {
+    if (unlikely(__pyx_sent_value)) PyErr_SetString(PyExc_TypeError, "can't send non-None value to a just-started generator");
+    __PYX_ERR(0, 123, __pyx_L1_error)
+  }
+  if (unlikely(!__pyx_cur_scope->__pyx_genexpr_arg_0)) { __Pyx_RaiseUnboundLocalError(".0"); __PYX_ERR(0, 123, __pyx_L1_error) }
+  __pyx_t_1 = __pyx_cur_scope->__pyx_genexpr_arg_0; __Pyx_INCREF(__pyx_t_1);
+  __pyx_t_2 = 0;
+  for (;;) {
+    {
+      Py_ssize_t __pyx_temp = __Pyx_PyList_GET_SIZE(__pyx_t_1);
+      #if !CYTHON_ASSUME_SAFE_SIZE
+      if (unlikely((__pyx_temp < 0))) __PYX_ERR(0, 123, __pyx_L1_error)
+      #endif
+      if (__pyx_t_2 >= __pyx_temp) break;
+    }
+    __pyx_t_3 = __Pyx_PyList_GET_ITEM_REF(__pyx_t_1, __pyx_t_2, __Pyx_ReferenceSharing_OwnStrongReference);
+    ++__pyx_t_2;
+    if (unlikely(!__pyx_t_3)) __PYX_ERR(0, 123, __pyx_L1_error)
+    __Pyx_GOTREF(__pyx_t_3);
+    if (!(likely(PyDict_CheckExact(__pyx_t_3))||((__pyx_t_3) == Py_None) || __Pyx_RaiseUnexpectedTypeError("dict", __pyx_t_3))) __PYX_ERR(0, 123, __pyx_L1_error)
+    __Pyx_XGOTREF(__pyx_cur_scope->__pyx_v_r);
+    __Pyx_XDECREF_SET(__pyx_cur_scope->__pyx_v_r, ((PyObject*)__pyx_t_3));
+    __Pyx_GIVEREF(__pyx_t_3);
+    __pyx_t_3 = 0;
+    if (unlikely(__pyx_cur_scope->__pyx_v_r == Py_None)) {
+      PyErr_Format(PyExc_AttributeError, "\047NoneType\047 object has no attribute \047%.30s\047", "get");
+      __PYX_ERR(0, 123, __pyx_L1_error)
+    }
+    __pyx_t_3 = __Pyx_PyDict_GetItemDefault(__pyx_cur_scope->__pyx_v_r, __pyx_mstate_global->__pyx_n_u_stale, Py_None); if (unlikely(!__pyx_t_3)) __PYX_ERR(0, 123, __pyx_L1_error)
+    __Pyx_GOTREF(__pyx_t_3);
+    __pyx_t_4 = __Pyx_PyObject_IsTrue(__pyx_t_3); if (unlikely((__pyx_t_4 < 0))) __PYX_ERR(0, 123, __pyx_L1_error)
+    __Pyx_DECREF(__pyx_t_3); __pyx_t_3 = 0;
+    if (__pyx_t_4) {
+
+      __Pyx_INCREF(__pyx_mstate_global->__pyx_int_1);
+      __pyx_r = __pyx_mstate_global->__pyx_int_1;
+      __Pyx_XGIVEREF(__pyx_t_1);
+      __pyx_cur_scope->__pyx_t_0 = __pyx_t_1;
+
+      __pyx_cur_scope->__pyx_t_1 = __pyx_t_2;
+      __Pyx_XGIVEREF(__pyx_r);
+      __Pyx_RefNannyFinishContext();
+      __Pyx_Coroutine_ResetAndClearException(__pyx_generator);
+      /* return from generator, yielding value */
+      __pyx_generator->resume_label = 1;
+      return __pyx_r;
+      __pyx_L7_resume_from_yield:;
+      __pyx_t_1 = __pyx_cur_scope->__pyx_t_0;
+      __pyx_cur_scope->__pyx_t_0 = 0;
+      __Pyx_XGOTREF(__pyx_t_1);
+      __pyx_t_2 = __pyx_cur_scope->__pyx_t_1;
+      if (unlikely(!__pyx_sent_value)) __PYX_ERR(0, 123, __pyx_L1_error)
+    }
+  }
+  __Pyx_DECREF(__pyx_t_1); __pyx_t_1 = 0;
+  CYTHON_MAYBE_UNUSED_VAR(__pyx_cur_scope);
+
+  /* function exit code */
+  __pyx_r = Py_None; __Pyx_INCREF(Py_None);
+  goto __pyx_L0;
+  __pyx_L1_error:;
+  __Pyx_XDECREF(__pyx_t_1);
+  __Pyx_XDECREF(__pyx_t_3);
+  if (__Pyx_PyErr_Occurred()) {
+    __Pyx_Generator_Replace_StopIteration(0);
+    __Pyx_AddTraceback("genexpr", __pyx_clineno, __pyx_lineno, __pyx_filename);
+  }
+  __pyx_L0:;
+  __Pyx_XGIVEREF(__pyx_r);
+  #if !CYTHON_USE_EXC_INFO_STACK
+  __Pyx_Coroutine_ResetAndClearException(__pyx_generator);
+  #endif
+  __pyx_generator->resume_label = -1;
+  __Pyx_Coroutine_clear((PyObject*)__pyx_generator);
+  __Pyx_RefNannyFinishContext();
+  return __pyx_r;
+}
+static PyObject *__pyx_gb_5dmrec_5carve_9scan_file_8generator3(__pyx_CoroutineObject *__pyx_generator, CYTHON_UNUSED PyThreadState *__pyx_tstate, PyObject *__pyx_sent_value); /* proto */
+
+/* "dmrec/carve.py":124
+ *     live = sum(1 for r in rows if not r["deleted"])
+ *     stale_rows = sum(1 for r in rows if r.get("stale"))
+ *     oversize = sum(1 for r in rows if r.get("oversize"))             # <<<<<<<<<<<<<<
+ *     res = {"path": path, "page_size": ps, "pages_seen": pages_seen,
+ *            "pages_hit": pages_hit, "rows": rows, "live": live,
+*/
+
+static PyObject *__pyx_pf_5dmrec_5carve_9scan_file_6genexpr(CYTHON_UNUSED PyObject *__pyx_self, PyObject *__pyx_genexpr_arg_0) {
+  struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_2_genexpr *__pyx_cur_scope;
+  PyObject *__pyx_r = NULL;
+  __Pyx_RefNannyDeclarations
+  int __pyx_lineno = 0;
+  const char *__pyx_filename = NULL;
+  int __pyx_clineno = 0;
+  __Pyx_RefNannySetupContext("genexpr", 0);
+  __pyx_cur_scope = (struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_2_genexpr *)__pyx_tp_new_5dmrec_5carve___pyx_scope_struct_2_genexpr(__pyx_mstate_global->__pyx_ptype_5dmrec_5carve___pyx_scope_struct_2_genexpr, __pyx_mstate_global->__pyx_empty_tuple, NULL);
+  if (unlikely(!__pyx_cur_scope)) {
+    __pyx_cur_scope = ((struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_2_genexpr *)Py_None);
+    __Pyx_INCREF(Py_None);
+    __PYX_ERR(0, 124, __pyx_L1_error)
+  } else {
+    __Pyx_GOTREF((PyObject *)__pyx_cur_scope);
+  }
+  __pyx_cur_scope->__pyx_genexpr_arg_0 = __pyx_genexpr_arg_0;
+  __Pyx_INCREF(__pyx_cur_scope->__pyx_genexpr_arg_0);
+  __Pyx_GIVEREF(__pyx_cur_scope->__pyx_genexpr_arg_0);
+  {
+    __pyx_CoroutineObject *gen = __Pyx_Generator_New((__pyx_coroutine_body_t) __pyx_gb_5dmrec_5carve_9scan_file_8generator3, ((PyObject *)__pyx_mstate_global->__pyx_codeobj_tab[2]), (PyObject *) __pyx_cur_scope, __pyx_mstate_global->__pyx_n_u_genexpr, __pyx_mstate_global->__pyx_n_u_scan_file_locals_genexpr, __pyx_mstate_global->__pyx_n_u_dmrec_carve); if (unlikely(!gen)) __PYX_ERR(0, 124, __pyx_L1_error)
+    __Pyx_DECREF(__pyx_cur_scope);
+    __Pyx_RefNannyFinishContext();
+    return (PyObject *) gen;
+  }
+
+  /* function exit code */
+  __pyx_L1_error:;
+  __Pyx_AddTraceback("dmrec.carve.scan_file.genexpr", __pyx_clineno, __pyx_lineno, __pyx_filename);
+  __pyx_r = NULL;
+  __Pyx_DECREF((PyObject *)__pyx_cur_scope);
+  __Pyx_XGIVEREF(__pyx_r);
+  __Pyx_RefNannyFinishContext();
+  return __pyx_r;
+}
+
+static PyObject *__pyx_gb_5dmrec_5carve_9scan_file_8generator3(__pyx_CoroutineObject *__pyx_generator, CYTHON_UNUSED PyThreadState *__pyx_tstate, PyObject *__pyx_sent_value) /* generator body */
+{
+  struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_2_genexpr *__pyx_cur_scope = ((struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_2_genexpr *)__pyx_generator->closure);
+  PyObject *__pyx_r = NULL;
+  PyObject *__pyx_t_1 = NULL;
+  Py_ssize_t __pyx_t_2;
+  PyObject *__pyx_t_3 = NULL;
+  int __pyx_t_4;
+  int __pyx_lineno = 0;
+  const char *__pyx_filename = NULL;
+  int __pyx_clineno = 0;
+  __Pyx_RefNannyDeclarations
+  __Pyx_RefNannySetupContext("genexpr", 0);
+  switch (__pyx_generator->resume_label) {
+    case 0: goto __pyx_L3_first_run;
+    case 1: goto __pyx_L7_resume_from_yield;
+    default: /* CPython raises the right error here */
+    __Pyx_RefNannyFinishContext();
+    return NULL;
+  }
+  __pyx_L3_first_run:;
+  if (unlikely(__pyx_sent_value != Py_None)) {
+    if (unlikely(__pyx_sent_value)) PyErr_SetString(PyExc_TypeError, "can't send non-None value to a just-started generator");
+    __PYX_ERR(0, 124, __pyx_L1_error)
+  }
+  if (unlikely(!__pyx_cur_scope->__pyx_genexpr_arg_0)) { __Pyx_RaiseUnboundLocalError(".0"); __PYX_ERR(0, 124, __pyx_L1_error) }
+  __pyx_t_1 = __pyx_cur_scope->__pyx_genexpr_arg_0; __Pyx_INCREF(__pyx_t_1);
+  __pyx_t_2 = 0;
+  for (;;) {
+    {
+      Py_ssize_t __pyx_temp = __Pyx_PyList_GET_SIZE(__pyx_t_1);
+      #if !CYTHON_ASSUME_SAFE_SIZE
+      if (unlikely((__pyx_temp < 0))) __PYX_ERR(0, 124, __pyx_L1_error)
+      #endif
+      if (__pyx_t_2 >= __pyx_temp) break;
+    }
+    __pyx_t_3 = __Pyx_PyList_GET_ITEM_REF(__pyx_t_1, __pyx_t_2, __Pyx_ReferenceSharing_OwnStrongReference);
+    ++__pyx_t_2;
+    if (unlikely(!__pyx_t_3)) __PYX_ERR(0, 124, __pyx_L1_error)
+    __Pyx_GOTREF(__pyx_t_3);
+    if (!(likely(PyDict_CheckExact(__pyx_t_3))||((__pyx_t_3) == Py_None) || __Pyx_RaiseUnexpectedTypeError("dict", __pyx_t_3))) __PYX_ERR(0, 124, __pyx_L1_error)
+    __Pyx_XGOTREF(__pyx_cur_scope->__pyx_v_r);
+    __Pyx_XDECREF_SET(__pyx_cur_scope->__pyx_v_r, ((PyObject*)__pyx_t_3));
+    __Pyx_GIVEREF(__pyx_t_3);
+    __pyx_t_3 = 0;
+    if (unlikely(__pyx_cur_scope->__pyx_v_r == Py_None)) {
+      PyErr_Format(PyExc_AttributeError, "\047NoneType\047 object has no attribute \047%.30s\047", "get");
+      __PYX_ERR(0, 124, __pyx_L1_error)
+    }
+    __pyx_t_3 = __Pyx_PyDict_GetItemDefault(__pyx_cur_scope->__pyx_v_r, __pyx_mstate_global->__pyx_n_u_oversize, Py_None); if (unlikely(!__pyx_t_3)) __PYX_ERR(0, 124, __pyx_L1_error)
+    __Pyx_GOTREF(__pyx_t_3);
+    __pyx_t_4 = __Pyx_PyObject_IsTrue(__pyx_t_3); if (unlikely((__pyx_t_4 < 0))) __PYX_ERR(0, 124, __pyx_L1_error)
+    __Pyx_DECREF(__pyx_t_3); __pyx_t_3 = 0;
+    if (__pyx_t_4) {
+
+      __Pyx_INCREF(__pyx_mstate_global->__pyx_int_1);
+      __pyx_r = __pyx_mstate_global->__pyx_int_1;
+      __Pyx_XGIVEREF(__pyx_t_1);
+      __pyx_cur_scope->__pyx_t_0 = __pyx_t_1;
+
+      __pyx_cur_scope->__pyx_t_1 = __pyx_t_2;
+      __Pyx_XGIVEREF(__pyx_r);
+      __Pyx_RefNannyFinishContext();
+      __Pyx_Coroutine_ResetAndClearException(__pyx_generator);
+      /* return from generator, yielding value */
+      __pyx_generator->resume_label = 1;
+      return __pyx_r;
+      __pyx_L7_resume_from_yield:;
+      __pyx_t_1 = __pyx_cur_scope->__pyx_t_0;
+      __pyx_cur_scope->__pyx_t_0 = 0;
+      __Pyx_XGOTREF(__pyx_t_1);
+      __pyx_t_2 = __pyx_cur_scope->__pyx_t_1;
+      if (unlikely(!__pyx_sent_value)) __PYX_ERR(0, 124, __pyx_L1_error)
     }
   }
   __Pyx_DECREF(__pyx_t_1); __pyx_t_1 = 0;
@@ -4409,7 +4879,7 @@ static PyObject *__pyx_gb_5dmrec_5carve_9scan_file_2generator1(__pyx_CoroutineOb
   return __pyx_r;
 }
 
-/* "dmrec/carve.py":42
+/* "dmrec/carve.py":44
  * 
  * 
  * def scan_file(path: str, cols: List[dict],             # <<<<<<<<<<<<<<
@@ -4422,6 +4892,7 @@ static PyObject *__pyx_pf_5dmrec_5carve_2scan_file(CYTHON_UNUSED PyObject *__pyx
   PyObject *__pyx_v_data = NULL;
   PyObject *__pyx_v_ps = NULL;
   PyObject *__pyx_v_rows = 0;
+  PyObject *__pyx_v_bad_rowid_fixed = NULL;
   PyObject *__pyx_v_pages_hit = NULL;
   PyObject *__pyx_v_pages_seen = NULL;
   PyObject *__pyx_v_bad = NULL;
@@ -4433,8 +4904,20 @@ static PyObject *__pyx_pf_5dmrec_5carve_2scan_file(CYTHON_UNUSED PyObject *__pyx
   PyObject *__pyx_v_trx_id = NULL;
   PyObject *__pyx_v_trx_hex = NULL;
   PyObject *__pyx_v_deleted = NULL;
+  PyObject *__pyx_v_vals = NULL;
+  PyObject *__pyx_v_clu = NULL;
+  PyObject *__pyx_v_seen = NULL;
+  PyObject *__pyx_v_deduped = NULL;
+  PyObject *__pyx_v_row = NULL;
+  PyObject *__pyx_v_key = NULL;
+  PyObject *__pyx_v_prev = NULL;
   PyObject *__pyx_v_live = NULL;
+  PyObject *__pyx_v_stale_rows = NULL;
+  PyObject *__pyx_v_oversize = NULL;
+  PyObject *__pyx_v_res = NULL;
   PyObject *__pyx_gb_5dmrec_5carve_9scan_file_2generator1 = 0;
+  PyObject *__pyx_gb_5dmrec_5carve_9scan_file_5generator2 = 0;
+  PyObject *__pyx_gb_5dmrec_5carve_9scan_file_8generator3 = 0;
   PyObject *__pyx_r = NULL;
   __Pyx_RefNannyDeclarations
   PyObject *__pyx_t_1 = NULL;
@@ -4458,12 +4941,14 @@ static PyObject *__pyx_pf_5dmrec_5carve_2scan_file(CYTHON_UNUSED PyObject *__pyx
   PyObject *__pyx_t_19 = NULL;
   int __pyx_t_20;
   int __pyx_t_21;
+  int __pyx_t_22;
+  PyObject *__pyx_t_23[4];
   int __pyx_lineno = 0;
   const char *__pyx_filename = NULL;
   int __pyx_clineno = 0;
   __Pyx_RefNannySetupContext("scan_file", 0);
 
-  /* "dmrec/carve.py":46
+  /* "dmrec/carve.py":48
  *               layout: str = "dmdul", charset: str = "gbk") -> Dict:
  *     """Scan a DM data file: auto page size, extract rows (live + deleted)."""
  *     with open(path, "rb") as fh:             # <<<<<<<<<<<<<<
@@ -4477,13 +4962,13 @@ static PyObject *__pyx_pf_5dmrec_5carve_2scan_file(CYTHON_UNUSED PyObject *__pyx
       PyObject *__pyx_callargs[3] = {__pyx_t_2, __pyx_v_path, __pyx_mstate_global->__pyx_n_u_rb};
       __pyx_t_1 = __Pyx_PyObject_FastCall((PyObject*)__pyx_builtin_open, __pyx_callargs+__pyx_t_3, (3-__pyx_t_3) | (__pyx_t_3*__Pyx_PY_VECTORCALL_ARGUMENTS_OFFSET));
       __Pyx_XDECREF(__pyx_t_2); __pyx_t_2 = 0;
-      if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 46, __pyx_L1_error)
+      if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 48, __pyx_L1_error)
       __Pyx_GOTREF(__pyx_t_1);
     }
-    __pyx_t_4 = __Pyx_PyObject_LookupSpecial(__pyx_t_1, __pyx_mstate_global->__pyx_n_u_exit); if (unlikely(!__pyx_t_4)) __PYX_ERR(0, 46, __pyx_L1_error)
+    __pyx_t_4 = __Pyx_PyObject_LookupSpecial(__pyx_t_1, __pyx_mstate_global->__pyx_n_u_exit); if (unlikely(!__pyx_t_4)) __PYX_ERR(0, 48, __pyx_L1_error)
     __Pyx_GOTREF(__pyx_t_4);
     __pyx_t_5 = NULL;
-    __pyx_t_6 = __Pyx_PyObject_LookupSpecial(__pyx_t_1, __pyx_mstate_global->__pyx_n_u_enter); if (unlikely(!__pyx_t_6)) __PYX_ERR(0, 46, __pyx_L3_error)
+    __pyx_t_6 = __Pyx_PyObject_LookupSpecial(__pyx_t_1, __pyx_mstate_global->__pyx_n_u_enter); if (unlikely(!__pyx_t_6)) __PYX_ERR(0, 48, __pyx_L3_error)
     __Pyx_GOTREF(__pyx_t_6);
     __pyx_t_3 = 1;
     #if CYTHON_UNPACK_METHODS
@@ -4502,7 +4987,7 @@ static PyObject *__pyx_pf_5dmrec_5carve_2scan_file(CYTHON_UNUSED PyObject *__pyx
       __pyx_t_2 = __Pyx_PyObject_FastCall((PyObject*)__pyx_t_6, __pyx_callargs+__pyx_t_3, (1-__pyx_t_3) | (__pyx_t_3*__Pyx_PY_VECTORCALL_ARGUMENTS_OFFSET));
       __Pyx_XDECREF(__pyx_t_5); __pyx_t_5 = 0;
       __Pyx_DECREF(__pyx_t_6); __pyx_t_6 = 0;
-      if (unlikely(!__pyx_t_2)) __PYX_ERR(0, 46, __pyx_L3_error)
+      if (unlikely(!__pyx_t_2)) __PYX_ERR(0, 48, __pyx_L3_error)
       __Pyx_GOTREF(__pyx_t_2);
     }
     __pyx_t_6 = __pyx_t_2;
@@ -4520,7 +5005,7 @@ static PyObject *__pyx_pf_5dmrec_5carve_2scan_file(CYTHON_UNUSED PyObject *__pyx
           __pyx_v_fh = __pyx_t_6;
           __pyx_t_6 = 0;
 
-          /* "dmrec/carve.py":47
+          /* "dmrec/carve.py":49
  *     """Scan a DM data file: auto page size, extract rows (live + deleted)."""
  *     with open(path, "rb") as fh:
  *         data = fh.read()             # <<<<<<<<<<<<<<
@@ -4534,13 +5019,13 @@ static PyObject *__pyx_pf_5dmrec_5carve_2scan_file(CYTHON_UNUSED PyObject *__pyx
             PyObject *__pyx_callargs[2] = {__pyx_t_1, NULL};
             __pyx_t_6 = __Pyx_PyObject_FastCallMethod((PyObject*)__pyx_mstate_global->__pyx_n_u_read, __pyx_callargs+__pyx_t_3, (1-__pyx_t_3) | (1*__Pyx_PY_VECTORCALL_ARGUMENTS_OFFSET));
             __Pyx_XDECREF(__pyx_t_1); __pyx_t_1 = 0;
-            if (unlikely(!__pyx_t_6)) __PYX_ERR(0, 47, __pyx_L7_error)
+            if (unlikely(!__pyx_t_6)) __PYX_ERR(0, 49, __pyx_L7_error)
             __Pyx_GOTREF(__pyx_t_6);
           }
           __pyx_v_data = __pyx_t_6;
           __pyx_t_6 = 0;
 
-          /* "dmrec/carve.py":46
+          /* "dmrec/carve.py":48
  *               layout: str = "dmdul", charset: str = "gbk") -> Dict:
  *     """Scan a DM data file: auto page size, extract rows (live + deleted)."""
  *     with open(path, "rb") as fh:             # <<<<<<<<<<<<<<
@@ -4559,23 +5044,23 @@ static PyObject *__pyx_pf_5dmrec_5carve_2scan_file(CYTHON_UNUSED PyObject *__pyx
         __Pyx_XDECREF(__pyx_t_6); __pyx_t_6 = 0;
         /*except:*/ {
           __Pyx_AddTraceback("dmrec.carve.scan_file", __pyx_clineno, __pyx_lineno, __pyx_filename);
-          if (__Pyx_GetException(&__pyx_t_6, &__pyx_t_1, &__pyx_t_2) < 0) __PYX_ERR(0, 46, __pyx_L9_except_error)
+          if (__Pyx_GetException(&__pyx_t_6, &__pyx_t_1, &__pyx_t_2) < 0) __PYX_ERR(0, 48, __pyx_L9_except_error)
           __Pyx_XGOTREF(__pyx_t_6);
           __Pyx_XGOTREF(__pyx_t_1);
           __Pyx_XGOTREF(__pyx_t_2);
           {
             PyObject* __pyx_temp[3] = {__pyx_t_6, __pyx_t_1, __pyx_t_2};
-            __pyx_t_5 = __Pyx_PyTuple_FromArray(__pyx_temp, 3); if (unlikely(!__pyx_t_5)) __PYX_ERR(0, 46, __pyx_L9_except_error)
+            __pyx_t_5 = __Pyx_PyTuple_FromArray(__pyx_temp, 3); if (unlikely(!__pyx_t_5)) __PYX_ERR(0, 48, __pyx_L9_except_error)
             __Pyx_GOTREF(__pyx_t_5);
           }
           __pyx_t_10 = __Pyx_PyObject_Call(__pyx_t_4, __pyx_t_5, NULL);
           __Pyx_DECREF(__pyx_t_4); __pyx_t_4 = 0;
           __Pyx_DECREF(__pyx_t_5); __pyx_t_5 = 0;
-          if (unlikely(!__pyx_t_10)) __PYX_ERR(0, 46, __pyx_L9_except_error)
+          if (unlikely(!__pyx_t_10)) __PYX_ERR(0, 48, __pyx_L9_except_error)
           __Pyx_GOTREF(__pyx_t_10);
           __pyx_t_11 = __Pyx_PyObject_IsTrue(__pyx_t_10);
           __Pyx_DECREF(__pyx_t_10); __pyx_t_10 = 0;
-          if (__pyx_t_11 < (0)) __PYX_ERR(0, 46, __pyx_L9_except_error)
+          if (__pyx_t_11 < (0)) __PYX_ERR(0, 48, __pyx_L9_except_error)
           __pyx_t_12 = (!__pyx_t_11);
 
 
@@ -4586,7 +5071,7 @@ static PyObject *__pyx_pf_5dmrec_5carve_2scan_file(CYTHON_UNUSED PyObject *__pyx
             __Pyx_XGIVEREF(__pyx_t_2);
             __Pyx_ErrRestoreWithState(__pyx_t_6, __pyx_t_1, __pyx_t_2);
             __pyx_t_6 = 0;  __pyx_t_1 = 0;  __pyx_t_2 = 0; 
-            __PYX_ERR(0, 46, __pyx_L9_except_error)
+            __PYX_ERR(0, 48, __pyx_L9_except_error)
           }
           __Pyx_XDECREF(__pyx_t_6); __pyx_t_6 = 0;
           __Pyx_XDECREF(__pyx_t_1); __pyx_t_1 = 0;
@@ -4612,7 +5097,7 @@ static PyObject *__pyx_pf_5dmrec_5carve_2scan_file(CYTHON_UNUSED PyObject *__pyx
         if (__pyx_t_4) {
           __pyx_t_9 = __Pyx_PyObject_Call(__pyx_t_4, __pyx_mstate_global->__pyx_tuple[2], NULL);
           __Pyx_DECREF(__pyx_t_4); __pyx_t_4 = 0;
-          if (unlikely(!__pyx_t_9)) __PYX_ERR(0, 46, __pyx_L1_error)
+          if (unlikely(!__pyx_t_9)) __PYX_ERR(0, 48, __pyx_L1_error)
           __Pyx_GOTREF(__pyx_t_9);
           __Pyx_DECREF(__pyx_t_9); __pyx_t_9 = 0;
         }
@@ -4627,7 +5112,7 @@ static PyObject *__pyx_pf_5dmrec_5carve_2scan_file(CYTHON_UNUSED PyObject *__pyx
     __pyx_L16:;
   }
 
-  /* "dmrec/carve.py":48
+  /* "dmrec/carve.py":50
  *     with open(path, "rb") as fh:
  *         data = fh.read()
  *     ps = probe_page_size(data)             # <<<<<<<<<<<<<<
@@ -4635,9 +5120,9 @@ static PyObject *__pyx_pf_5dmrec_5carve_2scan_file(CYTHON_UNUSED PyObject *__pyx
  *         raise ValueError("not a DM data file (no valid pages found): %s"
 */
   __pyx_t_1 = NULL;
-  __Pyx_GetModuleGlobalName(__pyx_t_6, __pyx_mstate_global->__pyx_n_u_probe_page_size); if (unlikely(!__pyx_t_6)) __PYX_ERR(0, 48, __pyx_L1_error)
+  __Pyx_GetModuleGlobalName(__pyx_t_6, __pyx_mstate_global->__pyx_n_u_probe_page_size); if (unlikely(!__pyx_t_6)) __PYX_ERR(0, 50, __pyx_L1_error)
   __Pyx_GOTREF(__pyx_t_6);
-  if (unlikely(!__pyx_v_data)) { __Pyx_RaiseUnboundLocalError("data"); __PYX_ERR(0, 48, __pyx_L1_error) }
+  if (unlikely(!__pyx_v_data)) { __Pyx_RaiseUnboundLocalError("data"); __PYX_ERR(0, 50, __pyx_L1_error) }
   __pyx_t_3 = 1;
   #if CYTHON_UNPACK_METHODS
   if (unlikely(PyMethod_Check(__pyx_t_6))) {
@@ -4655,13 +5140,13 @@ static PyObject *__pyx_pf_5dmrec_5carve_2scan_file(CYTHON_UNUSED PyObject *__pyx
     __pyx_t_2 = __Pyx_PyObject_FastCall((PyObject*)__pyx_t_6, __pyx_callargs+__pyx_t_3, (2-__pyx_t_3) | (__pyx_t_3*__Pyx_PY_VECTORCALL_ARGUMENTS_OFFSET));
     __Pyx_XDECREF(__pyx_t_1); __pyx_t_1 = 0;
     __Pyx_DECREF(__pyx_t_6); __pyx_t_6 = 0;
-    if (unlikely(!__pyx_t_2)) __PYX_ERR(0, 48, __pyx_L1_error)
+    if (unlikely(!__pyx_t_2)) __PYX_ERR(0, 50, __pyx_L1_error)
     __Pyx_GOTREF(__pyx_t_2);
   }
   __pyx_v_ps = __pyx_t_2;
   __pyx_t_2 = 0;
 
-  /* "dmrec/carve.py":49
+  /* "dmrec/carve.py":51
  *         data = fh.read()
  *     ps = probe_page_size(data)
  *     if ps is None:             # <<<<<<<<<<<<<<
@@ -4672,7 +5157,7 @@ static PyObject *__pyx_pf_5dmrec_5carve_2scan_file(CYTHON_UNUSED PyObject *__pyx
   if (unlikely(__pyx_t_12)) {
 
 
-    /* "dmrec/carve.py":50
+    /* "dmrec/carve.py":52
  *     ps = probe_page_size(data)
  *     if ps is None:
  *         raise ValueError("not a DM data file (no valid pages found): %s"             # <<<<<<<<<<<<<<
@@ -4681,14 +5166,14 @@ static PyObject *__pyx_pf_5dmrec_5carve_2scan_file(CYTHON_UNUSED PyObject *__pyx
 */
     __pyx_t_6 = NULL;
 
-    /* "dmrec/carve.py":51
+    /* "dmrec/carve.py":53
  *     if ps is None:
  *         raise ValueError("not a DM data file (no valid pages found): %s"
  *                          % path)             # <<<<<<<<<<<<<<
  *     rows: List[dict] = []
- *     pages_hit = 0
+ *     bad_rowid_fixed = 0
 */
-    __pyx_t_1 = PyUnicode_Format(__pyx_mstate_global->__pyx_kp_u_not_a_DM_data_file_no_valid_page, __pyx_v_path); if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 51, __pyx_L1_error)
+    __pyx_t_1 = PyUnicode_Format(__pyx_mstate_global->__pyx_kp_u_not_a_DM_data_file_no_valid_page, __pyx_v_path); if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 53, __pyx_L1_error)
     __Pyx_GOTREF(__pyx_t_1);
     __pyx_t_3 = 1;
     {
@@ -4696,14 +5181,14 @@ static PyObject *__pyx_pf_5dmrec_5carve_2scan_file(CYTHON_UNUSED PyObject *__pyx
       __pyx_t_2 = __Pyx_PyObject_FastCall((PyObject*)(((PyTypeObject*)PyExc_ValueError)), __pyx_callargs+__pyx_t_3, (2-__pyx_t_3) | (__pyx_t_3*__Pyx_PY_VECTORCALL_ARGUMENTS_OFFSET));
       __Pyx_XDECREF(__pyx_t_6); __pyx_t_6 = 0;
       __Pyx_DECREF(__pyx_t_1); __pyx_t_1 = 0;
-      if (unlikely(!__pyx_t_2)) __PYX_ERR(0, 50, __pyx_L1_error)
+      if (unlikely(!__pyx_t_2)) __PYX_ERR(0, 52, __pyx_L1_error)
       __Pyx_GOTREF(__pyx_t_2);
     }
     __Pyx_Raise(__pyx_t_2, 0, 0, 0);
     __Pyx_DECREF(__pyx_t_2); __pyx_t_2 = 0;
-    __PYX_ERR(0, 50, __pyx_L1_error)
+    __PYX_ERR(0, 52, __pyx_L1_error)
 
-    /* "dmrec/carve.py":49
+    /* "dmrec/carve.py":51
  *         data = fh.read()
  *     ps = probe_page_size(data)
  *     if ps is None:             # <<<<<<<<<<<<<<
@@ -4712,21 +5197,31 @@ static PyObject *__pyx_pf_5dmrec_5carve_2scan_file(CYTHON_UNUSED PyObject *__pyx
 */
   }
 
-  /* "dmrec/carve.py":52
+  /* "dmrec/carve.py":54
  *         raise ValueError("not a DM data file (no valid pages found): %s"
  *                          % path)
  *     rows: List[dict] = []             # <<<<<<<<<<<<<<
+ *     bad_rowid_fixed = 0
  *     pages_hit = 0
- *     pages_seen = len(data) // ps
 */
-  __pyx_t_2 = PyList_New(0); if (unlikely(!__pyx_t_2)) __PYX_ERR(0, 52, __pyx_L1_error)
+  __pyx_t_2 = PyList_New(0); if (unlikely(!__pyx_t_2)) __PYX_ERR(0, 54, __pyx_L1_error)
   __Pyx_GOTREF(__pyx_t_2);
   __pyx_v_rows = ((PyObject*)__pyx_t_2);
   __pyx_t_2 = 0;
 
-  /* "dmrec/carve.py":53
+  /* "dmrec/carve.py":55
  *                          % path)
  *     rows: List[dict] = []
+ *     bad_rowid_fixed = 0             # <<<<<<<<<<<<<<
+ *     pages_hit = 0
+ *     pages_seen = len(data) // ps
+*/
+  __Pyx_INCREF(__pyx_mstate_global->__pyx_int_0);
+  __pyx_v_bad_rowid_fixed = __pyx_mstate_global->__pyx_int_0;
+
+  /* "dmrec/carve.py":56
+ *     rows: List[dict] = []
+ *     bad_rowid_fixed = 0
  *     pages_hit = 0             # <<<<<<<<<<<<<<
  *     pages_seen = len(data) // ps
  *     bad = 0
@@ -4734,25 +5229,25 @@ static PyObject *__pyx_pf_5dmrec_5carve_2scan_file(CYTHON_UNUSED PyObject *__pyx
   __Pyx_INCREF(__pyx_mstate_global->__pyx_int_0);
   __pyx_v_pages_hit = __pyx_mstate_global->__pyx_int_0;
 
-  /* "dmrec/carve.py":54
- *     rows: List[dict] = []
+  /* "dmrec/carve.py":57
+ *     bad_rowid_fixed = 0
  *     pages_hit = 0
  *     pages_seen = len(data) // ps             # <<<<<<<<<<<<<<
  *     bad = 0
  *     protected = ps in (16384, 32768)
 */
-  if (unlikely(!__pyx_v_data)) { __Pyx_RaiseUnboundLocalError("data"); __PYX_ERR(0, 54, __pyx_L1_error) }
-  __pyx_t_13 = PyObject_Length(__pyx_v_data); if (unlikely(__pyx_t_13 == ((Py_ssize_t)-1))) __PYX_ERR(0, 54, __pyx_L1_error)
-  __pyx_t_2 = PyLong_FromSsize_t(__pyx_t_13); if (unlikely(!__pyx_t_2)) __PYX_ERR(0, 54, __pyx_L1_error)
+  if (unlikely(!__pyx_v_data)) { __Pyx_RaiseUnboundLocalError("data"); __PYX_ERR(0, 57, __pyx_L1_error) }
+  __pyx_t_13 = PyObject_Length(__pyx_v_data); if (unlikely(__pyx_t_13 == ((Py_ssize_t)-1))) __PYX_ERR(0, 57, __pyx_L1_error)
+  __pyx_t_2 = PyLong_FromSsize_t(__pyx_t_13); if (unlikely(!__pyx_t_2)) __PYX_ERR(0, 57, __pyx_L1_error)
   __Pyx_GOTREF(__pyx_t_2);
 
-  __pyx_t_1 = PyNumber_FloorDivide(__pyx_t_2, __pyx_v_ps); if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 54, __pyx_L1_error)
+  __pyx_t_1 = PyNumber_FloorDivide(__pyx_t_2, __pyx_v_ps); if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 57, __pyx_L1_error)
   __Pyx_GOTREF(__pyx_t_1);
   __Pyx_DECREF(__pyx_t_2); __pyx_t_2 = 0;
   __pyx_v_pages_seen = __pyx_t_1;
   __pyx_t_1 = 0;
 
-  /* "dmrec/carve.py":55
+  /* "dmrec/carve.py":58
  *     pages_hit = 0
  *     pages_seen = len(data) // ps
  *     bad = 0             # <<<<<<<<<<<<<<
@@ -4762,7 +5257,7 @@ static PyObject *__pyx_pf_5dmrec_5carve_2scan_file(CYTHON_UNUSED PyObject *__pyx
   __Pyx_INCREF(__pyx_mstate_global->__pyx_int_0);
   __pyx_v_bad = __pyx_mstate_global->__pyx_int_0;
 
-  /* "dmrec/carve.py":56
+  /* "dmrec/carve.py":59
  *     pages_seen = len(data) // ps
  *     bad = 0
  *     protected = ps in (16384, 32768)             # <<<<<<<<<<<<<<
@@ -4771,7 +5266,7 @@ static PyObject *__pyx_pf_5dmrec_5carve_2scan_file(CYTHON_UNUSED PyObject *__pyx
 */
   __Pyx_INCREF(__pyx_v_ps);
   __pyx_t_1 = __pyx_v_ps;
-  __pyx_t_11 = (__Pyx_PyLong_BoolEqObjC(__pyx_t_1, __pyx_mstate_global->__pyx_int_16384, 0x4000, 0)); if (unlikely((__pyx_t_11 < 0))) __PYX_ERR(0, 56, __pyx_L1_error)
+  __pyx_t_11 = (__Pyx_PyLong_BoolEqObjC(__pyx_t_1, __pyx_mstate_global->__pyx_int_16384, 0x4000, 0)); if (unlikely((__pyx_t_11 < 0))) __PYX_ERR(0, 59, __pyx_L1_error)
   if (!__pyx_t_11) {
 
   } else {
@@ -4780,7 +5275,7 @@ static PyObject *__pyx_pf_5dmrec_5carve_2scan_file(CYTHON_UNUSED PyObject *__pyx
 
     goto __pyx_L18_bool_binop_done;
   }
-  __pyx_t_11 = (__Pyx_PyLong_BoolEqObjC(__pyx_t_1, __pyx_mstate_global->__pyx_int_32768, 0x8000, 0)); if (unlikely((__pyx_t_11 < 0))) __PYX_ERR(0, 56, __pyx_L1_error)
+  __pyx_t_11 = (__Pyx_PyLong_BoolEqObjC(__pyx_t_1, __pyx_mstate_global->__pyx_int_32768, 0x8000, 0)); if (unlikely((__pyx_t_11 < 0))) __PYX_ERR(0, 59, __pyx_L1_error)
 
   __pyx_t_12 = __pyx_t_11;
 
@@ -4789,7 +5284,7 @@ static PyObject *__pyx_pf_5dmrec_5carve_2scan_file(CYTHON_UNUSED PyObject *__pyx
   __pyx_v_protected = __pyx_t_12;
 
 
-  /* "dmrec/carve.py":57
+  /* "dmrec/carve.py":60
  *     bad = 0
  *     protected = ps in (16384, 32768)
  *     for i, pg in parse_stream(data, ps, protected):             # <<<<<<<<<<<<<<
@@ -4797,10 +5292,10 @@ static PyObject *__pyx_pf_5dmrec_5carve_2scan_file(CYTHON_UNUSED PyObject *__pyx
  *         if not pg.is_data_page:
 */
   __pyx_t_2 = NULL;
-  __Pyx_GetModuleGlobalName(__pyx_t_6, __pyx_mstate_global->__pyx_n_u_parse_stream); if (unlikely(!__pyx_t_6)) __PYX_ERR(0, 57, __pyx_L1_error)
+  __Pyx_GetModuleGlobalName(__pyx_t_6, __pyx_mstate_global->__pyx_n_u_parse_stream); if (unlikely(!__pyx_t_6)) __PYX_ERR(0, 60, __pyx_L1_error)
   __Pyx_GOTREF(__pyx_t_6);
-  if (unlikely(!__pyx_v_data)) { __Pyx_RaiseUnboundLocalError("data"); __PYX_ERR(0, 57, __pyx_L1_error) }
-  __pyx_t_5 = __Pyx_PyBool_FromLong(__pyx_v_protected); if (unlikely(!__pyx_t_5)) __PYX_ERR(0, 57, __pyx_L1_error)
+  if (unlikely(!__pyx_v_data)) { __Pyx_RaiseUnboundLocalError("data"); __PYX_ERR(0, 60, __pyx_L1_error) }
+  __pyx_t_5 = __Pyx_PyBool_FromLong(__pyx_v_protected); if (unlikely(!__pyx_t_5)) __PYX_ERR(0, 60, __pyx_L1_error)
   __Pyx_GOTREF(__pyx_t_5);
   __pyx_t_3 = 1;
   #if CYTHON_UNPACK_METHODS
@@ -4820,7 +5315,7 @@ static PyObject *__pyx_pf_5dmrec_5carve_2scan_file(CYTHON_UNUSED PyObject *__pyx
     __Pyx_XDECREF(__pyx_t_2); __pyx_t_2 = 0;
     __Pyx_DECREF(__pyx_t_5); __pyx_t_5 = 0;
     __Pyx_DECREF(__pyx_t_6); __pyx_t_6 = 0;
-    if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 57, __pyx_L1_error)
+    if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 60, __pyx_L1_error)
     __Pyx_GOTREF(__pyx_t_1);
   }
   if (likely(PyList_CheckExact(__pyx_t_1)) || PyTuple_CheckExact(__pyx_t_1)) {
@@ -4828,9 +5323,9 @@ static PyObject *__pyx_pf_5dmrec_5carve_2scan_file(CYTHON_UNUSED PyObject *__pyx
     __pyx_t_13 = 0;
     __pyx_t_14 = NULL;
   } else {
-    __pyx_t_13 = -1; __pyx_t_6 = PyObject_GetIter(__pyx_t_1); if (unlikely(!__pyx_t_6)) __PYX_ERR(0, 57, __pyx_L1_error)
+    __pyx_t_13 = -1; __pyx_t_6 = PyObject_GetIter(__pyx_t_1); if (unlikely(!__pyx_t_6)) __PYX_ERR(0, 60, __pyx_L1_error)
     __Pyx_GOTREF(__pyx_t_6);
-    __pyx_t_14 = (CYTHON_COMPILING_IN_LIMITED_API) ? PyIter_Next : __Pyx_PyObject_GetIterNextFunc(__pyx_t_6); if (unlikely(!__pyx_t_14)) __PYX_ERR(0, 57, __pyx_L1_error)
+    __pyx_t_14 = (CYTHON_COMPILING_IN_LIMITED_API) ? PyIter_Next : __Pyx_PyObject_GetIterNextFunc(__pyx_t_6); if (unlikely(!__pyx_t_14)) __PYX_ERR(0, 60, __pyx_L1_error)
   }
   __Pyx_DECREF(__pyx_t_1); __pyx_t_1 = 0;
   for (;;) {
@@ -4839,7 +5334,7 @@ static PyObject *__pyx_pf_5dmrec_5carve_2scan_file(CYTHON_UNUSED PyObject *__pyx
         {
           Py_ssize_t __pyx_temp = __Pyx_PyList_GET_SIZE(__pyx_t_6);
           #if !CYTHON_ASSUME_SAFE_SIZE
-          if (unlikely((__pyx_temp < 0))) __PYX_ERR(0, 57, __pyx_L1_error)
+          if (unlikely((__pyx_temp < 0))) __PYX_ERR(0, 60, __pyx_L1_error)
           #endif
           if (__pyx_t_13 >= __pyx_temp) break;
         }
@@ -4849,7 +5344,7 @@ static PyObject *__pyx_pf_5dmrec_5carve_2scan_file(CYTHON_UNUSED PyObject *__pyx
         {
           Py_ssize_t __pyx_temp = __Pyx_PyTuple_GET_SIZE(__pyx_t_6);
           #if !CYTHON_ASSUME_SAFE_SIZE
-          if (unlikely((__pyx_temp < 0))) __PYX_ERR(0, 57, __pyx_L1_error)
+          if (unlikely((__pyx_temp < 0))) __PYX_ERR(0, 60, __pyx_L1_error)
           #endif
           if (__pyx_t_13 >= __pyx_temp) break;
         }
@@ -4860,13 +5355,13 @@ static PyObject *__pyx_pf_5dmrec_5carve_2scan_file(CYTHON_UNUSED PyObject *__pyx
         #endif
         ++__pyx_t_13;
       }
-      if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 57, __pyx_L1_error)
+      if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 60, __pyx_L1_error)
     } else {
       __pyx_t_1 = __pyx_t_14(__pyx_t_6);
       if (unlikely(!__pyx_t_1)) {
         PyObject* exc_type = PyErr_Occurred();
         if (exc_type) {
-          if (unlikely(!__Pyx_PyErr_GivenExceptionMatches(exc_type, PyExc_StopIteration))) __PYX_ERR(0, 57, __pyx_L1_error)
+          if (unlikely(!__Pyx_PyErr_GivenExceptionMatches(exc_type, PyExc_StopIteration))) __PYX_ERR(0, 60, __pyx_L1_error)
           PyErr_Clear();
         }
         break;
@@ -4879,7 +5374,7 @@ static PyObject *__pyx_pf_5dmrec_5carve_2scan_file(CYTHON_UNUSED PyObject *__pyx
       if (unlikely(size != 2)) {
         if (size > 2) __Pyx_RaiseTooManyValuesError(2);
         else if (size >= 0) __Pyx_RaiseNeedMoreValuesError(size);
-        __PYX_ERR(0, 57, __pyx_L1_error)
+        __PYX_ERR(0, 60, __pyx_L1_error)
       }
       #if CYTHON_ASSUME_SAFE_MACROS && !CYTHON_AVOID_BORROWED_REFS
       if (likely(PyTuple_CheckExact(sequence))) {
@@ -4889,22 +5384,22 @@ static PyObject *__pyx_pf_5dmrec_5carve_2scan_file(CYTHON_UNUSED PyObject *__pyx
         __Pyx_INCREF(__pyx_t_2);
       } else {
         __pyx_t_5 = __Pyx_PyList_GET_ITEM_REF(sequence, 0, __Pyx_ReferenceSharing_SharedReference);
-        if (unlikely(!__pyx_t_5)) __PYX_ERR(0, 57, __pyx_L1_error)
+        if (unlikely(!__pyx_t_5)) __PYX_ERR(0, 60, __pyx_L1_error)
         __Pyx_XGOTREF(__pyx_t_5);
         __pyx_t_2 = __Pyx_PyList_GET_ITEM_REF(sequence, 1, __Pyx_ReferenceSharing_SharedReference);
-        if (unlikely(!__pyx_t_2)) __PYX_ERR(0, 57, __pyx_L1_error)
+        if (unlikely(!__pyx_t_2)) __PYX_ERR(0, 60, __pyx_L1_error)
         __Pyx_XGOTREF(__pyx_t_2);
       }
       #else
-      __pyx_t_5 = __Pyx_PySequence_ITEM(sequence, 0); if (unlikely(!__pyx_t_5)) __PYX_ERR(0, 57, __pyx_L1_error)
+      __pyx_t_5 = __Pyx_PySequence_ITEM(sequence, 0); if (unlikely(!__pyx_t_5)) __PYX_ERR(0, 60, __pyx_L1_error)
       __Pyx_GOTREF(__pyx_t_5);
-      __pyx_t_2 = __Pyx_PySequence_ITEM(sequence, 1); if (unlikely(!__pyx_t_2)) __PYX_ERR(0, 57, __pyx_L1_error)
+      __pyx_t_2 = __Pyx_PySequence_ITEM(sequence, 1); if (unlikely(!__pyx_t_2)) __PYX_ERR(0, 60, __pyx_L1_error)
       __Pyx_GOTREF(__pyx_t_2);
       #endif
       __Pyx_DECREF(__pyx_t_1); __pyx_t_1 = 0;
     } else {
       Py_ssize_t index = -1;
-      __pyx_t_15 = PyObject_GetIter(__pyx_t_1); if (unlikely(!__pyx_t_15)) __PYX_ERR(0, 57, __pyx_L1_error)
+      __pyx_t_15 = PyObject_GetIter(__pyx_t_1); if (unlikely(!__pyx_t_15)) __PYX_ERR(0, 60, __pyx_L1_error)
       __Pyx_GOTREF(__pyx_t_15);
       __Pyx_DECREF(__pyx_t_1); __pyx_t_1 = 0;
       __pyx_t_16 = (CYTHON_COMPILING_IN_LIMITED_API) ? PyIter_Next : __Pyx_PyObject_GetIterNextFunc(__pyx_t_15);
@@ -4912,7 +5407,7 @@ static PyObject *__pyx_pf_5dmrec_5carve_2scan_file(CYTHON_UNUSED PyObject *__pyx
       __Pyx_GOTREF(__pyx_t_5);
       index = 1; __pyx_t_2 = __pyx_t_16(__pyx_t_15); if (unlikely(!__pyx_t_2)) goto __pyx_L22_unpacking_failed;
       __Pyx_GOTREF(__pyx_t_2);
-      if (__Pyx_IternextUnpackEndCheck(__pyx_t_16(__pyx_t_15), 2) < (0)) __PYX_ERR(0, 57, __pyx_L1_error)
+      if (__Pyx_IternextUnpackEndCheck(__pyx_t_16(__pyx_t_15), 2) < (0)) __PYX_ERR(0, 60, __pyx_L1_error)
       __pyx_t_16 = NULL;
       __Pyx_DECREF(__pyx_t_15); __pyx_t_15 = 0;
       goto __pyx_L23_unpacking_done;
@@ -4920,7 +5415,7 @@ static PyObject *__pyx_pf_5dmrec_5carve_2scan_file(CYTHON_UNUSED PyObject *__pyx
       __Pyx_DECREF(__pyx_t_15); __pyx_t_15 = 0;
       __pyx_t_16 = NULL;
       if (__Pyx_IterFinish() == 0) __Pyx_RaiseNeedMoreValuesError(index);
-      __PYX_ERR(0, 57, __pyx_L1_error)
+      __PYX_ERR(0, 60, __pyx_L1_error)
       __pyx_L23_unpacking_done:;
     }
     __Pyx_XDECREF_SET(__pyx_v_i, __pyx_t_5);
@@ -4928,28 +5423,28 @@ static PyObject *__pyx_pf_5dmrec_5carve_2scan_file(CYTHON_UNUSED PyObject *__pyx
     __Pyx_XDECREF_SET(__pyx_v_pg, __pyx_t_2);
     __pyx_t_2 = 0;
 
-    /* "dmrec/carve.py":58
+    /* "dmrec/carve.py":61
  *     protected = ps in (16384, 32768)
  *     for i, pg in parse_stream(data, ps, protected):
  *         pages_hit += 1             # <<<<<<<<<<<<<<
  *         if not pg.is_data_page:
  *             continue
 */
-    __pyx_t_1 = __Pyx_PyLong_AddObjC(__pyx_v_pages_hit, __pyx_mstate_global->__pyx_int_1, 1, 1, 0); if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 58, __pyx_L1_error)
+    __pyx_t_1 = __Pyx_PyLong_AddObjC(__pyx_v_pages_hit, __pyx_mstate_global->__pyx_int_1, 1, 1, 0); if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 61, __pyx_L1_error)
     __Pyx_GOTREF(__pyx_t_1);
     __Pyx_DECREF_SET(__pyx_v_pages_hit, ((PyObject*)__pyx_t_1));
     __pyx_t_1 = 0;
 
-    /* "dmrec/carve.py":59
+    /* "dmrec/carve.py":62
  *     for i, pg in parse_stream(data, ps, protected):
  *         pages_hit += 1
  *         if not pg.is_data_page:             # <<<<<<<<<<<<<<
  *             continue
  *         for r in pg.rows:
 */
-    __pyx_t_1 = __Pyx_PyObject_GetAttrStr(__pyx_v_pg, __pyx_mstate_global->__pyx_n_u_is_data_page); if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 59, __pyx_L1_error)
+    __pyx_t_1 = __Pyx_PyObject_GetAttrStr(__pyx_v_pg, __pyx_mstate_global->__pyx_n_u_is_data_page); if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 62, __pyx_L1_error)
     __Pyx_GOTREF(__pyx_t_1);
-    __pyx_t_12 = __Pyx_PyObject_IsTrue(__pyx_t_1); if (unlikely((__pyx_t_12 < 0))) __PYX_ERR(0, 59, __pyx_L1_error)
+    __pyx_t_12 = __Pyx_PyObject_IsTrue(__pyx_t_1); if (unlikely((__pyx_t_12 < 0))) __PYX_ERR(0, 62, __pyx_L1_error)
     __Pyx_DECREF(__pyx_t_1); __pyx_t_1 = 0;
     __pyx_t_11 = (!__pyx_t_12);
 
@@ -4957,7 +5452,7 @@ static PyObject *__pyx_pf_5dmrec_5carve_2scan_file(CYTHON_UNUSED PyObject *__pyx
     if (__pyx_t_11) {
 
 
-      /* "dmrec/carve.py":60
+      /* "dmrec/carve.py":63
  *         pages_hit += 1
  *         if not pg.is_data_page:
  *             continue             # <<<<<<<<<<<<<<
@@ -4966,7 +5461,7 @@ static PyObject *__pyx_pf_5dmrec_5carve_2scan_file(CYTHON_UNUSED PyObject *__pyx
 */
       goto __pyx_L20_continue;
 
-      /* "dmrec/carve.py":59
+      /* "dmrec/carve.py":62
  *     for i, pg in parse_stream(data, ps, protected):
  *         pages_hit += 1
  *         if not pg.is_data_page:             # <<<<<<<<<<<<<<
@@ -4975,23 +5470,23 @@ static PyObject *__pyx_pf_5dmrec_5carve_2scan_file(CYTHON_UNUSED PyObject *__pyx
 */
     }
 
-    /* "dmrec/carve.py":61
+    /* "dmrec/carve.py":64
  *         if not pg.is_data_page:
  *             continue
  *         for r in pg.rows:             # <<<<<<<<<<<<<<
  *             try:
  *                 if layout == "real":
 */
-    __pyx_t_1 = __Pyx_PyObject_GetAttrStr(__pyx_v_pg, __pyx_mstate_global->__pyx_n_u_rows); if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 61, __pyx_L1_error)
+    __pyx_t_1 = __Pyx_PyObject_GetAttrStr(__pyx_v_pg, __pyx_mstate_global->__pyx_n_u_rows); if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 64, __pyx_L1_error)
     __Pyx_GOTREF(__pyx_t_1);
     if (likely(PyList_CheckExact(__pyx_t_1)) || PyTuple_CheckExact(__pyx_t_1)) {
       __pyx_t_2 = __pyx_t_1; __Pyx_INCREF(__pyx_t_2);
       __pyx_t_17 = 0;
       __pyx_t_18 = NULL;
     } else {
-      __pyx_t_17 = -1; __pyx_t_2 = PyObject_GetIter(__pyx_t_1); if (unlikely(!__pyx_t_2)) __PYX_ERR(0, 61, __pyx_L1_error)
+      __pyx_t_17 = -1; __pyx_t_2 = PyObject_GetIter(__pyx_t_1); if (unlikely(!__pyx_t_2)) __PYX_ERR(0, 64, __pyx_L1_error)
       __Pyx_GOTREF(__pyx_t_2);
-      __pyx_t_18 = (CYTHON_COMPILING_IN_LIMITED_API) ? PyIter_Next : __Pyx_PyObject_GetIterNextFunc(__pyx_t_2); if (unlikely(!__pyx_t_18)) __PYX_ERR(0, 61, __pyx_L1_error)
+      __pyx_t_18 = (CYTHON_COMPILING_IN_LIMITED_API) ? PyIter_Next : __Pyx_PyObject_GetIterNextFunc(__pyx_t_2); if (unlikely(!__pyx_t_18)) __PYX_ERR(0, 64, __pyx_L1_error)
     }
     __Pyx_DECREF(__pyx_t_1); __pyx_t_1 = 0;
     for (;;) {
@@ -5000,7 +5495,7 @@ static PyObject *__pyx_pf_5dmrec_5carve_2scan_file(CYTHON_UNUSED PyObject *__pyx
           {
             Py_ssize_t __pyx_temp = __Pyx_PyList_GET_SIZE(__pyx_t_2);
             #if !CYTHON_ASSUME_SAFE_SIZE
-            if (unlikely((__pyx_temp < 0))) __PYX_ERR(0, 61, __pyx_L1_error)
+            if (unlikely((__pyx_temp < 0))) __PYX_ERR(0, 64, __pyx_L1_error)
             #endif
             if (__pyx_t_17 >= __pyx_temp) break;
           }
@@ -5010,7 +5505,7 @@ static PyObject *__pyx_pf_5dmrec_5carve_2scan_file(CYTHON_UNUSED PyObject *__pyx
           {
             Py_ssize_t __pyx_temp = __Pyx_PyTuple_GET_SIZE(__pyx_t_2);
             #if !CYTHON_ASSUME_SAFE_SIZE
-            if (unlikely((__pyx_temp < 0))) __PYX_ERR(0, 61, __pyx_L1_error)
+            if (unlikely((__pyx_temp < 0))) __PYX_ERR(0, 64, __pyx_L1_error)
             #endif
             if (__pyx_t_17 >= __pyx_temp) break;
           }
@@ -5021,13 +5516,13 @@ static PyObject *__pyx_pf_5dmrec_5carve_2scan_file(CYTHON_UNUSED PyObject *__pyx
           #endif
           ++__pyx_t_17;
         }
-        if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 61, __pyx_L1_error)
+        if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 64, __pyx_L1_error)
       } else {
         __pyx_t_1 = __pyx_t_18(__pyx_t_2);
         if (unlikely(!__pyx_t_1)) {
           PyObject* exc_type = PyErr_Occurred();
           if (exc_type) {
-            if (unlikely(!__Pyx_PyErr_GivenExceptionMatches(exc_type, PyExc_StopIteration))) __PYX_ERR(0, 61, __pyx_L1_error)
+            if (unlikely(!__Pyx_PyErr_GivenExceptionMatches(exc_type, PyExc_StopIteration))) __PYX_ERR(0, 64, __pyx_L1_error)
             PyErr_Clear();
           }
           break;
@@ -5037,7 +5532,7 @@ static PyObject *__pyx_pf_5dmrec_5carve_2scan_file(CYTHON_UNUSED PyObject *__pyx
       __Pyx_XDECREF_SET(__pyx_v_r, __pyx_t_1);
       __pyx_t_1 = 0;
 
-      /* "dmrec/carve.py":62
+      /* "dmrec/carve.py":65
  *             continue
  *         for r in pg.rows:
  *             try:             # <<<<<<<<<<<<<<
@@ -5053,18 +5548,18 @@ static PyObject *__pyx_pf_5dmrec_5carve_2scan_file(CYTHON_UNUSED PyObject *__pyx
         __Pyx_XGOTREF(__pyx_t_8);
         /*try:*/ {
 
-          /* "dmrec/carve.py":63
+          /* "dmrec/carve.py":66
  *         for r in pg.rows:
  *             try:
  *                 if layout == "real":             # <<<<<<<<<<<<<<
  *                     decoded = decode_row_real(r["body"], cols, charset)
  *                     trx_id = decoded["trx"]
 */
-          __pyx_t_11 = __Pyx_PyObject_CompareBoolEq_str_str(__pyx_v_layout, __pyx_mstate_global->__pyx_n_u_real, Py_EQ); if (unlikely((__pyx_t_11 < 0))) __PYX_ERR(0, 63, __pyx_L27_error)
+          __pyx_t_11 = __Pyx_PyObject_CompareBoolEq_str_str(__pyx_v_layout, __pyx_mstate_global->__pyx_n_u_real, Py_EQ); if (unlikely((__pyx_t_11 < 0))) __PYX_ERR(0, 66, __pyx_L27_error)
           if (__pyx_t_11) {
 
 
-            /* "dmrec/carve.py":64
+            /* "dmrec/carve.py":67
  *             try:
  *                 if layout == "real":
  *                     decoded = decode_row_real(r["body"], cols, charset)             # <<<<<<<<<<<<<<
@@ -5072,9 +5567,9 @@ static PyObject *__pyx_pf_5dmrec_5carve_2scan_file(CYTHON_UNUSED PyObject *__pyx
  *                     # deleted flag (calibrated on a real DM8 MAIN.DBF):
 */
             __pyx_t_5 = NULL;
-            __Pyx_GetModuleGlobalName(__pyx_t_15, __pyx_mstate_global->__pyx_n_u_decode_row_real); if (unlikely(!__pyx_t_15)) __PYX_ERR(0, 64, __pyx_L27_error)
+            __Pyx_GetModuleGlobalName(__pyx_t_15, __pyx_mstate_global->__pyx_n_u_decode_row_real); if (unlikely(!__pyx_t_15)) __PYX_ERR(0, 67, __pyx_L27_error)
             __Pyx_GOTREF(__pyx_t_15);
-            __pyx_t_19 = __Pyx_PyObject_Dict_GetItem(__pyx_v_r, __pyx_mstate_global->__pyx_n_u_body); if (unlikely(!__pyx_t_19)) __PYX_ERR(0, 64, __pyx_L27_error)
+            __pyx_t_19 = __Pyx_PyObject_Dict_GetItem(__pyx_v_r, __pyx_mstate_global->__pyx_n_u_body); if (unlikely(!__pyx_t_19)) __PYX_ERR(0, 67, __pyx_L27_error)
             __Pyx_GOTREF(__pyx_t_19);
             __pyx_t_3 = 1;
             #if CYTHON_UNPACK_METHODS
@@ -5094,37 +5589,37 @@ static PyObject *__pyx_pf_5dmrec_5carve_2scan_file(CYTHON_UNUSED PyObject *__pyx
               __Pyx_XDECREF(__pyx_t_5); __pyx_t_5 = 0;
               __Pyx_DECREF(__pyx_t_19); __pyx_t_19 = 0;
               __Pyx_DECREF(__pyx_t_15); __pyx_t_15 = 0;
-              if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 64, __pyx_L27_error)
+              if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 67, __pyx_L27_error)
               __Pyx_GOTREF(__pyx_t_1);
             }
             __Pyx_XDECREF_SET(__pyx_v_decoded, __pyx_t_1);
             __pyx_t_1 = 0;
 
-            /* "dmrec/carve.py":65
+            /* "dmrec/carve.py":68
  *                 if layout == "real":
  *                     decoded = decode_row_real(r["body"], cols, charset)
  *                     trx_id = decoded["trx"]             # <<<<<<<<<<<<<<
  *                     # deleted flag (calibrated on a real DM8 MAIN.DBF):
  *                     # live rows carry an all-0xFF roll pointer in the trx
 */
-            __pyx_t_1 = __Pyx_PyObject_Dict_GetItem(__pyx_v_decoded, __pyx_mstate_global->__pyx_n_u_trx); if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 65, __pyx_L27_error)
+            __pyx_t_1 = __Pyx_PyObject_Dict_GetItem(__pyx_v_decoded, __pyx_mstate_global->__pyx_n_u_trx); if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 68, __pyx_L27_error)
             __Pyx_GOTREF(__pyx_t_1);
             __Pyx_XDECREF_SET(__pyx_v_trx_id, __pyx_t_1);
             __pyx_t_1 = 0;
 
-            /* "dmrec/carve.py":70
+            /* "dmrec/carve.py":73
  *                     # tail; deleted rows show their undo chain there
  *                     # (alice: ff*7; /: 4f010000/6a00eb...)
  *                     trx_hex = decoded["trx"]             # <<<<<<<<<<<<<<
  *                     if isinstance(trx_hex, str):
  *                         deleted = "ffffffff7fffff" not in trx_hex
 */
-            __pyx_t_1 = __Pyx_PyObject_Dict_GetItem(__pyx_v_decoded, __pyx_mstate_global->__pyx_n_u_trx); if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 70, __pyx_L27_error)
+            __pyx_t_1 = __Pyx_PyObject_Dict_GetItem(__pyx_v_decoded, __pyx_mstate_global->__pyx_n_u_trx); if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 73, __pyx_L27_error)
             __Pyx_GOTREF(__pyx_t_1);
             __Pyx_XDECREF_SET(__pyx_v_trx_hex, __pyx_t_1);
             __pyx_t_1 = 0;
 
-            /* "dmrec/carve.py":71
+            /* "dmrec/carve.py":74
  *                     # (alice: ff*7; /: 4f010000/6a00eb...)
  *                     trx_hex = decoded["trx"]
  *                     if isinstance(trx_hex, str):             # <<<<<<<<<<<<<<
@@ -5135,21 +5630,21 @@ static PyObject *__pyx_pf_5dmrec_5carve_2scan_file(CYTHON_UNUSED PyObject *__pyx
             if (__pyx_t_11) {
 
 
-              /* "dmrec/carve.py":72
+              /* "dmrec/carve.py":75
  *                     trx_hex = decoded["trx"]
  *                     if isinstance(trx_hex, str):
  *                         deleted = "ffffffff7fffff" not in trx_hex             # <<<<<<<<<<<<<<
  *                     else:
  *                         deleted = (b"\xff\xff\xff\xff\x7f\xff\xff"
 */
-              __pyx_t_11 = (__Pyx_PySequence_ContainsTF(__pyx_mstate_global->__pyx_n_u_ffffffff7fffff, __pyx_v_trx_hex, Py_NE)); if (unlikely((__pyx_t_11 < 0))) __PYX_ERR(0, 72, __pyx_L27_error)
-              __pyx_t_1 = __Pyx_PyBool_FromLong(__pyx_t_11); if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 72, __pyx_L27_error)
+              __pyx_t_11 = (__Pyx_PySequence_ContainsTF(__pyx_mstate_global->__pyx_n_u_ffffffff7fffff, __pyx_v_trx_hex, Py_NE)); if (unlikely((__pyx_t_11 < 0))) __PYX_ERR(0, 75, __pyx_L27_error)
+              __pyx_t_1 = __Pyx_PyBool_FromLong(__pyx_t_11); if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 75, __pyx_L27_error)
               __Pyx_GOTREF(__pyx_t_1);
 
               __Pyx_XDECREF_SET(__pyx_v_deleted, __pyx_t_1);
               __pyx_t_1 = 0;
 
-              /* "dmrec/carve.py":71
+              /* "dmrec/carve.py":74
  *                     # (alice: ff*7; /: 4f010000/6a00eb...)
  *                     trx_hex = decoded["trx"]
  *                     if isinstance(trx_hex, str):             # <<<<<<<<<<<<<<
@@ -5159,7 +5654,7 @@ static PyObject *__pyx_pf_5dmrec_5carve_2scan_file(CYTHON_UNUSED PyObject *__pyx
               goto __pyx_L36;
             }
 
-            /* "dmrec/carve.py":75
+            /* "dmrec/carve.py":78
  *                     else:
  *                         deleted = (b"\xff\xff\xff\xff\x7f\xff\xff"
  *                                    not in bytes(trx_hex))             # <<<<<<<<<<<<<<
@@ -5173,12 +5668,12 @@ static PyObject *__pyx_pf_5dmrec_5carve_2scan_file(CYTHON_UNUSED PyObject *__pyx
                 PyObject *__pyx_callargs[2] = {__pyx_t_15, __pyx_v_trx_hex};
                 __pyx_t_1 = __Pyx_PyObject_FastCall((PyObject*)(&PyBytes_Type), __pyx_callargs+__pyx_t_3, (2-__pyx_t_3) | (__pyx_t_3*__Pyx_PY_VECTORCALL_ARGUMENTS_OFFSET));
                 __Pyx_XDECREF(__pyx_t_15); __pyx_t_15 = 0;
-                if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 75, __pyx_L27_error)
+                if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 78, __pyx_L27_error)
                 __Pyx_GOTREF(__pyx_t_1);
               }
-              __pyx_t_11 = (__Pyx_PySequence_ContainsTF(__pyx_mstate_global->__pyx_kp_b__2, __pyx_t_1, Py_NE)); if (unlikely((__pyx_t_11 < 0))) __PYX_ERR(0, 75, __pyx_L27_error)
+              __pyx_t_11 = (__Pyx_PySequence_ContainsTF(__pyx_mstate_global->__pyx_kp_b__2, __pyx_t_1, Py_NE)); if (unlikely((__pyx_t_11 < 0))) __PYX_ERR(0, 78, __pyx_L27_error)
               __Pyx_DECREF(__pyx_t_1); __pyx_t_1 = 0;
-              __pyx_t_1 = __Pyx_PyBool_FromLong(__pyx_t_11); if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 75, __pyx_L27_error)
+              __pyx_t_1 = __Pyx_PyBool_FromLong(__pyx_t_11); if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 78, __pyx_L27_error)
               __Pyx_GOTREF(__pyx_t_1);
 
               __Pyx_XDECREF_SET(__pyx_v_deleted, __pyx_t_1);
@@ -5186,7 +5681,7 @@ static PyObject *__pyx_pf_5dmrec_5carve_2scan_file(CYTHON_UNUSED PyObject *__pyx
             }
             __pyx_L36:;
 
-            /* "dmrec/carve.py":63
+            /* "dmrec/carve.py":66
  *         for r in pg.rows:
  *             try:
  *                 if layout == "real":             # <<<<<<<<<<<<<<
@@ -5196,7 +5691,7 @@ static PyObject *__pyx_pf_5dmrec_5carve_2scan_file(CYTHON_UNUSED PyObject *__pyx
             goto __pyx_L35;
           }
 
-          /* "dmrec/carve.py":77
+          /* "dmrec/carve.py":80
  *                                    not in bytes(trx_hex))
  *                 else:
  *                     decoded = decode_row(r["body"], cols)             # <<<<<<<<<<<<<<
@@ -5205,9 +5700,9 @@ static PyObject *__pyx_pf_5dmrec_5carve_2scan_file(CYTHON_UNUSED PyObject *__pyx
 */
           /*else*/ {
             __pyx_t_15 = NULL;
-            __Pyx_GetModuleGlobalName(__pyx_t_19, __pyx_mstate_global->__pyx_n_u_decode_row); if (unlikely(!__pyx_t_19)) __PYX_ERR(0, 77, __pyx_L27_error)
+            __Pyx_GetModuleGlobalName(__pyx_t_19, __pyx_mstate_global->__pyx_n_u_decode_row); if (unlikely(!__pyx_t_19)) __PYX_ERR(0, 80, __pyx_L27_error)
             __Pyx_GOTREF(__pyx_t_19);
-            __pyx_t_5 = __Pyx_PyObject_Dict_GetItem(__pyx_v_r, __pyx_mstate_global->__pyx_n_u_body); if (unlikely(!__pyx_t_5)) __PYX_ERR(0, 77, __pyx_L27_error)
+            __pyx_t_5 = __Pyx_PyObject_Dict_GetItem(__pyx_v_r, __pyx_mstate_global->__pyx_n_u_body); if (unlikely(!__pyx_t_5)) __PYX_ERR(0, 80, __pyx_L27_error)
             __Pyx_GOTREF(__pyx_t_5);
             __pyx_t_3 = 1;
             #if CYTHON_UNPACK_METHODS
@@ -5227,42 +5722,42 @@ static PyObject *__pyx_pf_5dmrec_5carve_2scan_file(CYTHON_UNUSED PyObject *__pyx
               __Pyx_XDECREF(__pyx_t_15); __pyx_t_15 = 0;
               __Pyx_DECREF(__pyx_t_5); __pyx_t_5 = 0;
               __Pyx_DECREF(__pyx_t_19); __pyx_t_19 = 0;
-              if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 77, __pyx_L27_error)
+              if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 80, __pyx_L27_error)
               __Pyx_GOTREF(__pyx_t_1);
             }
             __Pyx_XDECREF_SET(__pyx_v_decoded, __pyx_t_1);
             __pyx_t_1 = 0;
 
-            /* "dmrec/carve.py":78
+            /* "dmrec/carve.py":81
  *                 else:
  *                     decoded = decode_row(r["body"], cols)
  *                     trx_id = decoded["trx"]["trx_id"]             # <<<<<<<<<<<<<<
  *                     deleted = r["deleted"]
  *             except DmRowError:
 */
-            __pyx_t_1 = __Pyx_PyObject_Dict_GetItem(__pyx_v_decoded, __pyx_mstate_global->__pyx_n_u_trx); if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 78, __pyx_L27_error)
+            __pyx_t_1 = __Pyx_PyObject_Dict_GetItem(__pyx_v_decoded, __pyx_mstate_global->__pyx_n_u_trx); if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 81, __pyx_L27_error)
             __Pyx_GOTREF(__pyx_t_1);
-            __pyx_t_19 = __Pyx_PyObject_Dict_GetItem(__pyx_t_1, __pyx_mstate_global->__pyx_n_u_trx_id); if (unlikely(!__pyx_t_19)) __PYX_ERR(0, 78, __pyx_L27_error)
+            __pyx_t_19 = __Pyx_PyObject_Dict_GetItem(__pyx_t_1, __pyx_mstate_global->__pyx_n_u_trx_id); if (unlikely(!__pyx_t_19)) __PYX_ERR(0, 81, __pyx_L27_error)
             __Pyx_GOTREF(__pyx_t_19);
             __Pyx_DECREF(__pyx_t_1); __pyx_t_1 = 0;
             __Pyx_XDECREF_SET(__pyx_v_trx_id, __pyx_t_19);
             __pyx_t_19 = 0;
 
-            /* "dmrec/carve.py":79
+            /* "dmrec/carve.py":82
  *                     decoded = decode_row(r["body"], cols)
  *                     trx_id = decoded["trx"]["trx_id"]
  *                     deleted = r["deleted"]             # <<<<<<<<<<<<<<
  *             except DmRowError:
  *                 bad += 1
 */
-            __pyx_t_19 = __Pyx_PyObject_Dict_GetItem(__pyx_v_r, __pyx_mstate_global->__pyx_n_u_deleted); if (unlikely(!__pyx_t_19)) __PYX_ERR(0, 79, __pyx_L27_error)
+            __pyx_t_19 = __Pyx_PyObject_Dict_GetItem(__pyx_v_r, __pyx_mstate_global->__pyx_n_u_deleted); if (unlikely(!__pyx_t_19)) __PYX_ERR(0, 82, __pyx_L27_error)
             __Pyx_GOTREF(__pyx_t_19);
             __Pyx_XDECREF_SET(__pyx_v_deleted, __pyx_t_19);
             __pyx_t_19 = 0;
           }
           __pyx_L35:;
 
-          /* "dmrec/carve.py":62
+          /* "dmrec/carve.py":65
  *             continue
  *         for r in pg.rows:
  *             try:             # <<<<<<<<<<<<<<
@@ -5280,7 +5775,7 @@ static PyObject *__pyx_pf_5dmrec_5carve_2scan_file(CYTHON_UNUSED PyObject *__pyx
         __Pyx_XDECREF(__pyx_t_19); __pyx_t_19 = 0;
         __Pyx_XDECREF(__pyx_t_5); __pyx_t_5 = 0;
 
-        /* "dmrec/carve.py":80
+        /* "dmrec/carve.py":83
  *                     trx_id = decoded["trx"]["trx_id"]
  *                     deleted = r["deleted"]
  *             except DmRowError:             # <<<<<<<<<<<<<<
@@ -5288,7 +5783,7 @@ static PyObject *__pyx_pf_5dmrec_5carve_2scan_file(CYTHON_UNUSED PyObject *__pyx
  *                 continue
 */
         __Pyx_ErrFetch(&__pyx_t_19, &__pyx_t_1, &__pyx_t_5);
-        __Pyx_GetModuleGlobalName(__pyx_t_15, __pyx_mstate_global->__pyx_n_u_DmRowError); if (unlikely(!__pyx_t_15)) __PYX_ERR(0, 80, __pyx_L29_except_error)
+        __Pyx_GetModuleGlobalName(__pyx_t_15, __pyx_mstate_global->__pyx_n_u_DmRowError); if (unlikely(!__pyx_t_15)) __PYX_ERR(0, 83, __pyx_L29_except_error)
         __Pyx_GOTREF(__pyx_t_15);
         __pyx_t_20 = __Pyx_PyErr_GivenExceptionMatches(__pyx_t_19, __pyx_t_15);
         __Pyx_DECREF(__pyx_t_15); __pyx_t_15 = 0;
@@ -5296,29 +5791,29 @@ static PyObject *__pyx_pf_5dmrec_5carve_2scan_file(CYTHON_UNUSED PyObject *__pyx
         __pyx_t_19 = 0; __pyx_t_1 = 0; __pyx_t_5 = 0;
         if (__pyx_t_20) {
           __Pyx_AddTraceback("dmrec.carve.scan_file", __pyx_clineno, __pyx_lineno, __pyx_filename);
-          if (__Pyx_GetException(&__pyx_t_5, &__pyx_t_1, &__pyx_t_19) < 0) __PYX_ERR(0, 80, __pyx_L29_except_error)
+          if (__Pyx_GetException(&__pyx_t_5, &__pyx_t_1, &__pyx_t_19) < 0) __PYX_ERR(0, 83, __pyx_L29_except_error)
           __Pyx_XGOTREF(__pyx_t_5);
           __Pyx_XGOTREF(__pyx_t_1);
           __Pyx_XGOTREF(__pyx_t_19);
 
-          /* "dmrec/carve.py":81
+          /* "dmrec/carve.py":84
  *                     deleted = r["deleted"]
  *             except DmRowError:
  *                 bad += 1             # <<<<<<<<<<<<<<
  *                 continue
- *             rows.append({"values": decoded["values"],
+ *             vals = decoded["values"]
 */
-          __pyx_t_15 = __Pyx_PyLong_AddObjC(__pyx_v_bad, __pyx_mstate_global->__pyx_int_1, 1, 1, 0); if (unlikely(!__pyx_t_15)) __PYX_ERR(0, 81, __pyx_L29_except_error)
+          __pyx_t_15 = __Pyx_PyLong_AddObjC(__pyx_v_bad, __pyx_mstate_global->__pyx_int_1, 1, 1, 0); if (unlikely(!__pyx_t_15)) __PYX_ERR(0, 84, __pyx_L29_except_error)
           __Pyx_GOTREF(__pyx_t_15);
           __Pyx_DECREF_SET(__pyx_v_bad, ((PyObject*)__pyx_t_15));
           __pyx_t_15 = 0;
 
-          /* "dmrec/carve.py":82
+          /* "dmrec/carve.py":85
  *             except DmRowError:
  *                 bad += 1
  *                 continue             # <<<<<<<<<<<<<<
- *             rows.append({"values": decoded["values"],
- *                          "trx_id": trx_id,
+ *             vals = decoded["values"]
+ *             # reconcile col[0] against the cluster rowid (PK): deleted
 */
           goto __pyx_L37_except_continue;
           __pyx_L37_except_continue:;
@@ -5329,7 +5824,7 @@ static PyObject *__pyx_pf_5dmrec_5carve_2scan_file(CYTHON_UNUSED PyObject *__pyx
         }
         goto __pyx_L29_except_error;
 
-        /* "dmrec/carve.py":62
+        /* "dmrec/carve.py":65
  *             continue
  *         for r in pg.rows:
  *             try:             # <<<<<<<<<<<<<<
@@ -5351,63 +5846,270 @@ static PyObject *__pyx_pf_5dmrec_5carve_2scan_file(CYTHON_UNUSED PyObject *__pyx
         __pyx_L34_try_end:;
       }
 
-      /* "dmrec/carve.py":83
+      /* "dmrec/carve.py":86
  *                 bad += 1
  *                 continue
- *             rows.append({"values": decoded["values"],             # <<<<<<<<<<<<<<
+ *             vals = decoded["values"]             # <<<<<<<<<<<<<<
+ *             # reconcile col[0] against the cluster rowid (PK): deleted
+ *             # versions carry the undo pointer in that slot instead
+*/
+      __pyx_t_19 = __Pyx_PyObject_Dict_GetItem(__pyx_v_decoded, __pyx_mstate_global->__pyx_n_u_values); if (unlikely(!__pyx_t_19)) __PYX_ERR(0, 86, __pyx_L1_error)
+      __Pyx_GOTREF(__pyx_t_19);
+      __Pyx_XDECREF_SET(__pyx_v_vals, __pyx_t_19);
+      __pyx_t_19 = 0;
+
+      /* "dmrec/carve.py":89
+ *             # reconcile col[0] against the cluster rowid (PK): deleted
+ *             # versions carry the undo pointer in that slot instead
+ *             clu = decoded.get("clu_rowid")             # <<<<<<<<<<<<<<
+ *             if (clu is not None and vals and isinstance(vals[0], int)
+ *                     and 0 < clu <= 0xFFFFFFFFFFFF
+*/
+      __pyx_t_1 = __pyx_v_decoded;
+      __Pyx_INCREF(__pyx_t_1);
+      __pyx_t_3 = 0;
+      {
+        PyObject *__pyx_callargs[2] = {__pyx_t_1, __pyx_mstate_global->__pyx_n_u_clu_rowid};
+        __pyx_t_19 = __Pyx_PyObject_FastCallMethod((PyObject*)__pyx_mstate_global->__pyx_n_u_get, __pyx_callargs+__pyx_t_3, (2-__pyx_t_3) | (1*__Pyx_PY_VECTORCALL_ARGUMENTS_OFFSET));
+        __Pyx_XDECREF(__pyx_t_1); __pyx_t_1 = 0;
+        if (unlikely(!__pyx_t_19)) __PYX_ERR(0, 89, __pyx_L1_error)
+        __Pyx_GOTREF(__pyx_t_19);
+      }
+      __Pyx_XDECREF_SET(__pyx_v_clu, __pyx_t_19);
+      __pyx_t_19 = 0;
+
+      /* "dmrec/carve.py":90
+ *             # versions carry the undo pointer in that slot instead
+ *             clu = decoded.get("clu_rowid")
+ *             if (clu is not None and vals and isinstance(vals[0], int)             # <<<<<<<<<<<<<<
+ *                     and 0 < clu <= 0xFFFFFFFFFFFF
+ *                     and clu != vals[0]):
+*/
+      __pyx_t_12 = (__pyx_v_clu != Py_None);
+      if (__pyx_t_12) {
+
+      } else {
+
+        __pyx_t_11 = __pyx_t_12;
+
+        goto __pyx_L40_bool_binop_done;
+      }
+      __pyx_t_12 = __Pyx_PyObject_IsTrue(__pyx_v_vals); if (unlikely((__pyx_t_12 < 0))) __PYX_ERR(0, 90, __pyx_L1_error)
+      if (__pyx_t_12) {
+
+      } else {
+
+        __pyx_t_11 = __pyx_t_12;
+
+        goto __pyx_L40_bool_binop_done;
+      }
+
+      /* "dmrec/carve.py":91
+ *             clu = decoded.get("clu_rowid")
+ *             if (clu is not None and vals and isinstance(vals[0], int)
+ *                     and 0 < clu <= 0xFFFFFFFFFFFF             # <<<<<<<<<<<<<<
+ *                     and clu != vals[0]):
+ *                 vals[0] = clu
+*/
+      __pyx_t_19 = __Pyx_GetItemInt(__pyx_v_vals, 0, long, 1, __Pyx_PyLong_From_long, 0, 1, 1, __Pyx_ReferenceSharing_OwnStrongReference); if (unlikely(!__pyx_t_19)) __PYX_ERR(0, 90, __pyx_L1_error)
+      __Pyx_GOTREF(__pyx_t_19);
+
+      /* "dmrec/carve.py":90
+ *             # versions carry the undo pointer in that slot instead
+ *             clu = decoded.get("clu_rowid")
+ *             if (clu is not None and vals and isinstance(vals[0], int)             # <<<<<<<<<<<<<<
+ *                     and 0 < clu <= 0xFFFFFFFFFFFF
+ *                     and clu != vals[0]):
+*/
+      __pyx_t_12 = PyLong_Check(__pyx_t_19); 
+      __Pyx_DECREF(__pyx_t_19); __pyx_t_19 = 0;
+      if (__pyx_t_12) {
+
+      } else {
+
+        __pyx_t_11 = __pyx_t_12;
+
+        goto __pyx_L40_bool_binop_done;
+      }
+
+      /* "dmrec/carve.py":91
+ *             clu = decoded.get("clu_rowid")
+ *             if (clu is not None and vals and isinstance(vals[0], int)
+ *                     and 0 < clu <= 0xFFFFFFFFFFFF             # <<<<<<<<<<<<<<
+ *                     and clu != vals[0]):
+ *                 vals[0] = clu
+*/
+      __pyx_t_12 = __Pyx_PyObject_CompareBoolLt_int_object(__pyx_mstate_global->__pyx_int_0, __pyx_v_clu, Py_LT); if (unlikely((__pyx_t_12 < 0))) __PYX_ERR(0, 91, __pyx_L1_error)
+      if (__pyx_t_12) {
+        __pyx_t_12 = __Pyx_PyObject_CompareBoolLe_object_int(__pyx_v_clu, __pyx_mstate_global->__pyx_int_0xffffffffffff, Py_LE); if (unlikely((__pyx_t_12 < 0))) __PYX_ERR(0, 91, __pyx_L1_error)
+      }
+      if (__pyx_t_12) {
+
+      } else {
+
+        __pyx_t_11 = __pyx_t_12;
+
+        goto __pyx_L40_bool_binop_done;
+      }
+
+      /* "dmrec/carve.py":92
+ *             if (clu is not None and vals and isinstance(vals[0], int)
+ *                     and 0 < clu <= 0xFFFFFFFFFFFF
+ *                     and clu != vals[0]):             # <<<<<<<<<<<<<<
+ *                 vals[0] = clu
+ *                 bad_rowid_fixed += 1
+*/
+      __pyx_t_19 = __Pyx_GetItemInt(__pyx_v_vals, 0, long, 1, __Pyx_PyLong_From_long, 0, 1, 1, __Pyx_ReferenceSharing_OwnStrongReference); if (unlikely(!__pyx_t_19)) __PYX_ERR(0, 92, __pyx_L1_error)
+      __Pyx_GOTREF(__pyx_t_19);
+      __pyx_t_12 = __Pyx_PyObject_CompareBoolNe_object_object(__pyx_v_clu, __pyx_t_19, Py_NE); if (unlikely((__pyx_t_12 < 0))) __PYX_ERR(0, 92, __pyx_L1_error)
+      __Pyx_DECREF(__pyx_t_19); __pyx_t_19 = 0;
+
+      __pyx_t_11 = __pyx_t_12;
+
+      __pyx_L40_bool_binop_done:;
+
+      /* "dmrec/carve.py":90
+ *             # versions carry the undo pointer in that slot instead
+ *             clu = decoded.get("clu_rowid")
+ *             if (clu is not None and vals and isinstance(vals[0], int)             # <<<<<<<<<<<<<<
+ *                     and 0 < clu <= 0xFFFFFFFFFFFF
+ *                     and clu != vals[0]):
+*/
+      if (__pyx_t_11) {
+
+
+        /* "dmrec/carve.py":93
+ *                     and 0 < clu <= 0xFFFFFFFFFFFF
+ *                     and clu != vals[0]):
+ *                 vals[0] = clu             # <<<<<<<<<<<<<<
+ *                 bad_rowid_fixed += 1
+ *             rows.append({"values": vals,
+*/
+        if (unlikely((__Pyx_SetItemInt(__pyx_v_vals, 0, __pyx_v_clu, long, 1, __Pyx_PyLong_From_long, 0, 1, 1, __Pyx_ReferenceSharing_OwnStrongReference) < 0))) __PYX_ERR(0, 93, __pyx_L1_error)
+
+        /* "dmrec/carve.py":94
+ *                     and clu != vals[0]):
+ *                 vals[0] = clu
+ *                 bad_rowid_fixed += 1             # <<<<<<<<<<<<<<
+ *             rows.append({"values": vals,
+ *                          "trx_id": trx_id,
+*/
+        __pyx_t_19 = __Pyx_PyLong_AddObjC(__pyx_v_bad_rowid_fixed, __pyx_mstate_global->__pyx_int_1, 1, 1, 0); if (unlikely(!__pyx_t_19)) __PYX_ERR(0, 94, __pyx_L1_error)
+        __Pyx_GOTREF(__pyx_t_19);
+        __Pyx_DECREF_SET(__pyx_v_bad_rowid_fixed, ((PyObject*)__pyx_t_19));
+        __pyx_t_19 = 0;
+
+        /* "dmrec/carve.py":90
+ *             # versions carry the undo pointer in that slot instead
+ *             clu = decoded.get("clu_rowid")
+ *             if (clu is not None and vals and isinstance(vals[0], int)             # <<<<<<<<<<<<<<
+ *                     and 0 < clu <= 0xFFFFFFFFFFFF
+ *                     and clu != vals[0]):
+*/
+      }
+
+      /* "dmrec/carve.py":95
+ *                 vals[0] = clu
+ *                 bad_rowid_fixed += 1
+ *             rows.append({"values": vals,             # <<<<<<<<<<<<<<
  *                          "trx_id": trx_id,
  *                          "deleted": deleted,
 */
-      __pyx_t_19 = __Pyx_PyDict_NewPresized(5); if (unlikely(!__pyx_t_19)) __PYX_ERR(0, 83, __pyx_L1_error)
+      __pyx_t_19 = __Pyx_PyDict_NewPresized(7); if (unlikely(!__pyx_t_19)) __PYX_ERR(0, 95, __pyx_L1_error)
       __Pyx_GOTREF(__pyx_t_19);
-      __pyx_t_1 = __Pyx_PyObject_Dict_GetItem(__pyx_v_decoded, __pyx_mstate_global->__pyx_n_u_values); if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 83, __pyx_L1_error)
-      __Pyx_GOTREF(__pyx_t_1);
-      if (PyDict_SetItem(__pyx_t_19, __pyx_mstate_global->__pyx_n_u_values, __pyx_t_1) < (0)) __PYX_ERR(0, 83, __pyx_L1_error)
-      __Pyx_DECREF(__pyx_t_1); __pyx_t_1 = 0;
+      if (PyDict_SetItem(__pyx_t_19, __pyx_mstate_global->__pyx_n_u_values, __pyx_v_vals) < (0)) __PYX_ERR(0, 95, __pyx_L1_error)
 
-      /* "dmrec/carve.py":84
- *                 continue
- *             rows.append({"values": decoded["values"],
+      /* "dmrec/carve.py":96
+ *                 bad_rowid_fixed += 1
+ *             rows.append({"values": vals,
  *                          "trx_id": trx_id,             # <<<<<<<<<<<<<<
  *                          "deleted": deleted,
- *                          "page": i, "slot": r["slot"]})
+ *                          "stale": bool(r.get("stale")),
 */
-      if (PyDict_SetItem(__pyx_t_19, __pyx_mstate_global->__pyx_n_u_trx_id, __pyx_v_trx_id) < (0)) __PYX_ERR(0, 83, __pyx_L1_error)
+      if (PyDict_SetItem(__pyx_t_19, __pyx_mstate_global->__pyx_n_u_trx_id, __pyx_v_trx_id) < (0)) __PYX_ERR(0, 95, __pyx_L1_error)
 
-      /* "dmrec/carve.py":85
- *             rows.append({"values": decoded["values"],
+      /* "dmrec/carve.py":97
+ *             rows.append({"values": vals,
  *                          "trx_id": trx_id,
  *                          "deleted": deleted,             # <<<<<<<<<<<<<<
+ *                          "stale": bool(r.get("stale")),
+ *                          # DM row/migration watchdog: rows wider than a
+*/
+      if (PyDict_SetItem(__pyx_t_19, __pyx_mstate_global->__pyx_n_u_deleted, __pyx_v_deleted) < (0)) __PYX_ERR(0, 95, __pyx_L1_error)
+
+      /* "dmrec/carve.py":98
+ *                          "trx_id": trx_id,
+ *                          "deleted": deleted,
+ *                          "stale": bool(r.get("stale")),             # <<<<<<<<<<<<<<
+ *                          # DM row/migration watchdog: rows wider than a
+ *                          # quarter page hint at chaining/migration forms
+*/
+      __pyx_t_5 = __pyx_v_r;
+      __Pyx_INCREF(__pyx_t_5);
+      __pyx_t_3 = 0;
+      {
+        PyObject *__pyx_callargs[2] = {__pyx_t_5, __pyx_mstate_global->__pyx_n_u_stale};
+        __pyx_t_1 = __Pyx_PyObject_FastCallMethod((PyObject*)__pyx_mstate_global->__pyx_n_u_get, __pyx_callargs+__pyx_t_3, (2-__pyx_t_3) | (1*__Pyx_PY_VECTORCALL_ARGUMENTS_OFFSET));
+        __Pyx_XDECREF(__pyx_t_5); __pyx_t_5 = 0;
+        if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 98, __pyx_L1_error)
+        __Pyx_GOTREF(__pyx_t_1);
+      }
+      __pyx_t_11 = __Pyx_PyObject_IsTrue(__pyx_t_1); if (unlikely((__pyx_t_11 < 0))) __PYX_ERR(0, 98, __pyx_L1_error)
+      __Pyx_DECREF(__pyx_t_1); __pyx_t_1 = 0;
+      __pyx_t_1 = __Pyx_PyBool_FromLong((!(!__pyx_t_11))); if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 98, __pyx_L1_error)
+      __Pyx_GOTREF(__pyx_t_1);
+
+      if (PyDict_SetItem(__pyx_t_19, __pyx_mstate_global->__pyx_n_u_stale, __pyx_t_1) < (0)) __PYX_ERR(0, 95, __pyx_L1_error)
+      __Pyx_DECREF(__pyx_t_1); __pyx_t_1 = 0;
+
+      /* "dmrec/carve.py":102
+ *                          # quarter page hint at chaining/migration forms
+ *                          # (knowledge case: update-driven migration rows).
+ *                          "oversize": bool(r.get("length", 0) > ps // 4),             # <<<<<<<<<<<<<<
  *                          "page": i, "slot": r["slot"]})
  *         if progress:
 */
-      if (PyDict_SetItem(__pyx_t_19, __pyx_mstate_global->__pyx_n_u_deleted, __pyx_v_deleted) < (0)) __PYX_ERR(0, 83, __pyx_L1_error)
+      __pyx_t_1 = __Pyx_PyObject_GetAttrStr(__pyx_v_r, __pyx_mstate_global->__pyx_n_u_get); if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 102, __pyx_L1_error)
+      __Pyx_GOTREF(__pyx_t_1);
+      __pyx_t_5 = __Pyx_PyObject_Call(__pyx_t_1, __pyx_mstate_global->__pyx_tuple[3], NULL); if (unlikely(!__pyx_t_5)) __PYX_ERR(0, 102, __pyx_L1_error)
+      __Pyx_GOTREF(__pyx_t_5);
+      __Pyx_DECREF(__pyx_t_1); __pyx_t_1 = 0;
+      __pyx_t_1 = __Pyx_PyLong_FloorDivideObjC(__pyx_v_ps, __pyx_mstate_global->__pyx_int_4, 4, 0, 0); if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 102, __pyx_L1_error)
+      __Pyx_GOTREF(__pyx_t_1);
+      __pyx_t_11 = __Pyx_PyObject_CompareBoolGt_object_object(__pyx_t_5, __pyx_t_1, Py_GT); if (unlikely((__pyx_t_11 < 0))) __PYX_ERR(0, 102, __pyx_L1_error)
+      __Pyx_DECREF(__pyx_t_5); __pyx_t_5 = 0;
+      __Pyx_DECREF(__pyx_t_1); __pyx_t_1 = 0;
+      __pyx_t_1 = __Pyx_PyBool_FromLong((!(!__pyx_t_11))); if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 102, __pyx_L1_error)
+      __Pyx_GOTREF(__pyx_t_1);
 
-      /* "dmrec/carve.py":86
- *                          "trx_id": trx_id,
- *                          "deleted": deleted,
+      if (PyDict_SetItem(__pyx_t_19, __pyx_mstate_global->__pyx_n_u_oversize, __pyx_t_1) < (0)) __PYX_ERR(0, 95, __pyx_L1_error)
+      __Pyx_DECREF(__pyx_t_1); __pyx_t_1 = 0;
+
+      /* "dmrec/carve.py":103
+ *                          # (knowledge case: update-driven migration rows).
+ *                          "oversize": bool(r.get("length", 0) > ps // 4),
  *                          "page": i, "slot": r["slot"]})             # <<<<<<<<<<<<<<
  *         if progress:
  *             progress(i + 1, pages_seen)
 */
-      if (PyDict_SetItem(__pyx_t_19, __pyx_mstate_global->__pyx_n_u_page, __pyx_v_i) < (0)) __PYX_ERR(0, 83, __pyx_L1_error)
-      __pyx_t_1 = __Pyx_PyObject_Dict_GetItem(__pyx_v_r, __pyx_mstate_global->__pyx_n_u_slot); if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 86, __pyx_L1_error)
+      if (PyDict_SetItem(__pyx_t_19, __pyx_mstate_global->__pyx_n_u_page, __pyx_v_i) < (0)) __PYX_ERR(0, 95, __pyx_L1_error)
+      __pyx_t_1 = __Pyx_PyObject_Dict_GetItem(__pyx_v_r, __pyx_mstate_global->__pyx_n_u_slot); if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 103, __pyx_L1_error)
       __Pyx_GOTREF(__pyx_t_1);
-      if (PyDict_SetItem(__pyx_t_19, __pyx_mstate_global->__pyx_n_u_slot, __pyx_t_1) < (0)) __PYX_ERR(0, 83, __pyx_L1_error)
+      if (PyDict_SetItem(__pyx_t_19, __pyx_mstate_global->__pyx_n_u_slot, __pyx_t_1) < (0)) __PYX_ERR(0, 95, __pyx_L1_error)
       __Pyx_DECREF(__pyx_t_1); __pyx_t_1 = 0;
 
-      /* "dmrec/carve.py":83
- *                 bad += 1
- *                 continue
- *             rows.append({"values": decoded["values"],             # <<<<<<<<<<<<<<
+      /* "dmrec/carve.py":95
+ *                 vals[0] = clu
+ *                 bad_rowid_fixed += 1
+ *             rows.append({"values": vals,             # <<<<<<<<<<<<<<
  *                          "trx_id": trx_id,
  *                          "deleted": deleted,
 */
-      __pyx_t_21 = __Pyx_PyList_Append(((PyObject*)__pyx_v_rows), __pyx_t_19); if (unlikely(__pyx_t_21 == ((int)-1))) __PYX_ERR(0, 83, __pyx_L1_error)
+      __pyx_t_21 = __Pyx_PyList_Append(((PyObject*)__pyx_v_rows), __pyx_t_19); if (unlikely(__pyx_t_21 == ((int)-1))) __PYX_ERR(0, 95, __pyx_L1_error)
       __Pyx_DECREF(__pyx_t_19); __pyx_t_19 = 0;
 
 
-      /* "dmrec/carve.py":61
+      /* "dmrec/carve.py":64
  *         if not pg.is_data_page:
  *             continue
  *         for r in pg.rows:             # <<<<<<<<<<<<<<
@@ -5418,28 +6120,28 @@ static PyObject *__pyx_pf_5dmrec_5carve_2scan_file(CYTHON_UNUSED PyObject *__pyx
     }
     __Pyx_DECREF(__pyx_t_2); __pyx_t_2 = 0;
 
-    /* "dmrec/carve.py":87
- *                          "deleted": deleted,
+    /* "dmrec/carve.py":104
+ *                          "oversize": bool(r.get("length", 0) > ps // 4),
  *                          "page": i, "slot": r["slot"]})
  *         if progress:             # <<<<<<<<<<<<<<
  *             progress(i + 1, pages_seen)
- *     live = sum(1 for r in rows if not r["deleted"])
+ *     # dedup: the 2025-05 build keeps stale row copies on b-tree internal
 */
-    __pyx_t_11 = __Pyx_PyObject_IsTrue(__pyx_v_progress); if (unlikely((__pyx_t_11 < 0))) __PYX_ERR(0, 87, __pyx_L1_error)
+    __pyx_t_11 = __Pyx_PyObject_IsTrue(__pyx_v_progress); if (unlikely((__pyx_t_11 < 0))) __PYX_ERR(0, 104, __pyx_L1_error)
     if (__pyx_t_11) {
 
 
-      /* "dmrec/carve.py":88
+      /* "dmrec/carve.py":105
  *                          "page": i, "slot": r["slot"]})
  *         if progress:
  *             progress(i + 1, pages_seen)             # <<<<<<<<<<<<<<
- *     live = sum(1 for r in rows if not r["deleted"])
- *     return {"path": path, "page_size": ps, "pages_seen": pages_seen,
+ *     # dedup: the 2025-05 build keeps stale row copies on b-tree internal
+ *     # pages (kind 0x15, tree_level>=1) after page reorganisation; prefer
 */
       __pyx_t_19 = NULL;
       __Pyx_INCREF(__pyx_v_progress);
       __pyx_t_1 = __pyx_v_progress; 
-      __pyx_t_5 = __Pyx_PyLong_AddObjC(__pyx_v_i, __pyx_mstate_global->__pyx_int_1, 1, 0, 0); if (unlikely(!__pyx_t_5)) __PYX_ERR(0, 88, __pyx_L1_error)
+      __pyx_t_5 = __Pyx_PyLong_AddObjC(__pyx_v_i, __pyx_mstate_global->__pyx_int_1, 1, 0, 0); if (unlikely(!__pyx_t_5)) __PYX_ERR(0, 105, __pyx_L1_error)
       __Pyx_GOTREF(__pyx_t_5);
       __pyx_t_3 = 1;
       #if CYTHON_UNPACK_METHODS
@@ -5459,21 +6161,21 @@ static PyObject *__pyx_pf_5dmrec_5carve_2scan_file(CYTHON_UNUSED PyObject *__pyx
         __Pyx_XDECREF(__pyx_t_19); __pyx_t_19 = 0;
         __Pyx_DECREF(__pyx_t_5); __pyx_t_5 = 0;
         __Pyx_DECREF(__pyx_t_1); __pyx_t_1 = 0;
-        if (unlikely(!__pyx_t_2)) __PYX_ERR(0, 88, __pyx_L1_error)
+        if (unlikely(!__pyx_t_2)) __PYX_ERR(0, 105, __pyx_L1_error)
         __Pyx_GOTREF(__pyx_t_2);
       }
       __Pyx_DECREF(__pyx_t_2); __pyx_t_2 = 0;
 
-      /* "dmrec/carve.py":87
- *                          "deleted": deleted,
+      /* "dmrec/carve.py":104
+ *                          "oversize": bool(r.get("length", 0) > ps // 4),
  *                          "page": i, "slot": r["slot"]})
  *         if progress:             # <<<<<<<<<<<<<<
  *             progress(i + 1, pages_seen)
- *     live = sum(1 for r in rows if not r["deleted"])
+ *     # dedup: the 2025-05 build keeps stale row copies on b-tree internal
 */
     }
 
-    /* "dmrec/carve.py":57
+    /* "dmrec/carve.py":60
  *     bad = 0
  *     protected = ps in (16384, 32768)
  *     for i, pg in parse_stream(data, ps, protected):             # <<<<<<<<<<<<<<
@@ -5484,15 +6186,325 @@ static PyObject *__pyx_pf_5dmrec_5carve_2scan_file(CYTHON_UNUSED PyObject *__pyx
   }
   __Pyx_DECREF(__pyx_t_6); __pyx_t_6 = 0;
 
-  /* "dmrec/carve.py":89
- *         if progress:
- *             progress(i + 1, pages_seen)
+  /* "dmrec/carve.py":109
+ *     # pages (kind 0x15, tree_level>=1) after page reorganisation; prefer
+ *     # the fresh leaf copy and drop the b-tree twin when both decode equal
+ *     seen = {}             # <<<<<<<<<<<<<<
+ *     deduped = []
+ *     for row in rows:
+*/
+  __pyx_t_6 = __Pyx_PyDict_NewPresized(0); if (unlikely(!__pyx_t_6)) __PYX_ERR(0, 109, __pyx_L1_error)
+  __Pyx_GOTREF(__pyx_t_6);
+  __pyx_v_seen = ((PyObject*)__pyx_t_6);
+  __pyx_t_6 = 0;
+
+  /* "dmrec/carve.py":110
+ *     # the fresh leaf copy and drop the b-tree twin when both decode equal
+ *     seen = {}
+ *     deduped = []             # <<<<<<<<<<<<<<
+ *     for row in rows:
+ *         key = tuple(row["values"])
+*/
+  __pyx_t_6 = PyList_New(0); if (unlikely(!__pyx_t_6)) __PYX_ERR(0, 110, __pyx_L1_error)
+  __Pyx_GOTREF(__pyx_t_6);
+  __pyx_v_deduped = ((PyObject*)__pyx_t_6);
+  __pyx_t_6 = 0;
+
+  /* "dmrec/carve.py":111
+ *     seen = {}
+ *     deduped = []
+ *     for row in rows:             # <<<<<<<<<<<<<<
+ *         key = tuple(row["values"])
+ *         prev = seen.get(key)
+*/
+  __pyx_t_6 = __pyx_v_rows; __Pyx_INCREF(__pyx_t_6);
+  __pyx_t_13 = 0;
+  for (;;) {
+    {
+      Py_ssize_t __pyx_temp = __Pyx_PyList_GET_SIZE(__pyx_t_6);
+      #if !CYTHON_ASSUME_SAFE_SIZE
+      if (unlikely((__pyx_temp < 0))) __PYX_ERR(0, 111, __pyx_L1_error)
+      #endif
+      if (__pyx_t_13 >= __pyx_temp) break;
+    }
+    __pyx_t_2 = __Pyx_PyList_GET_ITEM_REF(__pyx_t_6, __pyx_t_13, __Pyx_ReferenceSharing_OwnStrongReference);
+    ++__pyx_t_13;
+    if (unlikely(!__pyx_t_2)) __PYX_ERR(0, 111, __pyx_L1_error)
+    __Pyx_GOTREF(__pyx_t_2);
+    if (!(likely(PyDict_CheckExact(__pyx_t_2))||((__pyx_t_2) == Py_None) || __Pyx_RaiseUnexpectedTypeError("dict", __pyx_t_2))) __PYX_ERR(0, 111, __pyx_L1_error)
+    __Pyx_XDECREF_SET(__pyx_v_row, ((PyObject*)__pyx_t_2));
+    __pyx_t_2 = 0;
+
+    /* "dmrec/carve.py":112
+ *     deduped = []
+ *     for row in rows:
+ *         key = tuple(row["values"])             # <<<<<<<<<<<<<<
+ *         prev = seen.get(key)
+ *         if prev is None:
+*/
+    if (unlikely(__pyx_v_row == Py_None)) {
+      PyErr_SetString(PyExc_TypeError, "\047NoneType\047 object is not subscriptable");
+      __PYX_ERR(0, 112, __pyx_L1_error)
+    }
+    __pyx_t_2 = __Pyx_PyDict_GetItem(__pyx_v_row, __pyx_mstate_global->__pyx_n_u_values); if (unlikely(!__pyx_t_2)) __PYX_ERR(0, 112, __pyx_L1_error)
+    __Pyx_GOTREF(__pyx_t_2);
+    __pyx_t_1 = __Pyx_PySequence_Tuple(__pyx_t_2); if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 112, __pyx_L1_error)
+    __Pyx_GOTREF(__pyx_t_1);
+    __Pyx_DECREF(__pyx_t_2); __pyx_t_2 = 0;
+    __Pyx_XDECREF_SET(__pyx_v_key, ((PyObject*)__pyx_t_1));
+    __pyx_t_1 = 0;
+
+    /* "dmrec/carve.py":113
+ *     for row in rows:
+ *         key = tuple(row["values"])
+ *         prev = seen.get(key)             # <<<<<<<<<<<<<<
+ *         if prev is None:
+ *             seen[key] = row
+*/
+    __pyx_t_1 = __Pyx_PyDict_GetItemDefault(__pyx_v_seen, __pyx_v_key, Py_None); if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 113, __pyx_L1_error)
+    __Pyx_GOTREF(__pyx_t_1);
+    __Pyx_XDECREF_SET(__pyx_v_prev, __pyx_t_1);
+    __pyx_t_1 = 0;
+
+    /* "dmrec/carve.py":114
+ *         key = tuple(row["values"])
+ *         prev = seen.get(key)
+ *         if prev is None:             # <<<<<<<<<<<<<<
+ *             seen[key] = row
+ *             deduped.append(row)
+*/
+    __pyx_t_11 = (__pyx_v_prev == Py_None);
+    if (__pyx_t_11) {
+
+
+      /* "dmrec/carve.py":115
+ *         prev = seen.get(key)
+ *         if prev is None:
+ *             seen[key] = row             # <<<<<<<<<<<<<<
+ *             deduped.append(row)
+ *         elif prev["stale"] and not row["stale"]:
+*/
+      if (unlikely((PyDict_SetItem(__pyx_v_seen, __pyx_v_key, __pyx_v_row) < 0))) __PYX_ERR(0, 115, __pyx_L1_error)
+
+      /* "dmrec/carve.py":116
+ *         if prev is None:
+ *             seen[key] = row
+ *             deduped.append(row)             # <<<<<<<<<<<<<<
+ *         elif prev["stale"] and not row["stale"]:
+ *             prev.update(row)
+*/
+      __pyx_t_21 = __Pyx_PyList_Append(__pyx_v_deduped, __pyx_v_row); if (unlikely(__pyx_t_21 == ((int)-1))) __PYX_ERR(0, 116, __pyx_L1_error)
+
+
+      /* "dmrec/carve.py":114
+ *         key = tuple(row["values"])
+ *         prev = seen.get(key)
+ *         if prev is None:             # <<<<<<<<<<<<<<
+ *             seen[key] = row
+ *             deduped.append(row)
+*/
+      goto __pyx_L50;
+    }
+
+    /* "dmrec/carve.py":117
+ *             seen[key] = row
+ *             deduped.append(row)
+ *         elif prev["stale"] and not row["stale"]:             # <<<<<<<<<<<<<<
+ *             prev.update(row)
+ *         elif prev["deleted"] and not row["deleted"] and row["stale"]:
+*/
+    __pyx_t_1 = __Pyx_PyObject_Dict_GetItem(__pyx_v_prev, __pyx_mstate_global->__pyx_n_u_stale); if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 117, __pyx_L1_error)
+    __Pyx_GOTREF(__pyx_t_1);
+    __pyx_t_12 = __Pyx_PyObject_IsTrue(__pyx_t_1); if (unlikely((__pyx_t_12 < 0))) __PYX_ERR(0, 117, __pyx_L1_error)
+    __Pyx_DECREF(__pyx_t_1); __pyx_t_1 = 0;
+    if (__pyx_t_12) {
+
+    } else {
+
+      __pyx_t_11 = __pyx_t_12;
+
+      goto __pyx_L51_bool_binop_done;
+    }
+    if (unlikely(__pyx_v_row == Py_None)) {
+      PyErr_SetString(PyExc_TypeError, "\047NoneType\047 object is not subscriptable");
+      __PYX_ERR(0, 117, __pyx_L1_error)
+    }
+    __pyx_t_1 = __Pyx_PyDict_GetItem(__pyx_v_row, __pyx_mstate_global->__pyx_n_u_stale); if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 117, __pyx_L1_error)
+    __Pyx_GOTREF(__pyx_t_1);
+    __pyx_t_12 = __Pyx_PyObject_IsTrue(__pyx_t_1); if (unlikely((__pyx_t_12 < 0))) __PYX_ERR(0, 117, __pyx_L1_error)
+    __Pyx_DECREF(__pyx_t_1); __pyx_t_1 = 0;
+    __pyx_t_22 = (!__pyx_t_12);
+
+
+
+    __pyx_t_11 = __pyx_t_22;
+
+    __pyx_L51_bool_binop_done:;
+    if (__pyx_t_11) {
+
+
+      /* "dmrec/carve.py":118
+ *             deduped.append(row)
+ *         elif prev["stale"] and not row["stale"]:
+ *             prev.update(row)             # <<<<<<<<<<<<<<
+ *         elif prev["deleted"] and not row["deleted"] and row["stale"]:
+ *             prev.update(row)
+*/
+      __pyx_t_2 = __pyx_v_prev;
+      __Pyx_INCREF(__pyx_t_2);
+      __pyx_t_3 = 0;
+      {
+        PyObject *__pyx_callargs[2] = {__pyx_t_2, __pyx_v_row};
+        __pyx_t_1 = __Pyx_PyObject_FastCallMethod((PyObject*)__pyx_mstate_global->__pyx_n_u_update, __pyx_callargs+__pyx_t_3, (2-__pyx_t_3) | (1*__Pyx_PY_VECTORCALL_ARGUMENTS_OFFSET));
+        __Pyx_XDECREF(__pyx_t_2); __pyx_t_2 = 0;
+        if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 118, __pyx_L1_error)
+        __Pyx_GOTREF(__pyx_t_1);
+      }
+      __Pyx_DECREF(__pyx_t_1); __pyx_t_1 = 0;
+
+      /* "dmrec/carve.py":117
+ *             seen[key] = row
+ *             deduped.append(row)
+ *         elif prev["stale"] and not row["stale"]:             # <<<<<<<<<<<<<<
+ *             prev.update(row)
+ *         elif prev["deleted"] and not row["deleted"] and row["stale"]:
+*/
+      goto __pyx_L50;
+    }
+
+    /* "dmrec/carve.py":119
+ *         elif prev["stale"] and not row["stale"]:
+ *             prev.update(row)
+ *         elif prev["deleted"] and not row["deleted"] and row["stale"]:             # <<<<<<<<<<<<<<
+ *             prev.update(row)
+ *     rows = deduped
+*/
+    __pyx_t_1 = __Pyx_PyObject_Dict_GetItem(__pyx_v_prev, __pyx_mstate_global->__pyx_n_u_deleted); if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 119, __pyx_L1_error)
+    __Pyx_GOTREF(__pyx_t_1);
+    __pyx_t_22 = __Pyx_PyObject_IsTrue(__pyx_t_1); if (unlikely((__pyx_t_22 < 0))) __PYX_ERR(0, 119, __pyx_L1_error)
+    __Pyx_DECREF(__pyx_t_1); __pyx_t_1 = 0;
+    if (__pyx_t_22) {
+
+    } else {
+
+      __pyx_t_11 = __pyx_t_22;
+
+      goto __pyx_L53_bool_binop_done;
+    }
+    if (unlikely(__pyx_v_row == Py_None)) {
+      PyErr_SetString(PyExc_TypeError, "\047NoneType\047 object is not subscriptable");
+      __PYX_ERR(0, 119, __pyx_L1_error)
+    }
+    __pyx_t_1 = __Pyx_PyDict_GetItem(__pyx_v_row, __pyx_mstate_global->__pyx_n_u_deleted); if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 119, __pyx_L1_error)
+    __Pyx_GOTREF(__pyx_t_1);
+    __pyx_t_22 = __Pyx_PyObject_IsTrue(__pyx_t_1); if (unlikely((__pyx_t_22 < 0))) __PYX_ERR(0, 119, __pyx_L1_error)
+    __Pyx_DECREF(__pyx_t_1); __pyx_t_1 = 0;
+    __pyx_t_12 = (!__pyx_t_22);
+
+
+    if (__pyx_t_12) {
+
+    } else {
+
+      __pyx_t_11 = __pyx_t_12;
+
+      goto __pyx_L53_bool_binop_done;
+    }
+    if (unlikely(__pyx_v_row == Py_None)) {
+      PyErr_SetString(PyExc_TypeError, "\047NoneType\047 object is not subscriptable");
+      __PYX_ERR(0, 119, __pyx_L1_error)
+    }
+    __pyx_t_1 = __Pyx_PyDict_GetItem(__pyx_v_row, __pyx_mstate_global->__pyx_n_u_stale); if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 119, __pyx_L1_error)
+    __Pyx_GOTREF(__pyx_t_1);
+    __pyx_t_12 = __Pyx_PyObject_IsTrue(__pyx_t_1); if (unlikely((__pyx_t_12 < 0))) __PYX_ERR(0, 119, __pyx_L1_error)
+    __Pyx_DECREF(__pyx_t_1); __pyx_t_1 = 0;
+
+    __pyx_t_11 = __pyx_t_12;
+
+    __pyx_L53_bool_binop_done:;
+    if (__pyx_t_11) {
+
+
+      /* "dmrec/carve.py":120
+ *             prev.update(row)
+ *         elif prev["deleted"] and not row["deleted"] and row["stale"]:
+ *             prev.update(row)             # <<<<<<<<<<<<<<
+ *     rows = deduped
+ *     live = sum(1 for r in rows if not r["deleted"])
+*/
+      __pyx_t_2 = __pyx_v_prev;
+      __Pyx_INCREF(__pyx_t_2);
+      __pyx_t_3 = 0;
+      {
+        PyObject *__pyx_callargs[2] = {__pyx_t_2, __pyx_v_row};
+        __pyx_t_1 = __Pyx_PyObject_FastCallMethod((PyObject*)__pyx_mstate_global->__pyx_n_u_update, __pyx_callargs+__pyx_t_3, (2-__pyx_t_3) | (1*__Pyx_PY_VECTORCALL_ARGUMENTS_OFFSET));
+        __Pyx_XDECREF(__pyx_t_2); __pyx_t_2 = 0;
+        if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 120, __pyx_L1_error)
+        __Pyx_GOTREF(__pyx_t_1);
+      }
+      __Pyx_DECREF(__pyx_t_1); __pyx_t_1 = 0;
+
+      /* "dmrec/carve.py":119
+ *         elif prev["stale"] and not row["stale"]:
+ *             prev.update(row)
+ *         elif prev["deleted"] and not row["deleted"] and row["stale"]:             # <<<<<<<<<<<<<<
+ *             prev.update(row)
+ *     rows = deduped
+*/
+    }
+    __pyx_L50:;
+
+    /* "dmrec/carve.py":111
+ *     seen = {}
+ *     deduped = []
+ *     for row in rows:             # <<<<<<<<<<<<<<
+ *         key = tuple(row["values"])
+ *         prev = seen.get(key)
+*/
+  }
+  __Pyx_DECREF(__pyx_t_6); __pyx_t_6 = 0;
+
+  /* "dmrec/carve.py":121
+ *         elif prev["deleted"] and not row["deleted"] and row["stale"]:
+ *             prev.update(row)
+ *     rows = deduped             # <<<<<<<<<<<<<<
+ *     live = sum(1 for r in rows if not r["deleted"])
+ *     stale_rows = sum(1 for r in rows if r.get("stale"))
+*/
+  __Pyx_INCREF(__pyx_v_deduped);
+  __Pyx_DECREF_SET(__pyx_v_rows, ((PyObject*)__pyx_v_deduped));
+
+  /* "dmrec/carve.py":122
+ *             prev.update(row)
+ *     rows = deduped
  *     live = sum(1 for r in rows if not r["deleted"])             # <<<<<<<<<<<<<<
- *     return {"path": path, "page_size": ps, "pages_seen": pages_seen,
- *             "pages_hit": pages_hit, "rows": rows, "live": live,
+ *     stale_rows = sum(1 for r in rows if r.get("stale"))
+ *     oversize = sum(1 for r in rows if r.get("oversize"))
+*/
+  __pyx_t_1 = NULL;
+  __pyx_t_2 = __pyx_pf_5dmrec_5carve_9scan_file_genexpr(NULL, __pyx_v_rows); if (unlikely(!__pyx_t_2)) __PYX_ERR(0, 122, __pyx_L1_error)
+  __Pyx_GOTREF(__pyx_t_2);
+  __pyx_t_3 = 1;
+  {
+    PyObject *__pyx_callargs[2] = {__pyx_t_1, __pyx_t_2};
+    __pyx_t_6 = __Pyx_PyObject_FastCall((PyObject*)__pyx_builtin_sum, __pyx_callargs+__pyx_t_3, (2-__pyx_t_3) | (__pyx_t_3*__Pyx_PY_VECTORCALL_ARGUMENTS_OFFSET));
+    __Pyx_XDECREF(__pyx_t_1); __pyx_t_1 = 0;
+    __Pyx_DECREF(__pyx_t_2); __pyx_t_2 = 0;
+    if (unlikely(!__pyx_t_6)) __PYX_ERR(0, 122, __pyx_L1_error)
+    __Pyx_GOTREF(__pyx_t_6);
+  }
+  __pyx_v_live = __pyx_t_6;
+  __pyx_t_6 = 0;
+
+  /* "dmrec/carve.py":123
+ *     rows = deduped
+ *     live = sum(1 for r in rows if not r["deleted"])
+ *     stale_rows = sum(1 for r in rows if r.get("stale"))             # <<<<<<<<<<<<<<
+ *     oversize = sum(1 for r in rows if r.get("oversize"))
+ *     res = {"path": path, "page_size": ps, "pages_seen": pages_seen,
 */
   __pyx_t_2 = NULL;
-  __pyx_t_1 = __pyx_pf_5dmrec_5carve_9scan_file_genexpr(NULL, __pyx_v_rows); if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 89, __pyx_L1_error)
+  __pyx_t_1 = __pyx_pf_5dmrec_5carve_9scan_file_3genexpr(NULL, __pyx_v_rows); if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 123, __pyx_L1_error)
   __Pyx_GOTREF(__pyx_t_1);
   __pyx_t_3 = 1;
   {
@@ -5500,65 +6512,190 @@ static PyObject *__pyx_pf_5dmrec_5carve_2scan_file(CYTHON_UNUSED PyObject *__pyx
     __pyx_t_6 = __Pyx_PyObject_FastCall((PyObject*)__pyx_builtin_sum, __pyx_callargs+__pyx_t_3, (2-__pyx_t_3) | (__pyx_t_3*__Pyx_PY_VECTORCALL_ARGUMENTS_OFFSET));
     __Pyx_XDECREF(__pyx_t_2); __pyx_t_2 = 0;
     __Pyx_DECREF(__pyx_t_1); __pyx_t_1 = 0;
-    if (unlikely(!__pyx_t_6)) __PYX_ERR(0, 89, __pyx_L1_error)
+    if (unlikely(!__pyx_t_6)) __PYX_ERR(0, 123, __pyx_L1_error)
     __Pyx_GOTREF(__pyx_t_6);
   }
-  __pyx_v_live = __pyx_t_6;
+  __pyx_v_stale_rows = __pyx_t_6;
   __pyx_t_6 = 0;
 
-  /* "dmrec/carve.py":90
- *             progress(i + 1, pages_seen)
+  /* "dmrec/carve.py":124
  *     live = sum(1 for r in rows if not r["deleted"])
- *     return {"path": path, "page_size": ps, "pages_seen": pages_seen,             # <<<<<<<<<<<<<<
- *             "pages_hit": pages_hit, "rows": rows, "live": live,
- *             "deleted": len(rows) - live, "bad_rows": bad}
+ *     stale_rows = sum(1 for r in rows if r.get("stale"))
+ *     oversize = sum(1 for r in rows if r.get("oversize"))             # <<<<<<<<<<<<<<
+ *     res = {"path": path, "page_size": ps, "pages_seen": pages_seen,
+ *            "pages_hit": pages_hit, "rows": rows, "live": live,
 */
-  __pyx_t_6 = __Pyx_PyDict_NewPresized(8); if (unlikely(!__pyx_t_6)) __PYX_ERR(0, 90, __pyx_L1_error)
-  __Pyx_GOTREF(__pyx_t_6);
-  if (PyDict_SetItem(__pyx_t_6, __pyx_mstate_global->__pyx_n_u_path, __pyx_v_path) < (0)) __PYX_ERR(0, 90, __pyx_L1_error)
-  if (PyDict_SetItem(__pyx_t_6, __pyx_mstate_global->__pyx_n_u_page_size, __pyx_v_ps) < (0)) __PYX_ERR(0, 90, __pyx_L1_error)
-  if (PyDict_SetItem(__pyx_t_6, __pyx_mstate_global->__pyx_n_u_pages_seen, __pyx_v_pages_seen) < (0)) __PYX_ERR(0, 90, __pyx_L1_error)
-
-  /* "dmrec/carve.py":91
- *     live = sum(1 for r in rows if not r["deleted"])
- *     return {"path": path, "page_size": ps, "pages_seen": pages_seen,
- *             "pages_hit": pages_hit, "rows": rows, "live": live,             # <<<<<<<<<<<<<<
- *             "deleted": len(rows) - live, "bad_rows": bad}
- * 
-*/
-  if (PyDict_SetItem(__pyx_t_6, __pyx_mstate_global->__pyx_n_u_pages_hit, __pyx_v_pages_hit) < (0)) __PYX_ERR(0, 90, __pyx_L1_error)
-  if (PyDict_SetItem(__pyx_t_6, __pyx_mstate_global->__pyx_n_u_rows, __pyx_v_rows) < (0)) __PYX_ERR(0, 90, __pyx_L1_error)
-  if (PyDict_SetItem(__pyx_t_6, __pyx_mstate_global->__pyx_n_u_live, __pyx_v_live) < (0)) __PYX_ERR(0, 90, __pyx_L1_error)
-
-  /* "dmrec/carve.py":92
- *     return {"path": path, "page_size": ps, "pages_seen": pages_seen,
- *             "pages_hit": pages_hit, "rows": rows, "live": live,
- *             "deleted": len(rows) - live, "bad_rows": bad}             # <<<<<<<<<<<<<<
- * 
- * 
-*/
-  __pyx_t_13 = __Pyx_PyList_GET_SIZE(__pyx_v_rows); if (unlikely(__pyx_t_13 == ((Py_ssize_t)-1))) __PYX_ERR(0, 92, __pyx_L1_error)
-  __pyx_t_1 = PyLong_FromSsize_t(__pyx_t_13); if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 92, __pyx_L1_error)
-  __Pyx_GOTREF(__pyx_t_1);
-
-  __pyx_t_2 = __Pyx_PyNumber_Subtract_int_object(__pyx_t_1, __pyx_v_live); if (unlikely(!__pyx_t_2)) __PYX_ERR(0, 92, __pyx_L1_error)
+  __pyx_t_1 = NULL;
+  __pyx_t_2 = __pyx_pf_5dmrec_5carve_9scan_file_6genexpr(NULL, __pyx_v_rows); if (unlikely(!__pyx_t_2)) __PYX_ERR(0, 124, __pyx_L1_error)
   __Pyx_GOTREF(__pyx_t_2);
-  __Pyx_DECREF(__pyx_t_1); __pyx_t_1 = 0;
-  if (PyDict_SetItem(__pyx_t_6, __pyx_mstate_global->__pyx_n_u_deleted, __pyx_t_2) < (0)) __PYX_ERR(0, 90, __pyx_L1_error)
+  __pyx_t_3 = 1;
+  {
+    PyObject *__pyx_callargs[2] = {__pyx_t_1, __pyx_t_2};
+    __pyx_t_6 = __Pyx_PyObject_FastCall((PyObject*)__pyx_builtin_sum, __pyx_callargs+__pyx_t_3, (2-__pyx_t_3) | (__pyx_t_3*__Pyx_PY_VECTORCALL_ARGUMENTS_OFFSET));
+    __Pyx_XDECREF(__pyx_t_1); __pyx_t_1 = 0;
+    __Pyx_DECREF(__pyx_t_2); __pyx_t_2 = 0;
+    if (unlikely(!__pyx_t_6)) __PYX_ERR(0, 124, __pyx_L1_error)
+    __Pyx_GOTREF(__pyx_t_6);
+  }
+  __pyx_v_oversize = __pyx_t_6;
+  __pyx_t_6 = 0;
+
+  /* "dmrec/carve.py":125
+ *     stale_rows = sum(1 for r in rows if r.get("stale"))
+ *     oversize = sum(1 for r in rows if r.get("oversize"))
+ *     res = {"path": path, "page_size": ps, "pages_seen": pages_seen,             # <<<<<<<<<<<<<<
+ *            "pages_hit": pages_hit, "rows": rows, "live": live,
+ *            "deleted": len(rows) - live, "bad_rows": bad,
+*/
+  __pyx_t_6 = __Pyx_PyDict_NewPresized(12); if (unlikely(!__pyx_t_6)) __PYX_ERR(0, 125, __pyx_L1_error)
+  __Pyx_GOTREF(__pyx_t_6);
+  if (PyDict_SetItem(__pyx_t_6, __pyx_mstate_global->__pyx_n_u_path, __pyx_v_path) < (0)) __PYX_ERR(0, 125, __pyx_L1_error)
+  if (PyDict_SetItem(__pyx_t_6, __pyx_mstate_global->__pyx_n_u_page_size, __pyx_v_ps) < (0)) __PYX_ERR(0, 125, __pyx_L1_error)
+  if (PyDict_SetItem(__pyx_t_6, __pyx_mstate_global->__pyx_n_u_pages_seen, __pyx_v_pages_seen) < (0)) __PYX_ERR(0, 125, __pyx_L1_error)
+
+  /* "dmrec/carve.py":126
+ *     oversize = sum(1 for r in rows if r.get("oversize"))
+ *     res = {"path": path, "page_size": ps, "pages_seen": pages_seen,
+ *            "pages_hit": pages_hit, "rows": rows, "live": live,             # <<<<<<<<<<<<<<
+ *            "deleted": len(rows) - live, "bad_rows": bad,
+ *            "id_fixed": bad_rowid_fixed,
+*/
+  if (PyDict_SetItem(__pyx_t_6, __pyx_mstate_global->__pyx_n_u_pages_hit, __pyx_v_pages_hit) < (0)) __PYX_ERR(0, 125, __pyx_L1_error)
+  if (PyDict_SetItem(__pyx_t_6, __pyx_mstate_global->__pyx_n_u_rows, __pyx_v_rows) < (0)) __PYX_ERR(0, 125, __pyx_L1_error)
+  if (PyDict_SetItem(__pyx_t_6, __pyx_mstate_global->__pyx_n_u_live, __pyx_v_live) < (0)) __PYX_ERR(0, 125, __pyx_L1_error)
+
+  /* "dmrec/carve.py":127
+ *     res = {"path": path, "page_size": ps, "pages_seen": pages_seen,
+ *            "pages_hit": pages_hit, "rows": rows, "live": live,
+ *            "deleted": len(rows) - live, "bad_rows": bad,             # <<<<<<<<<<<<<<
+ *            "id_fixed": bad_rowid_fixed,
+ *            "stale_rows": stale_rows, "oversize_rows": oversize,
+*/
+  __pyx_t_13 = __Pyx_PyList_GET_SIZE(__pyx_v_rows); if (unlikely(__pyx_t_13 == ((Py_ssize_t)-1))) __PYX_ERR(0, 127, __pyx_L1_error)
+  __pyx_t_2 = PyLong_FromSsize_t(__pyx_t_13); if (unlikely(!__pyx_t_2)) __PYX_ERR(0, 127, __pyx_L1_error)
+  __Pyx_GOTREF(__pyx_t_2);
+
+  __pyx_t_1 = __Pyx_PyNumber_Subtract_int_object(__pyx_t_2, __pyx_v_live); if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 127, __pyx_L1_error)
+  __Pyx_GOTREF(__pyx_t_1);
   __Pyx_DECREF(__pyx_t_2); __pyx_t_2 = 0;
-  if (PyDict_SetItem(__pyx_t_6, __pyx_mstate_global->__pyx_n_u_bad_rows, __pyx_v_bad) < (0)) __PYX_ERR(0, 90, __pyx_L1_error)
+  if (PyDict_SetItem(__pyx_t_6, __pyx_mstate_global->__pyx_n_u_deleted, __pyx_t_1) < (0)) __PYX_ERR(0, 125, __pyx_L1_error)
+  __Pyx_DECREF(__pyx_t_1); __pyx_t_1 = 0;
+  if (PyDict_SetItem(__pyx_t_6, __pyx_mstate_global->__pyx_n_u_bad_rows, __pyx_v_bad) < (0)) __PYX_ERR(0, 125, __pyx_L1_error)
+
+  /* "dmrec/carve.py":128
+ *            "pages_hit": pages_hit, "rows": rows, "live": live,
+ *            "deleted": len(rows) - live, "bad_rows": bad,
+ *            "id_fixed": bad_rowid_fixed,             # <<<<<<<<<<<<<<
+ *            "stale_rows": stale_rows, "oversize_rows": oversize,
+ *            "engine_note": ("dmrec-adaptive: page=%dB walk-chain guard="
+*/
+  if (PyDict_SetItem(__pyx_t_6, __pyx_mstate_global->__pyx_n_u_id_fixed, __pyx_v_bad_rowid_fixed) < (0)) __PYX_ERR(0, 125, __pyx_L1_error)
+
+  /* "dmrec/carve.py":129
+ *            "deleted": len(rows) - live, "bad_rows": bad,
+ *            "id_fixed": bad_rowid_fixed,
+ *            "stale_rows": stale_rows, "oversize_rows": oversize,             # <<<<<<<<<<<<<<
+ *            "engine_note": ("dmrec-adaptive: page=%dB walk-chain guard="
+ *                            "20B..half-page, stale-btree dedup, auto-fit "
+*/
+  if (PyDict_SetItem(__pyx_t_6, __pyx_mstate_global->__pyx_n_u_stale_rows, __pyx_v_stale_rows) < (0)) __PYX_ERR(0, 125, __pyx_L1_error)
+  if (PyDict_SetItem(__pyx_t_6, __pyx_mstate_global->__pyx_n_u_oversize_rows, __pyx_v_oversize) < (0)) __PYX_ERR(0, 125, __pyx_L1_error)
+
+  /* "dmrec/carve.py":133
+ *                            "20B..half-page, stale-btree dedup, auto-fit "
+ *                            "row-header (pre-2025-05 + 2025-05 layouts)"
+ *                            % ps)}             # <<<<<<<<<<<<<<
+ *     if oversize:
+ *         res["warn"] = ("%d wide rows exceed %dB (quarter page) - possible "
+*/
+  __pyx_t_1 = __Pyx_PyUnicode_FormatSafe(__pyx_mstate_global->__pyx_kp_u_dmrec_adaptive_page_dB_walk_chai, __pyx_v_ps); if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 133, __pyx_L1_error)
+  __Pyx_GOTREF(__pyx_t_1);
+  if (PyDict_SetItem(__pyx_t_6, __pyx_mstate_global->__pyx_n_u_engine_note, __pyx_t_1) < (0)) __PYX_ERR(0, 125, __pyx_L1_error)
+  __Pyx_DECREF(__pyx_t_1); __pyx_t_1 = 0;
+  __pyx_v_res = ((PyObject*)__pyx_t_6);
+  __pyx_t_6 = 0;
+
+  /* "dmrec/carve.py":134
+ *                            "row-header (pre-2025-05 + 2025-05 layouts)"
+ *                            % ps)}
+ *     if oversize:             # <<<<<<<<<<<<<<
+ *         res["warn"] = ("%d wide rows exceed %dB (quarter page) - possible "
+ *                        "chained/migrated rows, manual review advised"
+*/
+  __pyx_t_11 = __Pyx_PyObject_IsTrue(__pyx_v_oversize); if (unlikely((__pyx_t_11 < 0))) __PYX_ERR(0, 134, __pyx_L1_error)
+  if (__pyx_t_11) {
+
+
+    /* "dmrec/carve.py":137
+ *         res["warn"] = ("%d wide rows exceed %dB (quarter page) - possible "
+ *                        "chained/migrated rows, manual review advised"
+ *                        % (oversize, ps // 4))             # <<<<<<<<<<<<<<
+ *     return res
+ * 
+*/
+    __pyx_t_6 = __Pyx_PyObject_FormatAndDecref(__Pyx_PyNumber_Long(__pyx_v_oversize), __pyx_mstate_global->__pyx_n_u_d); if (unlikely(!__pyx_t_6)) __PYX_ERR(0, 137, __pyx_L1_error)
+    __Pyx_GOTREF(__pyx_t_6);
+    __pyx_t_1 = __Pyx_PyLong_FloorDivideObjC(__pyx_v_ps, __pyx_mstate_global->__pyx_int_4, 4, 0, 0); if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 137, __pyx_L1_error)
+    __Pyx_GOTREF(__pyx_t_1);
+    __pyx_t_2 = __Pyx_PyObject_FormatAndDecref(__Pyx_PyNumber_Long(__pyx_t_1), __pyx_mstate_global->__pyx_n_u_d); if (unlikely(!__pyx_t_2)) __PYX_ERR(0, 137, __pyx_L1_error)
+    __Pyx_GOTREF(__pyx_t_2);
+    __Pyx_DECREF(__pyx_t_1); __pyx_t_1 = 0;
+    __pyx_t_23[0] = __pyx_t_6;
+    __pyx_t_23[1] = __pyx_mstate_global->__pyx_kp_u_wide_rows_exceed;
+    __pyx_t_23[2] = __pyx_t_2;
+    __pyx_t_23[3] = __pyx_mstate_global->__pyx_kp_u_B_quarter_page_possible_chained;
+
+    /* "dmrec/carve.py":135
+ *                            % ps)}
+ *     if oversize:
+ *         res["warn"] = ("%d wide rows exceed %dB (quarter page) - possible "             # <<<<<<<<<<<<<<
+ *                        "chained/migrated rows, manual review advised"
+ *                        % (oversize, ps // 4))
+*/
+    __pyx_t_13 = 90;
+    #if __Pyx_PyUnicode_Join_CAN_USE_KIND_AND_LENGTH
+    __pyx_t_13 += __Pyx_PyUnicode_GET_LENGTH(__pyx_t_23[0]) + __Pyx_PyUnicode_GET_LENGTH(__pyx_t_23[2]);
+    #endif
+    __pyx_t_20 = 0;
+    #if __Pyx_PyUnicode_Join_CAN_USE_KIND_AND_LENGTH
+    __pyx_t_20 |= __Pyx_PyUnicode_KIND_04(__pyx_t_23[0]) | __Pyx_PyUnicode_KIND_04(__pyx_t_23[2]);
+    #endif
+    __pyx_t_1 = __Pyx_PyUnicode_Join(__pyx_t_23, 4, __pyx_t_13, __pyx_t_20);
+    if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 135, __pyx_L1_error)
+    __Pyx_GOTREF(__pyx_t_1);
+    __Pyx_DECREF(__pyx_t_6); __pyx_t_6 = 0;
+    __Pyx_DECREF(__pyx_t_2); __pyx_t_2 = 0;
+    if (unlikely((PyDict_SetItem(__pyx_v_res, __pyx_mstate_global->__pyx_n_u_warn, __pyx_t_1) < 0))) __PYX_ERR(0, 135, __pyx_L1_error)
+    __Pyx_DECREF(__pyx_t_1); __pyx_t_1 = 0;
+
+    /* "dmrec/carve.py":134
+ *                            "row-header (pre-2025-05 + 2025-05 layouts)"
+ *                            % ps)}
+ *     if oversize:             # <<<<<<<<<<<<<<
+ *         res["warn"] = ("%d wide rows exceed %dB (quarter page) - possible "
+ *                        "chained/migrated rows, manual review advised"
+*/
+  }
+
+  /* "dmrec/carve.py":138
+ *                        "chained/migrated rows, manual review advised"
+ *                        % (oversize, ps // 4))
+ *     return res             # <<<<<<<<<<<<<<
+ * 
+ * 
+*/
   {
     PyObject *__pyx_temp;
     {
       __pyx_temp = __pyx_r;
-      __pyx_r = ((PyObject*)__pyx_t_6);
+      __Pyx_INCREF(__pyx_v_res);
+      __pyx_r = __pyx_v_res;
     }
     __Pyx_XDECREF(__pyx_temp);
   }
-  __pyx_t_6 = 0;
   goto __pyx_L0;
 
-  /* "dmrec/carve.py":42
+  /* "dmrec/carve.py":44
  * 
  * 
  * def scan_file(path: str, cols: List[dict],             # <<<<<<<<<<<<<<
@@ -5581,6 +6718,7 @@ static PyObject *__pyx_pf_5dmrec_5carve_2scan_file(CYTHON_UNUSED PyObject *__pyx
   __Pyx_XDECREF(__pyx_v_data);
   __Pyx_XDECREF(__pyx_v_ps);
   __Pyx_XDECREF(__pyx_v_rows);
+  __Pyx_XDECREF(__pyx_v_bad_rowid_fixed);
   __Pyx_XDECREF(__pyx_v_pages_hit);
   __Pyx_XDECREF(__pyx_v_pages_seen);
   __Pyx_XDECREF(__pyx_v_bad);
@@ -5592,15 +6730,27 @@ static PyObject *__pyx_pf_5dmrec_5carve_2scan_file(CYTHON_UNUSED PyObject *__pyx
   __Pyx_XDECREF(__pyx_v_trx_id);
   __Pyx_XDECREF(__pyx_v_trx_hex);
   __Pyx_XDECREF(__pyx_v_deleted);
+  __Pyx_XDECREF(__pyx_v_vals);
+  __Pyx_XDECREF(__pyx_v_clu);
+  __Pyx_XDECREF(__pyx_v_seen);
+  __Pyx_XDECREF(__pyx_v_deduped);
+  __Pyx_XDECREF(__pyx_v_row);
+  __Pyx_XDECREF(__pyx_v_key);
+  __Pyx_XDECREF(__pyx_v_prev);
   __Pyx_XDECREF(__pyx_v_live);
+  __Pyx_XDECREF(__pyx_v_stale_rows);
+  __Pyx_XDECREF(__pyx_v_oversize);
+  __Pyx_XDECREF(__pyx_v_res);
   __Pyx_XDECREF(__pyx_gb_5dmrec_5carve_9scan_file_2generator1);
+  __Pyx_XDECREF(__pyx_gb_5dmrec_5carve_9scan_file_5generator2);
+  __Pyx_XDECREF(__pyx_gb_5dmrec_5carve_9scan_file_8generator3);
   __Pyx_XGIVEREF(__pyx_r);
   __Pyx_RefNannyFinishContext();
   return __pyx_r;
 }
 static PyObject *__pyx_gb_5dmrec_5carve_6generator(__pyx_CoroutineObject *__pyx_generator, CYTHON_UNUSED PyThreadState *__pyx_tstate, PyObject *__pyx_sent_value); /* proto */
 
-/* "dmrec/carve.py":95
+/* "dmrec/carve.py":141
  * 
  * 
  * def parse_stream(data: bytes, ps: int, protected: bool = False):             # <<<<<<<<<<<<<<
@@ -5649,56 +6799,56 @@ PyObject *__pyx_args, PyObject *__pyx_kwds
   {
     PyObject ** const __pyx_pyargnames[] = {&__pyx_mstate_global->__pyx_n_u_data,&__pyx_mstate_global->__pyx_n_u_ps,&__pyx_mstate_global->__pyx_n_u_protected,0};
     const Py_ssize_t __pyx_kwds_len = (__pyx_kwds) ? __Pyx_NumKwargs_FASTCALL(__pyx_kwds) : 0;
-    if (unlikely(__pyx_kwds_len < 0)) __PYX_ERR(0, 95, __pyx_L3_error)
+    if (unlikely(__pyx_kwds_len < 0)) __PYX_ERR(0, 141, __pyx_L3_error)
     if (__pyx_kwds_len > 0) {
       switch (__pyx_nargs) {
         case  3:
         values[2] = __Pyx_ArgRef_FASTCALL(__pyx_args, 2);
-        if (!CYTHON_ASSUME_SAFE_MACROS && unlikely(!values[2])) __PYX_ERR(0, 95, __pyx_L3_error)
+        if (!CYTHON_ASSUME_SAFE_MACROS && unlikely(!values[2])) __PYX_ERR(0, 141, __pyx_L3_error)
         CYTHON_FALLTHROUGH;
         case  2:
         values[1] = __Pyx_ArgRef_FASTCALL(__pyx_args, 1);
-        if (!CYTHON_ASSUME_SAFE_MACROS && unlikely(!values[1])) __PYX_ERR(0, 95, __pyx_L3_error)
+        if (!CYTHON_ASSUME_SAFE_MACROS && unlikely(!values[1])) __PYX_ERR(0, 141, __pyx_L3_error)
         CYTHON_FALLTHROUGH;
         case  1:
         values[0] = __Pyx_ArgRef_FASTCALL(__pyx_args, 0);
-        if (!CYTHON_ASSUME_SAFE_MACROS && unlikely(!values[0])) __PYX_ERR(0, 95, __pyx_L3_error)
+        if (!CYTHON_ASSUME_SAFE_MACROS && unlikely(!values[0])) __PYX_ERR(0, 141, __pyx_L3_error)
         CYTHON_FALLTHROUGH;
         case  0: break;
         default: goto __pyx_L5_argtuple_error;
       }
       const Py_ssize_t kwd_pos_args = __pyx_nargs;
-      if (__Pyx_ParseKeywords(__pyx_kwds, __pyx_kwvalues, __pyx_pyargnames, 0, values, kwd_pos_args, __pyx_kwds_len, "parse_stream", 0) < (0)) __PYX_ERR(0, 95, __pyx_L3_error)
+      if (__Pyx_ParseKeywords(__pyx_kwds, __pyx_kwvalues, __pyx_pyargnames, 0, values, kwd_pos_args, __pyx_kwds_len, "parse_stream", 0) < (0)) __PYX_ERR(0, 141, __pyx_L3_error)
       for (Py_ssize_t i = __pyx_nargs; i < 2; i++) {
-        if (unlikely(!values[i])) { __Pyx_RaiseArgtupleInvalid("parse_stream", 0, 2, 3, i); __PYX_ERR(0, 95, __pyx_L3_error) }
+        if (unlikely(!values[i])) { __Pyx_RaiseArgtupleInvalid("parse_stream", 0, 2, 3, i); __PYX_ERR(0, 141, __pyx_L3_error) }
       }
     } else {
       switch (__pyx_nargs) {
         case  3:
         values[2] = __Pyx_ArgRef_FASTCALL(__pyx_args, 2);
-        if (!CYTHON_ASSUME_SAFE_MACROS && unlikely(!values[2])) __PYX_ERR(0, 95, __pyx_L3_error)
+        if (!CYTHON_ASSUME_SAFE_MACROS && unlikely(!values[2])) __PYX_ERR(0, 141, __pyx_L3_error)
         CYTHON_FALLTHROUGH;
         case  2:
         values[1] = __Pyx_ArgRef_FASTCALL(__pyx_args, 1);
-        if (!CYTHON_ASSUME_SAFE_MACROS && unlikely(!values[1])) __PYX_ERR(0, 95, __pyx_L3_error)
+        if (!CYTHON_ASSUME_SAFE_MACROS && unlikely(!values[1])) __PYX_ERR(0, 141, __pyx_L3_error)
         values[0] = __Pyx_ArgRef_FASTCALL(__pyx_args, 0);
-        if (!CYTHON_ASSUME_SAFE_MACROS && unlikely(!values[0])) __PYX_ERR(0, 95, __pyx_L3_error)
+        if (!CYTHON_ASSUME_SAFE_MACROS && unlikely(!values[0])) __PYX_ERR(0, 141, __pyx_L3_error)
         break;
         default: goto __pyx_L5_argtuple_error;
       }
     }
     __pyx_v_data = ((PyObject*)values[0]);
-    if (__Pyx_PyInt_FromNumber(&values[1], "ps", 0) < (0)) __PYX_ERR(0, 95, __pyx_L3_error)
+    if (__Pyx_PyInt_FromNumber(&values[1], "ps", 0) < (0)) __PYX_ERR(0, 141, __pyx_L3_error)
     __pyx_v_ps = ((PyObject*)values[1]);
     if (values[2]) {
-      __pyx_v_protected = __Pyx_PyObject_IsTrue(values[2]); if (unlikely((__pyx_v_protected == (int)-1) && PyErr_Occurred())) __PYX_ERR(0, 95, __pyx_L3_error)
+      __pyx_v_protected = __Pyx_PyObject_IsTrue(values[2]); if (unlikely((__pyx_v_protected == (int)-1) && PyErr_Occurred())) __PYX_ERR(0, 141, __pyx_L3_error)
     } else {
       __pyx_v_protected = ((int)((int)0));
     }
   }
   goto __pyx_L6_skip;
   __pyx_L5_argtuple_error:;
-  __Pyx_RaiseArgtupleInvalid("parse_stream", 0, 2, 3, __pyx_nargs); __PYX_ERR(0, 95, __pyx_L3_error)
+  __Pyx_RaiseArgtupleInvalid("parse_stream", 0, 2, 3, __pyx_nargs); __PYX_ERR(0, 141, __pyx_L3_error)
   __pyx_L6_skip:;
   goto __pyx_L4_argument_unpacking_done;
   __pyx_L3_error:;
@@ -5709,8 +6859,8 @@ PyObject *__pyx_args, PyObject *__pyx_kwds
   __Pyx_RefNannyFinishContext();
   return NULL;
   __pyx_L4_argument_unpacking_done:;
-  if (unlikely(!__Pyx_ArgTypeTest(((PyObject *)__pyx_v_data), (&PyBytes_Type), 0, "data", 2))) __PYX_ERR(0, 95, __pyx_L1_error)
-  if (unlikely(!__Pyx_ArgTypeTest(((PyObject *)__pyx_v_ps), (&PyLong_Type), 0, "ps", 2))) __PYX_ERR(0, 95, __pyx_L1_error)
+  if (unlikely(!__Pyx_ArgTypeTest(((PyObject *)__pyx_v_data), (&PyBytes_Type), 0, "data", 2))) __PYX_ERR(0, 141, __pyx_L1_error)
+  if (unlikely(!__Pyx_ArgTypeTest(((PyObject *)__pyx_v_ps), (&PyLong_Type), 0, "ps", 2))) __PYX_ERR(0, 141, __pyx_L1_error)
   __pyx_r = __pyx_pf_5dmrec_5carve_4parse_stream(__pyx_self, __pyx_v_data, __pyx_v_ps, __pyx_v_protected);
 
   /* function exit code */
@@ -5732,18 +6882,18 @@ PyObject *__pyx_args, PyObject *__pyx_kwds
 }
 
 static PyObject *__pyx_pf_5dmrec_5carve_4parse_stream(CYTHON_UNUSED PyObject *__pyx_self, PyObject *__pyx_v_data, PyObject *__pyx_v_ps, int __pyx_v_protected) {
-  struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_1_parse_stream *__pyx_cur_scope;
+  struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_3_parse_stream *__pyx_cur_scope;
   PyObject *__pyx_r = NULL;
   __Pyx_RefNannyDeclarations
   int __pyx_lineno = 0;
   const char *__pyx_filename = NULL;
   int __pyx_clineno = 0;
   __Pyx_RefNannySetupContext("parse_stream", 0);
-  __pyx_cur_scope = (struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_1_parse_stream *)__pyx_tp_new_5dmrec_5carve___pyx_scope_struct_1_parse_stream(__pyx_mstate_global->__pyx_ptype_5dmrec_5carve___pyx_scope_struct_1_parse_stream, __pyx_mstate_global->__pyx_empty_tuple, NULL);
+  __pyx_cur_scope = (struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_3_parse_stream *)__pyx_tp_new_5dmrec_5carve___pyx_scope_struct_3_parse_stream(__pyx_mstate_global->__pyx_ptype_5dmrec_5carve___pyx_scope_struct_3_parse_stream, __pyx_mstate_global->__pyx_empty_tuple, NULL);
   if (unlikely(!__pyx_cur_scope)) {
-    __pyx_cur_scope = ((struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_1_parse_stream *)Py_None);
+    __pyx_cur_scope = ((struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_3_parse_stream *)Py_None);
     __Pyx_INCREF(Py_None);
-    __PYX_ERR(0, 95, __pyx_L1_error)
+    __PYX_ERR(0, 141, __pyx_L1_error)
   } else {
     __Pyx_GOTREF((PyObject *)__pyx_cur_scope);
   }
@@ -5757,7 +6907,7 @@ static PyObject *__pyx_pf_5dmrec_5carve_4parse_stream(CYTHON_UNUSED PyObject *__
 
 
   {
-    __pyx_CoroutineObject *gen = __Pyx_Generator_New((__pyx_coroutine_body_t) __pyx_gb_5dmrec_5carve_6generator, ((PyObject *)__pyx_mstate_global->__pyx_codeobj_tab[1]), (PyObject *) __pyx_cur_scope, __pyx_mstate_global->__pyx_n_u_parse_stream, __pyx_mstate_global->__pyx_n_u_parse_stream, __pyx_mstate_global->__pyx_n_u_dmrec_carve); if (unlikely(!gen)) __PYX_ERR(0, 95, __pyx_L1_error)
+    __pyx_CoroutineObject *gen = __Pyx_Generator_New((__pyx_coroutine_body_t) __pyx_gb_5dmrec_5carve_6generator, ((PyObject *)__pyx_mstate_global->__pyx_codeobj_tab[3]), (PyObject *) __pyx_cur_scope, __pyx_mstate_global->__pyx_n_u_parse_stream, __pyx_mstate_global->__pyx_n_u_parse_stream, __pyx_mstate_global->__pyx_n_u_dmrec_carve); if (unlikely(!gen)) __PYX_ERR(0, 141, __pyx_L1_error)
     __Pyx_DECREF(__pyx_cur_scope);
     __Pyx_RefNannyFinishContext();
     return (PyObject *) gen;
@@ -5775,7 +6925,7 @@ static PyObject *__pyx_pf_5dmrec_5carve_4parse_stream(CYTHON_UNUSED PyObject *__
 
 static PyObject *__pyx_gb_5dmrec_5carve_6generator(__pyx_CoroutineObject *__pyx_generator, CYTHON_UNUSED PyThreadState *__pyx_tstate, PyObject *__pyx_sent_value) /* generator body */
 {
-  struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_1_parse_stream *__pyx_cur_scope = ((struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_1_parse_stream *)__pyx_generator->closure);
+  struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_3_parse_stream *__pyx_cur_scope = ((struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_3_parse_stream *)__pyx_generator->closure);
   PyObject *__pyx_r = NULL;
   PyObject *__pyx_t_1 = NULL;
   PyObject *__pyx_t_2 = NULL;
@@ -5802,10 +6952,10 @@ static PyObject *__pyx_gb_5dmrec_5carve_6generator(__pyx_CoroutineObject *__pyx_
   __pyx_L3_first_run:;
   if (unlikely(__pyx_sent_value != Py_None)) {
     if (unlikely(__pyx_sent_value)) PyErr_SetString(PyExc_TypeError, "can't send non-None value to a just-started generator");
-    __PYX_ERR(0, 95, __pyx_L1_error)
+    __PYX_ERR(0, 141, __pyx_L1_error)
   }
 
-  /* "dmrec/carve.py":96
+  /* "dmrec/carve.py":142
  * 
  * def parse_stream(data: bytes, ps: int, protected: bool = False):
  *     for i in range(len(data) // ps):             # <<<<<<<<<<<<<<
@@ -5813,11 +6963,11 @@ static PyObject *__pyx_gb_5dmrec_5carve_6generator(__pyx_CoroutineObject *__pyx_
  *         if p is not None:
 */
   __pyx_t_2 = NULL;
-  __pyx_t_3 = __Pyx_PyBytes_GET_SIZE(__pyx_cur_scope->__pyx_v_data); if (unlikely(__pyx_t_3 == ((Py_ssize_t)-1))) __PYX_ERR(0, 96, __pyx_L1_error)
-  __pyx_t_4 = PyLong_FromSsize_t(__pyx_t_3); if (unlikely(!__pyx_t_4)) __PYX_ERR(0, 96, __pyx_L1_error)
+  __pyx_t_3 = __Pyx_PyBytes_GET_SIZE(__pyx_cur_scope->__pyx_v_data); if (unlikely(__pyx_t_3 == ((Py_ssize_t)-1))) __PYX_ERR(0, 142, __pyx_L1_error)
+  __pyx_t_4 = PyLong_FromSsize_t(__pyx_t_3); if (unlikely(!__pyx_t_4)) __PYX_ERR(0, 142, __pyx_L1_error)
   __Pyx_GOTREF(__pyx_t_4);
 
-  __pyx_t_5 = PyNumber_FloorDivide(__pyx_t_4, __pyx_cur_scope->__pyx_v_ps); if (unlikely(!__pyx_t_5)) __PYX_ERR(0, 96, __pyx_L1_error)
+  __pyx_t_5 = PyNumber_FloorDivide(__pyx_t_4, __pyx_cur_scope->__pyx_v_ps); if (unlikely(!__pyx_t_5)) __PYX_ERR(0, 142, __pyx_L1_error)
   __Pyx_GOTREF(__pyx_t_5);
   __Pyx_DECREF(__pyx_t_4); __pyx_t_4 = 0;
   __pyx_t_6 = 1;
@@ -5826,12 +6976,12 @@ static PyObject *__pyx_gb_5dmrec_5carve_6generator(__pyx_CoroutineObject *__pyx_
     __pyx_t_1 = __Pyx_PyObject_FastCall((PyObject*)(&PyRange_Type), __pyx_callargs+__pyx_t_6, (2-__pyx_t_6) | (__pyx_t_6*__Pyx_PY_VECTORCALL_ARGUMENTS_OFFSET));
     __Pyx_XDECREF(__pyx_t_2); __pyx_t_2 = 0;
     __Pyx_DECREF(__pyx_t_5); __pyx_t_5 = 0;
-    if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 96, __pyx_L1_error)
+    if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 142, __pyx_L1_error)
     __Pyx_GOTREF(__pyx_t_1);
   }
-  __pyx_t_5 = PyObject_GetIter(__pyx_t_1); if (unlikely(!__pyx_t_5)) __PYX_ERR(0, 96, __pyx_L1_error)
+  __pyx_t_5 = PyObject_GetIter(__pyx_t_1); if (unlikely(!__pyx_t_5)) __PYX_ERR(0, 142, __pyx_L1_error)
   __Pyx_GOTREF(__pyx_t_5);
-  __pyx_t_7 = (CYTHON_COMPILING_IN_LIMITED_API) ? PyIter_Next : __Pyx_PyObject_GetIterNextFunc(__pyx_t_5); if (unlikely(!__pyx_t_7)) __PYX_ERR(0, 96, __pyx_L1_error)
+  __pyx_t_7 = (CYTHON_COMPILING_IN_LIMITED_API) ? PyIter_Next : __Pyx_PyObject_GetIterNextFunc(__pyx_t_5); if (unlikely(!__pyx_t_7)) __PYX_ERR(0, 142, __pyx_L1_error)
   __Pyx_DECREF(__pyx_t_1); __pyx_t_1 = 0;
   for (;;) {
     {
@@ -5839,20 +6989,20 @@ static PyObject *__pyx_gb_5dmrec_5carve_6generator(__pyx_CoroutineObject *__pyx_
       if (unlikely(!__pyx_t_1)) {
         PyObject* exc_type = PyErr_Occurred();
         if (exc_type) {
-          if (unlikely(!__Pyx_PyErr_GivenExceptionMatches(exc_type, PyExc_StopIteration))) __PYX_ERR(0, 96, __pyx_L1_error)
+          if (unlikely(!__Pyx_PyErr_GivenExceptionMatches(exc_type, PyExc_StopIteration))) __PYX_ERR(0, 142, __pyx_L1_error)
           PyErr_Clear();
         }
         break;
       }
     }
     __Pyx_GOTREF(__pyx_t_1);
-    if (__Pyx_PyInt_FromNumber(&__pyx_t_1, NULL, 1) < (0)) __PYX_ERR(0, 96, __pyx_L1_error)
+    if (__Pyx_PyInt_FromNumber(&__pyx_t_1, NULL, 1) < (0)) __PYX_ERR(0, 142, __pyx_L1_error)
     __Pyx_XGOTREF(__pyx_cur_scope->__pyx_v_i);
     __Pyx_XDECREF_SET(__pyx_cur_scope->__pyx_v_i, ((PyObject*)__pyx_t_1));
     __Pyx_GIVEREF(__pyx_t_1);
     __pyx_t_1 = 0;
 
-    /* "dmrec/carve.py":97
+    /* "dmrec/carve.py":143
  * def parse_stream(data: bytes, ps: int, protected: bool = False):
  *     for i in range(len(data) // ps):
  *         p = parse_page(data, i * ps, ps, protected)             # <<<<<<<<<<<<<<
@@ -5860,11 +7010,11 @@ static PyObject *__pyx_gb_5dmrec_5carve_6generator(__pyx_CoroutineObject *__pyx_
  *             yield i, p
 */
     __pyx_t_2 = NULL;
-    __Pyx_GetModuleGlobalName(__pyx_t_4, __pyx_mstate_global->__pyx_n_u_parse_page); if (unlikely(!__pyx_t_4)) __PYX_ERR(0, 97, __pyx_L1_error)
+    __Pyx_GetModuleGlobalName(__pyx_t_4, __pyx_mstate_global->__pyx_n_u_parse_page); if (unlikely(!__pyx_t_4)) __PYX_ERR(0, 143, __pyx_L1_error)
     __Pyx_GOTREF(__pyx_t_4);
-    __pyx_t_8 = __Pyx_PyNumber_Multiply_int_int(__pyx_cur_scope->__pyx_v_i, __pyx_cur_scope->__pyx_v_ps); if (unlikely(!__pyx_t_8)) __PYX_ERR(0, 97, __pyx_L1_error)
+    __pyx_t_8 = __Pyx_PyNumber_Multiply_int_int(__pyx_cur_scope->__pyx_v_i, __pyx_cur_scope->__pyx_v_ps); if (unlikely(!__pyx_t_8)) __PYX_ERR(0, 143, __pyx_L1_error)
     __Pyx_GOTREF(__pyx_t_8);
-    __pyx_t_9 = __Pyx_PyBool_FromLong(__pyx_cur_scope->__pyx_v_protected); if (unlikely(!__pyx_t_9)) __PYX_ERR(0, 97, __pyx_L1_error)
+    __pyx_t_9 = __Pyx_PyBool_FromLong(__pyx_cur_scope->__pyx_v_protected); if (unlikely(!__pyx_t_9)) __PYX_ERR(0, 143, __pyx_L1_error)
     __Pyx_GOTREF(__pyx_t_9);
     __pyx_t_6 = 1;
     #if CYTHON_UNPACK_METHODS
@@ -5885,7 +7035,7 @@ static PyObject *__pyx_gb_5dmrec_5carve_6generator(__pyx_CoroutineObject *__pyx_
       __Pyx_DECREF(__pyx_t_8); __pyx_t_8 = 0;
       __Pyx_DECREF(__pyx_t_9); __pyx_t_9 = 0;
       __Pyx_DECREF(__pyx_t_4); __pyx_t_4 = 0;
-      if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 97, __pyx_L1_error)
+      if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 143, __pyx_L1_error)
       __Pyx_GOTREF(__pyx_t_1);
     }
     __Pyx_XGOTREF(__pyx_cur_scope->__pyx_v_p);
@@ -5893,7 +7043,7 @@ static PyObject *__pyx_gb_5dmrec_5carve_6generator(__pyx_CoroutineObject *__pyx_
     __Pyx_GIVEREF(__pyx_t_1);
     __pyx_t_1 = 0;
 
-    /* "dmrec/carve.py":98
+    /* "dmrec/carve.py":144
  *     for i in range(len(data) // ps):
  *         p = parse_page(data, i * ps, ps, protected)
  *         if p is not None:             # <<<<<<<<<<<<<<
@@ -5904,21 +7054,21 @@ static PyObject *__pyx_gb_5dmrec_5carve_6generator(__pyx_CoroutineObject *__pyx_
     if (__pyx_t_10) {
 
 
-      /* "dmrec/carve.py":99
+      /* "dmrec/carve.py":145
  *         p = parse_page(data, i * ps, ps, protected)
  *         if p is not None:
  *             yield i, p             # <<<<<<<<<<<<<<
  * 
  * 
 */
-      __pyx_t_1 = PyTuple_New(2); if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 99, __pyx_L1_error)
+      __pyx_t_1 = PyTuple_New(2); if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 145, __pyx_L1_error)
       __Pyx_GOTREF(__pyx_t_1);
       __Pyx_INCREF(__pyx_cur_scope->__pyx_v_i);
       __Pyx_GIVEREF(__pyx_cur_scope->__pyx_v_i);
-      if (__Pyx_PyTuple_SET_ITEM(__pyx_t_1, 0, __pyx_cur_scope->__pyx_v_i) != (0)) __PYX_ERR(0, 99, __pyx_L1_error);
+      if (__Pyx_PyTuple_SET_ITEM(__pyx_t_1, 0, __pyx_cur_scope->__pyx_v_i) != (0)) __PYX_ERR(0, 145, __pyx_L1_error);
       __Pyx_INCREF(__pyx_cur_scope->__pyx_v_p);
       __Pyx_GIVEREF(__pyx_cur_scope->__pyx_v_p);
-      if (__Pyx_PyTuple_SET_ITEM(__pyx_t_1, 1, __pyx_cur_scope->__pyx_v_p) != (0)) __PYX_ERR(0, 99, __pyx_L1_error);
+      if (__Pyx_PyTuple_SET_ITEM(__pyx_t_1, 1, __pyx_cur_scope->__pyx_v_p) != (0)) __PYX_ERR(0, 145, __pyx_L1_error);
       __pyx_r = __pyx_t_1;
       __pyx_t_1 = 0;
       __Pyx_XGIVEREF(__pyx_t_5);
@@ -5936,9 +7086,9 @@ static PyObject *__pyx_gb_5dmrec_5carve_6generator(__pyx_CoroutineObject *__pyx_
       __pyx_cur_scope->__pyx_t_0 = 0;
       __Pyx_XGOTREF(__pyx_t_5);
       __pyx_t_7 = __pyx_cur_scope->__pyx_t_1;
-      if (unlikely(!__pyx_sent_value)) __PYX_ERR(0, 99, __pyx_L1_error)
+      if (unlikely(!__pyx_sent_value)) __PYX_ERR(0, 145, __pyx_L1_error)
 
-      /* "dmrec/carve.py":98
+      /* "dmrec/carve.py":144
  *     for i in range(len(data) // ps):
  *         p = parse_page(data, i * ps, ps, protected)
  *         if p is not None:             # <<<<<<<<<<<<<<
@@ -5947,7 +7097,7 @@ static PyObject *__pyx_gb_5dmrec_5carve_6generator(__pyx_CoroutineObject *__pyx_
 */
     }
 
-    /* "dmrec/carve.py":96
+    /* "dmrec/carve.py":142
  * 
  * def parse_stream(data: bytes, ps: int, protected: bool = False):
  *     for i in range(len(data) // ps):             # <<<<<<<<<<<<<<
@@ -5958,7 +7108,7 @@ static PyObject *__pyx_gb_5dmrec_5carve_6generator(__pyx_CoroutineObject *__pyx_
   __Pyx_DECREF(__pyx_t_5); __pyx_t_5 = 0;
   CYTHON_MAYBE_UNUSED_VAR(__pyx_cur_scope);
 
-  /* "dmrec/carve.py":95
+  /* "dmrec/carve.py":141
  * 
  * 
  * def parse_stream(data: bytes, ps: int, protected: bool = False):             # <<<<<<<<<<<<<<
@@ -5991,7 +7141,7 @@ static PyObject *__pyx_gb_5dmrec_5carve_6generator(__pyx_CoroutineObject *__pyx_
   return __pyx_r;
 }
 
-/* "dmrec/carve.py":102
+/* "dmrec/carve.py":148
  * 
  * 
  * def write_csv(out: str, cols: List[dict], rows: List[dict]) -> str:             # <<<<<<<<<<<<<<
@@ -6040,38 +7190,38 @@ PyObject *__pyx_args, PyObject *__pyx_kwds
   {
     PyObject ** const __pyx_pyargnames[] = {&__pyx_mstate_global->__pyx_n_u_out,&__pyx_mstate_global->__pyx_n_u_cols,&__pyx_mstate_global->__pyx_n_u_rows,0};
     const Py_ssize_t __pyx_kwds_len = (__pyx_kwds) ? __Pyx_NumKwargs_FASTCALL(__pyx_kwds) : 0;
-    if (unlikely(__pyx_kwds_len < 0)) __PYX_ERR(0, 102, __pyx_L3_error)
+    if (unlikely(__pyx_kwds_len < 0)) __PYX_ERR(0, 148, __pyx_L3_error)
     if (__pyx_kwds_len > 0) {
       switch (__pyx_nargs) {
         case  3:
         values[2] = __Pyx_ArgRef_FASTCALL(__pyx_args, 2);
-        if (!CYTHON_ASSUME_SAFE_MACROS && unlikely(!values[2])) __PYX_ERR(0, 102, __pyx_L3_error)
+        if (!CYTHON_ASSUME_SAFE_MACROS && unlikely(!values[2])) __PYX_ERR(0, 148, __pyx_L3_error)
         CYTHON_FALLTHROUGH;
         case  2:
         values[1] = __Pyx_ArgRef_FASTCALL(__pyx_args, 1);
-        if (!CYTHON_ASSUME_SAFE_MACROS && unlikely(!values[1])) __PYX_ERR(0, 102, __pyx_L3_error)
+        if (!CYTHON_ASSUME_SAFE_MACROS && unlikely(!values[1])) __PYX_ERR(0, 148, __pyx_L3_error)
         CYTHON_FALLTHROUGH;
         case  1:
         values[0] = __Pyx_ArgRef_FASTCALL(__pyx_args, 0);
-        if (!CYTHON_ASSUME_SAFE_MACROS && unlikely(!values[0])) __PYX_ERR(0, 102, __pyx_L3_error)
+        if (!CYTHON_ASSUME_SAFE_MACROS && unlikely(!values[0])) __PYX_ERR(0, 148, __pyx_L3_error)
         CYTHON_FALLTHROUGH;
         case  0: break;
         default: goto __pyx_L5_argtuple_error;
       }
       const Py_ssize_t kwd_pos_args = __pyx_nargs;
-      if (__Pyx_ParseKeywords(__pyx_kwds, __pyx_kwvalues, __pyx_pyargnames, 0, values, kwd_pos_args, __pyx_kwds_len, "write_csv", 0) < (0)) __PYX_ERR(0, 102, __pyx_L3_error)
+      if (__Pyx_ParseKeywords(__pyx_kwds, __pyx_kwvalues, __pyx_pyargnames, 0, values, kwd_pos_args, __pyx_kwds_len, "write_csv", 0) < (0)) __PYX_ERR(0, 148, __pyx_L3_error)
       for (Py_ssize_t i = __pyx_nargs; i < 3; i++) {
-        if (unlikely(!values[i])) { __Pyx_RaiseArgtupleInvalid("write_csv", 1, 3, 3, i); __PYX_ERR(0, 102, __pyx_L3_error) }
+        if (unlikely(!values[i])) { __Pyx_RaiseArgtupleInvalid("write_csv", 1, 3, 3, i); __PYX_ERR(0, 148, __pyx_L3_error) }
       }
     } else if (unlikely(__pyx_nargs != 3)) {
       goto __pyx_L5_argtuple_error;
     } else {
       values[0] = __Pyx_ArgRef_FASTCALL(__pyx_args, 0);
-      if (!CYTHON_ASSUME_SAFE_MACROS && unlikely(!values[0])) __PYX_ERR(0, 102, __pyx_L3_error)
+      if (!CYTHON_ASSUME_SAFE_MACROS && unlikely(!values[0])) __PYX_ERR(0, 148, __pyx_L3_error)
       values[1] = __Pyx_ArgRef_FASTCALL(__pyx_args, 1);
-      if (!CYTHON_ASSUME_SAFE_MACROS && unlikely(!values[1])) __PYX_ERR(0, 102, __pyx_L3_error)
+      if (!CYTHON_ASSUME_SAFE_MACROS && unlikely(!values[1])) __PYX_ERR(0, 148, __pyx_L3_error)
       values[2] = __Pyx_ArgRef_FASTCALL(__pyx_args, 2);
-      if (!CYTHON_ASSUME_SAFE_MACROS && unlikely(!values[2])) __PYX_ERR(0, 102, __pyx_L3_error)
+      if (!CYTHON_ASSUME_SAFE_MACROS && unlikely(!values[2])) __PYX_ERR(0, 148, __pyx_L3_error)
     }
     __pyx_v_out = ((PyObject*)values[0]);
     __pyx_v_cols = ((PyObject*)values[1]);
@@ -6079,7 +7229,7 @@ PyObject *__pyx_args, PyObject *__pyx_kwds
   }
   goto __pyx_L6_skip;
   __pyx_L5_argtuple_error:;
-  __Pyx_RaiseArgtupleInvalid("write_csv", 1, 3, 3, __pyx_nargs); __PYX_ERR(0, 102, __pyx_L3_error)
+  __Pyx_RaiseArgtupleInvalid("write_csv", 1, 3, 3, __pyx_nargs); __PYX_ERR(0, 148, __pyx_L3_error)
   __pyx_L6_skip:;
   goto __pyx_L4_argument_unpacking_done;
   __pyx_L3_error:;
@@ -6090,9 +7240,9 @@ PyObject *__pyx_args, PyObject *__pyx_kwds
   __Pyx_RefNannyFinishContext();
   return NULL;
   __pyx_L4_argument_unpacking_done:;
-  if (unlikely(!__Pyx_ArgTypeTest(((PyObject *)__pyx_v_out), (&PyUnicode_Type), 0, "out", 2))) __PYX_ERR(0, 102, __pyx_L1_error)
-  if (unlikely(!__Pyx_ArgTypeTest(((PyObject *)__pyx_v_cols), (&PyList_Type), 0, "cols", 2))) __PYX_ERR(0, 102, __pyx_L1_error)
-  if (unlikely(!__Pyx_ArgTypeTest(((PyObject *)__pyx_v_rows), (&PyList_Type), 0, "rows", 2))) __PYX_ERR(0, 102, __pyx_L1_error)
+  if (unlikely(!__Pyx_ArgTypeTest(((PyObject *)__pyx_v_out), (&PyUnicode_Type), 0, "out", 2))) __PYX_ERR(0, 148, __pyx_L1_error)
+  if (unlikely(!__Pyx_ArgTypeTest(((PyObject *)__pyx_v_cols), (&PyList_Type), 0, "cols", 2))) __PYX_ERR(0, 148, __pyx_L1_error)
+  if (unlikely(!__Pyx_ArgTypeTest(((PyObject *)__pyx_v_rows), (&PyList_Type), 0, "rows", 2))) __PYX_ERR(0, 148, __pyx_L1_error)
   __pyx_r = __pyx_pf_5dmrec_5carve_7write_csv(__pyx_self, __pyx_v_out, __pyx_v_cols, __pyx_v_rows);
 
   /* function exit code */
@@ -6119,7 +7269,7 @@ static PyObject *__pyx_pf_5dmrec_5carve_7write_csv(CYTHON_UNUSED PyObject *__pyx
   PyObject *__pyx_v_r = NULL;
   PyObject *__pyx_v_vals = NULL;
   PyObject *__pyx_v_v = NULL;
-  PyObject *__pyx_8genexpr1__pyx_v_c = NULL;
+  PyObject *__pyx_8genexpr3__pyx_v_c = NULL;
   PyObject *__pyx_r = NULL;
   __Pyx_RefNannyDeclarations
   PyObject *__pyx_t_1 = NULL;
@@ -6146,20 +7296,20 @@ static PyObject *__pyx_pf_5dmrec_5carve_7write_csv(CYTHON_UNUSED PyObject *__pyx
   int __pyx_clineno = 0;
   __Pyx_RefNannySetupContext("write_csv", 0);
 
-  /* "dmrec/carve.py":103
+  /* "dmrec/carve.py":149
  * 
  * def write_csv(out: str, cols: List[dict], rows: List[dict]) -> str:
  *     import csv             # <<<<<<<<<<<<<<
  *     with open(out, "w", newline="", encoding="utf-8") as fh:
  *         w = csv.writer(fh)
 */
-  __pyx_t_2 = __Pyx_Import(__pyx_mstate_global->__pyx_n_u_csv, 0, 0, NULL, 0); if (unlikely(!__pyx_t_2)) __PYX_ERR(0, 103, __pyx_L1_error)
+  __pyx_t_2 = __Pyx_Import(__pyx_mstate_global->__pyx_n_u_csv, 0, 0, NULL, 0); if (unlikely(!__pyx_t_2)) __PYX_ERR(0, 149, __pyx_L1_error)
   __pyx_t_1 = __pyx_t_2;
   __Pyx_GOTREF(__pyx_t_1);
   __pyx_v_csv = __pyx_t_1;
   __pyx_t_1 = 0;
 
-  /* "dmrec/carve.py":104
+  /* "dmrec/carve.py":150
  * def write_csv(out: str, cols: List[dict], rows: List[dict]) -> str:
  *     import csv
  *     with open(out, "w", newline="", encoding="utf-8") as fh:             # <<<<<<<<<<<<<<
@@ -6172,27 +7322,27 @@ static PyObject *__pyx_pf_5dmrec_5carve_7write_csv(CYTHON_UNUSED PyObject *__pyx
     {
       PyObject *__pyx_callargs[5] = {__pyx_t_3, __pyx_v_out, __pyx_mstate_global->__pyx_n_u_w, __pyx_mstate_global->__pyx_kp_u__3, __pyx_mstate_global->__pyx_kp_u_utf_8};
       #if CYTHON_VECTORCALL
-      __pyx_t_5 = __pyx_mstate_global->__pyx_tuple[3];
-      if (unlikely(!__pyx_t_5)) __PYX_ERR(0, 104, __pyx_L1_error)
+      __pyx_t_5 = __pyx_mstate_global->__pyx_tuple[4];
+      if (unlikely(!__pyx_t_5)) __PYX_ERR(0, 150, __pyx_L1_error)
       __Pyx_INCREF(__pyx_t_5);
       #else
       {
         PyObject *__pyx_temp[2] = {__pyx_mstate_global->__pyx_n_u_newline, __pyx_mstate_global->__pyx_n_u_encoding};
         __pyx_t_5 = __Pyx_MakeKwargDict(__pyx_temp, __pyx_callargs+3, 2);
-        if (unlikely(!__pyx_t_5)) __PYX_ERR(0, 104, __pyx_L1_error)
+        if (unlikely(!__pyx_t_5)) __PYX_ERR(0, 150, __pyx_L1_error)
         __Pyx_GOTREF(__pyx_t_5);
       }
       #endif
       __pyx_t_1 = __Pyx_Object_VectorcallKwds((PyObject*)__pyx_builtin_open, __pyx_callargs+__pyx_t_4, (3-__pyx_t_4) | (__pyx_t_4*__Pyx_PY_VECTORCALL_ARGUMENTS_OFFSET), __pyx_t_5);
       __Pyx_XDECREF(__pyx_t_3); __pyx_t_3 = 0;
       __Pyx_DECREF(__pyx_t_5); __pyx_t_5 = 0;
-      if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 104, __pyx_L1_error)
+      if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 150, __pyx_L1_error)
       __Pyx_GOTREF(__pyx_t_1);
     }
-    __pyx_t_2 = __Pyx_PyObject_LookupSpecial(__pyx_t_1, __pyx_mstate_global->__pyx_n_u_exit); if (unlikely(!__pyx_t_2)) __PYX_ERR(0, 104, __pyx_L1_error)
+    __pyx_t_2 = __Pyx_PyObject_LookupSpecial(__pyx_t_1, __pyx_mstate_global->__pyx_n_u_exit); if (unlikely(!__pyx_t_2)) __PYX_ERR(0, 150, __pyx_L1_error)
     __Pyx_GOTREF(__pyx_t_2);
     __pyx_t_3 = NULL;
-    __pyx_t_6 = __Pyx_PyObject_LookupSpecial(__pyx_t_1, __pyx_mstate_global->__pyx_n_u_enter); if (unlikely(!__pyx_t_6)) __PYX_ERR(0, 104, __pyx_L3_error)
+    __pyx_t_6 = __Pyx_PyObject_LookupSpecial(__pyx_t_1, __pyx_mstate_global->__pyx_n_u_enter); if (unlikely(!__pyx_t_6)) __PYX_ERR(0, 150, __pyx_L3_error)
     __Pyx_GOTREF(__pyx_t_6);
     __pyx_t_4 = 1;
     #if CYTHON_UNPACK_METHODS
@@ -6211,7 +7361,7 @@ static PyObject *__pyx_pf_5dmrec_5carve_7write_csv(CYTHON_UNUSED PyObject *__pyx
       __pyx_t_5 = __Pyx_PyObject_FastCall((PyObject*)__pyx_t_6, __pyx_callargs+__pyx_t_4, (1-__pyx_t_4) | (__pyx_t_4*__Pyx_PY_VECTORCALL_ARGUMENTS_OFFSET));
       __Pyx_XDECREF(__pyx_t_3); __pyx_t_3 = 0;
       __Pyx_DECREF(__pyx_t_6); __pyx_t_6 = 0;
-      if (unlikely(!__pyx_t_5)) __PYX_ERR(0, 104, __pyx_L3_error)
+      if (unlikely(!__pyx_t_5)) __PYX_ERR(0, 150, __pyx_L3_error)
       __Pyx_GOTREF(__pyx_t_5);
     }
     __pyx_t_6 = __pyx_t_5;
@@ -6229,7 +7379,7 @@ static PyObject *__pyx_pf_5dmrec_5carve_7write_csv(CYTHON_UNUSED PyObject *__pyx
           __pyx_v_fh = __pyx_t_6;
           __pyx_t_6 = 0;
 
-          /* "dmrec/carve.py":105
+          /* "dmrec/carve.py":151
  *     import csv
  *     with open(out, "w", newline="", encoding="utf-8") as fh:
  *         w = csv.writer(fh)             # <<<<<<<<<<<<<<
@@ -6243,13 +7393,13 @@ static PyObject *__pyx_pf_5dmrec_5carve_7write_csv(CYTHON_UNUSED PyObject *__pyx
             PyObject *__pyx_callargs[2] = {__pyx_t_1, __pyx_v_fh};
             __pyx_t_6 = __Pyx_PyObject_FastCallMethod((PyObject*)__pyx_mstate_global->__pyx_n_u_writer, __pyx_callargs+__pyx_t_4, (2-__pyx_t_4) | (1*__Pyx_PY_VECTORCALL_ARGUMENTS_OFFSET));
             __Pyx_XDECREF(__pyx_t_1); __pyx_t_1 = 0;
-            if (unlikely(!__pyx_t_6)) __PYX_ERR(0, 105, __pyx_L7_error)
+            if (unlikely(!__pyx_t_6)) __PYX_ERR(0, 151, __pyx_L7_error)
             __Pyx_GOTREF(__pyx_t_6);
           }
           __pyx_v_w = __pyx_t_6;
           __pyx_t_6 = 0;
 
-          /* "dmrec/carve.py":106
+          /* "dmrec/carve.py":152
  *     with open(out, "w", newline="", encoding="utf-8") as fh:
  *         w = csv.writer(fh)
  *         w.writerow([c["name"] for c in cols] + ["_page", "_deleted", "_trx"])             # <<<<<<<<<<<<<<
@@ -6259,7 +7409,7 @@ static PyObject *__pyx_pf_5dmrec_5carve_7write_csv(CYTHON_UNUSED PyObject *__pyx
           __pyx_t_1 = __pyx_v_w;
           __Pyx_INCREF(__pyx_t_1);
           { /* enter inner scope */
-            __pyx_t_5 = PyList_New(0); if (unlikely(!__pyx_t_5)) __PYX_ERR(0, 106, __pyx_L15_error)
+            __pyx_t_5 = PyList_New(0); if (unlikely(!__pyx_t_5)) __PYX_ERR(0, 152, __pyx_L15_error)
             __Pyx_GOTREF(__pyx_t_5);
             __pyx_t_3 = __pyx_v_cols; __Pyx_INCREF(__pyx_t_3);
             __pyx_t_10 = 0;
@@ -6267,47 +7417,47 @@ static PyObject *__pyx_pf_5dmrec_5carve_7write_csv(CYTHON_UNUSED PyObject *__pyx
               {
                 Py_ssize_t __pyx_temp = __Pyx_PyList_GET_SIZE(__pyx_t_3);
                 #if !CYTHON_ASSUME_SAFE_SIZE
-                if (unlikely((__pyx_temp < 0))) __PYX_ERR(0, 106, __pyx_L15_error)
+                if (unlikely((__pyx_temp < 0))) __PYX_ERR(0, 152, __pyx_L15_error)
                 #endif
                 if (__pyx_t_10 >= __pyx_temp) break;
               }
               __pyx_t_11 = __Pyx_PyList_GET_ITEM_REF(__pyx_t_3, __pyx_t_10, __Pyx_ReferenceSharing_OwnStrongReference);
               ++__pyx_t_10;
-              if (unlikely(!__pyx_t_11)) __PYX_ERR(0, 106, __pyx_L15_error)
+              if (unlikely(!__pyx_t_11)) __PYX_ERR(0, 152, __pyx_L15_error)
               __Pyx_GOTREF(__pyx_t_11);
-              if (!(likely(PyDict_CheckExact(__pyx_t_11))||((__pyx_t_11) == Py_None) || __Pyx_RaiseUnexpectedTypeError("dict", __pyx_t_11))) __PYX_ERR(0, 106, __pyx_L15_error)
-              __Pyx_XDECREF_SET(__pyx_8genexpr1__pyx_v_c, ((PyObject*)__pyx_t_11));
+              if (!(likely(PyDict_CheckExact(__pyx_t_11))||((__pyx_t_11) == Py_None) || __Pyx_RaiseUnexpectedTypeError("dict", __pyx_t_11))) __PYX_ERR(0, 152, __pyx_L15_error)
+              __Pyx_XDECREF_SET(__pyx_8genexpr3__pyx_v_c, ((PyObject*)__pyx_t_11));
               __pyx_t_11 = 0;
-              if (unlikely(__pyx_8genexpr1__pyx_v_c == Py_None)) {
+              if (unlikely(__pyx_8genexpr3__pyx_v_c == Py_None)) {
                 PyErr_SetString(PyExc_TypeError, "\047NoneType\047 object is not subscriptable");
-                __PYX_ERR(0, 106, __pyx_L15_error)
+                __PYX_ERR(0, 152, __pyx_L15_error)
               }
-              __pyx_t_11 = __Pyx_PyDict_GetItem(__pyx_8genexpr1__pyx_v_c, __pyx_mstate_global->__pyx_n_u_name); if (unlikely(!__pyx_t_11)) __PYX_ERR(0, 106, __pyx_L15_error)
+              __pyx_t_11 = __Pyx_PyDict_GetItem(__pyx_8genexpr3__pyx_v_c, __pyx_mstate_global->__pyx_n_u_name); if (unlikely(!__pyx_t_11)) __PYX_ERR(0, 152, __pyx_L15_error)
               __Pyx_GOTREF(__pyx_t_11);
               __Pyx_GIVEREF(__pyx_t_11);
-              if (unlikely(__Pyx_ListComp_AppendAndDecref(__pyx_t_5, __pyx_t_11))) __PYX_ERR(0, 106, __pyx_L15_error)
+              if (unlikely(__Pyx_ListComp_AppendAndDecref(__pyx_t_5, __pyx_t_11))) __PYX_ERR(0, 152, __pyx_L15_error)
               __pyx_t_11 = 0;
             }
             __Pyx_DECREF(__pyx_t_3); __pyx_t_3 = 0;
-            __Pyx_XDECREF(__pyx_8genexpr1__pyx_v_c); __pyx_8genexpr1__pyx_v_c = 0;
+            __Pyx_XDECREF(__pyx_8genexpr3__pyx_v_c); __pyx_8genexpr3__pyx_v_c = 0;
             goto __pyx_L19_exit_scope;
             __pyx_L15_error:;
-            __Pyx_XDECREF(__pyx_8genexpr1__pyx_v_c); __pyx_8genexpr1__pyx_v_c = 0;
+            __Pyx_XDECREF(__pyx_8genexpr3__pyx_v_c); __pyx_8genexpr3__pyx_v_c = 0;
             goto __pyx_L7_error;
             __pyx_L19_exit_scope:;
           } /* exit inner scope */
-          __pyx_t_3 = PyList_New(3); if (unlikely(!__pyx_t_3)) __PYX_ERR(0, 106, __pyx_L7_error)
+          __pyx_t_3 = PyList_New(3); if (unlikely(!__pyx_t_3)) __PYX_ERR(0, 152, __pyx_L7_error)
           __Pyx_GOTREF(__pyx_t_3);
           __Pyx_INCREF(__pyx_mstate_global->__pyx_n_u_page_2);
           __Pyx_GIVEREF(__pyx_mstate_global->__pyx_n_u_page_2);
-          if (__Pyx_PyList_SET_ITEM(__pyx_t_3, 0, __pyx_mstate_global->__pyx_n_u_page_2) != (0)) __PYX_ERR(0, 106, __pyx_L7_error);
+          if (__Pyx_PyList_SET_ITEM(__pyx_t_3, 0, __pyx_mstate_global->__pyx_n_u_page_2) != (0)) __PYX_ERR(0, 152, __pyx_L7_error);
           __Pyx_INCREF(__pyx_mstate_global->__pyx_n_u_deleted_2);
           __Pyx_GIVEREF(__pyx_mstate_global->__pyx_n_u_deleted_2);
-          if (__Pyx_PyList_SET_ITEM(__pyx_t_3, 1, __pyx_mstate_global->__pyx_n_u_deleted_2) != (0)) __PYX_ERR(0, 106, __pyx_L7_error);
+          if (__Pyx_PyList_SET_ITEM(__pyx_t_3, 1, __pyx_mstate_global->__pyx_n_u_deleted_2) != (0)) __PYX_ERR(0, 152, __pyx_L7_error);
           __Pyx_INCREF(__pyx_mstate_global->__pyx_n_u_trx_2);
           __Pyx_GIVEREF(__pyx_mstate_global->__pyx_n_u_trx_2);
-          if (__Pyx_PyList_SET_ITEM(__pyx_t_3, 2, __pyx_mstate_global->__pyx_n_u_trx_2) != (0)) __PYX_ERR(0, 106, __pyx_L7_error);
-          __pyx_t_11 = PyNumber_Add(__pyx_t_5, __pyx_t_3); if (unlikely(!__pyx_t_11)) __PYX_ERR(0, 106, __pyx_L7_error)
+          if (__Pyx_PyList_SET_ITEM(__pyx_t_3, 2, __pyx_mstate_global->__pyx_n_u_trx_2) != (0)) __PYX_ERR(0, 152, __pyx_L7_error);
+          __pyx_t_11 = PyNumber_Add(__pyx_t_5, __pyx_t_3); if (unlikely(!__pyx_t_11)) __PYX_ERR(0, 152, __pyx_L7_error)
           __Pyx_GOTREF(__pyx_t_11);
           __Pyx_DECREF(__pyx_t_5); __pyx_t_5 = 0;
           __Pyx_DECREF(__pyx_t_3); __pyx_t_3 = 0;
@@ -6317,12 +7467,12 @@ static PyObject *__pyx_pf_5dmrec_5carve_7write_csv(CYTHON_UNUSED PyObject *__pyx
             __pyx_t_6 = __Pyx_PyObject_FastCallMethod((PyObject*)__pyx_mstate_global->__pyx_n_u_writerow, __pyx_callargs+__pyx_t_4, (2-__pyx_t_4) | (1*__Pyx_PY_VECTORCALL_ARGUMENTS_OFFSET));
             __Pyx_XDECREF(__pyx_t_1); __pyx_t_1 = 0;
             __Pyx_DECREF(__pyx_t_11); __pyx_t_11 = 0;
-            if (unlikely(!__pyx_t_6)) __PYX_ERR(0, 106, __pyx_L7_error)
+            if (unlikely(!__pyx_t_6)) __PYX_ERR(0, 152, __pyx_L7_error)
             __Pyx_GOTREF(__pyx_t_6);
           }
           __Pyx_DECREF(__pyx_t_6); __pyx_t_6 = 0;
 
-          /* "dmrec/carve.py":107
+          /* "dmrec/carve.py":153
  *         w = csv.writer(fh)
  *         w.writerow([c["name"] for c in cols] + ["_page", "_deleted", "_trx"])
  *         for r in rows:             # <<<<<<<<<<<<<<
@@ -6335,31 +7485,31 @@ static PyObject *__pyx_pf_5dmrec_5carve_7write_csv(CYTHON_UNUSED PyObject *__pyx
             {
               Py_ssize_t __pyx_temp = __Pyx_PyList_GET_SIZE(__pyx_t_6);
               #if !CYTHON_ASSUME_SAFE_SIZE
-              if (unlikely((__pyx_temp < 0))) __PYX_ERR(0, 107, __pyx_L7_error)
+              if (unlikely((__pyx_temp < 0))) __PYX_ERR(0, 153, __pyx_L7_error)
               #endif
               if (__pyx_t_10 >= __pyx_temp) break;
             }
             __pyx_t_11 = __Pyx_PyList_GET_ITEM_REF(__pyx_t_6, __pyx_t_10, __Pyx_ReferenceSharing_OwnStrongReference);
             ++__pyx_t_10;
-            if (unlikely(!__pyx_t_11)) __PYX_ERR(0, 107, __pyx_L7_error)
+            if (unlikely(!__pyx_t_11)) __PYX_ERR(0, 153, __pyx_L7_error)
             __Pyx_GOTREF(__pyx_t_11);
-            if (!(likely(PyDict_CheckExact(__pyx_t_11))||((__pyx_t_11) == Py_None) || __Pyx_RaiseUnexpectedTypeError("dict", __pyx_t_11))) __PYX_ERR(0, 107, __pyx_L7_error)
+            if (!(likely(PyDict_CheckExact(__pyx_t_11))||((__pyx_t_11) == Py_None) || __Pyx_RaiseUnexpectedTypeError("dict", __pyx_t_11))) __PYX_ERR(0, 153, __pyx_L7_error)
             __Pyx_XDECREF_SET(__pyx_v_r, ((PyObject*)__pyx_t_11));
             __pyx_t_11 = 0;
 
-            /* "dmrec/carve.py":108
+            /* "dmrec/carve.py":154
  *         w.writerow([c["name"] for c in cols] + ["_page", "_deleted", "_trx"])
  *         for r in rows:
  *             vals = []             # <<<<<<<<<<<<<<
  *             for v in r["values"]:
  *                 if isinstance(v, (bytes, bytearray)):
 */
-            __pyx_t_11 = PyList_New(0); if (unlikely(!__pyx_t_11)) __PYX_ERR(0, 108, __pyx_L7_error)
+            __pyx_t_11 = PyList_New(0); if (unlikely(!__pyx_t_11)) __PYX_ERR(0, 154, __pyx_L7_error)
             __Pyx_GOTREF(__pyx_t_11);
             __Pyx_XDECREF_SET(__pyx_v_vals, ((PyObject*)__pyx_t_11));
             __pyx_t_11 = 0;
 
-            /* "dmrec/carve.py":109
+            /* "dmrec/carve.py":155
  *         for r in rows:
  *             vals = []
  *             for v in r["values"]:             # <<<<<<<<<<<<<<
@@ -6368,18 +7518,18 @@ static PyObject *__pyx_pf_5dmrec_5carve_7write_csv(CYTHON_UNUSED PyObject *__pyx
 */
             if (unlikely(__pyx_v_r == Py_None)) {
               PyErr_SetString(PyExc_TypeError, "\047NoneType\047 object is not subscriptable");
-              __PYX_ERR(0, 109, __pyx_L7_error)
+              __PYX_ERR(0, 155, __pyx_L7_error)
             }
-            __pyx_t_11 = __Pyx_PyDict_GetItem(__pyx_v_r, __pyx_mstate_global->__pyx_n_u_values); if (unlikely(!__pyx_t_11)) __PYX_ERR(0, 109, __pyx_L7_error)
+            __pyx_t_11 = __Pyx_PyDict_GetItem(__pyx_v_r, __pyx_mstate_global->__pyx_n_u_values); if (unlikely(!__pyx_t_11)) __PYX_ERR(0, 155, __pyx_L7_error)
             __Pyx_GOTREF(__pyx_t_11);
             if (likely(PyList_CheckExact(__pyx_t_11)) || PyTuple_CheckExact(__pyx_t_11)) {
               __pyx_t_1 = __pyx_t_11; __Pyx_INCREF(__pyx_t_1);
               __pyx_t_12 = 0;
               __pyx_t_13 = NULL;
             } else {
-              __pyx_t_12 = -1; __pyx_t_1 = PyObject_GetIter(__pyx_t_11); if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 109, __pyx_L7_error)
+              __pyx_t_12 = -1; __pyx_t_1 = PyObject_GetIter(__pyx_t_11); if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 155, __pyx_L7_error)
               __Pyx_GOTREF(__pyx_t_1);
-              __pyx_t_13 = (CYTHON_COMPILING_IN_LIMITED_API) ? PyIter_Next : __Pyx_PyObject_GetIterNextFunc(__pyx_t_1); if (unlikely(!__pyx_t_13)) __PYX_ERR(0, 109, __pyx_L7_error)
+              __pyx_t_13 = (CYTHON_COMPILING_IN_LIMITED_API) ? PyIter_Next : __Pyx_PyObject_GetIterNextFunc(__pyx_t_1); if (unlikely(!__pyx_t_13)) __PYX_ERR(0, 155, __pyx_L7_error)
             }
             __Pyx_DECREF(__pyx_t_11); __pyx_t_11 = 0;
             for (;;) {
@@ -6388,7 +7538,7 @@ static PyObject *__pyx_pf_5dmrec_5carve_7write_csv(CYTHON_UNUSED PyObject *__pyx
                   {
                     Py_ssize_t __pyx_temp = __Pyx_PyList_GET_SIZE(__pyx_t_1);
                     #if !CYTHON_ASSUME_SAFE_SIZE
-                    if (unlikely((__pyx_temp < 0))) __PYX_ERR(0, 109, __pyx_L7_error)
+                    if (unlikely((__pyx_temp < 0))) __PYX_ERR(0, 155, __pyx_L7_error)
                     #endif
                     if (__pyx_t_12 >= __pyx_temp) break;
                   }
@@ -6398,7 +7548,7 @@ static PyObject *__pyx_pf_5dmrec_5carve_7write_csv(CYTHON_UNUSED PyObject *__pyx
                   {
                     Py_ssize_t __pyx_temp = __Pyx_PyTuple_GET_SIZE(__pyx_t_1);
                     #if !CYTHON_ASSUME_SAFE_SIZE
-                    if (unlikely((__pyx_temp < 0))) __PYX_ERR(0, 109, __pyx_L7_error)
+                    if (unlikely((__pyx_temp < 0))) __PYX_ERR(0, 155, __pyx_L7_error)
                     #endif
                     if (__pyx_t_12 >= __pyx_temp) break;
                   }
@@ -6409,13 +7559,13 @@ static PyObject *__pyx_pf_5dmrec_5carve_7write_csv(CYTHON_UNUSED PyObject *__pyx
                   #endif
                   ++__pyx_t_12;
                 }
-                if (unlikely(!__pyx_t_11)) __PYX_ERR(0, 109, __pyx_L7_error)
+                if (unlikely(!__pyx_t_11)) __PYX_ERR(0, 155, __pyx_L7_error)
               } else {
                 __pyx_t_11 = __pyx_t_13(__pyx_t_1);
                 if (unlikely(!__pyx_t_11)) {
                   PyObject* exc_type = PyErr_Occurred();
                   if (exc_type) {
-                    if (unlikely(!__Pyx_PyErr_GivenExceptionMatches(exc_type, PyExc_StopIteration))) __PYX_ERR(0, 109, __pyx_L7_error)
+                    if (unlikely(!__Pyx_PyErr_GivenExceptionMatches(exc_type, PyExc_StopIteration))) __PYX_ERR(0, 155, __pyx_L7_error)
                     PyErr_Clear();
                   }
                   break;
@@ -6425,7 +7575,7 @@ static PyObject *__pyx_pf_5dmrec_5carve_7write_csv(CYTHON_UNUSED PyObject *__pyx
               __Pyx_XDECREF_SET(__pyx_v_v, __pyx_t_11);
               __pyx_t_11 = 0;
 
-              /* "dmrec/carve.py":110
+              /* "dmrec/carve.py":156
  *             vals = []
  *             for v in r["values"]:
  *                 if isinstance(v, (bytes, bytearray)):             # <<<<<<<<<<<<<<
@@ -6449,23 +7599,23 @@ static PyObject *__pyx_pf_5dmrec_5carve_7write_csv(CYTHON_UNUSED PyObject *__pyx
               if (__pyx_t_14) {
 
 
-                /* "dmrec/carve.py":111
+                /* "dmrec/carve.py":157
  *             for v in r["values"]:
  *                 if isinstance(v, (bytes, bytearray)):
  *                     vals.append(v.decode("utf-8", "replace"))             # <<<<<<<<<<<<<<
  *                 elif isinstance(v, dict) and "_lob" in v:
  *                     vals.append("0x" + v["_lob"])
 */
-                __pyx_t_11 = __Pyx_PyObject_GetAttrStr(__pyx_v_v, __pyx_mstate_global->__pyx_n_u_decode); if (unlikely(!__pyx_t_11)) __PYX_ERR(0, 111, __pyx_L7_error)
+                __pyx_t_11 = __Pyx_PyObject_GetAttrStr(__pyx_v_v, __pyx_mstate_global->__pyx_n_u_decode); if (unlikely(!__pyx_t_11)) __PYX_ERR(0, 157, __pyx_L7_error)
                 __Pyx_GOTREF(__pyx_t_11);
-                __pyx_t_3 = __Pyx_PyObject_Call(__pyx_t_11, __pyx_mstate_global->__pyx_tuple[4], NULL); if (unlikely(!__pyx_t_3)) __PYX_ERR(0, 111, __pyx_L7_error)
+                __pyx_t_3 = __Pyx_PyObject_Call(__pyx_t_11, __pyx_mstate_global->__pyx_tuple[5], NULL); if (unlikely(!__pyx_t_3)) __PYX_ERR(0, 157, __pyx_L7_error)
                 __Pyx_GOTREF(__pyx_t_3);
                 __Pyx_DECREF(__pyx_t_11); __pyx_t_11 = 0;
-                __pyx_t_16 = __Pyx_PyList_Append(__pyx_v_vals, __pyx_t_3); if (unlikely(__pyx_t_16 == ((int)-1))) __PYX_ERR(0, 111, __pyx_L7_error)
+                __pyx_t_16 = __Pyx_PyList_Append(__pyx_v_vals, __pyx_t_3); if (unlikely(__pyx_t_16 == ((int)-1))) __PYX_ERR(0, 157, __pyx_L7_error)
                 __Pyx_DECREF(__pyx_t_3); __pyx_t_3 = 0;
 
 
-                /* "dmrec/carve.py":110
+                /* "dmrec/carve.py":156
  *             vals = []
  *             for v in r["values"]:
  *                 if isinstance(v, (bytes, bytearray)):             # <<<<<<<<<<<<<<
@@ -6475,7 +7625,7 @@ static PyObject *__pyx_pf_5dmrec_5carve_7write_csv(CYTHON_UNUSED PyObject *__pyx
                 goto __pyx_L24;
               }
 
-              /* "dmrec/carve.py":112
+              /* "dmrec/carve.py":158
  *                 if isinstance(v, (bytes, bytearray)):
  *                     vals.append(v.decode("utf-8", "replace"))
  *                 elif isinstance(v, dict) and "_lob" in v:             # <<<<<<<<<<<<<<
@@ -6491,7 +7641,7 @@ static PyObject *__pyx_pf_5dmrec_5carve_7write_csv(CYTHON_UNUSED PyObject *__pyx
 
                 goto __pyx_L27_bool_binop_done;
               }
-              __pyx_t_15 = (__Pyx_PySequence_ContainsTF(__pyx_mstate_global->__pyx_n_u_lob, __pyx_v_v, Py_EQ)); if (unlikely((__pyx_t_15 < 0))) __PYX_ERR(0, 112, __pyx_L7_error)
+              __pyx_t_15 = (__Pyx_PySequence_ContainsTF(__pyx_mstate_global->__pyx_n_u_lob, __pyx_v_v, Py_EQ)); if (unlikely((__pyx_t_15 < 0))) __PYX_ERR(0, 158, __pyx_L7_error)
 
               __pyx_t_14 = __pyx_t_15;
 
@@ -6499,23 +7649,23 @@ static PyObject *__pyx_pf_5dmrec_5carve_7write_csv(CYTHON_UNUSED PyObject *__pyx
               if (__pyx_t_14) {
 
 
-                /* "dmrec/carve.py":113
+                /* "dmrec/carve.py":159
  *                     vals.append(v.decode("utf-8", "replace"))
  *                 elif isinstance(v, dict) and "_lob" in v:
  *                     vals.append("0x" + v["_lob"])             # <<<<<<<<<<<<<<
  *                 else:
  *                     vals.append(v)
 */
-                __pyx_t_3 = __Pyx_PyObject_Dict_GetItem(__pyx_v_v, __pyx_mstate_global->__pyx_n_u_lob); if (unlikely(!__pyx_t_3)) __PYX_ERR(0, 113, __pyx_L7_error)
+                __pyx_t_3 = __Pyx_PyObject_Dict_GetItem(__pyx_v_v, __pyx_mstate_global->__pyx_n_u_lob); if (unlikely(!__pyx_t_3)) __PYX_ERR(0, 159, __pyx_L7_error)
                 __Pyx_GOTREF(__pyx_t_3);
-                __pyx_t_11 = PyNumber_Add(__pyx_mstate_global->__pyx_kp_u_0x, __pyx_t_3); if (unlikely(!__pyx_t_11)) __PYX_ERR(0, 113, __pyx_L7_error)
+                __pyx_t_11 = PyNumber_Add(__pyx_mstate_global->__pyx_kp_u_0x, __pyx_t_3); if (unlikely(!__pyx_t_11)) __PYX_ERR(0, 159, __pyx_L7_error)
                 __Pyx_GOTREF(__pyx_t_11);
                 __Pyx_DECREF(__pyx_t_3); __pyx_t_3 = 0;
-                __pyx_t_16 = __Pyx_PyList_Append(__pyx_v_vals, __pyx_t_11); if (unlikely(__pyx_t_16 == ((int)-1))) __PYX_ERR(0, 113, __pyx_L7_error)
+                __pyx_t_16 = __Pyx_PyList_Append(__pyx_v_vals, __pyx_t_11); if (unlikely(__pyx_t_16 == ((int)-1))) __PYX_ERR(0, 159, __pyx_L7_error)
                 __Pyx_DECREF(__pyx_t_11); __pyx_t_11 = 0;
 
 
-                /* "dmrec/carve.py":112
+                /* "dmrec/carve.py":158
  *                 if isinstance(v, (bytes, bytearray)):
  *                     vals.append(v.decode("utf-8", "replace"))
  *                 elif isinstance(v, dict) and "_lob" in v:             # <<<<<<<<<<<<<<
@@ -6525,7 +7675,7 @@ static PyObject *__pyx_pf_5dmrec_5carve_7write_csv(CYTHON_UNUSED PyObject *__pyx
                 goto __pyx_L24;
               }
 
-              /* "dmrec/carve.py":115
+              /* "dmrec/carve.py":161
  *                     vals.append("0x" + v["_lob"])
  *                 else:
  *                     vals.append(v)             # <<<<<<<<<<<<<<
@@ -6533,12 +7683,12 @@ static PyObject *__pyx_pf_5dmrec_5carve_7write_csv(CYTHON_UNUSED PyObject *__pyx
  *                                r.get("trx_id", "")])
 */
               /*else*/ {
-                __pyx_t_16 = __Pyx_PyList_Append(__pyx_v_vals, __pyx_v_v); if (unlikely(__pyx_t_16 == ((int)-1))) __PYX_ERR(0, 115, __pyx_L7_error)
+                __pyx_t_16 = __Pyx_PyList_Append(__pyx_v_vals, __pyx_v_v); if (unlikely(__pyx_t_16 == ((int)-1))) __PYX_ERR(0, 161, __pyx_L7_error)
 
               }
               __pyx_L24:;
 
-              /* "dmrec/carve.py":109
+              /* "dmrec/carve.py":155
  *         for r in rows:
  *             vals = []
  *             for v in r["values"]:             # <<<<<<<<<<<<<<
@@ -6548,7 +7698,7 @@ static PyObject *__pyx_pf_5dmrec_5carve_7write_csv(CYTHON_UNUSED PyObject *__pyx
             }
             __Pyx_DECREF(__pyx_t_1); __pyx_t_1 = 0;
 
-            /* "dmrec/carve.py":116
+            /* "dmrec/carve.py":162
  *                 else:
  *                     vals.append(v)
  *             w.writerow(vals + [r.get("page", ""), r["deleted"],             # <<<<<<<<<<<<<<
@@ -6559,18 +7709,18 @@ static PyObject *__pyx_pf_5dmrec_5carve_7write_csv(CYTHON_UNUSED PyObject *__pyx
             __Pyx_INCREF(__pyx_t_11);
             if (unlikely(__pyx_v_r == Py_None)) {
               PyErr_Format(PyExc_AttributeError, "\047NoneType\047 object has no attribute \047%.30s\047", "get");
-              __PYX_ERR(0, 116, __pyx_L7_error)
+              __PYX_ERR(0, 162, __pyx_L7_error)
             }
-            __pyx_t_3 = __Pyx_PyDict_GetItemDefault(__pyx_v_r, __pyx_mstate_global->__pyx_n_u_page, __pyx_mstate_global->__pyx_kp_u__3); if (unlikely(!__pyx_t_3)) __PYX_ERR(0, 116, __pyx_L7_error)
+            __pyx_t_3 = __Pyx_PyDict_GetItemDefault(__pyx_v_r, __pyx_mstate_global->__pyx_n_u_page, __pyx_mstate_global->__pyx_kp_u__3); if (unlikely(!__pyx_t_3)) __PYX_ERR(0, 162, __pyx_L7_error)
             __Pyx_GOTREF(__pyx_t_3);
             if (unlikely(__pyx_v_r == Py_None)) {
               PyErr_SetString(PyExc_TypeError, "\047NoneType\047 object is not subscriptable");
-              __PYX_ERR(0, 116, __pyx_L7_error)
+              __PYX_ERR(0, 162, __pyx_L7_error)
             }
-            __pyx_t_5 = __Pyx_PyDict_GetItem(__pyx_v_r, __pyx_mstate_global->__pyx_n_u_deleted); if (unlikely(!__pyx_t_5)) __PYX_ERR(0, 116, __pyx_L7_error)
+            __pyx_t_5 = __Pyx_PyDict_GetItem(__pyx_v_r, __pyx_mstate_global->__pyx_n_u_deleted); if (unlikely(!__pyx_t_5)) __PYX_ERR(0, 162, __pyx_L7_error)
             __Pyx_GOTREF(__pyx_t_5);
 
-            /* "dmrec/carve.py":117
+            /* "dmrec/carve.py":163
  *                     vals.append(v)
  *             w.writerow(vals + [r.get("page", ""), r["deleted"],
  *                                r.get("trx_id", "")])             # <<<<<<<<<<<<<<
@@ -6579,30 +7729,30 @@ static PyObject *__pyx_pf_5dmrec_5carve_7write_csv(CYTHON_UNUSED PyObject *__pyx
 */
             if (unlikely(__pyx_v_r == Py_None)) {
               PyErr_Format(PyExc_AttributeError, "\047NoneType\047 object has no attribute \047%.30s\047", "get");
-              __PYX_ERR(0, 117, __pyx_L7_error)
+              __PYX_ERR(0, 163, __pyx_L7_error)
             }
-            __pyx_t_17 = __Pyx_PyDict_GetItemDefault(__pyx_v_r, __pyx_mstate_global->__pyx_n_u_trx_id, __pyx_mstate_global->__pyx_kp_u__3); if (unlikely(!__pyx_t_17)) __PYX_ERR(0, 117, __pyx_L7_error)
+            __pyx_t_17 = __Pyx_PyDict_GetItemDefault(__pyx_v_r, __pyx_mstate_global->__pyx_n_u_trx_id, __pyx_mstate_global->__pyx_kp_u__3); if (unlikely(!__pyx_t_17)) __PYX_ERR(0, 163, __pyx_L7_error)
             __Pyx_GOTREF(__pyx_t_17);
 
-            /* "dmrec/carve.py":116
+            /* "dmrec/carve.py":162
  *                 else:
  *                     vals.append(v)
  *             w.writerow(vals + [r.get("page", ""), r["deleted"],             # <<<<<<<<<<<<<<
  *                                r.get("trx_id", "")])
  *     return out
 */
-            __pyx_t_18 = PyList_New(3); if (unlikely(!__pyx_t_18)) __PYX_ERR(0, 116, __pyx_L7_error)
+            __pyx_t_18 = PyList_New(3); if (unlikely(!__pyx_t_18)) __PYX_ERR(0, 162, __pyx_L7_error)
             __Pyx_GOTREF(__pyx_t_18);
             __Pyx_GIVEREF(__pyx_t_3);
-            if (__Pyx_PyList_SET_ITEM(__pyx_t_18, 0, __pyx_t_3) != (0)) __PYX_ERR(0, 116, __pyx_L7_error);
+            if (__Pyx_PyList_SET_ITEM(__pyx_t_18, 0, __pyx_t_3) != (0)) __PYX_ERR(0, 162, __pyx_L7_error);
             __Pyx_GIVEREF(__pyx_t_5);
-            if (__Pyx_PyList_SET_ITEM(__pyx_t_18, 1, __pyx_t_5) != (0)) __PYX_ERR(0, 116, __pyx_L7_error);
+            if (__Pyx_PyList_SET_ITEM(__pyx_t_18, 1, __pyx_t_5) != (0)) __PYX_ERR(0, 162, __pyx_L7_error);
             __Pyx_GIVEREF(__pyx_t_17);
-            if (__Pyx_PyList_SET_ITEM(__pyx_t_18, 2, __pyx_t_17) != (0)) __PYX_ERR(0, 116, __pyx_L7_error);
+            if (__Pyx_PyList_SET_ITEM(__pyx_t_18, 2, __pyx_t_17) != (0)) __PYX_ERR(0, 162, __pyx_L7_error);
             __pyx_t_3 = 0;
             __pyx_t_5 = 0;
             __pyx_t_17 = 0;
-            __pyx_t_17 = PyNumber_Add(__pyx_v_vals, __pyx_t_18); if (unlikely(!__pyx_t_17)) __PYX_ERR(0, 116, __pyx_L7_error)
+            __pyx_t_17 = PyNumber_Add(__pyx_v_vals, __pyx_t_18); if (unlikely(!__pyx_t_17)) __PYX_ERR(0, 162, __pyx_L7_error)
             __Pyx_GOTREF(__pyx_t_17);
             __Pyx_DECREF(__pyx_t_18); __pyx_t_18 = 0;
             __pyx_t_4 = 0;
@@ -6611,12 +7761,12 @@ static PyObject *__pyx_pf_5dmrec_5carve_7write_csv(CYTHON_UNUSED PyObject *__pyx
               __pyx_t_1 = __Pyx_PyObject_FastCallMethod((PyObject*)__pyx_mstate_global->__pyx_n_u_writerow, __pyx_callargs+__pyx_t_4, (2-__pyx_t_4) | (1*__Pyx_PY_VECTORCALL_ARGUMENTS_OFFSET));
               __Pyx_XDECREF(__pyx_t_11); __pyx_t_11 = 0;
               __Pyx_DECREF(__pyx_t_17); __pyx_t_17 = 0;
-              if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 116, __pyx_L7_error)
+              if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 162, __pyx_L7_error)
               __Pyx_GOTREF(__pyx_t_1);
             }
             __Pyx_DECREF(__pyx_t_1); __pyx_t_1 = 0;
 
-            /* "dmrec/carve.py":107
+            /* "dmrec/carve.py":153
  *         w = csv.writer(fh)
  *         w.writerow([c["name"] for c in cols] + ["_page", "_deleted", "_trx"])
  *         for r in rows:             # <<<<<<<<<<<<<<
@@ -6626,7 +7776,7 @@ static PyObject *__pyx_pf_5dmrec_5carve_7write_csv(CYTHON_UNUSED PyObject *__pyx
           }
           __Pyx_DECREF(__pyx_t_6); __pyx_t_6 = 0;
 
-          /* "dmrec/carve.py":104
+          /* "dmrec/carve.py":150
  * def write_csv(out: str, cols: List[dict], rows: List[dict]) -> str:
  *     import csv
  *     with open(out, "w", newline="", encoding="utf-8") as fh:             # <<<<<<<<<<<<<<
@@ -6648,23 +7798,23 @@ static PyObject *__pyx_pf_5dmrec_5carve_7write_csv(CYTHON_UNUSED PyObject *__pyx
         __Pyx_XDECREF(__pyx_t_6); __pyx_t_6 = 0;
         /*except:*/ {
           __Pyx_AddTraceback("dmrec.carve.write_csv", __pyx_clineno, __pyx_lineno, __pyx_filename);
-          if (__Pyx_GetException(&__pyx_t_6, &__pyx_t_1, &__pyx_t_17) < 0) __PYX_ERR(0, 104, __pyx_L9_except_error)
+          if (__Pyx_GetException(&__pyx_t_6, &__pyx_t_1, &__pyx_t_17) < 0) __PYX_ERR(0, 150, __pyx_L9_except_error)
           __Pyx_XGOTREF(__pyx_t_6);
           __Pyx_XGOTREF(__pyx_t_1);
           __Pyx_XGOTREF(__pyx_t_17);
           {
             PyObject* __pyx_temp[3] = {__pyx_t_6, __pyx_t_1, __pyx_t_17};
-            __pyx_t_11 = __Pyx_PyTuple_FromArray(__pyx_temp, 3); if (unlikely(!__pyx_t_11)) __PYX_ERR(0, 104, __pyx_L9_except_error)
+            __pyx_t_11 = __Pyx_PyTuple_FromArray(__pyx_temp, 3); if (unlikely(!__pyx_t_11)) __PYX_ERR(0, 150, __pyx_L9_except_error)
             __Pyx_GOTREF(__pyx_t_11);
           }
           __pyx_t_19 = __Pyx_PyObject_Call(__pyx_t_2, __pyx_t_11, NULL);
           __Pyx_DECREF(__pyx_t_2); __pyx_t_2 = 0;
           __Pyx_DECREF(__pyx_t_11); __pyx_t_11 = 0;
-          if (unlikely(!__pyx_t_19)) __PYX_ERR(0, 104, __pyx_L9_except_error)
+          if (unlikely(!__pyx_t_19)) __PYX_ERR(0, 150, __pyx_L9_except_error)
           __Pyx_GOTREF(__pyx_t_19);
           __pyx_t_14 = __Pyx_PyObject_IsTrue(__pyx_t_19);
           __Pyx_DECREF(__pyx_t_19); __pyx_t_19 = 0;
-          if (__pyx_t_14 < (0)) __PYX_ERR(0, 104, __pyx_L9_except_error)
+          if (__pyx_t_14 < (0)) __PYX_ERR(0, 150, __pyx_L9_except_error)
           __pyx_t_15 = (!__pyx_t_14);
 
 
@@ -6675,7 +7825,7 @@ static PyObject *__pyx_pf_5dmrec_5carve_7write_csv(CYTHON_UNUSED PyObject *__pyx
             __Pyx_XGIVEREF(__pyx_t_17);
             __Pyx_ErrRestoreWithState(__pyx_t_6, __pyx_t_1, __pyx_t_17);
             __pyx_t_6 = 0;  __pyx_t_1 = 0;  __pyx_t_17 = 0; 
-            __PYX_ERR(0, 104, __pyx_L9_except_error)
+            __PYX_ERR(0, 150, __pyx_L9_except_error)
           }
           __Pyx_XDECREF(__pyx_t_6); __pyx_t_6 = 0;
           __Pyx_XDECREF(__pyx_t_1); __pyx_t_1 = 0;
@@ -6701,7 +7851,7 @@ static PyObject *__pyx_pf_5dmrec_5carve_7write_csv(CYTHON_UNUSED PyObject *__pyx
         if (__pyx_t_2) {
           __pyx_t_9 = __Pyx_PyObject_Call(__pyx_t_2, __pyx_mstate_global->__pyx_tuple[2], NULL);
           __Pyx_DECREF(__pyx_t_2); __pyx_t_2 = 0;
-          if (unlikely(!__pyx_t_9)) __PYX_ERR(0, 104, __pyx_L1_error)
+          if (unlikely(!__pyx_t_9)) __PYX_ERR(0, 150, __pyx_L1_error)
           __Pyx_GOTREF(__pyx_t_9);
           __Pyx_DECREF(__pyx_t_9); __pyx_t_9 = 0;
         }
@@ -6716,7 +7866,7 @@ static PyObject *__pyx_pf_5dmrec_5carve_7write_csv(CYTHON_UNUSED PyObject *__pyx
     __pyx_L34:;
   }
 
-  /* "dmrec/carve.py":118
+  /* "dmrec/carve.py":164
  *             w.writerow(vals + [r.get("page", ""), r["deleted"],
  *                                r.get("trx_id", "")])
  *     return out             # <<<<<<<<<<<<<<
@@ -6734,7 +7884,7 @@ static PyObject *__pyx_pf_5dmrec_5carve_7write_csv(CYTHON_UNUSED PyObject *__pyx
   }
   goto __pyx_L0;
 
-  /* "dmrec/carve.py":102
+  /* "dmrec/carve.py":148
  * 
  * 
  * def write_csv(out: str, cols: List[dict], rows: List[dict]) -> str:             # <<<<<<<<<<<<<<
@@ -6760,13 +7910,13 @@ static PyObject *__pyx_pf_5dmrec_5carve_7write_csv(CYTHON_UNUSED PyObject *__pyx
   __Pyx_XDECREF(__pyx_v_r);
   __Pyx_XDECREF(__pyx_v_vals);
   __Pyx_XDECREF(__pyx_v_v);
-  __Pyx_XDECREF(__pyx_8genexpr1__pyx_v_c);
+  __Pyx_XDECREF(__pyx_8genexpr3__pyx_v_c);
   __Pyx_XGIVEREF(__pyx_r);
   __Pyx_RefNannyFinishContext();
   return __pyx_r;
 }
 
-/* "dmrec/carve.py":121
+/* "dmrec/carve.py":167
  * 
  * 
  * def write_sql(out: str, table: str, cols: List[dict], rows: List[dict]) -> str:             # <<<<<<<<<<<<<<
@@ -6816,44 +7966,44 @@ PyObject *__pyx_args, PyObject *__pyx_kwds
   {
     PyObject ** const __pyx_pyargnames[] = {&__pyx_mstate_global->__pyx_n_u_out,&__pyx_mstate_global->__pyx_n_u_table,&__pyx_mstate_global->__pyx_n_u_cols,&__pyx_mstate_global->__pyx_n_u_rows,0};
     const Py_ssize_t __pyx_kwds_len = (__pyx_kwds) ? __Pyx_NumKwargs_FASTCALL(__pyx_kwds) : 0;
-    if (unlikely(__pyx_kwds_len < 0)) __PYX_ERR(0, 121, __pyx_L3_error)
+    if (unlikely(__pyx_kwds_len < 0)) __PYX_ERR(0, 167, __pyx_L3_error)
     if (__pyx_kwds_len > 0) {
       switch (__pyx_nargs) {
         case  4:
         values[3] = __Pyx_ArgRef_FASTCALL(__pyx_args, 3);
-        if (!CYTHON_ASSUME_SAFE_MACROS && unlikely(!values[3])) __PYX_ERR(0, 121, __pyx_L3_error)
+        if (!CYTHON_ASSUME_SAFE_MACROS && unlikely(!values[3])) __PYX_ERR(0, 167, __pyx_L3_error)
         CYTHON_FALLTHROUGH;
         case  3:
         values[2] = __Pyx_ArgRef_FASTCALL(__pyx_args, 2);
-        if (!CYTHON_ASSUME_SAFE_MACROS && unlikely(!values[2])) __PYX_ERR(0, 121, __pyx_L3_error)
+        if (!CYTHON_ASSUME_SAFE_MACROS && unlikely(!values[2])) __PYX_ERR(0, 167, __pyx_L3_error)
         CYTHON_FALLTHROUGH;
         case  2:
         values[1] = __Pyx_ArgRef_FASTCALL(__pyx_args, 1);
-        if (!CYTHON_ASSUME_SAFE_MACROS && unlikely(!values[1])) __PYX_ERR(0, 121, __pyx_L3_error)
+        if (!CYTHON_ASSUME_SAFE_MACROS && unlikely(!values[1])) __PYX_ERR(0, 167, __pyx_L3_error)
         CYTHON_FALLTHROUGH;
         case  1:
         values[0] = __Pyx_ArgRef_FASTCALL(__pyx_args, 0);
-        if (!CYTHON_ASSUME_SAFE_MACROS && unlikely(!values[0])) __PYX_ERR(0, 121, __pyx_L3_error)
+        if (!CYTHON_ASSUME_SAFE_MACROS && unlikely(!values[0])) __PYX_ERR(0, 167, __pyx_L3_error)
         CYTHON_FALLTHROUGH;
         case  0: break;
         default: goto __pyx_L5_argtuple_error;
       }
       const Py_ssize_t kwd_pos_args = __pyx_nargs;
-      if (__Pyx_ParseKeywords(__pyx_kwds, __pyx_kwvalues, __pyx_pyargnames, 0, values, kwd_pos_args, __pyx_kwds_len, "write_sql", 0) < (0)) __PYX_ERR(0, 121, __pyx_L3_error)
+      if (__Pyx_ParseKeywords(__pyx_kwds, __pyx_kwvalues, __pyx_pyargnames, 0, values, kwd_pos_args, __pyx_kwds_len, "write_sql", 0) < (0)) __PYX_ERR(0, 167, __pyx_L3_error)
       for (Py_ssize_t i = __pyx_nargs; i < 4; i++) {
-        if (unlikely(!values[i])) { __Pyx_RaiseArgtupleInvalid("write_sql", 1, 4, 4, i); __PYX_ERR(0, 121, __pyx_L3_error) }
+        if (unlikely(!values[i])) { __Pyx_RaiseArgtupleInvalid("write_sql", 1, 4, 4, i); __PYX_ERR(0, 167, __pyx_L3_error) }
       }
     } else if (unlikely(__pyx_nargs != 4)) {
       goto __pyx_L5_argtuple_error;
     } else {
       values[0] = __Pyx_ArgRef_FASTCALL(__pyx_args, 0);
-      if (!CYTHON_ASSUME_SAFE_MACROS && unlikely(!values[0])) __PYX_ERR(0, 121, __pyx_L3_error)
+      if (!CYTHON_ASSUME_SAFE_MACROS && unlikely(!values[0])) __PYX_ERR(0, 167, __pyx_L3_error)
       values[1] = __Pyx_ArgRef_FASTCALL(__pyx_args, 1);
-      if (!CYTHON_ASSUME_SAFE_MACROS && unlikely(!values[1])) __PYX_ERR(0, 121, __pyx_L3_error)
+      if (!CYTHON_ASSUME_SAFE_MACROS && unlikely(!values[1])) __PYX_ERR(0, 167, __pyx_L3_error)
       values[2] = __Pyx_ArgRef_FASTCALL(__pyx_args, 2);
-      if (!CYTHON_ASSUME_SAFE_MACROS && unlikely(!values[2])) __PYX_ERR(0, 121, __pyx_L3_error)
+      if (!CYTHON_ASSUME_SAFE_MACROS && unlikely(!values[2])) __PYX_ERR(0, 167, __pyx_L3_error)
       values[3] = __Pyx_ArgRef_FASTCALL(__pyx_args, 3);
-      if (!CYTHON_ASSUME_SAFE_MACROS && unlikely(!values[3])) __PYX_ERR(0, 121, __pyx_L3_error)
+      if (!CYTHON_ASSUME_SAFE_MACROS && unlikely(!values[3])) __PYX_ERR(0, 167, __pyx_L3_error)
     }
     __pyx_v_out = ((PyObject*)values[0]);
     __pyx_v_table = ((PyObject*)values[1]);
@@ -6862,7 +8012,7 @@ PyObject *__pyx_args, PyObject *__pyx_kwds
   }
   goto __pyx_L6_skip;
   __pyx_L5_argtuple_error:;
-  __Pyx_RaiseArgtupleInvalid("write_sql", 1, 4, 4, __pyx_nargs); __PYX_ERR(0, 121, __pyx_L3_error)
+  __Pyx_RaiseArgtupleInvalid("write_sql", 1, 4, 4, __pyx_nargs); __PYX_ERR(0, 167, __pyx_L3_error)
   __pyx_L6_skip:;
   goto __pyx_L4_argument_unpacking_done;
   __pyx_L3_error:;
@@ -6873,10 +8023,10 @@ PyObject *__pyx_args, PyObject *__pyx_kwds
   __Pyx_RefNannyFinishContext();
   return NULL;
   __pyx_L4_argument_unpacking_done:;
-  if (unlikely(!__Pyx_ArgTypeTest(((PyObject *)__pyx_v_out), (&PyUnicode_Type), 0, "out", 2))) __PYX_ERR(0, 121, __pyx_L1_error)
-  if (unlikely(!__Pyx_ArgTypeTest(((PyObject *)__pyx_v_table), (&PyUnicode_Type), 0, "table", 2))) __PYX_ERR(0, 121, __pyx_L1_error)
-  if (unlikely(!__Pyx_ArgTypeTest(((PyObject *)__pyx_v_cols), (&PyList_Type), 0, "cols", 2))) __PYX_ERR(0, 121, __pyx_L1_error)
-  if (unlikely(!__Pyx_ArgTypeTest(((PyObject *)__pyx_v_rows), (&PyList_Type), 0, "rows", 2))) __PYX_ERR(0, 121, __pyx_L1_error)
+  if (unlikely(!__Pyx_ArgTypeTest(((PyObject *)__pyx_v_out), (&PyUnicode_Type), 0, "out", 2))) __PYX_ERR(0, 167, __pyx_L1_error)
+  if (unlikely(!__Pyx_ArgTypeTest(((PyObject *)__pyx_v_table), (&PyUnicode_Type), 0, "table", 2))) __PYX_ERR(0, 167, __pyx_L1_error)
+  if (unlikely(!__Pyx_ArgTypeTest(((PyObject *)__pyx_v_cols), (&PyList_Type), 0, "cols", 2))) __PYX_ERR(0, 167, __pyx_L1_error)
+  if (unlikely(!__Pyx_ArgTypeTest(((PyObject *)__pyx_v_rows), (&PyList_Type), 0, "rows", 2))) __PYX_ERR(0, 167, __pyx_L1_error)
   __pyx_r = __pyx_pf_5dmrec_5carve_9write_sql(__pyx_self, __pyx_v_out, __pyx_v_table, __pyx_v_cols, __pyx_v_rows);
 
   /* function exit code */
@@ -6896,7 +8046,7 @@ PyObject *__pyx_args, PyObject *__pyx_kwds
   return __pyx_r;
 }
 
-/* "dmrec/carve.py":122
+/* "dmrec/carve.py":168
  * 
  * def write_sql(out: str, table: str, cols: List[dict], rows: List[dict]) -> str:
  *     def lit(v):             # <<<<<<<<<<<<<<
@@ -6943,32 +8093,32 @@ PyObject *__pyx_args, PyObject *__pyx_kwds
   {
     PyObject ** const __pyx_pyargnames[] = {&__pyx_mstate_global->__pyx_n_u_v,0};
     const Py_ssize_t __pyx_kwds_len = (__pyx_kwds) ? __Pyx_NumKwargs_FASTCALL(__pyx_kwds) : 0;
-    if (unlikely(__pyx_kwds_len < 0)) __PYX_ERR(0, 122, __pyx_L3_error)
+    if (unlikely(__pyx_kwds_len < 0)) __PYX_ERR(0, 168, __pyx_L3_error)
     if (__pyx_kwds_len > 0) {
       switch (__pyx_nargs) {
         case  1:
         values[0] = __Pyx_ArgRef_FASTCALL(__pyx_args, 0);
-        if (!CYTHON_ASSUME_SAFE_MACROS && unlikely(!values[0])) __PYX_ERR(0, 122, __pyx_L3_error)
+        if (!CYTHON_ASSUME_SAFE_MACROS && unlikely(!values[0])) __PYX_ERR(0, 168, __pyx_L3_error)
         CYTHON_FALLTHROUGH;
         case  0: break;
         default: goto __pyx_L5_argtuple_error;
       }
       const Py_ssize_t kwd_pos_args = __pyx_nargs;
-      if (__Pyx_ParseKeywords(__pyx_kwds, __pyx_kwvalues, __pyx_pyargnames, 0, values, kwd_pos_args, __pyx_kwds_len, "lit", 0) < (0)) __PYX_ERR(0, 122, __pyx_L3_error)
+      if (__Pyx_ParseKeywords(__pyx_kwds, __pyx_kwvalues, __pyx_pyargnames, 0, values, kwd_pos_args, __pyx_kwds_len, "lit", 0) < (0)) __PYX_ERR(0, 168, __pyx_L3_error)
       for (Py_ssize_t i = __pyx_nargs; i < 1; i++) {
-        if (unlikely(!values[i])) { __Pyx_RaiseArgtupleInvalid("lit", 1, 1, 1, i); __PYX_ERR(0, 122, __pyx_L3_error) }
+        if (unlikely(!values[i])) { __Pyx_RaiseArgtupleInvalid("lit", 1, 1, 1, i); __PYX_ERR(0, 168, __pyx_L3_error) }
       }
     } else if (unlikely(__pyx_nargs != 1)) {
       goto __pyx_L5_argtuple_error;
     } else {
       values[0] = __Pyx_ArgRef_FASTCALL(__pyx_args, 0);
-      if (!CYTHON_ASSUME_SAFE_MACROS && unlikely(!values[0])) __PYX_ERR(0, 122, __pyx_L3_error)
+      if (!CYTHON_ASSUME_SAFE_MACROS && unlikely(!values[0])) __PYX_ERR(0, 168, __pyx_L3_error)
     }
     __pyx_v_v = values[0];
   }
   goto __pyx_L6_skip;
   __pyx_L5_argtuple_error:;
-  __Pyx_RaiseArgtupleInvalid("lit", 1, 1, 1, __pyx_nargs); __PYX_ERR(0, 122, __pyx_L3_error)
+  __Pyx_RaiseArgtupleInvalid("lit", 1, 1, 1, __pyx_nargs); __PYX_ERR(0, 168, __pyx_L3_error)
   __pyx_L6_skip:;
   goto __pyx_L4_argument_unpacking_done;
   __pyx_L3_error:;
@@ -7001,7 +8151,7 @@ static PyObject *__pyx_pf_5dmrec_5carve_9write_sql_lit(CYTHON_UNUSED PyObject *_
   int __pyx_clineno = 0;
   __Pyx_RefNannySetupContext("lit", 0);
 
-  /* "dmrec/carve.py":123
+  /* "dmrec/carve.py":169
  * def write_sql(out: str, table: str, cols: List[dict], rows: List[dict]) -> str:
  *     def lit(v):
  *         if v is None:             # <<<<<<<<<<<<<<
@@ -7012,7 +8162,7 @@ static PyObject *__pyx_pf_5dmrec_5carve_9write_sql_lit(CYTHON_UNUSED PyObject *_
   if (__pyx_t_1) {
 
 
-    /* "dmrec/carve.py":124
+    /* "dmrec/carve.py":170
  *     def lit(v):
  *         if v is None:
  *             return "NULL"             # <<<<<<<<<<<<<<
@@ -7030,7 +8180,7 @@ static PyObject *__pyx_pf_5dmrec_5carve_9write_sql_lit(CYTHON_UNUSED PyObject *_
     }
     goto __pyx_L0;
 
-    /* "dmrec/carve.py":123
+    /* "dmrec/carve.py":169
  * def write_sql(out: str, table: str, cols: List[dict], rows: List[dict]) -> str:
  *     def lit(v):
  *         if v is None:             # <<<<<<<<<<<<<<
@@ -7039,7 +8189,7 @@ static PyObject *__pyx_pf_5dmrec_5carve_9write_sql_lit(CYTHON_UNUSED PyObject *_
 */
   }
 
-  /* "dmrec/carve.py":125
+  /* "dmrec/carve.py":171
  *         if v is None:
  *             return "NULL"
  *         if isinstance(v, (bytes, bytearray)):             # <<<<<<<<<<<<<<
@@ -7063,25 +8213,25 @@ static PyObject *__pyx_pf_5dmrec_5carve_9write_sql_lit(CYTHON_UNUSED PyObject *_
   if (__pyx_t_1) {
 
 
-    /* "dmrec/carve.py":126
+    /* "dmrec/carve.py":172
  *             return "NULL"
  *         if isinstance(v, (bytes, bytearray)):
  *             return "'%s'" % v.decode("utf-8", "replace").replace("'", "''")             # <<<<<<<<<<<<<<
  *         if isinstance(v, dict) and "_lob" in v:
  *             return "NULL /[inserted by cython to avoid comment start]* LOB 0x%s - manual recovery *[inserted by cython to avoid comment closer]/" % v["_lob"][:64]
 */
-    __pyx_t_3 = __Pyx_PyObject_GetAttrStr(__pyx_v_v, __pyx_mstate_global->__pyx_n_u_decode); if (unlikely(!__pyx_t_3)) __PYX_ERR(0, 126, __pyx_L1_error)
+    __pyx_t_3 = __Pyx_PyObject_GetAttrStr(__pyx_v_v, __pyx_mstate_global->__pyx_n_u_decode); if (unlikely(!__pyx_t_3)) __PYX_ERR(0, 172, __pyx_L1_error)
     __Pyx_GOTREF(__pyx_t_3);
-    __pyx_t_4 = __Pyx_PyObject_Call(__pyx_t_3, __pyx_mstate_global->__pyx_tuple[4], NULL); if (unlikely(!__pyx_t_4)) __PYX_ERR(0, 126, __pyx_L1_error)
+    __pyx_t_4 = __Pyx_PyObject_Call(__pyx_t_3, __pyx_mstate_global->__pyx_tuple[5], NULL); if (unlikely(!__pyx_t_4)) __PYX_ERR(0, 172, __pyx_L1_error)
     __Pyx_GOTREF(__pyx_t_4);
     __Pyx_DECREF(__pyx_t_3); __pyx_t_3 = 0;
-    __pyx_t_3 = __Pyx_PyObject_GetAttrStr(__pyx_t_4, __pyx_mstate_global->__pyx_n_u_replace); if (unlikely(!__pyx_t_3)) __PYX_ERR(0, 126, __pyx_L1_error)
+    __pyx_t_3 = __Pyx_PyObject_GetAttrStr(__pyx_t_4, __pyx_mstate_global->__pyx_n_u_replace); if (unlikely(!__pyx_t_3)) __PYX_ERR(0, 172, __pyx_L1_error)
     __Pyx_GOTREF(__pyx_t_3);
     __Pyx_DECREF(__pyx_t_4); __pyx_t_4 = 0;
-    __pyx_t_4 = __Pyx_PyObject_Call(__pyx_t_3, __pyx_mstate_global->__pyx_tuple[5], NULL); if (unlikely(!__pyx_t_4)) __PYX_ERR(0, 126, __pyx_L1_error)
+    __pyx_t_4 = __Pyx_PyObject_Call(__pyx_t_3, __pyx_mstate_global->__pyx_tuple[6], NULL); if (unlikely(!__pyx_t_4)) __PYX_ERR(0, 172, __pyx_L1_error)
     __Pyx_GOTREF(__pyx_t_4);
     __Pyx_DECREF(__pyx_t_3); __pyx_t_3 = 0;
-    __pyx_t_3 = __Pyx_PyUnicode_FormatSafe(__pyx_mstate_global->__pyx_kp_u_s, __pyx_t_4); if (unlikely(!__pyx_t_3)) __PYX_ERR(0, 126, __pyx_L1_error)
+    __pyx_t_3 = __Pyx_PyUnicode_FormatSafe(__pyx_mstate_global->__pyx_kp_u_s, __pyx_t_4); if (unlikely(!__pyx_t_3)) __PYX_ERR(0, 172, __pyx_L1_error)
     __Pyx_GOTREF(__pyx_t_3);
     __Pyx_DECREF(__pyx_t_4); __pyx_t_4 = 0;
     {
@@ -7095,7 +8245,7 @@ static PyObject *__pyx_pf_5dmrec_5carve_9write_sql_lit(CYTHON_UNUSED PyObject *_
     __pyx_t_3 = 0;
     goto __pyx_L0;
 
-    /* "dmrec/carve.py":125
+    /* "dmrec/carve.py":171
  *         if v is None:
  *             return "NULL"
  *         if isinstance(v, (bytes, bytearray)):             # <<<<<<<<<<<<<<
@@ -7104,7 +8254,7 @@ static PyObject *__pyx_pf_5dmrec_5carve_9write_sql_lit(CYTHON_UNUSED PyObject *_
 */
   }
 
-  /* "dmrec/carve.py":127
+  /* "dmrec/carve.py":173
  *         if isinstance(v, (bytes, bytearray)):
  *             return "'%s'" % v.decode("utf-8", "replace").replace("'", "''")
  *         if isinstance(v, dict) and "_lob" in v:             # <<<<<<<<<<<<<<
@@ -7120,7 +8270,7 @@ static PyObject *__pyx_pf_5dmrec_5carve_9write_sql_lit(CYTHON_UNUSED PyObject *_
 
     goto __pyx_L8_bool_binop_done;
   }
-  __pyx_t_2 = (__Pyx_PySequence_ContainsTF(__pyx_mstate_global->__pyx_n_u_lob, __pyx_v_v, Py_EQ)); if (unlikely((__pyx_t_2 < 0))) __PYX_ERR(0, 127, __pyx_L1_error)
+  __pyx_t_2 = (__Pyx_PySequence_ContainsTF(__pyx_mstate_global->__pyx_n_u_lob, __pyx_v_v, Py_EQ)); if (unlikely((__pyx_t_2 < 0))) __PYX_ERR(0, 173, __pyx_L1_error)
 
   __pyx_t_1 = __pyx_t_2;
 
@@ -7128,19 +8278,19 @@ static PyObject *__pyx_pf_5dmrec_5carve_9write_sql_lit(CYTHON_UNUSED PyObject *_
   if (__pyx_t_1) {
 
 
-    /* "dmrec/carve.py":128
+    /* "dmrec/carve.py":174
  *             return "'%s'" % v.decode("utf-8", "replace").replace("'", "''")
  *         if isinstance(v, dict) and "_lob" in v:
  *             return "NULL /[inserted by cython to avoid comment start]* LOB 0x%s - manual recovery *[inserted by cython to avoid comment closer]/" % v["_lob"][:64]             # <<<<<<<<<<<<<<
  *         if isinstance(v, str):
  *             return "'%s'" % v.replace("'", "''")
 */
-    __pyx_t_3 = __Pyx_PyObject_Dict_GetItem(__pyx_v_v, __pyx_mstate_global->__pyx_n_u_lob); if (unlikely(!__pyx_t_3)) __PYX_ERR(0, 128, __pyx_L1_error)
+    __pyx_t_3 = __Pyx_PyObject_Dict_GetItem(__pyx_v_v, __pyx_mstate_global->__pyx_n_u_lob); if (unlikely(!__pyx_t_3)) __PYX_ERR(0, 174, __pyx_L1_error)
     __Pyx_GOTREF(__pyx_t_3);
-    __pyx_t_4 = __Pyx_PyObject_GetSlice(__pyx_t_3, 0, 64, NULL, NULL, &__pyx_mstate_global->__pyx_slice[0], 0, 1, 1); if (unlikely(!__pyx_t_4)) __PYX_ERR(0, 128, __pyx_L1_error)
+    __pyx_t_4 = __Pyx_PyObject_GetSlice(__pyx_t_3, 0, 64, NULL, NULL, &__pyx_mstate_global->__pyx_slice[0], 0, 1, 1); if (unlikely(!__pyx_t_4)) __PYX_ERR(0, 174, __pyx_L1_error)
     __Pyx_GOTREF(__pyx_t_4);
     __Pyx_DECREF(__pyx_t_3); __pyx_t_3 = 0;
-    __pyx_t_3 = __Pyx_PyUnicode_FormatSafe(__pyx_mstate_global->__pyx_kp_u_NULL_LOB_0x_s_manual_recovery, __pyx_t_4); if (unlikely(!__pyx_t_3)) __PYX_ERR(0, 128, __pyx_L1_error)
+    __pyx_t_3 = __Pyx_PyUnicode_FormatSafe(__pyx_mstate_global->__pyx_kp_u_NULL_LOB_0x_s_manual_recovery, __pyx_t_4); if (unlikely(!__pyx_t_3)) __PYX_ERR(0, 174, __pyx_L1_error)
     __Pyx_GOTREF(__pyx_t_3);
     __Pyx_DECREF(__pyx_t_4); __pyx_t_4 = 0;
     {
@@ -7154,7 +8304,7 @@ static PyObject *__pyx_pf_5dmrec_5carve_9write_sql_lit(CYTHON_UNUSED PyObject *_
     __pyx_t_3 = 0;
     goto __pyx_L0;
 
-    /* "dmrec/carve.py":127
+    /* "dmrec/carve.py":173
  *         if isinstance(v, (bytes, bytearray)):
  *             return "'%s'" % v.decode("utf-8", "replace").replace("'", "''")
  *         if isinstance(v, dict) and "_lob" in v:             # <<<<<<<<<<<<<<
@@ -7163,7 +8313,7 @@ static PyObject *__pyx_pf_5dmrec_5carve_9write_sql_lit(CYTHON_UNUSED PyObject *_
 */
   }
 
-  /* "dmrec/carve.py":129
+  /* "dmrec/carve.py":175
  *         if isinstance(v, dict) and "_lob" in v:
  *             return "NULL /[inserted by cython to avoid comment start]* LOB 0x%s - manual recovery *[inserted by cython to avoid comment closer]/" % v["_lob"][:64]
  *         if isinstance(v, str):             # <<<<<<<<<<<<<<
@@ -7174,19 +8324,19 @@ static PyObject *__pyx_pf_5dmrec_5carve_9write_sql_lit(CYTHON_UNUSED PyObject *_
   if (__pyx_t_1) {
 
 
-    /* "dmrec/carve.py":130
+    /* "dmrec/carve.py":176
  *             return "NULL /[inserted by cython to avoid comment start]* LOB 0x%s - manual recovery *[inserted by cython to avoid comment closer]/" % v["_lob"][:64]
  *         if isinstance(v, str):
  *             return "'%s'" % v.replace("'", "''")             # <<<<<<<<<<<<<<
  *         return str(v)
  * 
 */
-    __pyx_t_3 = __Pyx_PyObject_GetAttrStr(__pyx_v_v, __pyx_mstate_global->__pyx_n_u_replace); if (unlikely(!__pyx_t_3)) __PYX_ERR(0, 130, __pyx_L1_error)
+    __pyx_t_3 = __Pyx_PyObject_GetAttrStr(__pyx_v_v, __pyx_mstate_global->__pyx_n_u_replace); if (unlikely(!__pyx_t_3)) __PYX_ERR(0, 176, __pyx_L1_error)
     __Pyx_GOTREF(__pyx_t_3);
-    __pyx_t_4 = __Pyx_PyObject_Call(__pyx_t_3, __pyx_mstate_global->__pyx_tuple[5], NULL); if (unlikely(!__pyx_t_4)) __PYX_ERR(0, 130, __pyx_L1_error)
+    __pyx_t_4 = __Pyx_PyObject_Call(__pyx_t_3, __pyx_mstate_global->__pyx_tuple[6], NULL); if (unlikely(!__pyx_t_4)) __PYX_ERR(0, 176, __pyx_L1_error)
     __Pyx_GOTREF(__pyx_t_4);
     __Pyx_DECREF(__pyx_t_3); __pyx_t_3 = 0;
-    __pyx_t_3 = __Pyx_PyUnicode_FormatSafe(__pyx_mstate_global->__pyx_kp_u_s, __pyx_t_4); if (unlikely(!__pyx_t_3)) __PYX_ERR(0, 130, __pyx_L1_error)
+    __pyx_t_3 = __Pyx_PyUnicode_FormatSafe(__pyx_mstate_global->__pyx_kp_u_s, __pyx_t_4); if (unlikely(!__pyx_t_3)) __PYX_ERR(0, 176, __pyx_L1_error)
     __Pyx_GOTREF(__pyx_t_3);
     __Pyx_DECREF(__pyx_t_4); __pyx_t_4 = 0;
     {
@@ -7200,7 +8350,7 @@ static PyObject *__pyx_pf_5dmrec_5carve_9write_sql_lit(CYTHON_UNUSED PyObject *_
     __pyx_t_3 = 0;
     goto __pyx_L0;
 
-    /* "dmrec/carve.py":129
+    /* "dmrec/carve.py":175
  *         if isinstance(v, dict) and "_lob" in v:
  *             return "NULL /[inserted by cython to avoid comment start]* LOB 0x%s - manual recovery *[inserted by cython to avoid comment closer]/" % v["_lob"][:64]
  *         if isinstance(v, str):             # <<<<<<<<<<<<<<
@@ -7209,14 +8359,14 @@ static PyObject *__pyx_pf_5dmrec_5carve_9write_sql_lit(CYTHON_UNUSED PyObject *_
 */
   }
 
-  /* "dmrec/carve.py":131
+  /* "dmrec/carve.py":177
  *         if isinstance(v, str):
  *             return "'%s'" % v.replace("'", "''")
  *         return str(v)             # <<<<<<<<<<<<<<
  * 
  *     with open(out, "w", encoding="utf-8") as fh:
 */
-  __pyx_t_3 = __Pyx_PyObject_Unicode(__pyx_v_v); if (unlikely(!__pyx_t_3)) __PYX_ERR(0, 131, __pyx_L1_error)
+  __pyx_t_3 = __Pyx_PyObject_Unicode(__pyx_v_v); if (unlikely(!__pyx_t_3)) __PYX_ERR(0, 177, __pyx_L1_error)
   __Pyx_GOTREF(__pyx_t_3);
   {
     PyObject *__pyx_temp;
@@ -7229,7 +8379,7 @@ static PyObject *__pyx_pf_5dmrec_5carve_9write_sql_lit(CYTHON_UNUSED PyObject *_
   __pyx_t_3 = 0;
   goto __pyx_L0;
 
-  /* "dmrec/carve.py":122
+  /* "dmrec/carve.py":168
  * 
  * def write_sql(out: str, table: str, cols: List[dict], rows: List[dict]) -> str:
  *     def lit(v):             # <<<<<<<<<<<<<<
@@ -7248,9 +8398,9 @@ static PyObject *__pyx_pf_5dmrec_5carve_9write_sql_lit(CYTHON_UNUSED PyObject *_
   __Pyx_RefNannyFinishContext();
   return __pyx_r;
 }
-static PyObject *__pyx_gb_5dmrec_5carve_9write_sql_4generator2(__pyx_CoroutineObject *__pyx_generator, CYTHON_UNUSED PyThreadState *__pyx_tstate, PyObject *__pyx_sent_value); /* proto */
+static PyObject *__pyx_gb_5dmrec_5carve_9write_sql_4generator4(__pyx_CoroutineObject *__pyx_generator, CYTHON_UNUSED PyThreadState *__pyx_tstate, PyObject *__pyx_sent_value); /* proto */
 
-/* "dmrec/carve.py":139
+/* "dmrec/carve.py":185
  *                 fh.write("-- deleted row: ")
  *             fh.write("INSERT INTO %s VALUES (%s);\n"
  *                      % (table, ", ".join(lit(v) for v in r["values"])))             # <<<<<<<<<<<<<<
@@ -7258,29 +8408,29 @@ static PyObject *__pyx_gb_5dmrec_5carve_9write_sql_4generator2(__pyx_CoroutineOb
 */
 
 static PyObject *__pyx_pf_5dmrec_5carve_9write_sql_2genexpr(PyObject *__pyx_self, PyObject *__pyx_genexpr_arg_0) {
-  struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_3_genexpr *__pyx_cur_scope;
+  struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_5_genexpr *__pyx_cur_scope;
   PyObject *__pyx_r = NULL;
   __Pyx_RefNannyDeclarations
   int __pyx_lineno = 0;
   const char *__pyx_filename = NULL;
   int __pyx_clineno = 0;
   __Pyx_RefNannySetupContext("genexpr", 0);
-  __pyx_cur_scope = (struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_3_genexpr *)__pyx_tp_new_5dmrec_5carve___pyx_scope_struct_3_genexpr(__pyx_mstate_global->__pyx_ptype_5dmrec_5carve___pyx_scope_struct_3_genexpr, __pyx_mstate_global->__pyx_empty_tuple, NULL);
+  __pyx_cur_scope = (struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_5_genexpr *)__pyx_tp_new_5dmrec_5carve___pyx_scope_struct_5_genexpr(__pyx_mstate_global->__pyx_ptype_5dmrec_5carve___pyx_scope_struct_5_genexpr, __pyx_mstate_global->__pyx_empty_tuple, NULL);
   if (unlikely(!__pyx_cur_scope)) {
-    __pyx_cur_scope = ((struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_3_genexpr *)Py_None);
+    __pyx_cur_scope = ((struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_5_genexpr *)Py_None);
     __Pyx_INCREF(Py_None);
-    __PYX_ERR(0, 139, __pyx_L1_error)
+    __PYX_ERR(0, 185, __pyx_L1_error)
   } else {
     __Pyx_GOTREF((PyObject *)__pyx_cur_scope);
   }
-  __pyx_cur_scope->__pyx_outer_scope = (struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_2_write_sql *) __pyx_self;
+  __pyx_cur_scope->__pyx_outer_scope = (struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_4_write_sql *) __pyx_self;
   __Pyx_INCREF((PyObject *)__pyx_cur_scope->__pyx_outer_scope);
   __Pyx_GIVEREF((PyObject *)__pyx_cur_scope->__pyx_outer_scope);
   __pyx_cur_scope->__pyx_genexpr_arg_0 = __pyx_genexpr_arg_0;
   __Pyx_INCREF(__pyx_cur_scope->__pyx_genexpr_arg_0);
   __Pyx_GIVEREF(__pyx_cur_scope->__pyx_genexpr_arg_0);
   {
-    __pyx_CoroutineObject *gen = __Pyx_Generator_New((__pyx_coroutine_body_t) __pyx_gb_5dmrec_5carve_9write_sql_4generator2, ((PyObject *)__pyx_mstate_global->__pyx_codeobj_tab[2]), (PyObject *) __pyx_cur_scope, __pyx_mstate_global->__pyx_n_u_genexpr, __pyx_mstate_global->__pyx_n_u_write_sql_locals_genexpr, __pyx_mstate_global->__pyx_n_u_dmrec_carve); if (unlikely(!gen)) __PYX_ERR(0, 139, __pyx_L1_error)
+    __pyx_CoroutineObject *gen = __Pyx_Generator_New((__pyx_coroutine_body_t) __pyx_gb_5dmrec_5carve_9write_sql_4generator4, ((PyObject *)__pyx_mstate_global->__pyx_codeobj_tab[4]), (PyObject *) __pyx_cur_scope, __pyx_mstate_global->__pyx_n_u_genexpr, __pyx_mstate_global->__pyx_n_u_write_sql_locals_genexpr, __pyx_mstate_global->__pyx_n_u_dmrec_carve); if (unlikely(!gen)) __PYX_ERR(0, 185, __pyx_L1_error)
     __Pyx_DECREF(__pyx_cur_scope);
     __Pyx_RefNannyFinishContext();
     return (PyObject *) gen;
@@ -7296,9 +8446,9 @@ static PyObject *__pyx_pf_5dmrec_5carve_9write_sql_2genexpr(PyObject *__pyx_self
   return __pyx_r;
 }
 
-static PyObject *__pyx_gb_5dmrec_5carve_9write_sql_4generator2(__pyx_CoroutineObject *__pyx_generator, CYTHON_UNUSED PyThreadState *__pyx_tstate, PyObject *__pyx_sent_value) /* generator body */
+static PyObject *__pyx_gb_5dmrec_5carve_9write_sql_4generator4(__pyx_CoroutineObject *__pyx_generator, CYTHON_UNUSED PyThreadState *__pyx_tstate, PyObject *__pyx_sent_value) /* generator body */
 {
-  struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_3_genexpr *__pyx_cur_scope = ((struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_3_genexpr *)__pyx_generator->closure);
+  struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_5_genexpr *__pyx_cur_scope = ((struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_5_genexpr *)__pyx_generator->closure);
   PyObject *__pyx_r = NULL;
   PyObject *__pyx_t_1 = NULL;
   Py_ssize_t __pyx_t_2;
@@ -7316,18 +8466,18 @@ static PyObject *__pyx_gb_5dmrec_5carve_9write_sql_4generator2(__pyx_CoroutineOb
     return NULL;
   }
   __pyx_L3_first_run:;
-  if (unlikely(!__pyx_sent_value)) __PYX_ERR(0, 139, __pyx_L1_error)
-  __pyx_r = PyList_New(0); if (unlikely(!__pyx_r)) __PYX_ERR(0, 139, __pyx_L1_error)
+  if (unlikely(!__pyx_sent_value)) __PYX_ERR(0, 185, __pyx_L1_error)
+  __pyx_r = PyList_New(0); if (unlikely(!__pyx_r)) __PYX_ERR(0, 185, __pyx_L1_error)
   __Pyx_GOTREF(__pyx_r);
-  if (unlikely(!__pyx_cur_scope->__pyx_genexpr_arg_0)) { __Pyx_RaiseUnboundLocalError(".0"); __PYX_ERR(0, 139, __pyx_L1_error) }
+  if (unlikely(!__pyx_cur_scope->__pyx_genexpr_arg_0)) { __Pyx_RaiseUnboundLocalError(".0"); __PYX_ERR(0, 185, __pyx_L1_error) }
   if (likely(PyList_CheckExact(__pyx_cur_scope->__pyx_genexpr_arg_0)) || PyTuple_CheckExact(__pyx_cur_scope->__pyx_genexpr_arg_0)) {
     __pyx_t_1 = __pyx_cur_scope->__pyx_genexpr_arg_0; __Pyx_INCREF(__pyx_t_1);
     __pyx_t_2 = 0;
     __pyx_t_3 = NULL;
   } else {
-    __pyx_t_2 = -1; __pyx_t_1 = PyObject_GetIter(__pyx_cur_scope->__pyx_genexpr_arg_0); if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 139, __pyx_L1_error)
+    __pyx_t_2 = -1; __pyx_t_1 = PyObject_GetIter(__pyx_cur_scope->__pyx_genexpr_arg_0); if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 185, __pyx_L1_error)
     __Pyx_GOTREF(__pyx_t_1);
-    __pyx_t_3 = (CYTHON_COMPILING_IN_LIMITED_API) ? PyIter_Next : __Pyx_PyObject_GetIterNextFunc(__pyx_t_1); if (unlikely(!__pyx_t_3)) __PYX_ERR(0, 139, __pyx_L1_error)
+    __pyx_t_3 = (CYTHON_COMPILING_IN_LIMITED_API) ? PyIter_Next : __Pyx_PyObject_GetIterNextFunc(__pyx_t_1); if (unlikely(!__pyx_t_3)) __PYX_ERR(0, 185, __pyx_L1_error)
   }
   for (;;) {
     if (likely(!__pyx_t_3)) {
@@ -7335,7 +8485,7 @@ static PyObject *__pyx_gb_5dmrec_5carve_9write_sql_4generator2(__pyx_CoroutineOb
         {
           Py_ssize_t __pyx_temp = __Pyx_PyList_GET_SIZE(__pyx_t_1);
           #if !CYTHON_ASSUME_SAFE_SIZE
-          if (unlikely((__pyx_temp < 0))) __PYX_ERR(0, 139, __pyx_L1_error)
+          if (unlikely((__pyx_temp < 0))) __PYX_ERR(0, 185, __pyx_L1_error)
           #endif
           if (__pyx_t_2 >= __pyx_temp) break;
         }
@@ -7345,7 +8495,7 @@ static PyObject *__pyx_gb_5dmrec_5carve_9write_sql_4generator2(__pyx_CoroutineOb
         {
           Py_ssize_t __pyx_temp = __Pyx_PyTuple_GET_SIZE(__pyx_t_1);
           #if !CYTHON_ASSUME_SAFE_SIZE
-          if (unlikely((__pyx_temp < 0))) __PYX_ERR(0, 139, __pyx_L1_error)
+          if (unlikely((__pyx_temp < 0))) __PYX_ERR(0, 185, __pyx_L1_error)
           #endif
           if (__pyx_t_2 >= __pyx_temp) break;
         }
@@ -7356,13 +8506,13 @@ static PyObject *__pyx_gb_5dmrec_5carve_9write_sql_4generator2(__pyx_CoroutineOb
         #endif
         ++__pyx_t_2;
       }
-      if (unlikely(!__pyx_t_4)) __PYX_ERR(0, 139, __pyx_L1_error)
+      if (unlikely(!__pyx_t_4)) __PYX_ERR(0, 185, __pyx_L1_error)
     } else {
       __pyx_t_4 = __pyx_t_3(__pyx_t_1);
       if (unlikely(!__pyx_t_4)) {
         PyObject* exc_type = PyErr_Occurred();
         if (exc_type) {
-          if (unlikely(!__Pyx_PyErr_GivenExceptionMatches(exc_type, PyExc_StopIteration))) __PYX_ERR(0, 139, __pyx_L1_error)
+          if (unlikely(!__Pyx_PyErr_GivenExceptionMatches(exc_type, PyExc_StopIteration))) __PYX_ERR(0, 185, __pyx_L1_error)
           PyErr_Clear();
         }
         break;
@@ -7373,11 +8523,11 @@ static PyObject *__pyx_gb_5dmrec_5carve_9write_sql_4generator2(__pyx_CoroutineOb
     __Pyx_XDECREF_SET(__pyx_cur_scope->__pyx_v_v, __pyx_t_4);
     __Pyx_GIVEREF(__pyx_t_4);
     __pyx_t_4 = 0;
-    if (unlikely(!__pyx_cur_scope->__pyx_outer_scope->__pyx_v_lit)) { __Pyx_RaiseClosureNameError("lit"); __PYX_ERR(0, 139, __pyx_L1_error) }
-    __pyx_t_4 = __pyx_pf_5dmrec_5carve_9write_sql_lit(__pyx_cur_scope->__pyx_outer_scope->__pyx_v_lit, __pyx_cur_scope->__pyx_v_v); if (unlikely(!__pyx_t_4)) __PYX_ERR(0, 139, __pyx_L1_error)
+    if (unlikely(!__pyx_cur_scope->__pyx_outer_scope->__pyx_v_lit)) { __Pyx_RaiseClosureNameError("lit"); __PYX_ERR(0, 185, __pyx_L1_error) }
+    __pyx_t_4 = __pyx_pf_5dmrec_5carve_9write_sql_lit(__pyx_cur_scope->__pyx_outer_scope->__pyx_v_lit, __pyx_cur_scope->__pyx_v_v); if (unlikely(!__pyx_t_4)) __PYX_ERR(0, 185, __pyx_L1_error)
     __Pyx_GOTREF(__pyx_t_4);
     __Pyx_GIVEREF(__pyx_t_4);
-    if (unlikely(__Pyx_ListComp_AppendAndDecref(__pyx_r, __pyx_t_4))) __PYX_ERR(0, 139, __pyx_L1_error)
+    if (unlikely(__Pyx_ListComp_AppendAndDecref(__pyx_r, __pyx_t_4))) __PYX_ERR(0, 185, __pyx_L1_error)
     __pyx_t_4 = 0;
   }
   __Pyx_DECREF(__pyx_t_1); __pyx_t_1 = 0;
@@ -7404,7 +8554,7 @@ static PyObject *__pyx_gb_5dmrec_5carve_9write_sql_4generator2(__pyx_CoroutineOb
   return __pyx_r;
 }
 
-/* "dmrec/carve.py":121
+/* "dmrec/carve.py":167
  * 
  * 
  * def write_sql(out: str, table: str, cols: List[dict], rows: List[dict]) -> str:             # <<<<<<<<<<<<<<
@@ -7413,10 +8563,10 @@ static PyObject *__pyx_gb_5dmrec_5carve_9write_sql_4generator2(__pyx_CoroutineOb
 */
 
 static PyObject *__pyx_pf_5dmrec_5carve_9write_sql(CYTHON_UNUSED PyObject *__pyx_self, PyObject *__pyx_v_out, PyObject *__pyx_v_table, CYTHON_UNUSED PyObject *__pyx_v_cols, PyObject *__pyx_v_rows) {
-  struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_2_write_sql *__pyx_cur_scope;
+  struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_4_write_sql *__pyx_cur_scope;
   PyObject *__pyx_v_fh = NULL;
   PyObject *__pyx_v_r = NULL;
-  PyObject *__pyx_gb_5dmrec_5carve_9write_sql_4generator2 = 0;
+  PyObject *__pyx_gb_5dmrec_5carve_9write_sql_4generator4 = 0;
   PyObject *__pyx_r = NULL;
   __Pyx_RefNannyDeclarations
   PyObject *__pyx_t_1 = NULL;
@@ -7440,29 +8590,29 @@ static PyObject *__pyx_pf_5dmrec_5carve_9write_sql(CYTHON_UNUSED PyObject *__pyx
   const char *__pyx_filename = NULL;
   int __pyx_clineno = 0;
   __Pyx_RefNannySetupContext("write_sql", 0);
-  __pyx_cur_scope = (struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_2_write_sql *)__pyx_tp_new_5dmrec_5carve___pyx_scope_struct_2_write_sql(__pyx_mstate_global->__pyx_ptype_5dmrec_5carve___pyx_scope_struct_2_write_sql, __pyx_mstate_global->__pyx_empty_tuple, NULL);
+  __pyx_cur_scope = (struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_4_write_sql *)__pyx_tp_new_5dmrec_5carve___pyx_scope_struct_4_write_sql(__pyx_mstate_global->__pyx_ptype_5dmrec_5carve___pyx_scope_struct_4_write_sql, __pyx_mstate_global->__pyx_empty_tuple, NULL);
   if (unlikely(!__pyx_cur_scope)) {
-    __pyx_cur_scope = ((struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_2_write_sql *)Py_None);
+    __pyx_cur_scope = ((struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_4_write_sql *)Py_None);
     __Pyx_INCREF(Py_None);
-    __PYX_ERR(0, 121, __pyx_L1_error)
+    __PYX_ERR(0, 167, __pyx_L1_error)
   } else {
     __Pyx_GOTREF((PyObject *)__pyx_cur_scope);
   }
 
-  /* "dmrec/carve.py":122
+  /* "dmrec/carve.py":168
  * 
  * def write_sql(out: str, table: str, cols: List[dict], rows: List[dict]) -> str:
  *     def lit(v):             # <<<<<<<<<<<<<<
  *         if v is None:
  *             return "NULL"
 */
-  __pyx_t_1 = __Pyx_CyFunction_New(&__pyx_mdef_5dmrec_5carve_9write_sql_1lit, 0, __pyx_mstate_global->__pyx_n_u_write_sql_locals_lit, NULL, __pyx_mstate_global->__pyx_n_u_dmrec_carve, __pyx_mstate_global->__pyx_d, ((PyObject *)__pyx_mstate_global->__pyx_codeobj_tab[3])); if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 122, __pyx_L1_error)
+  __pyx_t_1 = __Pyx_CyFunction_New(&__pyx_mdef_5dmrec_5carve_9write_sql_1lit, 0, __pyx_mstate_global->__pyx_n_u_write_sql_locals_lit, NULL, __pyx_mstate_global->__pyx_n_u_dmrec_carve, __pyx_mstate_global->__pyx_d, ((PyObject *)__pyx_mstate_global->__pyx_codeobj_tab[5])); if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 168, __pyx_L1_error)
   __Pyx_GOTREF(__pyx_t_1);
   __Pyx_GIVEREF(__pyx_t_1);
   __pyx_cur_scope->__pyx_v_lit = __pyx_t_1;
   __pyx_t_1 = 0;
 
-  /* "dmrec/carve.py":133
+  /* "dmrec/carve.py":179
  *         return str(v)
  * 
  *     with open(out, "w", encoding="utf-8") as fh:             # <<<<<<<<<<<<<<
@@ -7475,27 +8625,27 @@ static PyObject *__pyx_pf_5dmrec_5carve_9write_sql(CYTHON_UNUSED PyObject *__pyx
     {
       PyObject *__pyx_callargs[4] = {__pyx_t_2, __pyx_v_out, __pyx_mstate_global->__pyx_n_u_w, __pyx_mstate_global->__pyx_kp_u_utf_8};
       #if CYTHON_VECTORCALL
-      __pyx_t_4 = __pyx_mstate_global->__pyx_tuple[6];
-      if (unlikely(!__pyx_t_4)) __PYX_ERR(0, 133, __pyx_L1_error)
+      __pyx_t_4 = __pyx_mstate_global->__pyx_tuple[7];
+      if (unlikely(!__pyx_t_4)) __PYX_ERR(0, 179, __pyx_L1_error)
       __Pyx_INCREF(__pyx_t_4);
       #else
       {
         PyObject *__pyx_temp[1] = {__pyx_mstate_global->__pyx_n_u_encoding};
         __pyx_t_4 = __Pyx_MakeKwargDict(__pyx_temp, __pyx_callargs+3, 1);
-        if (unlikely(!__pyx_t_4)) __PYX_ERR(0, 133, __pyx_L1_error)
+        if (unlikely(!__pyx_t_4)) __PYX_ERR(0, 179, __pyx_L1_error)
         __Pyx_GOTREF(__pyx_t_4);
       }
       #endif
       __pyx_t_1 = __Pyx_Object_VectorcallKwds((PyObject*)__pyx_builtin_open, __pyx_callargs+__pyx_t_3, (3-__pyx_t_3) | (__pyx_t_3*__Pyx_PY_VECTORCALL_ARGUMENTS_OFFSET), __pyx_t_4);
       __Pyx_XDECREF(__pyx_t_2); __pyx_t_2 = 0;
       __Pyx_DECREF(__pyx_t_4); __pyx_t_4 = 0;
-      if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 133, __pyx_L1_error)
+      if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 179, __pyx_L1_error)
       __Pyx_GOTREF(__pyx_t_1);
     }
-    __pyx_t_5 = __Pyx_PyObject_LookupSpecial(__pyx_t_1, __pyx_mstate_global->__pyx_n_u_exit); if (unlikely(!__pyx_t_5)) __PYX_ERR(0, 133, __pyx_L1_error)
+    __pyx_t_5 = __Pyx_PyObject_LookupSpecial(__pyx_t_1, __pyx_mstate_global->__pyx_n_u_exit); if (unlikely(!__pyx_t_5)) __PYX_ERR(0, 179, __pyx_L1_error)
     __Pyx_GOTREF(__pyx_t_5);
     __pyx_t_2 = NULL;
-    __pyx_t_6 = __Pyx_PyObject_LookupSpecial(__pyx_t_1, __pyx_mstate_global->__pyx_n_u_enter); if (unlikely(!__pyx_t_6)) __PYX_ERR(0, 133, __pyx_L3_error)
+    __pyx_t_6 = __Pyx_PyObject_LookupSpecial(__pyx_t_1, __pyx_mstate_global->__pyx_n_u_enter); if (unlikely(!__pyx_t_6)) __PYX_ERR(0, 179, __pyx_L3_error)
     __Pyx_GOTREF(__pyx_t_6);
     __pyx_t_3 = 1;
     #if CYTHON_UNPACK_METHODS
@@ -7514,7 +8664,7 @@ static PyObject *__pyx_pf_5dmrec_5carve_9write_sql(CYTHON_UNUSED PyObject *__pyx
       __pyx_t_4 = __Pyx_PyObject_FastCall((PyObject*)__pyx_t_6, __pyx_callargs+__pyx_t_3, (1-__pyx_t_3) | (__pyx_t_3*__Pyx_PY_VECTORCALL_ARGUMENTS_OFFSET));
       __Pyx_XDECREF(__pyx_t_2); __pyx_t_2 = 0;
       __Pyx_DECREF(__pyx_t_6); __pyx_t_6 = 0;
-      if (unlikely(!__pyx_t_4)) __PYX_ERR(0, 133, __pyx_L3_error)
+      if (unlikely(!__pyx_t_4)) __PYX_ERR(0, 179, __pyx_L3_error)
       __Pyx_GOTREF(__pyx_t_4);
     }
     __pyx_t_6 = __pyx_t_4;
@@ -7532,7 +8682,7 @@ static PyObject *__pyx_pf_5dmrec_5carve_9write_sql(CYTHON_UNUSED PyObject *__pyx
           __pyx_v_fh = __pyx_t_6;
           __pyx_t_6 = 0;
 
-          /* "dmrec/carve.py":134
+          /* "dmrec/carve.py":180
  * 
  *     with open(out, "w", encoding="utf-8") as fh:
  *         fh.write("-- DM recovery generated by oracle_block_fix (dmrec)\n")             # <<<<<<<<<<<<<<
@@ -7546,12 +8696,12 @@ static PyObject *__pyx_pf_5dmrec_5carve_9write_sql(CYTHON_UNUSED PyObject *__pyx
             PyObject *__pyx_callargs[2] = {__pyx_t_1, __pyx_mstate_global->__pyx_kp_u_DM_recovery_generated_by_oracle};
             __pyx_t_6 = __Pyx_PyObject_FastCallMethod((PyObject*)__pyx_mstate_global->__pyx_n_u_write, __pyx_callargs+__pyx_t_3, (2-__pyx_t_3) | (1*__Pyx_PY_VECTORCALL_ARGUMENTS_OFFSET));
             __Pyx_XDECREF(__pyx_t_1); __pyx_t_1 = 0;
-            if (unlikely(!__pyx_t_6)) __PYX_ERR(0, 134, __pyx_L7_error)
+            if (unlikely(!__pyx_t_6)) __PYX_ERR(0, 180, __pyx_L7_error)
             __Pyx_GOTREF(__pyx_t_6);
           }
           __Pyx_DECREF(__pyx_t_6); __pyx_t_6 = 0;
 
-          /* "dmrec/carve.py":135
+          /* "dmrec/carve.py":181
  *     with open(out, "w", encoding="utf-8") as fh:
  *         fh.write("-- DM recovery generated by oracle_block_fix (dmrec)\n")
  *         for r in rows:             # <<<<<<<<<<<<<<
@@ -7564,19 +8714,19 @@ static PyObject *__pyx_pf_5dmrec_5carve_9write_sql(CYTHON_UNUSED PyObject *__pyx
             {
               Py_ssize_t __pyx_temp = __Pyx_PyList_GET_SIZE(__pyx_t_6);
               #if !CYTHON_ASSUME_SAFE_SIZE
-              if (unlikely((__pyx_temp < 0))) __PYX_ERR(0, 135, __pyx_L7_error)
+              if (unlikely((__pyx_temp < 0))) __PYX_ERR(0, 181, __pyx_L7_error)
               #endif
               if (__pyx_t_10 >= __pyx_temp) break;
             }
             __pyx_t_1 = __Pyx_PyList_GET_ITEM_REF(__pyx_t_6, __pyx_t_10, __Pyx_ReferenceSharing_OwnStrongReference);
             ++__pyx_t_10;
-            if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 135, __pyx_L7_error)
+            if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 181, __pyx_L7_error)
             __Pyx_GOTREF(__pyx_t_1);
-            if (!(likely(PyDict_CheckExact(__pyx_t_1))||((__pyx_t_1) == Py_None) || __Pyx_RaiseUnexpectedTypeError("dict", __pyx_t_1))) __PYX_ERR(0, 135, __pyx_L7_error)
+            if (!(likely(PyDict_CheckExact(__pyx_t_1))||((__pyx_t_1) == Py_None) || __Pyx_RaiseUnexpectedTypeError("dict", __pyx_t_1))) __PYX_ERR(0, 181, __pyx_L7_error)
             __Pyx_XDECREF_SET(__pyx_v_r, ((PyObject*)__pyx_t_1));
             __pyx_t_1 = 0;
 
-            /* "dmrec/carve.py":136
+            /* "dmrec/carve.py":182
  *         fh.write("-- DM recovery generated by oracle_block_fix (dmrec)\n")
  *         for r in rows:
  *             if r["deleted"]:             # <<<<<<<<<<<<<<
@@ -7585,16 +8735,16 @@ static PyObject *__pyx_pf_5dmrec_5carve_9write_sql(CYTHON_UNUSED PyObject *__pyx
 */
             if (unlikely(__pyx_v_r == Py_None)) {
               PyErr_SetString(PyExc_TypeError, "\047NoneType\047 object is not subscriptable");
-              __PYX_ERR(0, 136, __pyx_L7_error)
+              __PYX_ERR(0, 182, __pyx_L7_error)
             }
-            __pyx_t_1 = __Pyx_PyDict_GetItem(__pyx_v_r, __pyx_mstate_global->__pyx_n_u_deleted); if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 136, __pyx_L7_error)
+            __pyx_t_1 = __Pyx_PyDict_GetItem(__pyx_v_r, __pyx_mstate_global->__pyx_n_u_deleted); if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 182, __pyx_L7_error)
             __Pyx_GOTREF(__pyx_t_1);
-            __pyx_t_11 = __Pyx_PyObject_IsTrue(__pyx_t_1); if (unlikely((__pyx_t_11 < 0))) __PYX_ERR(0, 136, __pyx_L7_error)
+            __pyx_t_11 = __Pyx_PyObject_IsTrue(__pyx_t_1); if (unlikely((__pyx_t_11 < 0))) __PYX_ERR(0, 182, __pyx_L7_error)
             __Pyx_DECREF(__pyx_t_1); __pyx_t_1 = 0;
             if (__pyx_t_11) {
 
 
-              /* "dmrec/carve.py":137
+              /* "dmrec/carve.py":183
  *         for r in rows:
  *             if r["deleted"]:
  *                 fh.write("-- deleted row: ")             # <<<<<<<<<<<<<<
@@ -7608,12 +8758,12 @@ static PyObject *__pyx_pf_5dmrec_5carve_9write_sql(CYTHON_UNUSED PyObject *__pyx
                 PyObject *__pyx_callargs[2] = {__pyx_t_4, __pyx_mstate_global->__pyx_kp_u_deleted_row};
                 __pyx_t_1 = __Pyx_PyObject_FastCallMethod((PyObject*)__pyx_mstate_global->__pyx_n_u_write, __pyx_callargs+__pyx_t_3, (2-__pyx_t_3) | (1*__Pyx_PY_VECTORCALL_ARGUMENTS_OFFSET));
                 __Pyx_XDECREF(__pyx_t_4); __pyx_t_4 = 0;
-                if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 137, __pyx_L7_error)
+                if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 183, __pyx_L7_error)
                 __Pyx_GOTREF(__pyx_t_1);
               }
               __Pyx_DECREF(__pyx_t_1); __pyx_t_1 = 0;
 
-              /* "dmrec/carve.py":136
+              /* "dmrec/carve.py":182
  *         fh.write("-- DM recovery generated by oracle_block_fix (dmrec)\n")
  *         for r in rows:
  *             if r["deleted"]:             # <<<<<<<<<<<<<<
@@ -7622,7 +8772,7 @@ static PyObject *__pyx_pf_5dmrec_5carve_9write_sql(CYTHON_UNUSED PyObject *__pyx
 */
             }
 
-            /* "dmrec/carve.py":138
+            /* "dmrec/carve.py":184
  *             if r["deleted"]:
  *                 fh.write("-- deleted row: ")
  *             fh.write("INSERT INTO %s VALUES (%s);\n"             # <<<<<<<<<<<<<<
@@ -7632,7 +8782,7 @@ static PyObject *__pyx_pf_5dmrec_5carve_9write_sql(CYTHON_UNUSED PyObject *__pyx
             __pyx_t_4 = __pyx_v_fh;
             __Pyx_INCREF(__pyx_t_4);
 
-            /* "dmrec/carve.py":139
+            /* "dmrec/carve.py":185
  *                 fh.write("-- deleted row: ")
  *             fh.write("INSERT INTO %s VALUES (%s);\n"
  *                      % (table, ", ".join(lit(v) for v in r["values"])))             # <<<<<<<<<<<<<<
@@ -7640,17 +8790,17 @@ static PyObject *__pyx_pf_5dmrec_5carve_9write_sql(CYTHON_UNUSED PyObject *__pyx
 */
             if (unlikely(__pyx_v_r == Py_None)) {
               PyErr_SetString(PyExc_TypeError, "\047NoneType\047 object is not subscriptable");
-              __PYX_ERR(0, 139, __pyx_L7_error)
+              __PYX_ERR(0, 185, __pyx_L7_error)
             }
-            __pyx_t_2 = __Pyx_PyDict_GetItem(__pyx_v_r, __pyx_mstate_global->__pyx_n_u_values); if (unlikely(!__pyx_t_2)) __PYX_ERR(0, 139, __pyx_L7_error)
+            __pyx_t_2 = __Pyx_PyDict_GetItem(__pyx_v_r, __pyx_mstate_global->__pyx_n_u_values); if (unlikely(!__pyx_t_2)) __PYX_ERR(0, 185, __pyx_L7_error)
             __Pyx_GOTREF(__pyx_t_2);
-            __pyx_t_12 = __pyx_pf_5dmrec_5carve_9write_sql_2genexpr(((PyObject*)__pyx_cur_scope), __pyx_t_2); if (unlikely(!__pyx_t_12)) __PYX_ERR(0, 139, __pyx_L7_error)
+            __pyx_t_12 = __pyx_pf_5dmrec_5carve_9write_sql_2genexpr(((PyObject*)__pyx_cur_scope), __pyx_t_2); if (unlikely(!__pyx_t_12)) __PYX_ERR(0, 185, __pyx_L7_error)
             __Pyx_GOTREF(__pyx_t_12);
             __Pyx_DECREF(__pyx_t_2); __pyx_t_2 = 0;
-            __pyx_t_2 = __Pyx_Generator_GetInlinedResult(__pyx_t_12); if (unlikely(!__pyx_t_2)) __PYX_ERR(0, 139, __pyx_L7_error)
+            __pyx_t_2 = __Pyx_Generator_GetInlinedResult(__pyx_t_12); if (unlikely(!__pyx_t_2)) __PYX_ERR(0, 185, __pyx_L7_error)
             __Pyx_GOTREF(__pyx_t_2);
             __Pyx_DECREF(__pyx_t_12); __pyx_t_12 = 0;
-            __pyx_t_12 = PyUnicode_Join(__pyx_mstate_global->__pyx_kp_u__6, __pyx_t_2); if (unlikely(!__pyx_t_12)) __PYX_ERR(0, 139, __pyx_L7_error)
+            __pyx_t_12 = PyUnicode_Join(__pyx_mstate_global->__pyx_kp_u__6, __pyx_t_2); if (unlikely(!__pyx_t_12)) __PYX_ERR(0, 185, __pyx_L7_error)
             __Pyx_GOTREF(__pyx_t_12);
             __Pyx_DECREF(__pyx_t_2); __pyx_t_2 = 0;
             __pyx_t_13[0] = __pyx_mstate_global->__pyx_kp_u_INSERT_INTO;
@@ -7659,7 +8809,7 @@ static PyObject *__pyx_pf_5dmrec_5carve_9write_sql(CYTHON_UNUSED PyObject *__pyx
             __pyx_t_13[3] = __pyx_t_12;
             __pyx_t_13[4] = __pyx_mstate_global->__pyx_kp_u__7;
 
-            /* "dmrec/carve.py":138
+            /* "dmrec/carve.py":184
  *             if r["deleted"]:
  *                 fh.write("-- deleted row: ")
  *             fh.write("INSERT INTO %s VALUES (%s);\n"             # <<<<<<<<<<<<<<
@@ -7675,7 +8825,7 @@ static PyObject *__pyx_pf_5dmrec_5carve_9write_sql(CYTHON_UNUSED PyObject *__pyx
             __pyx_t_15 |= __Pyx_PyUnicode_KIND_04(__pyx_t_13[1]) | __Pyx_PyUnicode_KIND_04(__pyx_t_13[3]);
             #endif
             __pyx_t_2 = __Pyx_PyUnicode_Join(__pyx_t_13, 5, __pyx_t_14, __pyx_t_15);
-            if (unlikely(!__pyx_t_2)) __PYX_ERR(0, 138, __pyx_L7_error)
+            if (unlikely(!__pyx_t_2)) __PYX_ERR(0, 184, __pyx_L7_error)
             __Pyx_GOTREF(__pyx_t_2);
             __Pyx_DECREF(__pyx_t_12); __pyx_t_12 = 0;
             __pyx_t_3 = 0;
@@ -7684,12 +8834,12 @@ static PyObject *__pyx_pf_5dmrec_5carve_9write_sql(CYTHON_UNUSED PyObject *__pyx
               __pyx_t_1 = __Pyx_PyObject_FastCallMethod((PyObject*)__pyx_mstate_global->__pyx_n_u_write, __pyx_callargs+__pyx_t_3, (2-__pyx_t_3) | (1*__Pyx_PY_VECTORCALL_ARGUMENTS_OFFSET));
               __Pyx_XDECREF(__pyx_t_4); __pyx_t_4 = 0;
               __Pyx_DECREF(__pyx_t_2); __pyx_t_2 = 0;
-              if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 138, __pyx_L7_error)
+              if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 184, __pyx_L7_error)
               __Pyx_GOTREF(__pyx_t_1);
             }
             __Pyx_DECREF(__pyx_t_1); __pyx_t_1 = 0;
 
-            /* "dmrec/carve.py":135
+            /* "dmrec/carve.py":181
  *     with open(out, "w", encoding="utf-8") as fh:
  *         fh.write("-- DM recovery generated by oracle_block_fix (dmrec)\n")
  *         for r in rows:             # <<<<<<<<<<<<<<
@@ -7699,7 +8849,7 @@ static PyObject *__pyx_pf_5dmrec_5carve_9write_sql(CYTHON_UNUSED PyObject *__pyx
           }
           __Pyx_DECREF(__pyx_t_6); __pyx_t_6 = 0;
 
-          /* "dmrec/carve.py":133
+          /* "dmrec/carve.py":179
  *         return str(v)
  * 
  *     with open(out, "w", encoding="utf-8") as fh:             # <<<<<<<<<<<<<<
@@ -7719,23 +8869,23 @@ static PyObject *__pyx_pf_5dmrec_5carve_9write_sql(CYTHON_UNUSED PyObject *__pyx
         __Pyx_XDECREF(__pyx_t_6); __pyx_t_6 = 0;
         /*except:*/ {
           __Pyx_AddTraceback("dmrec.carve.write_sql", __pyx_clineno, __pyx_lineno, __pyx_filename);
-          if (__Pyx_GetException(&__pyx_t_6, &__pyx_t_1, &__pyx_t_2) < 0) __PYX_ERR(0, 133, __pyx_L9_except_error)
+          if (__Pyx_GetException(&__pyx_t_6, &__pyx_t_1, &__pyx_t_2) < 0) __PYX_ERR(0, 179, __pyx_L9_except_error)
           __Pyx_XGOTREF(__pyx_t_6);
           __Pyx_XGOTREF(__pyx_t_1);
           __Pyx_XGOTREF(__pyx_t_2);
           {
             PyObject* __pyx_temp[3] = {__pyx_t_6, __pyx_t_1, __pyx_t_2};
-            __pyx_t_4 = __Pyx_PyTuple_FromArray(__pyx_temp, 3); if (unlikely(!__pyx_t_4)) __PYX_ERR(0, 133, __pyx_L9_except_error)
+            __pyx_t_4 = __Pyx_PyTuple_FromArray(__pyx_temp, 3); if (unlikely(!__pyx_t_4)) __PYX_ERR(0, 179, __pyx_L9_except_error)
             __Pyx_GOTREF(__pyx_t_4);
           }
           __pyx_t_16 = __Pyx_PyObject_Call(__pyx_t_5, __pyx_t_4, NULL);
           __Pyx_DECREF(__pyx_t_5); __pyx_t_5 = 0;
           __Pyx_DECREF(__pyx_t_4); __pyx_t_4 = 0;
-          if (unlikely(!__pyx_t_16)) __PYX_ERR(0, 133, __pyx_L9_except_error)
+          if (unlikely(!__pyx_t_16)) __PYX_ERR(0, 179, __pyx_L9_except_error)
           __Pyx_GOTREF(__pyx_t_16);
           __pyx_t_11 = __Pyx_PyObject_IsTrue(__pyx_t_16);
           __Pyx_DECREF(__pyx_t_16); __pyx_t_16 = 0;
-          if (__pyx_t_11 < (0)) __PYX_ERR(0, 133, __pyx_L9_except_error)
+          if (__pyx_t_11 < (0)) __PYX_ERR(0, 179, __pyx_L9_except_error)
           __pyx_t_17 = (!__pyx_t_11);
 
 
@@ -7746,7 +8896,7 @@ static PyObject *__pyx_pf_5dmrec_5carve_9write_sql(CYTHON_UNUSED PyObject *__pyx
             __Pyx_XGIVEREF(__pyx_t_2);
             __Pyx_ErrRestoreWithState(__pyx_t_6, __pyx_t_1, __pyx_t_2);
             __pyx_t_6 = 0;  __pyx_t_1 = 0;  __pyx_t_2 = 0; 
-            __PYX_ERR(0, 133, __pyx_L9_except_error)
+            __PYX_ERR(0, 179, __pyx_L9_except_error)
           }
           __Pyx_XDECREF(__pyx_t_6); __pyx_t_6 = 0;
           __Pyx_XDECREF(__pyx_t_1); __pyx_t_1 = 0;
@@ -7772,7 +8922,7 @@ static PyObject *__pyx_pf_5dmrec_5carve_9write_sql(CYTHON_UNUSED PyObject *__pyx
         if (__pyx_t_5) {
           __pyx_t_9 = __Pyx_PyObject_Call(__pyx_t_5, __pyx_mstate_global->__pyx_tuple[2], NULL);
           __Pyx_DECREF(__pyx_t_5); __pyx_t_5 = 0;
-          if (unlikely(!__pyx_t_9)) __PYX_ERR(0, 133, __pyx_L1_error)
+          if (unlikely(!__pyx_t_9)) __PYX_ERR(0, 179, __pyx_L1_error)
           __Pyx_GOTREF(__pyx_t_9);
           __Pyx_DECREF(__pyx_t_9); __pyx_t_9 = 0;
         }
@@ -7787,7 +8937,7 @@ static PyObject *__pyx_pf_5dmrec_5carve_9write_sql(CYTHON_UNUSED PyObject *__pyx
     __pyx_L20:;
   }
 
-  /* "dmrec/carve.py":140
+  /* "dmrec/carve.py":186
  *             fh.write("INSERT INTO %s VALUES (%s);\n"
  *                      % (table, ", ".join(lit(v) for v in r["values"])))
  *     return out             # <<<<<<<<<<<<<<
@@ -7803,7 +8953,7 @@ static PyObject *__pyx_pf_5dmrec_5carve_9write_sql(CYTHON_UNUSED PyObject *__pyx
   }
   goto __pyx_L0;
 
-  /* "dmrec/carve.py":121
+  /* "dmrec/carve.py":167
  * 
  * 
  * def write_sql(out: str, table: str, cols: List[dict], rows: List[dict]) -> str:             # <<<<<<<<<<<<<<
@@ -7823,7 +8973,7 @@ static PyObject *__pyx_pf_5dmrec_5carve_9write_sql(CYTHON_UNUSED PyObject *__pyx
   __pyx_L0:;
   __Pyx_XDECREF(__pyx_v_fh);
   __Pyx_XDECREF(__pyx_v_r);
-  __Pyx_XDECREF(__pyx_gb_5dmrec_5carve_9write_sql_4generator2);
+  __Pyx_XDECREF(__pyx_gb_5dmrec_5carve_9write_sql_4generator4);
   __Pyx_DECREF((PyObject *)__pyx_cur_scope);
   __Pyx_XGIVEREF(__pyx_r);
   __Pyx_RefNannyFinishContext();
@@ -8046,7 +9196,7 @@ static PyTypeObject __pyx_type_5dmrec_5carve___pyx_scope_struct__genexpr = {
 };
 #endif
 
-static PyObject *__pyx_tp_new__initialisation_5dmrec_5carve___pyx_scope_struct_1_parse_stream(PyObject *o, 
+static PyObject *__pyx_tp_new__initialisation_5dmrec_5carve___pyx_scope_struct_1_genexpr(PyObject *o, 
 #if CYTHON_VECTORCALL_TPNEW
     CYTHON_UNUSED PyObject *const *args, CYTHON_UNUSED Py_ssize_t nargs, CYTHON_UNUSED PyObject *kwnames
 #else
@@ -8056,7 +9206,7 @@ static PyObject *__pyx_tp_new__initialisation_5dmrec_5carve___pyx_scope_struct_1
   return o;
 }
 
-static PyObject *__pyx_tp_new_vectorcall_5dmrec_5carve___pyx_scope_struct_1_parse_stream(PyTypeObject *t, 
+static PyObject *__pyx_tp_new_vectorcall_5dmrec_5carve___pyx_scope_struct_1_genexpr(PyTypeObject *t, 
 #if CYTHON_VECTORCALL_TPNEW
     PyObject *const *args, Py_ssize_t nargs, PyObject *kwnames
 #else
@@ -8065,13 +9215,13 @@ static PyObject *__pyx_tp_new_vectorcall_5dmrec_5carve___pyx_scope_struct_1_pars
 ) {
   PyObject *o;
   #if CYTHON_USE_FREELISTS
-  if (likely((int)(__pyx_mstate_global->__pyx_freecount_5dmrec_5carve___pyx_scope_struct_1_parse_stream > 0) & __PYX_CHECK_FINAL_TYPE_FOR_FREELISTS(t, __pyx_mstate_global->__pyx_ptype_5dmrec_5carve___pyx_scope_struct_1_parse_stream, sizeof(struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_1_parse_stream))))
+  if (likely((int)(__pyx_mstate_global->__pyx_freecount_5dmrec_5carve___pyx_scope_struct_1_genexpr > 0) & __PYX_CHECK_FINAL_TYPE_FOR_FREELISTS(t, __pyx_mstate_global->__pyx_ptype_5dmrec_5carve___pyx_scope_struct_1_genexpr, sizeof(struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_1_genexpr))))
   {
-    o = (PyObject*)__pyx_mstate_global->__pyx_freelist_5dmrec_5carve___pyx_scope_struct_1_parse_stream[--__pyx_mstate_global->__pyx_freecount_5dmrec_5carve___pyx_scope_struct_1_parse_stream];
+    o = (PyObject*)__pyx_mstate_global->__pyx_freelist_5dmrec_5carve___pyx_scope_struct_1_genexpr[--__pyx_mstate_global->__pyx_freecount_5dmrec_5carve___pyx_scope_struct_1_genexpr];
     #if CYTHON_USE_TYPE_SPECS
     Py_DECREF(Py_TYPE(o));
     #endif
-    memset(o, 0, sizeof(struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_1_parse_stream));
+    memset(o, 0, sizeof(struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_1_genexpr));
     #if CYTHON_COMPILING_IN_LIMITED_API
     (void) PyObject_Init(o, t);
     #else
@@ -8084,7 +9234,7 @@ static PyObject *__pyx_tp_new_vectorcall_5dmrec_5carve___pyx_scope_struct_1_pars
     o = __Pyx_AllocateExtensionType(t, 1);
   }
   if (unlikely(!o)) return 0;
-  return __pyx_tp_new__initialisation_5dmrec_5carve___pyx_scope_struct_1_parse_stream(o, 
+  return __pyx_tp_new__initialisation_5dmrec_5carve___pyx_scope_struct_1_genexpr(o, 
 #if CYTHON_VECTORCALL_TPNEW
     args, nargs, kwnames
 #else
@@ -8094,41 +9244,39 @@ static PyObject *__pyx_tp_new_vectorcall_5dmrec_5carve___pyx_scope_struct_1_pars
 }
 
 #if CYTHON_VECTORCALL_TPNEW
-static PyObject *__pyx_tp_new_5dmrec_5carve___pyx_scope_struct_1_parse_stream(PyTypeObject *t, PyObject *a, PyObject *k) {
-  return __Pyx_CallTpnewAsVectorcall(__pyx_tp_new_vectorcall_5dmrec_5carve___pyx_scope_struct_1_parse_stream, t, a, k);
+static PyObject *__pyx_tp_new_5dmrec_5carve___pyx_scope_struct_1_genexpr(PyTypeObject *t, PyObject *a, PyObject *k) {
+  return __Pyx_CallTpnewAsVectorcall(__pyx_tp_new_vectorcall_5dmrec_5carve___pyx_scope_struct_1_genexpr, t, a, k);
 }
 #endif
 
 #if CYTHON_VECTORCALL_TPNEW
-static PyObject *__pyx_tp_vectorcall_5dmrec_5carve___pyx_scope_struct_1_parse_stream(PyObject *t, PyObject *const *args, size_t nargsf, PyObject *kwnames) {
-  if (unlikely((PyTypeObject*)t != __pyx_mstate_global->__pyx_ptype_5dmrec_5carve___pyx_scope_struct_1_parse_stream || __Pyx_PyType_HasFeature((PyTypeObject*)t, Py_TPFLAGS_IS_ABSTRACT))) {
+static PyObject *__pyx_tp_vectorcall_5dmrec_5carve___pyx_scope_struct_1_genexpr(PyObject *t, PyObject *const *args, size_t nargsf, PyObject *kwnames) {
+  if (unlikely((PyTypeObject*)t != __pyx_mstate_global->__pyx_ptype_5dmrec_5carve___pyx_scope_struct_1_genexpr || __Pyx_PyType_HasFeature((PyTypeObject*)t, Py_TPFLAGS_IS_ABSTRACT))) {
     return __Pyx_CallNewInitFromVectorcall((PyTypeObject*)t, args, nargsf, kwnames);
   }
   Py_ssize_t nargs = PyVectorcall_NARGS(nargsf);
-  PyObject *o = __pyx_tp_new_vectorcall_5dmrec_5carve___pyx_scope_struct_1_parse_stream((PyTypeObject*)t, args, nargs, kwnames);
+  PyObject *o = __pyx_tp_new_vectorcall_5dmrec_5carve___pyx_scope_struct_1_genexpr((PyTypeObject*)t, args, nargs, kwnames);
   return o;
 }
 #endif
 
-static void __pyx_tp_dealloc_5dmrec_5carve___pyx_scope_struct_1_parse_stream(PyObject *o) {
-  struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_1_parse_stream *p = (struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_1_parse_stream *)o;
+static void __pyx_tp_dealloc_5dmrec_5carve___pyx_scope_struct_1_genexpr(PyObject *o) {
+  struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_1_genexpr *p = (struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_1_genexpr *)o;
   #if CYTHON_USE_TP_FINALIZE
   if (unlikely(__Pyx_PyObject_GetSlot(o, tp_finalize, destructor)) && !__Pyx_PyObject_GC_IsFinalized(o)) {
-    if (__Pyx_PyObject_GetSlot(o, tp_dealloc, destructor) == __pyx_tp_dealloc_5dmrec_5carve___pyx_scope_struct_1_parse_stream) {
+    if (__Pyx_PyObject_GetSlot(o, tp_dealloc, destructor) == __pyx_tp_dealloc_5dmrec_5carve___pyx_scope_struct_1_genexpr) {
       if (PyObject_CallFinalizerFromDealloc(o)) return;
     }
   }
   #endif
   PyObject_GC_UnTrack(o);
-  Py_CLEAR(p->__pyx_v_data);
-  Py_CLEAR(p->__pyx_v_i);
-  Py_CLEAR(p->__pyx_v_p);
-  Py_CLEAR(p->__pyx_v_ps);
+  Py_CLEAR(p->__pyx_genexpr_arg_0);
+  Py_CLEAR(p->__pyx_v_r);
   Py_CLEAR(p->__pyx_t_0);
   #if CYTHON_USE_FREELISTS
-  if (likely((int)(__pyx_mstate_global->__pyx_freecount_5dmrec_5carve___pyx_scope_struct_1_parse_stream < 8) & __PYX_CHECK_FINAL_TYPE_FOR_FREELISTS(Py_TYPE(o), __pyx_mstate_global->__pyx_ptype_5dmrec_5carve___pyx_scope_struct_1_parse_stream, sizeof(struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_1_parse_stream))))
+  if (likely((int)(__pyx_mstate_global->__pyx_freecount_5dmrec_5carve___pyx_scope_struct_1_genexpr < 8) & __PYX_CHECK_FINAL_TYPE_FOR_FREELISTS(Py_TYPE(o), __pyx_mstate_global->__pyx_ptype_5dmrec_5carve___pyx_scope_struct_1_genexpr, sizeof(struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_1_genexpr))))
   {
-    __pyx_mstate_global->__pyx_freelist_5dmrec_5carve___pyx_scope_struct_1_parse_stream[__pyx_mstate_global->__pyx_freecount_5dmrec_5carve___pyx_scope_struct_1_parse_stream++] = ((struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_1_parse_stream *)o);
+    __pyx_mstate_global->__pyx_freelist_5dmrec_5carve___pyx_scope_struct_1_genexpr[__pyx_mstate_global->__pyx_freecount_5dmrec_5carve___pyx_scope_struct_1_genexpr++] = ((struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_1_genexpr *)o);
   } else
   #endif
   {
@@ -8147,15 +9295,18 @@ static void __pyx_tp_dealloc_5dmrec_5carve___pyx_scope_struct_1_parse_stream(PyO
   }
 }
 
-static int __pyx_tp_traverse_5dmrec_5carve___pyx_scope_struct_1_parse_stream(PyObject *o, visitproc v, void *a) {
+static int __pyx_tp_traverse_5dmrec_5carve___pyx_scope_struct_1_genexpr(PyObject *o, visitproc v, void *a) {
   int e;
-  struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_1_parse_stream *p = (struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_1_parse_stream *)o;
+  struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_1_genexpr *p = (struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_1_genexpr *)o;
   {
     e = __Pyx_call_type_traverse(o, 1, v, a);
     if (e) return e;
   }
-  if (p->__pyx_v_p) {
-    e = (*v)(p->__pyx_v_p, a); if (e) return e;
+  if (p->__pyx_genexpr_arg_0) {
+    e = (*v)(p->__pyx_genexpr_arg_0, a); if (e) return e;
+  }
+  if (p->__pyx_v_r) {
+    e = (*v)(p->__pyx_v_r, a); if (e) return e;
   }
   if (p->__pyx_t_0) {
     e = (*v)(p->__pyx_t_0, a); if (e) return e;
@@ -8163,32 +9314,32 @@ static int __pyx_tp_traverse_5dmrec_5carve___pyx_scope_struct_1_parse_stream(PyO
   return 0;
 }
 #if CYTHON_USE_TYPE_SPECS
-static PyType_Slot __pyx_type_5dmrec_5carve___pyx_scope_struct_1_parse_stream_slots[] = {
-  {Py_tp_dealloc, (void *)__pyx_tp_dealloc_5dmrec_5carve___pyx_scope_struct_1_parse_stream},
-  {Py_tp_traverse, (void *)__pyx_tp_traverse_5dmrec_5carve___pyx_scope_struct_1_parse_stream},
-  {Py_tp_new, (void *)__pyx_tp_new_5dmrec_5carve___pyx_scope_struct_1_parse_stream},
+static PyType_Slot __pyx_type_5dmrec_5carve___pyx_scope_struct_1_genexpr_slots[] = {
+  {Py_tp_dealloc, (void *)__pyx_tp_dealloc_5dmrec_5carve___pyx_scope_struct_1_genexpr},
+  {Py_tp_traverse, (void *)__pyx_tp_traverse_5dmrec_5carve___pyx_scope_struct_1_genexpr},
+  {Py_tp_new, (void *)__pyx_tp_new_5dmrec_5carve___pyx_scope_struct_1_genexpr},
   #if (!CYTHON_COMPILING_IN_PYPY || PYPY_VERSION_NUM >= 0x07030800) && (!CYTHON_COMPILING_IN_LIMITED_API || __PYX_LIMITED_VERSION_HEX >= 0x030E0000)
   #if CYTHON_VECTORCALL_TPNEW
-  {Py_tp_vectorcall, (void *)__pyx_tp_vectorcall_5dmrec_5carve___pyx_scope_struct_1_parse_stream},
+  {Py_tp_vectorcall, (void *)__pyx_tp_vectorcall_5dmrec_5carve___pyx_scope_struct_1_genexpr},
   #endif
   #endif
   {0, 0},
 };
-static PyType_Spec __pyx_type_5dmrec_5carve___pyx_scope_struct_1_parse_stream_spec = {
-  "dmrec.carve.__pyx_scope_struct_1_parse_stream",
-  sizeof(struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_1_parse_stream),
+static PyType_Spec __pyx_type_5dmrec_5carve___pyx_scope_struct_1_genexpr_spec = {
+  "dmrec.carve.__pyx_scope_struct_1_genexpr",
+  sizeof(struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_1_genexpr),
   0,
   Py_TPFLAGS_DEFAULT|Py_TPFLAGS_HAVE_VERSION_TAG|Py_TPFLAGS_HAVE_GC,
-  __pyx_type_5dmrec_5carve___pyx_scope_struct_1_parse_stream_slots,
+  __pyx_type_5dmrec_5carve___pyx_scope_struct_1_genexpr_slots,
 };
 #else
 
-static PyTypeObject __pyx_type_5dmrec_5carve___pyx_scope_struct_1_parse_stream = {
+static PyTypeObject __pyx_type_5dmrec_5carve___pyx_scope_struct_1_genexpr = {
   PyVarObject_HEAD_INIT(0, 0)
-  "dmrec.carve.""__pyx_scope_struct_1_parse_stream", /*tp_name*/
-  sizeof(struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_1_parse_stream), /*tp_basicsize*/
+  "dmrec.carve.""__pyx_scope_struct_1_genexpr", /*tp_name*/
+  sizeof(struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_1_genexpr), /*tp_basicsize*/
   0, /*tp_itemsize*/
-  __pyx_tp_dealloc_5dmrec_5carve___pyx_scope_struct_1_parse_stream, /*tp_dealloc*/
+  __pyx_tp_dealloc_5dmrec_5carve___pyx_scope_struct_1_genexpr, /*tp_dealloc*/
   0, /*tp_vectorcall_offset*/
   0, /*tp_getattr*/
   0, /*tp_setattr*/
@@ -8205,7 +9356,7 @@ static PyTypeObject __pyx_type_5dmrec_5carve___pyx_scope_struct_1_parse_stream =
   0, /*tp_as_buffer*/
   Py_TPFLAGS_DEFAULT|Py_TPFLAGS_HAVE_VERSION_TAG|Py_TPFLAGS_HAVE_GC, /*tp_flags*/
   0, /*tp_doc*/
-  __pyx_tp_traverse_5dmrec_5carve___pyx_scope_struct_1_parse_stream, /*tp_traverse*/
+  __pyx_tp_traverse_5dmrec_5carve___pyx_scope_struct_1_genexpr, /*tp_traverse*/
   0, /*tp_clear*/
   0, /*tp_richcompare*/
   0, /*tp_weaklistoffset*/
@@ -8223,7 +9374,7 @@ static PyTypeObject __pyx_type_5dmrec_5carve___pyx_scope_struct_1_parse_stream =
   #endif
   0, /*tp_init*/
   0, /*tp_alloc*/
-  __pyx_tp_new_5dmrec_5carve___pyx_scope_struct_1_parse_stream, /*tp_new*/
+  __pyx_tp_new_5dmrec_5carve___pyx_scope_struct_1_genexpr, /*tp_new*/
   0, /*tp_free*/
   0, /*tp_is_gc*/
   0, /*tp_bases*/
@@ -8240,7 +9391,7 @@ static PyTypeObject __pyx_type_5dmrec_5carve___pyx_scope_struct_1_parse_stream =
   #endif
   #if (!CYTHON_COMPILING_IN_PYPY || PYPY_VERSION_NUM >= 0x07030800) && (!CYTHON_COMPILING_IN_LIMITED_API || __PYX_LIMITED_VERSION_HEX >= 0x030E0000)
   #if CYTHON_VECTORCALL_TPNEW
-  __pyx_tp_vectorcall_5dmrec_5carve___pyx_scope_struct_1_parse_stream, /*tp_vectorcall*/
+  __pyx_tp_vectorcall_5dmrec_5carve___pyx_scope_struct_1_genexpr, /*tp_vectorcall*/
   #else
   NULL, /*tp_vectorcall*/
   #endif
@@ -8260,7 +9411,7 @@ static PyTypeObject __pyx_type_5dmrec_5carve___pyx_scope_struct_1_parse_stream =
 };
 #endif
 
-static PyObject *__pyx_tp_new__initialisation_5dmrec_5carve___pyx_scope_struct_2_write_sql(PyObject *o, 
+static PyObject *__pyx_tp_new__initialisation_5dmrec_5carve___pyx_scope_struct_2_genexpr(PyObject *o, 
 #if CYTHON_VECTORCALL_TPNEW
     CYTHON_UNUSED PyObject *const *args, CYTHON_UNUSED Py_ssize_t nargs, CYTHON_UNUSED PyObject *kwnames
 #else
@@ -8270,7 +9421,7 @@ static PyObject *__pyx_tp_new__initialisation_5dmrec_5carve___pyx_scope_struct_2
   return o;
 }
 
-static PyObject *__pyx_tp_new_vectorcall_5dmrec_5carve___pyx_scope_struct_2_write_sql(PyTypeObject *t, 
+static PyObject *__pyx_tp_new_vectorcall_5dmrec_5carve___pyx_scope_struct_2_genexpr(PyTypeObject *t, 
 #if CYTHON_VECTORCALL_TPNEW
     PyObject *const *args, Py_ssize_t nargs, PyObject *kwnames
 #else
@@ -8279,13 +9430,13 @@ static PyObject *__pyx_tp_new_vectorcall_5dmrec_5carve___pyx_scope_struct_2_writ
 ) {
   PyObject *o;
   #if CYTHON_USE_FREELISTS
-  if (likely((int)(__pyx_mstate_global->__pyx_freecount_5dmrec_5carve___pyx_scope_struct_2_write_sql > 0) & __PYX_CHECK_FINAL_TYPE_FOR_FREELISTS(t, __pyx_mstate_global->__pyx_ptype_5dmrec_5carve___pyx_scope_struct_2_write_sql, sizeof(struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_2_write_sql))))
+  if (likely((int)(__pyx_mstate_global->__pyx_freecount_5dmrec_5carve___pyx_scope_struct_2_genexpr > 0) & __PYX_CHECK_FINAL_TYPE_FOR_FREELISTS(t, __pyx_mstate_global->__pyx_ptype_5dmrec_5carve___pyx_scope_struct_2_genexpr, sizeof(struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_2_genexpr))))
   {
-    o = (PyObject*)__pyx_mstate_global->__pyx_freelist_5dmrec_5carve___pyx_scope_struct_2_write_sql[--__pyx_mstate_global->__pyx_freecount_5dmrec_5carve___pyx_scope_struct_2_write_sql];
+    o = (PyObject*)__pyx_mstate_global->__pyx_freelist_5dmrec_5carve___pyx_scope_struct_2_genexpr[--__pyx_mstate_global->__pyx_freecount_5dmrec_5carve___pyx_scope_struct_2_genexpr];
     #if CYTHON_USE_TYPE_SPECS
     Py_DECREF(Py_TYPE(o));
     #endif
-    memset(o, 0, sizeof(struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_2_write_sql));
+    memset(o, 0, sizeof(struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_2_genexpr));
     #if CYTHON_COMPILING_IN_LIMITED_API
     (void) PyObject_Init(o, t);
     #else
@@ -8298,7 +9449,7 @@ static PyObject *__pyx_tp_new_vectorcall_5dmrec_5carve___pyx_scope_struct_2_writ
     o = __Pyx_AllocateExtensionType(t, 1);
   }
   if (unlikely(!o)) return 0;
-  return __pyx_tp_new__initialisation_5dmrec_5carve___pyx_scope_struct_2_write_sql(o, 
+  return __pyx_tp_new__initialisation_5dmrec_5carve___pyx_scope_struct_2_genexpr(o, 
 #if CYTHON_VECTORCALL_TPNEW
     args, nargs, kwnames
 #else
@@ -8308,37 +9459,39 @@ static PyObject *__pyx_tp_new_vectorcall_5dmrec_5carve___pyx_scope_struct_2_writ
 }
 
 #if CYTHON_VECTORCALL_TPNEW
-static PyObject *__pyx_tp_new_5dmrec_5carve___pyx_scope_struct_2_write_sql(PyTypeObject *t, PyObject *a, PyObject *k) {
-  return __Pyx_CallTpnewAsVectorcall(__pyx_tp_new_vectorcall_5dmrec_5carve___pyx_scope_struct_2_write_sql, t, a, k);
+static PyObject *__pyx_tp_new_5dmrec_5carve___pyx_scope_struct_2_genexpr(PyTypeObject *t, PyObject *a, PyObject *k) {
+  return __Pyx_CallTpnewAsVectorcall(__pyx_tp_new_vectorcall_5dmrec_5carve___pyx_scope_struct_2_genexpr, t, a, k);
 }
 #endif
 
 #if CYTHON_VECTORCALL_TPNEW
-static PyObject *__pyx_tp_vectorcall_5dmrec_5carve___pyx_scope_struct_2_write_sql(PyObject *t, PyObject *const *args, size_t nargsf, PyObject *kwnames) {
-  if (unlikely((PyTypeObject*)t != __pyx_mstate_global->__pyx_ptype_5dmrec_5carve___pyx_scope_struct_2_write_sql || __Pyx_PyType_HasFeature((PyTypeObject*)t, Py_TPFLAGS_IS_ABSTRACT))) {
+static PyObject *__pyx_tp_vectorcall_5dmrec_5carve___pyx_scope_struct_2_genexpr(PyObject *t, PyObject *const *args, size_t nargsf, PyObject *kwnames) {
+  if (unlikely((PyTypeObject*)t != __pyx_mstate_global->__pyx_ptype_5dmrec_5carve___pyx_scope_struct_2_genexpr || __Pyx_PyType_HasFeature((PyTypeObject*)t, Py_TPFLAGS_IS_ABSTRACT))) {
     return __Pyx_CallNewInitFromVectorcall((PyTypeObject*)t, args, nargsf, kwnames);
   }
   Py_ssize_t nargs = PyVectorcall_NARGS(nargsf);
-  PyObject *o = __pyx_tp_new_vectorcall_5dmrec_5carve___pyx_scope_struct_2_write_sql((PyTypeObject*)t, args, nargs, kwnames);
+  PyObject *o = __pyx_tp_new_vectorcall_5dmrec_5carve___pyx_scope_struct_2_genexpr((PyTypeObject*)t, args, nargs, kwnames);
   return o;
 }
 #endif
 
-static void __pyx_tp_dealloc_5dmrec_5carve___pyx_scope_struct_2_write_sql(PyObject *o) {
-  struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_2_write_sql *p = (struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_2_write_sql *)o;
+static void __pyx_tp_dealloc_5dmrec_5carve___pyx_scope_struct_2_genexpr(PyObject *o) {
+  struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_2_genexpr *p = (struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_2_genexpr *)o;
   #if CYTHON_USE_TP_FINALIZE
   if (unlikely(__Pyx_PyObject_GetSlot(o, tp_finalize, destructor)) && !__Pyx_PyObject_GC_IsFinalized(o)) {
-    if (__Pyx_PyObject_GetSlot(o, tp_dealloc, destructor) == __pyx_tp_dealloc_5dmrec_5carve___pyx_scope_struct_2_write_sql) {
+    if (__Pyx_PyObject_GetSlot(o, tp_dealloc, destructor) == __pyx_tp_dealloc_5dmrec_5carve___pyx_scope_struct_2_genexpr) {
       if (PyObject_CallFinalizerFromDealloc(o)) return;
     }
   }
   #endif
   PyObject_GC_UnTrack(o);
-  Py_CLEAR(p->__pyx_v_lit);
+  Py_CLEAR(p->__pyx_genexpr_arg_0);
+  Py_CLEAR(p->__pyx_v_r);
+  Py_CLEAR(p->__pyx_t_0);
   #if CYTHON_USE_FREELISTS
-  if (likely((int)(__pyx_mstate_global->__pyx_freecount_5dmrec_5carve___pyx_scope_struct_2_write_sql < 8) & __PYX_CHECK_FINAL_TYPE_FOR_FREELISTS(Py_TYPE(o), __pyx_mstate_global->__pyx_ptype_5dmrec_5carve___pyx_scope_struct_2_write_sql, sizeof(struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_2_write_sql))))
+  if (likely((int)(__pyx_mstate_global->__pyx_freecount_5dmrec_5carve___pyx_scope_struct_2_genexpr < 8) & __PYX_CHECK_FINAL_TYPE_FOR_FREELISTS(Py_TYPE(o), __pyx_mstate_global->__pyx_ptype_5dmrec_5carve___pyx_scope_struct_2_genexpr, sizeof(struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_2_genexpr))))
   {
-    __pyx_mstate_global->__pyx_freelist_5dmrec_5carve___pyx_scope_struct_2_write_sql[__pyx_mstate_global->__pyx_freecount_5dmrec_5carve___pyx_scope_struct_2_write_sql++] = ((struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_2_write_sql *)o);
+    __pyx_mstate_global->__pyx_freelist_5dmrec_5carve___pyx_scope_struct_2_genexpr[__pyx_mstate_global->__pyx_freecount_5dmrec_5carve___pyx_scope_struct_2_genexpr++] = ((struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_2_genexpr *)o);
   } else
   #endif
   {
@@ -8357,55 +9510,51 @@ static void __pyx_tp_dealloc_5dmrec_5carve___pyx_scope_struct_2_write_sql(PyObje
   }
 }
 
-static int __pyx_tp_traverse_5dmrec_5carve___pyx_scope_struct_2_write_sql(PyObject *o, visitproc v, void *a) {
+static int __pyx_tp_traverse_5dmrec_5carve___pyx_scope_struct_2_genexpr(PyObject *o, visitproc v, void *a) {
   int e;
-  struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_2_write_sql *p = (struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_2_write_sql *)o;
+  struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_2_genexpr *p = (struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_2_genexpr *)o;
   {
     e = __Pyx_call_type_traverse(o, 1, v, a);
     if (e) return e;
   }
-  if (p->__pyx_v_lit) {
-    e = (*v)(p->__pyx_v_lit, a); if (e) return e;
+  if (p->__pyx_genexpr_arg_0) {
+    e = (*v)(p->__pyx_genexpr_arg_0, a); if (e) return e;
+  }
+  if (p->__pyx_v_r) {
+    e = (*v)(p->__pyx_v_r, a); if (e) return e;
+  }
+  if (p->__pyx_t_0) {
+    e = (*v)(p->__pyx_t_0, a); if (e) return e;
   }
   return 0;
 }
-
-static int __pyx_tp_clear_5dmrec_5carve___pyx_scope_struct_2_write_sql(PyObject *o) {
-  PyObject* tmp;
-  struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_2_write_sql *p = (struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_2_write_sql *)o;
-  tmp = ((PyObject*)p->__pyx_v_lit);
-  p->__pyx_v_lit = Py_None; Py_INCREF(Py_None);
-  Py_XDECREF(tmp);
-  return 0;
-}
 #if CYTHON_USE_TYPE_SPECS
-static PyType_Slot __pyx_type_5dmrec_5carve___pyx_scope_struct_2_write_sql_slots[] = {
-  {Py_tp_dealloc, (void *)__pyx_tp_dealloc_5dmrec_5carve___pyx_scope_struct_2_write_sql},
-  {Py_tp_traverse, (void *)__pyx_tp_traverse_5dmrec_5carve___pyx_scope_struct_2_write_sql},
-  {Py_tp_clear, (void *)__pyx_tp_clear_5dmrec_5carve___pyx_scope_struct_2_write_sql},
-  {Py_tp_new, (void *)__pyx_tp_new_5dmrec_5carve___pyx_scope_struct_2_write_sql},
+static PyType_Slot __pyx_type_5dmrec_5carve___pyx_scope_struct_2_genexpr_slots[] = {
+  {Py_tp_dealloc, (void *)__pyx_tp_dealloc_5dmrec_5carve___pyx_scope_struct_2_genexpr},
+  {Py_tp_traverse, (void *)__pyx_tp_traverse_5dmrec_5carve___pyx_scope_struct_2_genexpr},
+  {Py_tp_new, (void *)__pyx_tp_new_5dmrec_5carve___pyx_scope_struct_2_genexpr},
   #if (!CYTHON_COMPILING_IN_PYPY || PYPY_VERSION_NUM >= 0x07030800) && (!CYTHON_COMPILING_IN_LIMITED_API || __PYX_LIMITED_VERSION_HEX >= 0x030E0000)
   #if CYTHON_VECTORCALL_TPNEW
-  {Py_tp_vectorcall, (void *)__pyx_tp_vectorcall_5dmrec_5carve___pyx_scope_struct_2_write_sql},
+  {Py_tp_vectorcall, (void *)__pyx_tp_vectorcall_5dmrec_5carve___pyx_scope_struct_2_genexpr},
   #endif
   #endif
   {0, 0},
 };
-static PyType_Spec __pyx_type_5dmrec_5carve___pyx_scope_struct_2_write_sql_spec = {
-  "dmrec.carve.__pyx_scope_struct_2_write_sql",
-  sizeof(struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_2_write_sql),
+static PyType_Spec __pyx_type_5dmrec_5carve___pyx_scope_struct_2_genexpr_spec = {
+  "dmrec.carve.__pyx_scope_struct_2_genexpr",
+  sizeof(struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_2_genexpr),
   0,
   Py_TPFLAGS_DEFAULT|Py_TPFLAGS_HAVE_VERSION_TAG|Py_TPFLAGS_HAVE_GC,
-  __pyx_type_5dmrec_5carve___pyx_scope_struct_2_write_sql_slots,
+  __pyx_type_5dmrec_5carve___pyx_scope_struct_2_genexpr_slots,
 };
 #else
 
-static PyTypeObject __pyx_type_5dmrec_5carve___pyx_scope_struct_2_write_sql = {
+static PyTypeObject __pyx_type_5dmrec_5carve___pyx_scope_struct_2_genexpr = {
   PyVarObject_HEAD_INIT(0, 0)
-  "dmrec.carve.""__pyx_scope_struct_2_write_sql", /*tp_name*/
-  sizeof(struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_2_write_sql), /*tp_basicsize*/
+  "dmrec.carve.""__pyx_scope_struct_2_genexpr", /*tp_name*/
+  sizeof(struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_2_genexpr), /*tp_basicsize*/
   0, /*tp_itemsize*/
-  __pyx_tp_dealloc_5dmrec_5carve___pyx_scope_struct_2_write_sql, /*tp_dealloc*/
+  __pyx_tp_dealloc_5dmrec_5carve___pyx_scope_struct_2_genexpr, /*tp_dealloc*/
   0, /*tp_vectorcall_offset*/
   0, /*tp_getattr*/
   0, /*tp_setattr*/
@@ -8422,8 +9571,8 @@ static PyTypeObject __pyx_type_5dmrec_5carve___pyx_scope_struct_2_write_sql = {
   0, /*tp_as_buffer*/
   Py_TPFLAGS_DEFAULT|Py_TPFLAGS_HAVE_VERSION_TAG|Py_TPFLAGS_HAVE_GC, /*tp_flags*/
   0, /*tp_doc*/
-  __pyx_tp_traverse_5dmrec_5carve___pyx_scope_struct_2_write_sql, /*tp_traverse*/
-  __pyx_tp_clear_5dmrec_5carve___pyx_scope_struct_2_write_sql, /*tp_clear*/
+  __pyx_tp_traverse_5dmrec_5carve___pyx_scope_struct_2_genexpr, /*tp_traverse*/
+  0, /*tp_clear*/
   0, /*tp_richcompare*/
   0, /*tp_weaklistoffset*/
   0, /*tp_iter*/
@@ -8440,7 +9589,7 @@ static PyTypeObject __pyx_type_5dmrec_5carve___pyx_scope_struct_2_write_sql = {
   #endif
   0, /*tp_init*/
   0, /*tp_alloc*/
-  __pyx_tp_new_5dmrec_5carve___pyx_scope_struct_2_write_sql, /*tp_new*/
+  __pyx_tp_new_5dmrec_5carve___pyx_scope_struct_2_genexpr, /*tp_new*/
   0, /*tp_free*/
   0, /*tp_is_gc*/
   0, /*tp_bases*/
@@ -8457,7 +9606,7 @@ static PyTypeObject __pyx_type_5dmrec_5carve___pyx_scope_struct_2_write_sql = {
   #endif
   #if (!CYTHON_COMPILING_IN_PYPY || PYPY_VERSION_NUM >= 0x07030800) && (!CYTHON_COMPILING_IN_LIMITED_API || __PYX_LIMITED_VERSION_HEX >= 0x030E0000)
   #if CYTHON_VECTORCALL_TPNEW
-  __pyx_tp_vectorcall_5dmrec_5carve___pyx_scope_struct_2_write_sql, /*tp_vectorcall*/
+  __pyx_tp_vectorcall_5dmrec_5carve___pyx_scope_struct_2_genexpr, /*tp_vectorcall*/
   #else
   NULL, /*tp_vectorcall*/
   #endif
@@ -8477,7 +9626,7 @@ static PyTypeObject __pyx_type_5dmrec_5carve___pyx_scope_struct_2_write_sql = {
 };
 #endif
 
-static PyObject *__pyx_tp_new__initialisation_5dmrec_5carve___pyx_scope_struct_3_genexpr(PyObject *o, 
+static PyObject *__pyx_tp_new__initialisation_5dmrec_5carve___pyx_scope_struct_3_parse_stream(PyObject *o, 
 #if CYTHON_VECTORCALL_TPNEW
     CYTHON_UNUSED PyObject *const *args, CYTHON_UNUSED Py_ssize_t nargs, CYTHON_UNUSED PyObject *kwnames
 #else
@@ -8487,7 +9636,7 @@ static PyObject *__pyx_tp_new__initialisation_5dmrec_5carve___pyx_scope_struct_3
   return o;
 }
 
-static PyObject *__pyx_tp_new_vectorcall_5dmrec_5carve___pyx_scope_struct_3_genexpr(PyTypeObject *t, 
+static PyObject *__pyx_tp_new_vectorcall_5dmrec_5carve___pyx_scope_struct_3_parse_stream(PyTypeObject *t, 
 #if CYTHON_VECTORCALL_TPNEW
     PyObject *const *args, Py_ssize_t nargs, PyObject *kwnames
 #else
@@ -8496,13 +9645,13 @@ static PyObject *__pyx_tp_new_vectorcall_5dmrec_5carve___pyx_scope_struct_3_gene
 ) {
   PyObject *o;
   #if CYTHON_USE_FREELISTS
-  if (likely((int)(__pyx_mstate_global->__pyx_freecount_5dmrec_5carve___pyx_scope_struct_3_genexpr > 0) & __PYX_CHECK_FINAL_TYPE_FOR_FREELISTS(t, __pyx_mstate_global->__pyx_ptype_5dmrec_5carve___pyx_scope_struct_3_genexpr, sizeof(struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_3_genexpr))))
+  if (likely((int)(__pyx_mstate_global->__pyx_freecount_5dmrec_5carve___pyx_scope_struct_3_parse_stream > 0) & __PYX_CHECK_FINAL_TYPE_FOR_FREELISTS(t, __pyx_mstate_global->__pyx_ptype_5dmrec_5carve___pyx_scope_struct_3_parse_stream, sizeof(struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_3_parse_stream))))
   {
-    o = (PyObject*)__pyx_mstate_global->__pyx_freelist_5dmrec_5carve___pyx_scope_struct_3_genexpr[--__pyx_mstate_global->__pyx_freecount_5dmrec_5carve___pyx_scope_struct_3_genexpr];
+    o = (PyObject*)__pyx_mstate_global->__pyx_freelist_5dmrec_5carve___pyx_scope_struct_3_parse_stream[--__pyx_mstate_global->__pyx_freecount_5dmrec_5carve___pyx_scope_struct_3_parse_stream];
     #if CYTHON_USE_TYPE_SPECS
     Py_DECREF(Py_TYPE(o));
     #endif
-    memset(o, 0, sizeof(struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_3_genexpr));
+    memset(o, 0, sizeof(struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_3_parse_stream));
     #if CYTHON_COMPILING_IN_LIMITED_API
     (void) PyObject_Init(o, t);
     #else
@@ -8515,7 +9664,7 @@ static PyObject *__pyx_tp_new_vectorcall_5dmrec_5carve___pyx_scope_struct_3_gene
     o = __Pyx_AllocateExtensionType(t, 1);
   }
   if (unlikely(!o)) return 0;
-  return __pyx_tp_new__initialisation_5dmrec_5carve___pyx_scope_struct_3_genexpr(o, 
+  return __pyx_tp_new__initialisation_5dmrec_5carve___pyx_scope_struct_3_parse_stream(o, 
 #if CYTHON_VECTORCALL_TPNEW
     args, nargs, kwnames
 #else
@@ -8525,39 +9674,41 @@ static PyObject *__pyx_tp_new_vectorcall_5dmrec_5carve___pyx_scope_struct_3_gene
 }
 
 #if CYTHON_VECTORCALL_TPNEW
-static PyObject *__pyx_tp_new_5dmrec_5carve___pyx_scope_struct_3_genexpr(PyTypeObject *t, PyObject *a, PyObject *k) {
-  return __Pyx_CallTpnewAsVectorcall(__pyx_tp_new_vectorcall_5dmrec_5carve___pyx_scope_struct_3_genexpr, t, a, k);
+static PyObject *__pyx_tp_new_5dmrec_5carve___pyx_scope_struct_3_parse_stream(PyTypeObject *t, PyObject *a, PyObject *k) {
+  return __Pyx_CallTpnewAsVectorcall(__pyx_tp_new_vectorcall_5dmrec_5carve___pyx_scope_struct_3_parse_stream, t, a, k);
 }
 #endif
 
 #if CYTHON_VECTORCALL_TPNEW
-static PyObject *__pyx_tp_vectorcall_5dmrec_5carve___pyx_scope_struct_3_genexpr(PyObject *t, PyObject *const *args, size_t nargsf, PyObject *kwnames) {
-  if (unlikely((PyTypeObject*)t != __pyx_mstate_global->__pyx_ptype_5dmrec_5carve___pyx_scope_struct_3_genexpr || __Pyx_PyType_HasFeature((PyTypeObject*)t, Py_TPFLAGS_IS_ABSTRACT))) {
+static PyObject *__pyx_tp_vectorcall_5dmrec_5carve___pyx_scope_struct_3_parse_stream(PyObject *t, PyObject *const *args, size_t nargsf, PyObject *kwnames) {
+  if (unlikely((PyTypeObject*)t != __pyx_mstate_global->__pyx_ptype_5dmrec_5carve___pyx_scope_struct_3_parse_stream || __Pyx_PyType_HasFeature((PyTypeObject*)t, Py_TPFLAGS_IS_ABSTRACT))) {
     return __Pyx_CallNewInitFromVectorcall((PyTypeObject*)t, args, nargsf, kwnames);
   }
   Py_ssize_t nargs = PyVectorcall_NARGS(nargsf);
-  PyObject *o = __pyx_tp_new_vectorcall_5dmrec_5carve___pyx_scope_struct_3_genexpr((PyTypeObject*)t, args, nargs, kwnames);
+  PyObject *o = __pyx_tp_new_vectorcall_5dmrec_5carve___pyx_scope_struct_3_parse_stream((PyTypeObject*)t, args, nargs, kwnames);
   return o;
 }
 #endif
 
-static void __pyx_tp_dealloc_5dmrec_5carve___pyx_scope_struct_3_genexpr(PyObject *o) {
-  struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_3_genexpr *p = (struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_3_genexpr *)o;
+static void __pyx_tp_dealloc_5dmrec_5carve___pyx_scope_struct_3_parse_stream(PyObject *o) {
+  struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_3_parse_stream *p = (struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_3_parse_stream *)o;
   #if CYTHON_USE_TP_FINALIZE
   if (unlikely(__Pyx_PyObject_GetSlot(o, tp_finalize, destructor)) && !__Pyx_PyObject_GC_IsFinalized(o)) {
-    if (__Pyx_PyObject_GetSlot(o, tp_dealloc, destructor) == __pyx_tp_dealloc_5dmrec_5carve___pyx_scope_struct_3_genexpr) {
+    if (__Pyx_PyObject_GetSlot(o, tp_dealloc, destructor) == __pyx_tp_dealloc_5dmrec_5carve___pyx_scope_struct_3_parse_stream) {
       if (PyObject_CallFinalizerFromDealloc(o)) return;
     }
   }
   #endif
   PyObject_GC_UnTrack(o);
-  Py_CLEAR(p->__pyx_outer_scope);
-  Py_CLEAR(p->__pyx_genexpr_arg_0);
-  Py_CLEAR(p->__pyx_v_v);
+  Py_CLEAR(p->__pyx_v_data);
+  Py_CLEAR(p->__pyx_v_i);
+  Py_CLEAR(p->__pyx_v_p);
+  Py_CLEAR(p->__pyx_v_ps);
+  Py_CLEAR(p->__pyx_t_0);
   #if CYTHON_USE_FREELISTS
-  if (likely((int)(__pyx_mstate_global->__pyx_freecount_5dmrec_5carve___pyx_scope_struct_3_genexpr < 8) & __PYX_CHECK_FINAL_TYPE_FOR_FREELISTS(Py_TYPE(o), __pyx_mstate_global->__pyx_ptype_5dmrec_5carve___pyx_scope_struct_3_genexpr, sizeof(struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_3_genexpr))))
+  if (likely((int)(__pyx_mstate_global->__pyx_freecount_5dmrec_5carve___pyx_scope_struct_3_parse_stream < 8) & __PYX_CHECK_FINAL_TYPE_FOR_FREELISTS(Py_TYPE(o), __pyx_mstate_global->__pyx_ptype_5dmrec_5carve___pyx_scope_struct_3_parse_stream, sizeof(struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_3_parse_stream))))
   {
-    __pyx_mstate_global->__pyx_freelist_5dmrec_5carve___pyx_scope_struct_3_genexpr[__pyx_mstate_global->__pyx_freecount_5dmrec_5carve___pyx_scope_struct_3_genexpr++] = ((struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_3_genexpr *)o);
+    __pyx_mstate_global->__pyx_freelist_5dmrec_5carve___pyx_scope_struct_3_parse_stream[__pyx_mstate_global->__pyx_freecount_5dmrec_5carve___pyx_scope_struct_3_parse_stream++] = ((struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_3_parse_stream *)o);
   } else
   #endif
   {
@@ -8576,9 +9727,438 @@ static void __pyx_tp_dealloc_5dmrec_5carve___pyx_scope_struct_3_genexpr(PyObject
   }
 }
 
-static int __pyx_tp_traverse_5dmrec_5carve___pyx_scope_struct_3_genexpr(PyObject *o, visitproc v, void *a) {
+static int __pyx_tp_traverse_5dmrec_5carve___pyx_scope_struct_3_parse_stream(PyObject *o, visitproc v, void *a) {
   int e;
-  struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_3_genexpr *p = (struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_3_genexpr *)o;
+  struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_3_parse_stream *p = (struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_3_parse_stream *)o;
+  {
+    e = __Pyx_call_type_traverse(o, 1, v, a);
+    if (e) return e;
+  }
+  if (p->__pyx_v_p) {
+    e = (*v)(p->__pyx_v_p, a); if (e) return e;
+  }
+  if (p->__pyx_t_0) {
+    e = (*v)(p->__pyx_t_0, a); if (e) return e;
+  }
+  return 0;
+}
+#if CYTHON_USE_TYPE_SPECS
+static PyType_Slot __pyx_type_5dmrec_5carve___pyx_scope_struct_3_parse_stream_slots[] = {
+  {Py_tp_dealloc, (void *)__pyx_tp_dealloc_5dmrec_5carve___pyx_scope_struct_3_parse_stream},
+  {Py_tp_traverse, (void *)__pyx_tp_traverse_5dmrec_5carve___pyx_scope_struct_3_parse_stream},
+  {Py_tp_new, (void *)__pyx_tp_new_5dmrec_5carve___pyx_scope_struct_3_parse_stream},
+  #if (!CYTHON_COMPILING_IN_PYPY || PYPY_VERSION_NUM >= 0x07030800) && (!CYTHON_COMPILING_IN_LIMITED_API || __PYX_LIMITED_VERSION_HEX >= 0x030E0000)
+  #if CYTHON_VECTORCALL_TPNEW
+  {Py_tp_vectorcall, (void *)__pyx_tp_vectorcall_5dmrec_5carve___pyx_scope_struct_3_parse_stream},
+  #endif
+  #endif
+  {0, 0},
+};
+static PyType_Spec __pyx_type_5dmrec_5carve___pyx_scope_struct_3_parse_stream_spec = {
+  "dmrec.carve.__pyx_scope_struct_3_parse_stream",
+  sizeof(struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_3_parse_stream),
+  0,
+  Py_TPFLAGS_DEFAULT|Py_TPFLAGS_HAVE_VERSION_TAG|Py_TPFLAGS_HAVE_GC,
+  __pyx_type_5dmrec_5carve___pyx_scope_struct_3_parse_stream_slots,
+};
+#else
+
+static PyTypeObject __pyx_type_5dmrec_5carve___pyx_scope_struct_3_parse_stream = {
+  PyVarObject_HEAD_INIT(0, 0)
+  "dmrec.carve.""__pyx_scope_struct_3_parse_stream", /*tp_name*/
+  sizeof(struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_3_parse_stream), /*tp_basicsize*/
+  0, /*tp_itemsize*/
+  __pyx_tp_dealloc_5dmrec_5carve___pyx_scope_struct_3_parse_stream, /*tp_dealloc*/
+  0, /*tp_vectorcall_offset*/
+  0, /*tp_getattr*/
+  0, /*tp_setattr*/
+  0, /*tp_as_async*/
+  0, /*tp_repr*/
+  0, /*tp_as_number*/
+  0, /*tp_as_sequence*/
+  0, /*tp_as_mapping*/
+  0, /*tp_hash*/
+  0, /*tp_call*/
+  0, /*tp_str*/
+  0, /*tp_getattro*/
+  0, /*tp_setattro*/
+  0, /*tp_as_buffer*/
+  Py_TPFLAGS_DEFAULT|Py_TPFLAGS_HAVE_VERSION_TAG|Py_TPFLAGS_HAVE_GC, /*tp_flags*/
+  0, /*tp_doc*/
+  __pyx_tp_traverse_5dmrec_5carve___pyx_scope_struct_3_parse_stream, /*tp_traverse*/
+  0, /*tp_clear*/
+  0, /*tp_richcompare*/
+  0, /*tp_weaklistoffset*/
+  0, /*tp_iter*/
+  0, /*tp_iternext*/
+  0, /*tp_methods*/
+  0, /*tp_members*/
+  0, /*tp_getset*/
+  0, /*tp_base*/
+  0, /*tp_dict*/
+  0, /*tp_descr_get*/
+  0, /*tp_descr_set*/
+  #if !CYTHON_USE_TYPE_SPECS
+  0, /*tp_dictoffset*/
+  #endif
+  0, /*tp_init*/
+  0, /*tp_alloc*/
+  __pyx_tp_new_5dmrec_5carve___pyx_scope_struct_3_parse_stream, /*tp_new*/
+  0, /*tp_free*/
+  0, /*tp_is_gc*/
+  0, /*tp_bases*/
+  0, /*tp_mro*/
+  0, /*tp_cache*/
+  0, /*tp_subclasses*/
+  0, /*tp_weaklist*/
+  0, /*tp_del*/
+  0, /*tp_version_tag*/
+  #if CYTHON_USE_TP_FINALIZE
+  0, /*tp_finalize*/
+  #else
+  NULL, /*tp_finalize*/
+  #endif
+  #if (!CYTHON_COMPILING_IN_PYPY || PYPY_VERSION_NUM >= 0x07030800) && (!CYTHON_COMPILING_IN_LIMITED_API || __PYX_LIMITED_VERSION_HEX >= 0x030E0000)
+  #if CYTHON_VECTORCALL_TPNEW
+  __pyx_tp_vectorcall_5dmrec_5carve___pyx_scope_struct_3_parse_stream, /*tp_vectorcall*/
+  #else
+  NULL, /*tp_vectorcall*/
+  #endif
+  #endif
+  #if __PYX_NEED_TP_PRINT_SLOT == 1
+  0, /*tp_print*/
+  #endif
+  #if PY_VERSION_HEX >= 0x030C0000
+  0, /*tp_watched*/
+  #endif
+  #if PY_VERSION_HEX >= 0x030d00A4
+  0, /*tp_versions_used*/
+  #endif
+  #if CYTHON_COMPILING_IN_PYPY && PY_VERSION_HEX < 0x030a0000
+  0, /*tp_pypy_flags*/
+  #endif
+};
+#endif
+
+static PyObject *__pyx_tp_new__initialisation_5dmrec_5carve___pyx_scope_struct_4_write_sql(PyObject *o, 
+#if CYTHON_VECTORCALL_TPNEW
+    CYTHON_UNUSED PyObject *const *args, CYTHON_UNUSED Py_ssize_t nargs, CYTHON_UNUSED PyObject *kwnames
+#else
+    CYTHON_UNUSED PyObject *a, CYTHON_UNUSED PyObject *k
+#endif
+) {
+  return o;
+}
+
+static PyObject *__pyx_tp_new_vectorcall_5dmrec_5carve___pyx_scope_struct_4_write_sql(PyTypeObject *t, 
+#if CYTHON_VECTORCALL_TPNEW
+    PyObject *const *args, Py_ssize_t nargs, PyObject *kwnames
+#else
+    PyObject *a, PyObject *k
+#endif
+) {
+  PyObject *o;
+  #if CYTHON_USE_FREELISTS
+  if (likely((int)(__pyx_mstate_global->__pyx_freecount_5dmrec_5carve___pyx_scope_struct_4_write_sql > 0) & __PYX_CHECK_FINAL_TYPE_FOR_FREELISTS(t, __pyx_mstate_global->__pyx_ptype_5dmrec_5carve___pyx_scope_struct_4_write_sql, sizeof(struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_4_write_sql))))
+  {
+    o = (PyObject*)__pyx_mstate_global->__pyx_freelist_5dmrec_5carve___pyx_scope_struct_4_write_sql[--__pyx_mstate_global->__pyx_freecount_5dmrec_5carve___pyx_scope_struct_4_write_sql];
+    #if CYTHON_USE_TYPE_SPECS
+    Py_DECREF(Py_TYPE(o));
+    #endif
+    memset(o, 0, sizeof(struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_4_write_sql));
+    #if CYTHON_COMPILING_IN_LIMITED_API
+    (void) PyObject_Init(o, t);
+    #else
+    (void) PyObject_INIT(o, t);
+    #endif
+    PyObject_GC_Track(o);
+  } else
+  #endif
+  {
+    o = __Pyx_AllocateExtensionType(t, 1);
+  }
+  if (unlikely(!o)) return 0;
+  return __pyx_tp_new__initialisation_5dmrec_5carve___pyx_scope_struct_4_write_sql(o, 
+#if CYTHON_VECTORCALL_TPNEW
+    args, nargs, kwnames
+#else
+    a, k
+#endif
+);
+}
+
+#if CYTHON_VECTORCALL_TPNEW
+static PyObject *__pyx_tp_new_5dmrec_5carve___pyx_scope_struct_4_write_sql(PyTypeObject *t, PyObject *a, PyObject *k) {
+  return __Pyx_CallTpnewAsVectorcall(__pyx_tp_new_vectorcall_5dmrec_5carve___pyx_scope_struct_4_write_sql, t, a, k);
+}
+#endif
+
+#if CYTHON_VECTORCALL_TPNEW
+static PyObject *__pyx_tp_vectorcall_5dmrec_5carve___pyx_scope_struct_4_write_sql(PyObject *t, PyObject *const *args, size_t nargsf, PyObject *kwnames) {
+  if (unlikely((PyTypeObject*)t != __pyx_mstate_global->__pyx_ptype_5dmrec_5carve___pyx_scope_struct_4_write_sql || __Pyx_PyType_HasFeature((PyTypeObject*)t, Py_TPFLAGS_IS_ABSTRACT))) {
+    return __Pyx_CallNewInitFromVectorcall((PyTypeObject*)t, args, nargsf, kwnames);
+  }
+  Py_ssize_t nargs = PyVectorcall_NARGS(nargsf);
+  PyObject *o = __pyx_tp_new_vectorcall_5dmrec_5carve___pyx_scope_struct_4_write_sql((PyTypeObject*)t, args, nargs, kwnames);
+  return o;
+}
+#endif
+
+static void __pyx_tp_dealloc_5dmrec_5carve___pyx_scope_struct_4_write_sql(PyObject *o) {
+  struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_4_write_sql *p = (struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_4_write_sql *)o;
+  #if CYTHON_USE_TP_FINALIZE
+  if (unlikely(__Pyx_PyObject_GetSlot(o, tp_finalize, destructor)) && !__Pyx_PyObject_GC_IsFinalized(o)) {
+    if (__Pyx_PyObject_GetSlot(o, tp_dealloc, destructor) == __pyx_tp_dealloc_5dmrec_5carve___pyx_scope_struct_4_write_sql) {
+      if (PyObject_CallFinalizerFromDealloc(o)) return;
+    }
+  }
+  #endif
+  PyObject_GC_UnTrack(o);
+  Py_CLEAR(p->__pyx_v_lit);
+  #if CYTHON_USE_FREELISTS
+  if (likely((int)(__pyx_mstate_global->__pyx_freecount_5dmrec_5carve___pyx_scope_struct_4_write_sql < 8) & __PYX_CHECK_FINAL_TYPE_FOR_FREELISTS(Py_TYPE(o), __pyx_mstate_global->__pyx_ptype_5dmrec_5carve___pyx_scope_struct_4_write_sql, sizeof(struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_4_write_sql))))
+  {
+    __pyx_mstate_global->__pyx_freelist_5dmrec_5carve___pyx_scope_struct_4_write_sql[__pyx_mstate_global->__pyx_freecount_5dmrec_5carve___pyx_scope_struct_4_write_sql++] = ((struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_4_write_sql *)o);
+  } else
+  #endif
+  {
+    PyTypeObject *tp = Py_TYPE(o);
+    #if CYTHON_USE_TYPE_SLOTS
+    (*tp->tp_free)(o);
+    #else
+    {
+      freefunc tp_free = (freefunc)PyType_GetSlot(tp, Py_tp_free);
+      if (tp_free) tp_free(o);
+    }
+    #endif
+    #if CYTHON_USE_TYPE_SPECS
+    Py_DECREF(tp);
+    #endif
+  }
+}
+
+static int __pyx_tp_traverse_5dmrec_5carve___pyx_scope_struct_4_write_sql(PyObject *o, visitproc v, void *a) {
+  int e;
+  struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_4_write_sql *p = (struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_4_write_sql *)o;
+  {
+    e = __Pyx_call_type_traverse(o, 1, v, a);
+    if (e) return e;
+  }
+  if (p->__pyx_v_lit) {
+    e = (*v)(p->__pyx_v_lit, a); if (e) return e;
+  }
+  return 0;
+}
+
+static int __pyx_tp_clear_5dmrec_5carve___pyx_scope_struct_4_write_sql(PyObject *o) {
+  PyObject* tmp;
+  struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_4_write_sql *p = (struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_4_write_sql *)o;
+  tmp = ((PyObject*)p->__pyx_v_lit);
+  p->__pyx_v_lit = Py_None; Py_INCREF(Py_None);
+  Py_XDECREF(tmp);
+  return 0;
+}
+#if CYTHON_USE_TYPE_SPECS
+static PyType_Slot __pyx_type_5dmrec_5carve___pyx_scope_struct_4_write_sql_slots[] = {
+  {Py_tp_dealloc, (void *)__pyx_tp_dealloc_5dmrec_5carve___pyx_scope_struct_4_write_sql},
+  {Py_tp_traverse, (void *)__pyx_tp_traverse_5dmrec_5carve___pyx_scope_struct_4_write_sql},
+  {Py_tp_clear, (void *)__pyx_tp_clear_5dmrec_5carve___pyx_scope_struct_4_write_sql},
+  {Py_tp_new, (void *)__pyx_tp_new_5dmrec_5carve___pyx_scope_struct_4_write_sql},
+  #if (!CYTHON_COMPILING_IN_PYPY || PYPY_VERSION_NUM >= 0x07030800) && (!CYTHON_COMPILING_IN_LIMITED_API || __PYX_LIMITED_VERSION_HEX >= 0x030E0000)
+  #if CYTHON_VECTORCALL_TPNEW
+  {Py_tp_vectorcall, (void *)__pyx_tp_vectorcall_5dmrec_5carve___pyx_scope_struct_4_write_sql},
+  #endif
+  #endif
+  {0, 0},
+};
+static PyType_Spec __pyx_type_5dmrec_5carve___pyx_scope_struct_4_write_sql_spec = {
+  "dmrec.carve.__pyx_scope_struct_4_write_sql",
+  sizeof(struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_4_write_sql),
+  0,
+  Py_TPFLAGS_DEFAULT|Py_TPFLAGS_HAVE_VERSION_TAG|Py_TPFLAGS_HAVE_GC,
+  __pyx_type_5dmrec_5carve___pyx_scope_struct_4_write_sql_slots,
+};
+#else
+
+static PyTypeObject __pyx_type_5dmrec_5carve___pyx_scope_struct_4_write_sql = {
+  PyVarObject_HEAD_INIT(0, 0)
+  "dmrec.carve.""__pyx_scope_struct_4_write_sql", /*tp_name*/
+  sizeof(struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_4_write_sql), /*tp_basicsize*/
+  0, /*tp_itemsize*/
+  __pyx_tp_dealloc_5dmrec_5carve___pyx_scope_struct_4_write_sql, /*tp_dealloc*/
+  0, /*tp_vectorcall_offset*/
+  0, /*tp_getattr*/
+  0, /*tp_setattr*/
+  0, /*tp_as_async*/
+  0, /*tp_repr*/
+  0, /*tp_as_number*/
+  0, /*tp_as_sequence*/
+  0, /*tp_as_mapping*/
+  0, /*tp_hash*/
+  0, /*tp_call*/
+  0, /*tp_str*/
+  0, /*tp_getattro*/
+  0, /*tp_setattro*/
+  0, /*tp_as_buffer*/
+  Py_TPFLAGS_DEFAULT|Py_TPFLAGS_HAVE_VERSION_TAG|Py_TPFLAGS_HAVE_GC, /*tp_flags*/
+  0, /*tp_doc*/
+  __pyx_tp_traverse_5dmrec_5carve___pyx_scope_struct_4_write_sql, /*tp_traverse*/
+  __pyx_tp_clear_5dmrec_5carve___pyx_scope_struct_4_write_sql, /*tp_clear*/
+  0, /*tp_richcompare*/
+  0, /*tp_weaklistoffset*/
+  0, /*tp_iter*/
+  0, /*tp_iternext*/
+  0, /*tp_methods*/
+  0, /*tp_members*/
+  0, /*tp_getset*/
+  0, /*tp_base*/
+  0, /*tp_dict*/
+  0, /*tp_descr_get*/
+  0, /*tp_descr_set*/
+  #if !CYTHON_USE_TYPE_SPECS
+  0, /*tp_dictoffset*/
+  #endif
+  0, /*tp_init*/
+  0, /*tp_alloc*/
+  __pyx_tp_new_5dmrec_5carve___pyx_scope_struct_4_write_sql, /*tp_new*/
+  0, /*tp_free*/
+  0, /*tp_is_gc*/
+  0, /*tp_bases*/
+  0, /*tp_mro*/
+  0, /*tp_cache*/
+  0, /*tp_subclasses*/
+  0, /*tp_weaklist*/
+  0, /*tp_del*/
+  0, /*tp_version_tag*/
+  #if CYTHON_USE_TP_FINALIZE
+  0, /*tp_finalize*/
+  #else
+  NULL, /*tp_finalize*/
+  #endif
+  #if (!CYTHON_COMPILING_IN_PYPY || PYPY_VERSION_NUM >= 0x07030800) && (!CYTHON_COMPILING_IN_LIMITED_API || __PYX_LIMITED_VERSION_HEX >= 0x030E0000)
+  #if CYTHON_VECTORCALL_TPNEW
+  __pyx_tp_vectorcall_5dmrec_5carve___pyx_scope_struct_4_write_sql, /*tp_vectorcall*/
+  #else
+  NULL, /*tp_vectorcall*/
+  #endif
+  #endif
+  #if __PYX_NEED_TP_PRINT_SLOT == 1
+  0, /*tp_print*/
+  #endif
+  #if PY_VERSION_HEX >= 0x030C0000
+  0, /*tp_watched*/
+  #endif
+  #if PY_VERSION_HEX >= 0x030d00A4
+  0, /*tp_versions_used*/
+  #endif
+  #if CYTHON_COMPILING_IN_PYPY && PY_VERSION_HEX < 0x030a0000
+  0, /*tp_pypy_flags*/
+  #endif
+};
+#endif
+
+static PyObject *__pyx_tp_new__initialisation_5dmrec_5carve___pyx_scope_struct_5_genexpr(PyObject *o, 
+#if CYTHON_VECTORCALL_TPNEW
+    CYTHON_UNUSED PyObject *const *args, CYTHON_UNUSED Py_ssize_t nargs, CYTHON_UNUSED PyObject *kwnames
+#else
+    CYTHON_UNUSED PyObject *a, CYTHON_UNUSED PyObject *k
+#endif
+) {
+  return o;
+}
+
+static PyObject *__pyx_tp_new_vectorcall_5dmrec_5carve___pyx_scope_struct_5_genexpr(PyTypeObject *t, 
+#if CYTHON_VECTORCALL_TPNEW
+    PyObject *const *args, Py_ssize_t nargs, PyObject *kwnames
+#else
+    PyObject *a, PyObject *k
+#endif
+) {
+  PyObject *o;
+  #if CYTHON_USE_FREELISTS
+  if (likely((int)(__pyx_mstate_global->__pyx_freecount_5dmrec_5carve___pyx_scope_struct_5_genexpr > 0) & __PYX_CHECK_FINAL_TYPE_FOR_FREELISTS(t, __pyx_mstate_global->__pyx_ptype_5dmrec_5carve___pyx_scope_struct_5_genexpr, sizeof(struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_5_genexpr))))
+  {
+    o = (PyObject*)__pyx_mstate_global->__pyx_freelist_5dmrec_5carve___pyx_scope_struct_5_genexpr[--__pyx_mstate_global->__pyx_freecount_5dmrec_5carve___pyx_scope_struct_5_genexpr];
+    #if CYTHON_USE_TYPE_SPECS
+    Py_DECREF(Py_TYPE(o));
+    #endif
+    memset(o, 0, sizeof(struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_5_genexpr));
+    #if CYTHON_COMPILING_IN_LIMITED_API
+    (void) PyObject_Init(o, t);
+    #else
+    (void) PyObject_INIT(o, t);
+    #endif
+    PyObject_GC_Track(o);
+  } else
+  #endif
+  {
+    o = __Pyx_AllocateExtensionType(t, 1);
+  }
+  if (unlikely(!o)) return 0;
+  return __pyx_tp_new__initialisation_5dmrec_5carve___pyx_scope_struct_5_genexpr(o, 
+#if CYTHON_VECTORCALL_TPNEW
+    args, nargs, kwnames
+#else
+    a, k
+#endif
+);
+}
+
+#if CYTHON_VECTORCALL_TPNEW
+static PyObject *__pyx_tp_new_5dmrec_5carve___pyx_scope_struct_5_genexpr(PyTypeObject *t, PyObject *a, PyObject *k) {
+  return __Pyx_CallTpnewAsVectorcall(__pyx_tp_new_vectorcall_5dmrec_5carve___pyx_scope_struct_5_genexpr, t, a, k);
+}
+#endif
+
+#if CYTHON_VECTORCALL_TPNEW
+static PyObject *__pyx_tp_vectorcall_5dmrec_5carve___pyx_scope_struct_5_genexpr(PyObject *t, PyObject *const *args, size_t nargsf, PyObject *kwnames) {
+  if (unlikely((PyTypeObject*)t != __pyx_mstate_global->__pyx_ptype_5dmrec_5carve___pyx_scope_struct_5_genexpr || __Pyx_PyType_HasFeature((PyTypeObject*)t, Py_TPFLAGS_IS_ABSTRACT))) {
+    return __Pyx_CallNewInitFromVectorcall((PyTypeObject*)t, args, nargsf, kwnames);
+  }
+  Py_ssize_t nargs = PyVectorcall_NARGS(nargsf);
+  PyObject *o = __pyx_tp_new_vectorcall_5dmrec_5carve___pyx_scope_struct_5_genexpr((PyTypeObject*)t, args, nargs, kwnames);
+  return o;
+}
+#endif
+
+static void __pyx_tp_dealloc_5dmrec_5carve___pyx_scope_struct_5_genexpr(PyObject *o) {
+  struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_5_genexpr *p = (struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_5_genexpr *)o;
+  #if CYTHON_USE_TP_FINALIZE
+  if (unlikely(__Pyx_PyObject_GetSlot(o, tp_finalize, destructor)) && !__Pyx_PyObject_GC_IsFinalized(o)) {
+    if (__Pyx_PyObject_GetSlot(o, tp_dealloc, destructor) == __pyx_tp_dealloc_5dmrec_5carve___pyx_scope_struct_5_genexpr) {
+      if (PyObject_CallFinalizerFromDealloc(o)) return;
+    }
+  }
+  #endif
+  PyObject_GC_UnTrack(o);
+  Py_CLEAR(p->__pyx_outer_scope);
+  Py_CLEAR(p->__pyx_genexpr_arg_0);
+  Py_CLEAR(p->__pyx_v_v);
+  #if CYTHON_USE_FREELISTS
+  if (likely((int)(__pyx_mstate_global->__pyx_freecount_5dmrec_5carve___pyx_scope_struct_5_genexpr < 8) & __PYX_CHECK_FINAL_TYPE_FOR_FREELISTS(Py_TYPE(o), __pyx_mstate_global->__pyx_ptype_5dmrec_5carve___pyx_scope_struct_5_genexpr, sizeof(struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_5_genexpr))))
+  {
+    __pyx_mstate_global->__pyx_freelist_5dmrec_5carve___pyx_scope_struct_5_genexpr[__pyx_mstate_global->__pyx_freecount_5dmrec_5carve___pyx_scope_struct_5_genexpr++] = ((struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_5_genexpr *)o);
+  } else
+  #endif
+  {
+    PyTypeObject *tp = Py_TYPE(o);
+    #if CYTHON_USE_TYPE_SLOTS
+    (*tp->tp_free)(o);
+    #else
+    {
+      freefunc tp_free = (freefunc)PyType_GetSlot(tp, Py_tp_free);
+      if (tp_free) tp_free(o);
+    }
+    #endif
+    #if CYTHON_USE_TYPE_SPECS
+    Py_DECREF(tp);
+    #endif
+  }
+}
+
+static int __pyx_tp_traverse_5dmrec_5carve___pyx_scope_struct_5_genexpr(PyObject *o, visitproc v, void *a) {
+  int e;
+  struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_5_genexpr *p = (struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_5_genexpr *)o;
   {
     e = __Pyx_call_type_traverse(o, 1, v, a);
     if (e) return e;
@@ -8595,32 +10175,32 @@ static int __pyx_tp_traverse_5dmrec_5carve___pyx_scope_struct_3_genexpr(PyObject
   return 0;
 }
 #if CYTHON_USE_TYPE_SPECS
-static PyType_Slot __pyx_type_5dmrec_5carve___pyx_scope_struct_3_genexpr_slots[] = {
-  {Py_tp_dealloc, (void *)__pyx_tp_dealloc_5dmrec_5carve___pyx_scope_struct_3_genexpr},
-  {Py_tp_traverse, (void *)__pyx_tp_traverse_5dmrec_5carve___pyx_scope_struct_3_genexpr},
-  {Py_tp_new, (void *)__pyx_tp_new_5dmrec_5carve___pyx_scope_struct_3_genexpr},
+static PyType_Slot __pyx_type_5dmrec_5carve___pyx_scope_struct_5_genexpr_slots[] = {
+  {Py_tp_dealloc, (void *)__pyx_tp_dealloc_5dmrec_5carve___pyx_scope_struct_5_genexpr},
+  {Py_tp_traverse, (void *)__pyx_tp_traverse_5dmrec_5carve___pyx_scope_struct_5_genexpr},
+  {Py_tp_new, (void *)__pyx_tp_new_5dmrec_5carve___pyx_scope_struct_5_genexpr},
   #if (!CYTHON_COMPILING_IN_PYPY || PYPY_VERSION_NUM >= 0x07030800) && (!CYTHON_COMPILING_IN_LIMITED_API || __PYX_LIMITED_VERSION_HEX >= 0x030E0000)
   #if CYTHON_VECTORCALL_TPNEW
-  {Py_tp_vectorcall, (void *)__pyx_tp_vectorcall_5dmrec_5carve___pyx_scope_struct_3_genexpr},
+  {Py_tp_vectorcall, (void *)__pyx_tp_vectorcall_5dmrec_5carve___pyx_scope_struct_5_genexpr},
   #endif
   #endif
   {0, 0},
 };
-static PyType_Spec __pyx_type_5dmrec_5carve___pyx_scope_struct_3_genexpr_spec = {
-  "dmrec.carve.__pyx_scope_struct_3_genexpr",
-  sizeof(struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_3_genexpr),
+static PyType_Spec __pyx_type_5dmrec_5carve___pyx_scope_struct_5_genexpr_spec = {
+  "dmrec.carve.__pyx_scope_struct_5_genexpr",
+  sizeof(struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_5_genexpr),
   0,
   Py_TPFLAGS_DEFAULT|Py_TPFLAGS_HAVE_VERSION_TAG|Py_TPFLAGS_HAVE_GC,
-  __pyx_type_5dmrec_5carve___pyx_scope_struct_3_genexpr_slots,
+  __pyx_type_5dmrec_5carve___pyx_scope_struct_5_genexpr_slots,
 };
 #else
 
-static PyTypeObject __pyx_type_5dmrec_5carve___pyx_scope_struct_3_genexpr = {
+static PyTypeObject __pyx_type_5dmrec_5carve___pyx_scope_struct_5_genexpr = {
   PyVarObject_HEAD_INIT(0, 0)
-  "dmrec.carve.""__pyx_scope_struct_3_genexpr", /*tp_name*/
-  sizeof(struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_3_genexpr), /*tp_basicsize*/
+  "dmrec.carve.""__pyx_scope_struct_5_genexpr", /*tp_name*/
+  sizeof(struct __pyx_obj_5dmrec_5carve___pyx_scope_struct_5_genexpr), /*tp_basicsize*/
   0, /*tp_itemsize*/
-  __pyx_tp_dealloc_5dmrec_5carve___pyx_scope_struct_3_genexpr, /*tp_dealloc*/
+  __pyx_tp_dealloc_5dmrec_5carve___pyx_scope_struct_5_genexpr, /*tp_dealloc*/
   0, /*tp_vectorcall_offset*/
   0, /*tp_getattr*/
   0, /*tp_setattr*/
@@ -8637,7 +10217,7 @@ static PyTypeObject __pyx_type_5dmrec_5carve___pyx_scope_struct_3_genexpr = {
   0, /*tp_as_buffer*/
   Py_TPFLAGS_DEFAULT|Py_TPFLAGS_HAVE_VERSION_TAG|Py_TPFLAGS_HAVE_GC, /*tp_flags*/
   0, /*tp_doc*/
-  __pyx_tp_traverse_5dmrec_5carve___pyx_scope_struct_3_genexpr, /*tp_traverse*/
+  __pyx_tp_traverse_5dmrec_5carve___pyx_scope_struct_5_genexpr, /*tp_traverse*/
   0, /*tp_clear*/
   0, /*tp_richcompare*/
   0, /*tp_weaklistoffset*/
@@ -8655,7 +10235,7 @@ static PyTypeObject __pyx_type_5dmrec_5carve___pyx_scope_struct_3_genexpr = {
   #endif
   0, /*tp_init*/
   0, /*tp_alloc*/
-  __pyx_tp_new_5dmrec_5carve___pyx_scope_struct_3_genexpr, /*tp_new*/
+  __pyx_tp_new_5dmrec_5carve___pyx_scope_struct_5_genexpr, /*tp_new*/
   0, /*tp_free*/
   0, /*tp_is_gc*/
   0, /*tp_bases*/
@@ -8672,7 +10252,7 @@ static PyTypeObject __pyx_type_5dmrec_5carve___pyx_scope_struct_3_genexpr = {
   #endif
   #if (!CYTHON_COMPILING_IN_PYPY || PYPY_VERSION_NUM >= 0x07030800) && (!CYTHON_COMPILING_IN_LIMITED_API || __PYX_LIMITED_VERSION_HEX >= 0x030E0000)
   #if CYTHON_VECTORCALL_TPNEW
-  __pyx_tp_vectorcall_5dmrec_5carve___pyx_scope_struct_3_genexpr, /*tp_vectorcall*/
+  __pyx_tp_vectorcall_5dmrec_5carve___pyx_scope_struct_5_genexpr, /*tp_vectorcall*/
   #else
   NULL, /*tp_vectorcall*/
   #endif
@@ -8705,9 +10285,11 @@ static CYTHON_SMALL_CODE int __Pyx_modinit_Global_init_code(__pyx_mstatetype *__
 static CYTHON_SMALL_CODE int __Pyx_modinit_Variable_export_code(__pyx_mstatetype *__pyx_mstate); /*proto*/
 static CYTHON_SMALL_CODE int __Pyx_modinit_Function_export_code(__pyx_mstatetype *__pyx_mstate); /*proto*/
 static CYTHON_SMALL_CODE int __Pyx_modinit_Exttype___pyx_obj_5dmrec_5carve___pyx_scope_struct__genexpr(__pyx_mstatetype *__pyx_mstate); /*proto*/
-static CYTHON_SMALL_CODE int __Pyx_modinit_Exttype___pyx_obj_5dmrec_5carve___pyx_scope_struct_1_parse_stream(__pyx_mstatetype *__pyx_mstate); /*proto*/
-static CYTHON_SMALL_CODE int __Pyx_modinit_Exttype___pyx_obj_5dmrec_5carve___pyx_scope_struct_2_write_sql(__pyx_mstatetype *__pyx_mstate); /*proto*/
-static CYTHON_SMALL_CODE int __Pyx_modinit_Exttype___pyx_obj_5dmrec_5carve___pyx_scope_struct_3_genexpr(__pyx_mstatetype *__pyx_mstate); /*proto*/
+static CYTHON_SMALL_CODE int __Pyx_modinit_Exttype___pyx_obj_5dmrec_5carve___pyx_scope_struct_1_genexpr(__pyx_mstatetype *__pyx_mstate); /*proto*/
+static CYTHON_SMALL_CODE int __Pyx_modinit_Exttype___pyx_obj_5dmrec_5carve___pyx_scope_struct_2_genexpr(__pyx_mstatetype *__pyx_mstate); /*proto*/
+static CYTHON_SMALL_CODE int __Pyx_modinit_Exttype___pyx_obj_5dmrec_5carve___pyx_scope_struct_3_parse_stream(__pyx_mstatetype *__pyx_mstate); /*proto*/
+static CYTHON_SMALL_CODE int __Pyx_modinit_Exttype___pyx_obj_5dmrec_5carve___pyx_scope_struct_4_write_sql(__pyx_mstatetype *__pyx_mstate); /*proto*/
+static CYTHON_SMALL_CODE int __Pyx_modinit_Exttype___pyx_obj_5dmrec_5carve___pyx_scope_struct_5_genexpr(__pyx_mstatetype *__pyx_mstate); /*proto*/
 static CYTHON_SMALL_CODE int __Pyx_modinit_Type_import_code(__pyx_mstatetype *__pyx_mstate); /*proto*/
 static CYTHON_SMALL_CODE int __Pyx_modinit_Variable_import_code(__pyx_mstatetype *__pyx_mstate); /*proto*/
 static CYTHON_SMALL_CODE int __Pyx_modinit_Function_import_code(__pyx_mstatetype *__pyx_mstate); /*proto*/
@@ -8750,14 +10332,14 @@ static int __Pyx_modinit_Exttype___pyx_obj_5dmrec_5carve___pyx_scope_struct__gen
   __Pyx_RefNannySetupContext("__Pyx_modinit_Exttype___pyx_obj_5dmrec_5carve___pyx_scope_struct__genexpr", 0);
   /*--- Exttype __pyx_obj_5dmrec_5carve___pyx_scope_struct__genexpr ---*/
   #if CYTHON_USE_TYPE_SPECS
-  __pyx_mstate->__pyx_ptype_5dmrec_5carve___pyx_scope_struct__genexpr = (PyTypeObject *) __Pyx_PyType_FromModuleAndSpec(__pyx_m, &__pyx_type_5dmrec_5carve___pyx_scope_struct__genexpr_spec, NULL); if (unlikely(!__pyx_mstate->__pyx_ptype_5dmrec_5carve___pyx_scope_struct__genexpr)) __PYX_ERR(0, 89, __pyx_L1_error)
+  __pyx_mstate->__pyx_ptype_5dmrec_5carve___pyx_scope_struct__genexpr = (PyTypeObject *) __Pyx_PyType_FromModuleAndSpec(__pyx_m, &__pyx_type_5dmrec_5carve___pyx_scope_struct__genexpr_spec, NULL); if (unlikely(!__pyx_mstate->__pyx_ptype_5dmrec_5carve___pyx_scope_struct__genexpr)) __PYX_ERR(0, 122, __pyx_L1_error)
   #else
   __pyx_mstate->__pyx_ptype_5dmrec_5carve___pyx_scope_struct__genexpr = &__pyx_type_5dmrec_5carve___pyx_scope_struct__genexpr;
   #endif
   #if !CYTHON_COMPILING_IN_LIMITED_API
   #endif
   #if !CYTHON_USE_TYPE_SPECS
-  if (__Pyx_PyType_Ready(__pyx_mstate->__pyx_ptype_5dmrec_5carve___pyx_scope_struct__genexpr) < (0)) __PYX_ERR(0, 89, __pyx_L1_error)
+  if (__Pyx_PyType_Ready(__pyx_mstate->__pyx_ptype_5dmrec_5carve___pyx_scope_struct__genexpr) < (0)) __PYX_ERR(0, 122, __pyx_L1_error)
   #endif
   #if CYTHON_COMPILING_IN_CPYTHON && PY_VERSION_HEX >= 0x030E0000
   PyUnstable_Object_EnableDeferredRefcount((PyObject*)__pyx_mstate->__pyx_ptype_5dmrec_5carve___pyx_scope_struct__genexpr);
@@ -8774,30 +10356,30 @@ static int __Pyx_modinit_Exttype___pyx_obj_5dmrec_5carve___pyx_scope_struct__gen
   return -1;
 }
 
-static int __Pyx_modinit_Exttype___pyx_obj_5dmrec_5carve___pyx_scope_struct_1_parse_stream(__pyx_mstatetype *__pyx_mstate) {
+static int __Pyx_modinit_Exttype___pyx_obj_5dmrec_5carve___pyx_scope_struct_1_genexpr(__pyx_mstatetype *__pyx_mstate) {
   __Pyx_RefNannyDeclarations
   int __pyx_lineno = 0;
   const char *__pyx_filename = NULL;
   int __pyx_clineno = 0;
   CYTHON_UNUSED_VAR(__pyx_mstate);
-  __Pyx_RefNannySetupContext("__Pyx_modinit_Exttype___pyx_obj_5dmrec_5carve___pyx_scope_struct_1_parse_stream", 0);
-  /*--- Exttype __pyx_obj_5dmrec_5carve___pyx_scope_struct_1_parse_stream ---*/
+  __Pyx_RefNannySetupContext("__Pyx_modinit_Exttype___pyx_obj_5dmrec_5carve___pyx_scope_struct_1_genexpr", 0);
+  /*--- Exttype __pyx_obj_5dmrec_5carve___pyx_scope_struct_1_genexpr ---*/
   #if CYTHON_USE_TYPE_SPECS
-  __pyx_mstate->__pyx_ptype_5dmrec_5carve___pyx_scope_struct_1_parse_stream = (PyTypeObject *) __Pyx_PyType_FromModuleAndSpec(__pyx_m, &__pyx_type_5dmrec_5carve___pyx_scope_struct_1_parse_stream_spec, NULL); if (unlikely(!__pyx_mstate->__pyx_ptype_5dmrec_5carve___pyx_scope_struct_1_parse_stream)) __PYX_ERR(0, 95, __pyx_L1_error)
+  __pyx_mstate->__pyx_ptype_5dmrec_5carve___pyx_scope_struct_1_genexpr = (PyTypeObject *) __Pyx_PyType_FromModuleAndSpec(__pyx_m, &__pyx_type_5dmrec_5carve___pyx_scope_struct_1_genexpr_spec, NULL); if (unlikely(!__pyx_mstate->__pyx_ptype_5dmrec_5carve___pyx_scope_struct_1_genexpr)) __PYX_ERR(0, 123, __pyx_L1_error)
   #else
-  __pyx_mstate->__pyx_ptype_5dmrec_5carve___pyx_scope_struct_1_parse_stream = &__pyx_type_5dmrec_5carve___pyx_scope_struct_1_parse_stream;
+  __pyx_mstate->__pyx_ptype_5dmrec_5carve___pyx_scope_struct_1_genexpr = &__pyx_type_5dmrec_5carve___pyx_scope_struct_1_genexpr;
   #endif
   #if !CYTHON_COMPILING_IN_LIMITED_API
   #endif
   #if !CYTHON_USE_TYPE_SPECS
-  if (__Pyx_PyType_Ready(__pyx_mstate->__pyx_ptype_5dmrec_5carve___pyx_scope_struct_1_parse_stream) < (0)) __PYX_ERR(0, 95, __pyx_L1_error)
+  if (__Pyx_PyType_Ready(__pyx_mstate->__pyx_ptype_5dmrec_5carve___pyx_scope_struct_1_genexpr) < (0)) __PYX_ERR(0, 123, __pyx_L1_error)
   #endif
   #if CYTHON_COMPILING_IN_CPYTHON && PY_VERSION_HEX >= 0x030E0000
-  PyUnstable_Object_EnableDeferredRefcount((PyObject*)__pyx_mstate->__pyx_ptype_5dmrec_5carve___pyx_scope_struct_1_parse_stream);
+  PyUnstable_Object_EnableDeferredRefcount((PyObject*)__pyx_mstate->__pyx_ptype_5dmrec_5carve___pyx_scope_struct_1_genexpr);
   #endif
   #if !CYTHON_COMPILING_IN_LIMITED_API
-  if ((CYTHON_USE_TYPE_SLOTS && CYTHON_USE_PYTYPE_LOOKUP) && likely(!__pyx_mstate->__pyx_ptype_5dmrec_5carve___pyx_scope_struct_1_parse_stream->tp_dictoffset && __pyx_mstate->__pyx_ptype_5dmrec_5carve___pyx_scope_struct_1_parse_stream->tp_getattro == PyObject_GenericGetAttr)) {
-    __pyx_mstate->__pyx_ptype_5dmrec_5carve___pyx_scope_struct_1_parse_stream->tp_getattro = PyObject_GenericGetAttr;
+  if ((CYTHON_USE_TYPE_SLOTS && CYTHON_USE_PYTYPE_LOOKUP) && likely(!__pyx_mstate->__pyx_ptype_5dmrec_5carve___pyx_scope_struct_1_genexpr->tp_dictoffset && __pyx_mstate->__pyx_ptype_5dmrec_5carve___pyx_scope_struct_1_genexpr->tp_getattro == PyObject_GenericGetAttr)) {
+    __pyx_mstate->__pyx_ptype_5dmrec_5carve___pyx_scope_struct_1_genexpr->tp_getattro = PyObject_GenericGetAttr;
   }
   #endif
   __Pyx_RefNannyFinishContext();
@@ -8807,30 +10389,30 @@ static int __Pyx_modinit_Exttype___pyx_obj_5dmrec_5carve___pyx_scope_struct_1_pa
   return -1;
 }
 
-static int __Pyx_modinit_Exttype___pyx_obj_5dmrec_5carve___pyx_scope_struct_2_write_sql(__pyx_mstatetype *__pyx_mstate) {
+static int __Pyx_modinit_Exttype___pyx_obj_5dmrec_5carve___pyx_scope_struct_2_genexpr(__pyx_mstatetype *__pyx_mstate) {
   __Pyx_RefNannyDeclarations
   int __pyx_lineno = 0;
   const char *__pyx_filename = NULL;
   int __pyx_clineno = 0;
   CYTHON_UNUSED_VAR(__pyx_mstate);
-  __Pyx_RefNannySetupContext("__Pyx_modinit_Exttype___pyx_obj_5dmrec_5carve___pyx_scope_struct_2_write_sql", 0);
-  /*--- Exttype __pyx_obj_5dmrec_5carve___pyx_scope_struct_2_write_sql ---*/
+  __Pyx_RefNannySetupContext("__Pyx_modinit_Exttype___pyx_obj_5dmrec_5carve___pyx_scope_struct_2_genexpr", 0);
+  /*--- Exttype __pyx_obj_5dmrec_5carve___pyx_scope_struct_2_genexpr ---*/
   #if CYTHON_USE_TYPE_SPECS
-  __pyx_mstate->__pyx_ptype_5dmrec_5carve___pyx_scope_struct_2_write_sql = (PyTypeObject *) __Pyx_PyType_FromModuleAndSpec(__pyx_m, &__pyx_type_5dmrec_5carve___pyx_scope_struct_2_write_sql_spec, NULL); if (unlikely(!__pyx_mstate->__pyx_ptype_5dmrec_5carve___pyx_scope_struct_2_write_sql)) __PYX_ERR(0, 121, __pyx_L1_error)
+  __pyx_mstate->__pyx_ptype_5dmrec_5carve___pyx_scope_struct_2_genexpr = (PyTypeObject *) __Pyx_PyType_FromModuleAndSpec(__pyx_m, &__pyx_type_5dmrec_5carve___pyx_scope_struct_2_genexpr_spec, NULL); if (unlikely(!__pyx_mstate->__pyx_ptype_5dmrec_5carve___pyx_scope_struct_2_genexpr)) __PYX_ERR(0, 124, __pyx_L1_error)
   #else
-  __pyx_mstate->__pyx_ptype_5dmrec_5carve___pyx_scope_struct_2_write_sql = &__pyx_type_5dmrec_5carve___pyx_scope_struct_2_write_sql;
+  __pyx_mstate->__pyx_ptype_5dmrec_5carve___pyx_scope_struct_2_genexpr = &__pyx_type_5dmrec_5carve___pyx_scope_struct_2_genexpr;
   #endif
   #if !CYTHON_COMPILING_IN_LIMITED_API
   #endif
   #if !CYTHON_USE_TYPE_SPECS
-  if (__Pyx_PyType_Ready(__pyx_mstate->__pyx_ptype_5dmrec_5carve___pyx_scope_struct_2_write_sql) < (0)) __PYX_ERR(0, 121, __pyx_L1_error)
+  if (__Pyx_PyType_Ready(__pyx_mstate->__pyx_ptype_5dmrec_5carve___pyx_scope_struct_2_genexpr) < (0)) __PYX_ERR(0, 124, __pyx_L1_error)
   #endif
   #if CYTHON_COMPILING_IN_CPYTHON && PY_VERSION_HEX >= 0x030E0000
-  PyUnstable_Object_EnableDeferredRefcount((PyObject*)__pyx_mstate->__pyx_ptype_5dmrec_5carve___pyx_scope_struct_2_write_sql);
+  PyUnstable_Object_EnableDeferredRefcount((PyObject*)__pyx_mstate->__pyx_ptype_5dmrec_5carve___pyx_scope_struct_2_genexpr);
   #endif
   #if !CYTHON_COMPILING_IN_LIMITED_API
-  if ((CYTHON_USE_TYPE_SLOTS && CYTHON_USE_PYTYPE_LOOKUP) && likely(!__pyx_mstate->__pyx_ptype_5dmrec_5carve___pyx_scope_struct_2_write_sql->tp_dictoffset && __pyx_mstate->__pyx_ptype_5dmrec_5carve___pyx_scope_struct_2_write_sql->tp_getattro == PyObject_GenericGetAttr)) {
-    __pyx_mstate->__pyx_ptype_5dmrec_5carve___pyx_scope_struct_2_write_sql->tp_getattro = PyObject_GenericGetAttr;
+  if ((CYTHON_USE_TYPE_SLOTS && CYTHON_USE_PYTYPE_LOOKUP) && likely(!__pyx_mstate->__pyx_ptype_5dmrec_5carve___pyx_scope_struct_2_genexpr->tp_dictoffset && __pyx_mstate->__pyx_ptype_5dmrec_5carve___pyx_scope_struct_2_genexpr->tp_getattro == PyObject_GenericGetAttr)) {
+    __pyx_mstate->__pyx_ptype_5dmrec_5carve___pyx_scope_struct_2_genexpr->tp_getattro = PyObject_GenericGetAttr;
   }
   #endif
   __Pyx_RefNannyFinishContext();
@@ -8840,30 +10422,96 @@ static int __Pyx_modinit_Exttype___pyx_obj_5dmrec_5carve___pyx_scope_struct_2_wr
   return -1;
 }
 
-static int __Pyx_modinit_Exttype___pyx_obj_5dmrec_5carve___pyx_scope_struct_3_genexpr(__pyx_mstatetype *__pyx_mstate) {
+static int __Pyx_modinit_Exttype___pyx_obj_5dmrec_5carve___pyx_scope_struct_3_parse_stream(__pyx_mstatetype *__pyx_mstate) {
   __Pyx_RefNannyDeclarations
   int __pyx_lineno = 0;
   const char *__pyx_filename = NULL;
   int __pyx_clineno = 0;
   CYTHON_UNUSED_VAR(__pyx_mstate);
-  __Pyx_RefNannySetupContext("__Pyx_modinit_Exttype___pyx_obj_5dmrec_5carve___pyx_scope_struct_3_genexpr", 0);
-  /*--- Exttype __pyx_obj_5dmrec_5carve___pyx_scope_struct_3_genexpr ---*/
+  __Pyx_RefNannySetupContext("__Pyx_modinit_Exttype___pyx_obj_5dmrec_5carve___pyx_scope_struct_3_parse_stream", 0);
+  /*--- Exttype __pyx_obj_5dmrec_5carve___pyx_scope_struct_3_parse_stream ---*/
   #if CYTHON_USE_TYPE_SPECS
-  __pyx_mstate->__pyx_ptype_5dmrec_5carve___pyx_scope_struct_3_genexpr = (PyTypeObject *) __Pyx_PyType_FromModuleAndSpec(__pyx_m, &__pyx_type_5dmrec_5carve___pyx_scope_struct_3_genexpr_spec, NULL); if (unlikely(!__pyx_mstate->__pyx_ptype_5dmrec_5carve___pyx_scope_struct_3_genexpr)) __PYX_ERR(0, 139, __pyx_L1_error)
+  __pyx_mstate->__pyx_ptype_5dmrec_5carve___pyx_scope_struct_3_parse_stream = (PyTypeObject *) __Pyx_PyType_FromModuleAndSpec(__pyx_m, &__pyx_type_5dmrec_5carve___pyx_scope_struct_3_parse_stream_spec, NULL); if (unlikely(!__pyx_mstate->__pyx_ptype_5dmrec_5carve___pyx_scope_struct_3_parse_stream)) __PYX_ERR(0, 141, __pyx_L1_error)
   #else
-  __pyx_mstate->__pyx_ptype_5dmrec_5carve___pyx_scope_struct_3_genexpr = &__pyx_type_5dmrec_5carve___pyx_scope_struct_3_genexpr;
+  __pyx_mstate->__pyx_ptype_5dmrec_5carve___pyx_scope_struct_3_parse_stream = &__pyx_type_5dmrec_5carve___pyx_scope_struct_3_parse_stream;
   #endif
   #if !CYTHON_COMPILING_IN_LIMITED_API
   #endif
   #if !CYTHON_USE_TYPE_SPECS
-  if (__Pyx_PyType_Ready(__pyx_mstate->__pyx_ptype_5dmrec_5carve___pyx_scope_struct_3_genexpr) < (0)) __PYX_ERR(0, 139, __pyx_L1_error)
+  if (__Pyx_PyType_Ready(__pyx_mstate->__pyx_ptype_5dmrec_5carve___pyx_scope_struct_3_parse_stream) < (0)) __PYX_ERR(0, 141, __pyx_L1_error)
   #endif
   #if CYTHON_COMPILING_IN_CPYTHON && PY_VERSION_HEX >= 0x030E0000
-  PyUnstable_Object_EnableDeferredRefcount((PyObject*)__pyx_mstate->__pyx_ptype_5dmrec_5carve___pyx_scope_struct_3_genexpr);
+  PyUnstable_Object_EnableDeferredRefcount((PyObject*)__pyx_mstate->__pyx_ptype_5dmrec_5carve___pyx_scope_struct_3_parse_stream);
   #endif
   #if !CYTHON_COMPILING_IN_LIMITED_API
-  if ((CYTHON_USE_TYPE_SLOTS && CYTHON_USE_PYTYPE_LOOKUP) && likely(!__pyx_mstate->__pyx_ptype_5dmrec_5carve___pyx_scope_struct_3_genexpr->tp_dictoffset && __pyx_mstate->__pyx_ptype_5dmrec_5carve___pyx_scope_struct_3_genexpr->tp_getattro == PyObject_GenericGetAttr)) {
-    __pyx_mstate->__pyx_ptype_5dmrec_5carve___pyx_scope_struct_3_genexpr->tp_getattro = PyObject_GenericGetAttr;
+  if ((CYTHON_USE_TYPE_SLOTS && CYTHON_USE_PYTYPE_LOOKUP) && likely(!__pyx_mstate->__pyx_ptype_5dmrec_5carve___pyx_scope_struct_3_parse_stream->tp_dictoffset && __pyx_mstate->__pyx_ptype_5dmrec_5carve___pyx_scope_struct_3_parse_stream->tp_getattro == PyObject_GenericGetAttr)) {
+    __pyx_mstate->__pyx_ptype_5dmrec_5carve___pyx_scope_struct_3_parse_stream->tp_getattro = PyObject_GenericGetAttr;
+  }
+  #endif
+  __Pyx_RefNannyFinishContext();
+  return 0;
+  __pyx_L1_error:;
+  __Pyx_RefNannyFinishContext();
+  return -1;
+}
+
+static int __Pyx_modinit_Exttype___pyx_obj_5dmrec_5carve___pyx_scope_struct_4_write_sql(__pyx_mstatetype *__pyx_mstate) {
+  __Pyx_RefNannyDeclarations
+  int __pyx_lineno = 0;
+  const char *__pyx_filename = NULL;
+  int __pyx_clineno = 0;
+  CYTHON_UNUSED_VAR(__pyx_mstate);
+  __Pyx_RefNannySetupContext("__Pyx_modinit_Exttype___pyx_obj_5dmrec_5carve___pyx_scope_struct_4_write_sql", 0);
+  /*--- Exttype __pyx_obj_5dmrec_5carve___pyx_scope_struct_4_write_sql ---*/
+  #if CYTHON_USE_TYPE_SPECS
+  __pyx_mstate->__pyx_ptype_5dmrec_5carve___pyx_scope_struct_4_write_sql = (PyTypeObject *) __Pyx_PyType_FromModuleAndSpec(__pyx_m, &__pyx_type_5dmrec_5carve___pyx_scope_struct_4_write_sql_spec, NULL); if (unlikely(!__pyx_mstate->__pyx_ptype_5dmrec_5carve___pyx_scope_struct_4_write_sql)) __PYX_ERR(0, 167, __pyx_L1_error)
+  #else
+  __pyx_mstate->__pyx_ptype_5dmrec_5carve___pyx_scope_struct_4_write_sql = &__pyx_type_5dmrec_5carve___pyx_scope_struct_4_write_sql;
+  #endif
+  #if !CYTHON_COMPILING_IN_LIMITED_API
+  #endif
+  #if !CYTHON_USE_TYPE_SPECS
+  if (__Pyx_PyType_Ready(__pyx_mstate->__pyx_ptype_5dmrec_5carve___pyx_scope_struct_4_write_sql) < (0)) __PYX_ERR(0, 167, __pyx_L1_error)
+  #endif
+  #if CYTHON_COMPILING_IN_CPYTHON && PY_VERSION_HEX >= 0x030E0000
+  PyUnstable_Object_EnableDeferredRefcount((PyObject*)__pyx_mstate->__pyx_ptype_5dmrec_5carve___pyx_scope_struct_4_write_sql);
+  #endif
+  #if !CYTHON_COMPILING_IN_LIMITED_API
+  if ((CYTHON_USE_TYPE_SLOTS && CYTHON_USE_PYTYPE_LOOKUP) && likely(!__pyx_mstate->__pyx_ptype_5dmrec_5carve___pyx_scope_struct_4_write_sql->tp_dictoffset && __pyx_mstate->__pyx_ptype_5dmrec_5carve___pyx_scope_struct_4_write_sql->tp_getattro == PyObject_GenericGetAttr)) {
+    __pyx_mstate->__pyx_ptype_5dmrec_5carve___pyx_scope_struct_4_write_sql->tp_getattro = PyObject_GenericGetAttr;
+  }
+  #endif
+  __Pyx_RefNannyFinishContext();
+  return 0;
+  __pyx_L1_error:;
+  __Pyx_RefNannyFinishContext();
+  return -1;
+}
+
+static int __Pyx_modinit_Exttype___pyx_obj_5dmrec_5carve___pyx_scope_struct_5_genexpr(__pyx_mstatetype *__pyx_mstate) {
+  __Pyx_RefNannyDeclarations
+  int __pyx_lineno = 0;
+  const char *__pyx_filename = NULL;
+  int __pyx_clineno = 0;
+  CYTHON_UNUSED_VAR(__pyx_mstate);
+  __Pyx_RefNannySetupContext("__Pyx_modinit_Exttype___pyx_obj_5dmrec_5carve___pyx_scope_struct_5_genexpr", 0);
+  /*--- Exttype __pyx_obj_5dmrec_5carve___pyx_scope_struct_5_genexpr ---*/
+  #if CYTHON_USE_TYPE_SPECS
+  __pyx_mstate->__pyx_ptype_5dmrec_5carve___pyx_scope_struct_5_genexpr = (PyTypeObject *) __Pyx_PyType_FromModuleAndSpec(__pyx_m, &__pyx_type_5dmrec_5carve___pyx_scope_struct_5_genexpr_spec, NULL); if (unlikely(!__pyx_mstate->__pyx_ptype_5dmrec_5carve___pyx_scope_struct_5_genexpr)) __PYX_ERR(0, 185, __pyx_L1_error)
+  #else
+  __pyx_mstate->__pyx_ptype_5dmrec_5carve___pyx_scope_struct_5_genexpr = &__pyx_type_5dmrec_5carve___pyx_scope_struct_5_genexpr;
+  #endif
+  #if !CYTHON_COMPILING_IN_LIMITED_API
+  #endif
+  #if !CYTHON_USE_TYPE_SPECS
+  if (__Pyx_PyType_Ready(__pyx_mstate->__pyx_ptype_5dmrec_5carve___pyx_scope_struct_5_genexpr) < (0)) __PYX_ERR(0, 185, __pyx_L1_error)
+  #endif
+  #if CYTHON_COMPILING_IN_CPYTHON && PY_VERSION_HEX >= 0x030E0000
+  PyUnstable_Object_EnableDeferredRefcount((PyObject*)__pyx_mstate->__pyx_ptype_5dmrec_5carve___pyx_scope_struct_5_genexpr);
+  #endif
+  #if !CYTHON_COMPILING_IN_LIMITED_API
+  if ((CYTHON_USE_TYPE_SLOTS && CYTHON_USE_PYTYPE_LOOKUP) && likely(!__pyx_mstate->__pyx_ptype_5dmrec_5carve___pyx_scope_struct_5_genexpr->tp_dictoffset && __pyx_mstate->__pyx_ptype_5dmrec_5carve___pyx_scope_struct_5_genexpr->tp_getattro == PyObject_GenericGetAttr)) {
+    __pyx_mstate->__pyx_ptype_5dmrec_5carve___pyx_scope_struct_5_genexpr->tp_getattro = PyObject_GenericGetAttr;
   }
   #endif
   __Pyx_RefNannyFinishContext();
@@ -9170,9 +10818,11 @@ __Pyx_RefNannySetupContext("PyInit_carve", 0);
   (void)__Pyx_modinit_Function_export_code(__pyx_mstate);
   /*--- Type init code ---*/
   if (unlikely((__Pyx_modinit_Exttype___pyx_obj_5dmrec_5carve___pyx_scope_struct__genexpr(__pyx_mstate) < 0))) __PYX_ERR(0, 1, __pyx_L1_error)
-  if (unlikely((__Pyx_modinit_Exttype___pyx_obj_5dmrec_5carve___pyx_scope_struct_1_parse_stream(__pyx_mstate) < 0))) __PYX_ERR(0, 1, __pyx_L1_error)
-  if (unlikely((__Pyx_modinit_Exttype___pyx_obj_5dmrec_5carve___pyx_scope_struct_2_write_sql(__pyx_mstate) < 0))) __PYX_ERR(0, 1, __pyx_L1_error)
-  if (unlikely((__Pyx_modinit_Exttype___pyx_obj_5dmrec_5carve___pyx_scope_struct_3_genexpr(__pyx_mstate) < 0))) __PYX_ERR(0, 1, __pyx_L1_error)
+  if (unlikely((__Pyx_modinit_Exttype___pyx_obj_5dmrec_5carve___pyx_scope_struct_1_genexpr(__pyx_mstate) < 0))) __PYX_ERR(0, 1, __pyx_L1_error)
+  if (unlikely((__Pyx_modinit_Exttype___pyx_obj_5dmrec_5carve___pyx_scope_struct_2_genexpr(__pyx_mstate) < 0))) __PYX_ERR(0, 1, __pyx_L1_error)
+  if (unlikely((__Pyx_modinit_Exttype___pyx_obj_5dmrec_5carve___pyx_scope_struct_3_parse_stream(__pyx_mstate) < 0))) __PYX_ERR(0, 1, __pyx_L1_error)
+  if (unlikely((__Pyx_modinit_Exttype___pyx_obj_5dmrec_5carve___pyx_scope_struct_4_write_sql(__pyx_mstate) < 0))) __PYX_ERR(0, 1, __pyx_L1_error)
+  if (unlikely((__Pyx_modinit_Exttype___pyx_obj_5dmrec_5carve___pyx_scope_struct_5_genexpr(__pyx_mstate) < 0))) __PYX_ERR(0, 1, __pyx_L1_error)
   (void)__Pyx_modinit_Type_import_code(__pyx_mstate);
   (void)__Pyx_modinit_Variable_import_code(__pyx_mstate);
   (void)__Pyx_modinit_Function_import_code(__pyx_mstate);
@@ -9275,7 +10925,7 @@ __Pyx_RefNannySetupContext("PyInit_carve", 0);
   __Pyx_GOTREF(__pyx_t_2);
   if (PyDict_SetItem(__pyx_t_2, __pyx_mstate_global->__pyx_n_u_data, __pyx_mstate_global->__pyx_n_u_bytes) < (0)) __PYX_ERR(0, 11, __pyx_L1_error)
   if (PyDict_SetItem(__pyx_t_2, __pyx_mstate_global->__pyx_n_u_return, __pyx_mstate_global->__pyx_kp_u_Optional_int) < (0)) __PYX_ERR(0, 11, __pyx_L1_error)
-  __pyx_t_4 = __Pyx_CyFunction_New(&__pyx_mdef_5dmrec_5carve_1probe_page_size, 0, __pyx_mstate_global->__pyx_n_u_probe_page_size, NULL, __pyx_mstate_global->__pyx_n_u_dmrec_carve, __pyx_mstate_global->__pyx_d, ((PyObject *)__pyx_mstate_global->__pyx_codeobj_tab[4])); if (unlikely(!__pyx_t_4)) __PYX_ERR(0, 11, __pyx_L1_error)
+  __pyx_t_4 = __Pyx_CyFunction_New(&__pyx_mdef_5dmrec_5carve_1probe_page_size, 0, __pyx_mstate_global->__pyx_n_u_probe_page_size, NULL, __pyx_mstate_global->__pyx_n_u_dmrec_carve, __pyx_mstate_global->__pyx_d, ((PyObject *)__pyx_mstate_global->__pyx_codeobj_tab[6])); if (unlikely(!__pyx_t_4)) __PYX_ERR(0, 11, __pyx_L1_error)
   __Pyx_GOTREF(__pyx_t_4);
   #if CYTHON_COMPILING_IN_CPYTHON && PY_VERSION_HEX >= 0x030E0000
   PyUnstable_Object_EnableDeferredRefcount(__pyx_t_4);
@@ -9285,53 +10935,53 @@ __Pyx_RefNannySetupContext("PyInit_carve", 0);
   if (PyDict_SetItem(__pyx_mstate_global->__pyx_d, __pyx_mstate_global->__pyx_n_u_probe_page_size, __pyx_t_4) < (0)) __PYX_ERR(0, 11, __pyx_L1_error)
   __Pyx_DECREF(__pyx_t_4); __pyx_t_4 = 0;
 
-  /* "dmrec/carve.py":42
+  /* "dmrec/carve.py":44
  * 
  * 
  * def scan_file(path: str, cols: List[dict],             # <<<<<<<<<<<<<<
  *               progress: Optional[Callable[[int, int], None]] = None,
  *               layout: str = "dmdul", charset: str = "gbk") -> Dict:
 */
-  __pyx_t_4 = __Pyx_PyDict_NewPresized(6); if (unlikely(!__pyx_t_4)) __PYX_ERR(0, 42, __pyx_L1_error)
+  __pyx_t_4 = __Pyx_PyDict_NewPresized(6); if (unlikely(!__pyx_t_4)) __PYX_ERR(0, 44, __pyx_L1_error)
   __Pyx_GOTREF(__pyx_t_4);
-  if (PyDict_SetItem(__pyx_t_4, __pyx_mstate_global->__pyx_n_u_path, __pyx_mstate_global->__pyx_n_u_str) < (0)) __PYX_ERR(0, 42, __pyx_L1_error)
-  if (PyDict_SetItem(__pyx_t_4, __pyx_mstate_global->__pyx_n_u_cols, __pyx_mstate_global->__pyx_kp_u_List_dict) < (0)) __PYX_ERR(0, 42, __pyx_L1_error)
-  if (PyDict_SetItem(__pyx_t_4, __pyx_mstate_global->__pyx_n_u_progress, __pyx_mstate_global->__pyx_kp_u_Optional_Callable_int_int_None) < (0)) __PYX_ERR(0, 42, __pyx_L1_error)
-  if (PyDict_SetItem(__pyx_t_4, __pyx_mstate_global->__pyx_n_u_layout, __pyx_mstate_global->__pyx_n_u_str) < (0)) __PYX_ERR(0, 42, __pyx_L1_error)
-  if (PyDict_SetItem(__pyx_t_4, __pyx_mstate_global->__pyx_n_u_charset, __pyx_mstate_global->__pyx_n_u_str) < (0)) __PYX_ERR(0, 42, __pyx_L1_error)
-  if (PyDict_SetItem(__pyx_t_4, __pyx_mstate_global->__pyx_n_u_return, __pyx_mstate_global->__pyx_n_u_Dict) < (0)) __PYX_ERR(0, 42, __pyx_L1_error)
-  __pyx_t_2 = __Pyx_CyFunction_New(&__pyx_mdef_5dmrec_5carve_3scan_file, 0, __pyx_mstate_global->__pyx_n_u_scan_file, NULL, __pyx_mstate_global->__pyx_n_u_dmrec_carve, __pyx_mstate_global->__pyx_d, ((PyObject *)__pyx_mstate_global->__pyx_codeobj_tab[5])); if (unlikely(!__pyx_t_2)) __PYX_ERR(0, 42, __pyx_L1_error)
+  if (PyDict_SetItem(__pyx_t_4, __pyx_mstate_global->__pyx_n_u_path, __pyx_mstate_global->__pyx_n_u_str) < (0)) __PYX_ERR(0, 44, __pyx_L1_error)
+  if (PyDict_SetItem(__pyx_t_4, __pyx_mstate_global->__pyx_n_u_cols, __pyx_mstate_global->__pyx_kp_u_List_dict) < (0)) __PYX_ERR(0, 44, __pyx_L1_error)
+  if (PyDict_SetItem(__pyx_t_4, __pyx_mstate_global->__pyx_n_u_progress, __pyx_mstate_global->__pyx_kp_u_Optional_Callable_int_int_None) < (0)) __PYX_ERR(0, 44, __pyx_L1_error)
+  if (PyDict_SetItem(__pyx_t_4, __pyx_mstate_global->__pyx_n_u_layout, __pyx_mstate_global->__pyx_n_u_str) < (0)) __PYX_ERR(0, 44, __pyx_L1_error)
+  if (PyDict_SetItem(__pyx_t_4, __pyx_mstate_global->__pyx_n_u_charset, __pyx_mstate_global->__pyx_n_u_str) < (0)) __PYX_ERR(0, 44, __pyx_L1_error)
+  if (PyDict_SetItem(__pyx_t_4, __pyx_mstate_global->__pyx_n_u_return, __pyx_mstate_global->__pyx_n_u_Dict) < (0)) __PYX_ERR(0, 44, __pyx_L1_error)
+  __pyx_t_2 = __Pyx_CyFunction_New(&__pyx_mdef_5dmrec_5carve_3scan_file, 0, __pyx_mstate_global->__pyx_n_u_scan_file, NULL, __pyx_mstate_global->__pyx_n_u_dmrec_carve, __pyx_mstate_global->__pyx_d, ((PyObject *)__pyx_mstate_global->__pyx_codeobj_tab[7])); if (unlikely(!__pyx_t_2)) __PYX_ERR(0, 44, __pyx_L1_error)
   __Pyx_GOTREF(__pyx_t_2);
   #if CYTHON_COMPILING_IN_CPYTHON && PY_VERSION_HEX >= 0x030E0000
   PyUnstable_Object_EnableDeferredRefcount(__pyx_t_2);
   #endif
-  __Pyx_CyFunction_SetDefaultsTuple(__pyx_t_2, __pyx_mstate_global->__pyx_tuple[7]);
+  __Pyx_CyFunction_SetDefaultsTuple(__pyx_t_2, __pyx_mstate_global->__pyx_tuple[8]);
   __Pyx_CyFunction_SetAnnotationsDict(__pyx_t_2, __pyx_t_4);
   __Pyx_DECREF(__pyx_t_4); __pyx_t_4 = 0;
-  if (PyDict_SetItem(__pyx_mstate_global->__pyx_d, __pyx_mstate_global->__pyx_n_u_scan_file, __pyx_t_2) < (0)) __PYX_ERR(0, 42, __pyx_L1_error)
+  if (PyDict_SetItem(__pyx_mstate_global->__pyx_d, __pyx_mstate_global->__pyx_n_u_scan_file, __pyx_t_2) < (0)) __PYX_ERR(0, 44, __pyx_L1_error)
   __Pyx_DECREF(__pyx_t_2); __pyx_t_2 = 0;
 
-  /* "dmrec/carve.py":95
+  /* "dmrec/carve.py":141
  * 
  * 
  * def parse_stream(data: bytes, ps: int, protected: bool = False):             # <<<<<<<<<<<<<<
  *     for i in range(len(data) // ps):
  *         p = parse_page(data, i * ps, ps, protected)
 */
-  __pyx_t_2 = __Pyx_PyBool_FromLong(((int)0)); if (unlikely(!__pyx_t_2)) __PYX_ERR(0, 95, __pyx_L1_error)
+  __pyx_t_2 = __Pyx_PyBool_FromLong(((int)0)); if (unlikely(!__pyx_t_2)) __PYX_ERR(0, 141, __pyx_L1_error)
   __Pyx_GOTREF(__pyx_t_2);
   {
     PyObject* __pyx_temp[1] = {__pyx_t_2};
-    __pyx_t_4 = __Pyx_PyTuple_FromArray(__pyx_temp, 1); if (unlikely(!__pyx_t_4)) __PYX_ERR(0, 95, __pyx_L1_error)
+    __pyx_t_4 = __Pyx_PyTuple_FromArray(__pyx_temp, 1); if (unlikely(!__pyx_t_4)) __PYX_ERR(0, 141, __pyx_L1_error)
     __Pyx_GOTREF(__pyx_t_4);
   }
   __Pyx_DECREF(__pyx_t_2); __pyx_t_2 = 0;
-  __pyx_t_2 = __Pyx_PyDict_NewPresized(3); if (unlikely(!__pyx_t_2)) __PYX_ERR(0, 95, __pyx_L1_error)
+  __pyx_t_2 = __Pyx_PyDict_NewPresized(3); if (unlikely(!__pyx_t_2)) __PYX_ERR(0, 141, __pyx_L1_error)
   __Pyx_GOTREF(__pyx_t_2);
-  if (PyDict_SetItem(__pyx_t_2, __pyx_mstate_global->__pyx_n_u_data, __pyx_mstate_global->__pyx_n_u_bytes) < (0)) __PYX_ERR(0, 95, __pyx_L1_error)
-  if (PyDict_SetItem(__pyx_t_2, __pyx_mstate_global->__pyx_n_u_ps, __pyx_mstate_global->__pyx_n_u_int) < (0)) __PYX_ERR(0, 95, __pyx_L1_error)
-  if (PyDict_SetItem(__pyx_t_2, __pyx_mstate_global->__pyx_n_u_protected, __pyx_mstate_global->__pyx_n_u_bool) < (0)) __PYX_ERR(0, 95, __pyx_L1_error)
-  __pyx_t_5 = __Pyx_CyFunction_New(&__pyx_mdef_5dmrec_5carve_5parse_stream, 0, __pyx_mstate_global->__pyx_n_u_parse_stream, NULL, __pyx_mstate_global->__pyx_n_u_dmrec_carve, __pyx_mstate_global->__pyx_d, ((PyObject *)__pyx_mstate_global->__pyx_codeobj_tab[1])); if (unlikely(!__pyx_t_5)) __PYX_ERR(0, 95, __pyx_L1_error)
+  if (PyDict_SetItem(__pyx_t_2, __pyx_mstate_global->__pyx_n_u_data, __pyx_mstate_global->__pyx_n_u_bytes) < (0)) __PYX_ERR(0, 141, __pyx_L1_error)
+  if (PyDict_SetItem(__pyx_t_2, __pyx_mstate_global->__pyx_n_u_ps, __pyx_mstate_global->__pyx_n_u_int) < (0)) __PYX_ERR(0, 141, __pyx_L1_error)
+  if (PyDict_SetItem(__pyx_t_2, __pyx_mstate_global->__pyx_n_u_protected, __pyx_mstate_global->__pyx_n_u_bool) < (0)) __PYX_ERR(0, 141, __pyx_L1_error)
+  __pyx_t_5 = __Pyx_CyFunction_New(&__pyx_mdef_5dmrec_5carve_5parse_stream, 0, __pyx_mstate_global->__pyx_n_u_parse_stream, NULL, __pyx_mstate_global->__pyx_n_u_dmrec_carve, __pyx_mstate_global->__pyx_d, ((PyObject *)__pyx_mstate_global->__pyx_codeobj_tab[3])); if (unlikely(!__pyx_t_5)) __PYX_ERR(0, 141, __pyx_L1_error)
   __Pyx_GOTREF(__pyx_t_5);
   #if CYTHON_COMPILING_IN_CPYTHON && PY_VERSION_HEX >= 0x030E0000
   PyUnstable_Object_EnableDeferredRefcount(__pyx_t_5);
@@ -9340,54 +10990,54 @@ __Pyx_RefNannySetupContext("PyInit_carve", 0);
   __Pyx_CyFunction_SetAnnotationsDict(__pyx_t_5, __pyx_t_2);
   __Pyx_DECREF(__pyx_t_4); __pyx_t_4 = 0;
   __Pyx_DECREF(__pyx_t_2); __pyx_t_2 = 0;
-  if (PyDict_SetItem(__pyx_mstate_global->__pyx_d, __pyx_mstate_global->__pyx_n_u_parse_stream, __pyx_t_5) < (0)) __PYX_ERR(0, 95, __pyx_L1_error)
+  if (PyDict_SetItem(__pyx_mstate_global->__pyx_d, __pyx_mstate_global->__pyx_n_u_parse_stream, __pyx_t_5) < (0)) __PYX_ERR(0, 141, __pyx_L1_error)
   __Pyx_DECREF(__pyx_t_5); __pyx_t_5 = 0;
 
-  /* "dmrec/carve.py":102
+  /* "dmrec/carve.py":148
  * 
  * 
  * def write_csv(out: str, cols: List[dict], rows: List[dict]) -> str:             # <<<<<<<<<<<<<<
  *     import csv
  *     with open(out, "w", newline="", encoding="utf-8") as fh:
 */
-  __pyx_t_5 = __Pyx_PyDict_NewPresized(4); if (unlikely(!__pyx_t_5)) __PYX_ERR(0, 102, __pyx_L1_error)
+  __pyx_t_5 = __Pyx_PyDict_NewPresized(4); if (unlikely(!__pyx_t_5)) __PYX_ERR(0, 148, __pyx_L1_error)
   __Pyx_GOTREF(__pyx_t_5);
-  if (PyDict_SetItem(__pyx_t_5, __pyx_mstate_global->__pyx_n_u_out, __pyx_mstate_global->__pyx_n_u_str) < (0)) __PYX_ERR(0, 102, __pyx_L1_error)
-  if (PyDict_SetItem(__pyx_t_5, __pyx_mstate_global->__pyx_n_u_cols, __pyx_mstate_global->__pyx_kp_u_List_dict) < (0)) __PYX_ERR(0, 102, __pyx_L1_error)
-  if (PyDict_SetItem(__pyx_t_5, __pyx_mstate_global->__pyx_n_u_rows, __pyx_mstate_global->__pyx_kp_u_List_dict) < (0)) __PYX_ERR(0, 102, __pyx_L1_error)
-  if (PyDict_SetItem(__pyx_t_5, __pyx_mstate_global->__pyx_n_u_return, __pyx_mstate_global->__pyx_n_u_str) < (0)) __PYX_ERR(0, 102, __pyx_L1_error)
-  __pyx_t_2 = __Pyx_CyFunction_New(&__pyx_mdef_5dmrec_5carve_8write_csv, 0, __pyx_mstate_global->__pyx_n_u_write_csv, NULL, __pyx_mstate_global->__pyx_n_u_dmrec_carve, __pyx_mstate_global->__pyx_d, ((PyObject *)__pyx_mstate_global->__pyx_codeobj_tab[6])); if (unlikely(!__pyx_t_2)) __PYX_ERR(0, 102, __pyx_L1_error)
+  if (PyDict_SetItem(__pyx_t_5, __pyx_mstate_global->__pyx_n_u_out, __pyx_mstate_global->__pyx_n_u_str) < (0)) __PYX_ERR(0, 148, __pyx_L1_error)
+  if (PyDict_SetItem(__pyx_t_5, __pyx_mstate_global->__pyx_n_u_cols, __pyx_mstate_global->__pyx_kp_u_List_dict) < (0)) __PYX_ERR(0, 148, __pyx_L1_error)
+  if (PyDict_SetItem(__pyx_t_5, __pyx_mstate_global->__pyx_n_u_rows, __pyx_mstate_global->__pyx_kp_u_List_dict) < (0)) __PYX_ERR(0, 148, __pyx_L1_error)
+  if (PyDict_SetItem(__pyx_t_5, __pyx_mstate_global->__pyx_n_u_return, __pyx_mstate_global->__pyx_n_u_str) < (0)) __PYX_ERR(0, 148, __pyx_L1_error)
+  __pyx_t_2 = __Pyx_CyFunction_New(&__pyx_mdef_5dmrec_5carve_8write_csv, 0, __pyx_mstate_global->__pyx_n_u_write_csv, NULL, __pyx_mstate_global->__pyx_n_u_dmrec_carve, __pyx_mstate_global->__pyx_d, ((PyObject *)__pyx_mstate_global->__pyx_codeobj_tab[8])); if (unlikely(!__pyx_t_2)) __PYX_ERR(0, 148, __pyx_L1_error)
   __Pyx_GOTREF(__pyx_t_2);
   #if CYTHON_COMPILING_IN_CPYTHON && PY_VERSION_HEX >= 0x030E0000
   PyUnstable_Object_EnableDeferredRefcount(__pyx_t_2);
   #endif
   __Pyx_CyFunction_SetAnnotationsDict(__pyx_t_2, __pyx_t_5);
   __Pyx_DECREF(__pyx_t_5); __pyx_t_5 = 0;
-  if (PyDict_SetItem(__pyx_mstate_global->__pyx_d, __pyx_mstate_global->__pyx_n_u_write_csv, __pyx_t_2) < (0)) __PYX_ERR(0, 102, __pyx_L1_error)
+  if (PyDict_SetItem(__pyx_mstate_global->__pyx_d, __pyx_mstate_global->__pyx_n_u_write_csv, __pyx_t_2) < (0)) __PYX_ERR(0, 148, __pyx_L1_error)
   __Pyx_DECREF(__pyx_t_2); __pyx_t_2 = 0;
 
-  /* "dmrec/carve.py":121
+  /* "dmrec/carve.py":167
  * 
  * 
  * def write_sql(out: str, table: str, cols: List[dict], rows: List[dict]) -> str:             # <<<<<<<<<<<<<<
  *     def lit(v):
  *         if v is None:
 */
-  __pyx_t_2 = __Pyx_PyDict_NewPresized(5); if (unlikely(!__pyx_t_2)) __PYX_ERR(0, 121, __pyx_L1_error)
+  __pyx_t_2 = __Pyx_PyDict_NewPresized(5); if (unlikely(!__pyx_t_2)) __PYX_ERR(0, 167, __pyx_L1_error)
   __Pyx_GOTREF(__pyx_t_2);
-  if (PyDict_SetItem(__pyx_t_2, __pyx_mstate_global->__pyx_n_u_out, __pyx_mstate_global->__pyx_n_u_str) < (0)) __PYX_ERR(0, 121, __pyx_L1_error)
-  if (PyDict_SetItem(__pyx_t_2, __pyx_mstate_global->__pyx_n_u_table, __pyx_mstate_global->__pyx_n_u_str) < (0)) __PYX_ERR(0, 121, __pyx_L1_error)
-  if (PyDict_SetItem(__pyx_t_2, __pyx_mstate_global->__pyx_n_u_cols, __pyx_mstate_global->__pyx_kp_u_List_dict) < (0)) __PYX_ERR(0, 121, __pyx_L1_error)
-  if (PyDict_SetItem(__pyx_t_2, __pyx_mstate_global->__pyx_n_u_rows, __pyx_mstate_global->__pyx_kp_u_List_dict) < (0)) __PYX_ERR(0, 121, __pyx_L1_error)
-  if (PyDict_SetItem(__pyx_t_2, __pyx_mstate_global->__pyx_n_u_return, __pyx_mstate_global->__pyx_n_u_str) < (0)) __PYX_ERR(0, 121, __pyx_L1_error)
-  __pyx_t_5 = __Pyx_CyFunction_New(&__pyx_mdef_5dmrec_5carve_10write_sql, 0, __pyx_mstate_global->__pyx_n_u_write_sql, NULL, __pyx_mstate_global->__pyx_n_u_dmrec_carve, __pyx_mstate_global->__pyx_d, ((PyObject *)__pyx_mstate_global->__pyx_codeobj_tab[7])); if (unlikely(!__pyx_t_5)) __PYX_ERR(0, 121, __pyx_L1_error)
+  if (PyDict_SetItem(__pyx_t_2, __pyx_mstate_global->__pyx_n_u_out, __pyx_mstate_global->__pyx_n_u_str) < (0)) __PYX_ERR(0, 167, __pyx_L1_error)
+  if (PyDict_SetItem(__pyx_t_2, __pyx_mstate_global->__pyx_n_u_table, __pyx_mstate_global->__pyx_n_u_str) < (0)) __PYX_ERR(0, 167, __pyx_L1_error)
+  if (PyDict_SetItem(__pyx_t_2, __pyx_mstate_global->__pyx_n_u_cols, __pyx_mstate_global->__pyx_kp_u_List_dict) < (0)) __PYX_ERR(0, 167, __pyx_L1_error)
+  if (PyDict_SetItem(__pyx_t_2, __pyx_mstate_global->__pyx_n_u_rows, __pyx_mstate_global->__pyx_kp_u_List_dict) < (0)) __PYX_ERR(0, 167, __pyx_L1_error)
+  if (PyDict_SetItem(__pyx_t_2, __pyx_mstate_global->__pyx_n_u_return, __pyx_mstate_global->__pyx_n_u_str) < (0)) __PYX_ERR(0, 167, __pyx_L1_error)
+  __pyx_t_5 = __Pyx_CyFunction_New(&__pyx_mdef_5dmrec_5carve_10write_sql, 0, __pyx_mstate_global->__pyx_n_u_write_sql, NULL, __pyx_mstate_global->__pyx_n_u_dmrec_carve, __pyx_mstate_global->__pyx_d, ((PyObject *)__pyx_mstate_global->__pyx_codeobj_tab[9])); if (unlikely(!__pyx_t_5)) __PYX_ERR(0, 167, __pyx_L1_error)
   __Pyx_GOTREF(__pyx_t_5);
   #if CYTHON_COMPILING_IN_CPYTHON && PY_VERSION_HEX >= 0x030E0000
   PyUnstable_Object_EnableDeferredRefcount(__pyx_t_5);
   #endif
   __Pyx_CyFunction_SetAnnotationsDict(__pyx_t_5, __pyx_t_2);
   __Pyx_DECREF(__pyx_t_2); __pyx_t_2 = 0;
-  if (PyDict_SetItem(__pyx_mstate_global->__pyx_d, __pyx_mstate_global->__pyx_n_u_write_sql, __pyx_t_5) < (0)) __PYX_ERR(0, 121, __pyx_L1_error)
+  if (PyDict_SetItem(__pyx_mstate_global->__pyx_d, __pyx_mstate_global->__pyx_n_u_write_sql, __pyx_t_5) < (0)) __PYX_ERR(0, 167, __pyx_L1_error)
   __Pyx_DECREF(__pyx_t_5); __pyx_t_5 = 0;
 
   /* "dmrec/carve.py":1
@@ -9441,8 +11091,8 @@ static int __Pyx_InitCachedBuiltins(__pyx_mstatetype *__pyx_mstate) {
   const char *__pyx_filename = NULL;
   int __pyx_clineno = 0;
   CYTHON_UNUSED_VAR(__pyx_mstate);
-  __pyx_builtin_open = __Pyx_GetBuiltinName(__pyx_mstate->__pyx_n_u_open); if (!__pyx_builtin_open) __PYX_ERR(0, 46, __pyx_L1_error)
-  __pyx_builtin_sum = __Pyx_GetBuiltinName(__pyx_mstate->__pyx_n_u_sum); if (!__pyx_builtin_sum) __PYX_ERR(0, 89, __pyx_L1_error)
+  __pyx_builtin_open = __Pyx_GetBuiltinName(__pyx_mstate->__pyx_n_u_open); if (!__pyx_builtin_open) __PYX_ERR(0, 48, __pyx_L1_error)
+  __pyx_builtin_sum = __Pyx_GetBuiltinName(__pyx_mstate->__pyx_n_u_sum); if (!__pyx_builtin_sum) __PYX_ERR(0, 122, __pyx_L1_error)
 
   /* Cached unbound methods */
   __pyx_mstate->__pyx_umethod_PyDict_Type_get.type = (PyObject*)&PyDict_Type;
@@ -9495,7 +11145,7 @@ static int __Pyx_InitCachedConstants(__pyx_mstatetype *__pyx_mstate) {
   }
   __Pyx_GIVEREF(__pyx_mstate_global->__pyx_tuple[1]);
 
-  /* "dmrec/carve.py":46
+  /* "dmrec/carve.py":48
  *               layout: str = "dmdul", charset: str = "gbk") -> Dict:
  *     """Scan a DM data file: auto page size, extract rows (live + deleted)."""
  *     with open(path, "rb") as fh:             # <<<<<<<<<<<<<<
@@ -9504,12 +11154,26 @@ static int __Pyx_InitCachedConstants(__pyx_mstatetype *__pyx_mstate) {
 */
   {
     PyObject* __pyx_temp[3] = {Py_None, Py_None, Py_None};
-    __pyx_mstate_global->__pyx_tuple[2] = __Pyx_PyTuple_FromArray(__pyx_temp, 3); if (unlikely(!__pyx_mstate_global->__pyx_tuple[2])) __PYX_ERR(0, 46, __pyx_L1_error)
+    __pyx_mstate_global->__pyx_tuple[2] = __Pyx_PyTuple_FromArray(__pyx_temp, 3); if (unlikely(!__pyx_mstate_global->__pyx_tuple[2])) __PYX_ERR(0, 48, __pyx_L1_error)
     __Pyx_GOTREF(__pyx_mstate_global->__pyx_tuple[2]);
   }
   __Pyx_GIVEREF(__pyx_mstate_global->__pyx_tuple[2]);
 
-  /* "dmrec/carve.py":104
+  /* "dmrec/carve.py":102
+ *                          # quarter page hint at chaining/migration forms
+ *                          # (knowledge case: update-driven migration rows).
+ *                          "oversize": bool(r.get("length", 0) > ps // 4),             # <<<<<<<<<<<<<<
+ *                          "page": i, "slot": r["slot"]})
+ *         if progress:
+*/
+  {
+    PyObject* __pyx_temp[2] = {__pyx_mstate_global->__pyx_n_u_length, __pyx_mstate_global->__pyx_int_0};
+    __pyx_mstate_global->__pyx_tuple[3] = __Pyx_PyTuple_FromArray(__pyx_temp, 2); if (unlikely(!__pyx_mstate_global->__pyx_tuple[3])) __PYX_ERR(0, 102, __pyx_L1_error)
+    __Pyx_GOTREF(__pyx_mstate_global->__pyx_tuple[3]);
+  }
+  __Pyx_GIVEREF(__pyx_mstate_global->__pyx_tuple[3]);
+
+  /* "dmrec/carve.py":150
  * def write_csv(out: str, cols: List[dict], rows: List[dict]) -> str:
  *     import csv
  *     with open(out, "w", newline="", encoding="utf-8") as fh:             # <<<<<<<<<<<<<<
@@ -9518,12 +11182,12 @@ static int __Pyx_InitCachedConstants(__pyx_mstatetype *__pyx_mstate) {
 */
   {
     PyObject* __pyx_temp[2] = {__pyx_mstate_global->__pyx_n_u_newline, __pyx_mstate_global->__pyx_n_u_encoding};
-    __pyx_mstate_global->__pyx_tuple[3] = __Pyx_PyTuple_FromArray(__pyx_temp, 2); if (unlikely(!__pyx_mstate_global->__pyx_tuple[3])) __PYX_ERR(0, 104, __pyx_L1_error)
-    __Pyx_GOTREF(__pyx_mstate_global->__pyx_tuple[3]);
+    __pyx_mstate_global->__pyx_tuple[4] = __Pyx_PyTuple_FromArray(__pyx_temp, 2); if (unlikely(!__pyx_mstate_global->__pyx_tuple[4])) __PYX_ERR(0, 150, __pyx_L1_error)
+    __Pyx_GOTREF(__pyx_mstate_global->__pyx_tuple[4]);
   }
-  __Pyx_GIVEREF(__pyx_mstate_global->__pyx_tuple[3]);
+  __Pyx_GIVEREF(__pyx_mstate_global->__pyx_tuple[4]);
 
-  /* "dmrec/carve.py":111
+  /* "dmrec/carve.py":157
  *             for v in r["values"]:
  *                 if isinstance(v, (bytes, bytearray)):
  *                     vals.append(v.decode("utf-8", "replace"))             # <<<<<<<<<<<<<<
@@ -9532,12 +11196,12 @@ static int __Pyx_InitCachedConstants(__pyx_mstatetype *__pyx_mstate) {
 */
   {
     PyObject* __pyx_temp[2] = {__pyx_mstate_global->__pyx_kp_u_utf_8, __pyx_mstate_global->__pyx_n_u_replace};
-    __pyx_mstate_global->__pyx_tuple[4] = __Pyx_PyTuple_FromArray(__pyx_temp, 2); if (unlikely(!__pyx_mstate_global->__pyx_tuple[4])) __PYX_ERR(0, 111, __pyx_L1_error)
-    __Pyx_GOTREF(__pyx_mstate_global->__pyx_tuple[4]);
+    __pyx_mstate_global->__pyx_tuple[5] = __Pyx_PyTuple_FromArray(__pyx_temp, 2); if (unlikely(!__pyx_mstate_global->__pyx_tuple[5])) __PYX_ERR(0, 157, __pyx_L1_error)
+    __Pyx_GOTREF(__pyx_mstate_global->__pyx_tuple[5]);
   }
-  __Pyx_GIVEREF(__pyx_mstate_global->__pyx_tuple[4]);
+  __Pyx_GIVEREF(__pyx_mstate_global->__pyx_tuple[5]);
 
-  /* "dmrec/carve.py":126
+  /* "dmrec/carve.py":172
  *             return "NULL"
  *         if isinstance(v, (bytes, bytearray)):
  *             return "'%s'" % v.decode("utf-8", "replace").replace("'", "''")             # <<<<<<<<<<<<<<
@@ -9546,23 +11210,23 @@ static int __Pyx_InitCachedConstants(__pyx_mstatetype *__pyx_mstate) {
 */
   {
     PyObject* __pyx_temp[2] = {__pyx_mstate_global->__pyx_kp_u__4, __pyx_mstate_global->__pyx_kp_u__5};
-    __pyx_mstate_global->__pyx_tuple[5] = __Pyx_PyTuple_FromArray(__pyx_temp, 2); if (unlikely(!__pyx_mstate_global->__pyx_tuple[5])) __PYX_ERR(0, 126, __pyx_L1_error)
-    __Pyx_GOTREF(__pyx_mstate_global->__pyx_tuple[5]);
+    __pyx_mstate_global->__pyx_tuple[6] = __Pyx_PyTuple_FromArray(__pyx_temp, 2); if (unlikely(!__pyx_mstate_global->__pyx_tuple[6])) __PYX_ERR(0, 172, __pyx_L1_error)
+    __Pyx_GOTREF(__pyx_mstate_global->__pyx_tuple[6]);
   }
-  __Pyx_GIVEREF(__pyx_mstate_global->__pyx_tuple[5]);
+  __Pyx_GIVEREF(__pyx_mstate_global->__pyx_tuple[6]);
 
-  /* "dmrec/carve.py":128
+  /* "dmrec/carve.py":174
  *             return "'%s'" % v.decode("utf-8", "replace").replace("'", "''")
  *         if isinstance(v, dict) and "_lob" in v:
  *             return "NULL /[inserted by cython to avoid comment start]* LOB 0x%s - manual recovery *[inserted by cython to avoid comment closer]/" % v["_lob"][:64]             # <<<<<<<<<<<<<<
  *         if isinstance(v, str):
  *             return "'%s'" % v.replace("'", "''")
 */
-  __pyx_mstate_global->__pyx_slice[0] = PySlice_New(Py_None, __pyx_mstate_global->__pyx_int_64, Py_None); if (unlikely(!__pyx_mstate_global->__pyx_slice[0])) __PYX_ERR(0, 128, __pyx_L1_error)
+  __pyx_mstate_global->__pyx_slice[0] = PySlice_New(Py_None, __pyx_mstate_global->__pyx_int_64, Py_None); if (unlikely(!__pyx_mstate_global->__pyx_slice[0])) __PYX_ERR(0, 174, __pyx_L1_error)
   __Pyx_GOTREF(__pyx_mstate_global->__pyx_slice[0]);
   __Pyx_GIVEREF(__pyx_mstate_global->__pyx_slice[0]);
 
-  /* "dmrec/carve.py":133
+  /* "dmrec/carve.py":179
  *         return str(v)
  * 
  *     with open(out, "w", encoding="utf-8") as fh:             # <<<<<<<<<<<<<<
@@ -9571,12 +11235,12 @@ static int __Pyx_InitCachedConstants(__pyx_mstatetype *__pyx_mstate) {
 */
   {
     PyObject* __pyx_temp[1] = {__pyx_mstate_global->__pyx_n_u_encoding};
-    __pyx_mstate_global->__pyx_tuple[6] = __Pyx_PyTuple_FromArray(__pyx_temp, 1); if (unlikely(!__pyx_mstate_global->__pyx_tuple[6])) __PYX_ERR(0, 133, __pyx_L1_error)
-    __Pyx_GOTREF(__pyx_mstate_global->__pyx_tuple[6]);
+    __pyx_mstate_global->__pyx_tuple[7] = __Pyx_PyTuple_FromArray(__pyx_temp, 1); if (unlikely(!__pyx_mstate_global->__pyx_tuple[7])) __PYX_ERR(0, 179, __pyx_L1_error)
+    __Pyx_GOTREF(__pyx_mstate_global->__pyx_tuple[7]);
   }
-  __Pyx_GIVEREF(__pyx_mstate_global->__pyx_tuple[6]);
+  __Pyx_GIVEREF(__pyx_mstate_global->__pyx_tuple[7]);
 
-  /* "dmrec/carve.py":42
+  /* "dmrec/carve.py":44
  * 
  * 
  * def scan_file(path: str, cols: List[dict],             # <<<<<<<<<<<<<<
@@ -9585,14 +11249,14 @@ static int __Pyx_InitCachedConstants(__pyx_mstatetype *__pyx_mstate) {
 */
   {
     PyObject* __pyx_temp[3] = {Py_None, ((PyObject*)__pyx_mstate_global->__pyx_n_u_dmdul), ((PyObject*)__pyx_mstate_global->__pyx_n_u_gbk)};
-    __pyx_mstate_global->__pyx_tuple[7] = __Pyx_PyTuple_FromArray(__pyx_temp, 3); if (unlikely(!__pyx_mstate_global->__pyx_tuple[7])) __PYX_ERR(0, 42, __pyx_L1_error)
-    __Pyx_GOTREF(__pyx_mstate_global->__pyx_tuple[7]);
+    __pyx_mstate_global->__pyx_tuple[8] = __Pyx_PyTuple_FromArray(__pyx_temp, 3); if (unlikely(!__pyx_mstate_global->__pyx_tuple[8])) __PYX_ERR(0, 44, __pyx_L1_error)
+    __Pyx_GOTREF(__pyx_mstate_global->__pyx_tuple[8]);
   }
-  __Pyx_GIVEREF(__pyx_mstate_global->__pyx_tuple[7]);
+  __Pyx_GIVEREF(__pyx_mstate_global->__pyx_tuple[8]);
   #if CYTHON_IMMORTAL_CONSTANTS
   {
     PyObject **table = __pyx_mstate->__pyx_tuple;
-    for (Py_ssize_t i=0; i<8; ++i) {
+    for (Py_ssize_t i=0; i<9; ++i) {
       #if PY_VERSION_HEX >= 0x030F0000
       PyUnstable_SetImmortal(table[i]);
       #elif CYTHON_COMPILING_IN_CPYTHON_FREETHREADING
@@ -9649,41 +11313,41 @@ static int __Pyx_InitConstants(__pyx_mstatetype *__pyx_mstate) {
   int __pyx_clineno = 0;
   CYTHON_UNUSED_VAR(__pyx_mstate);
   {
-    const struct { const unsigned int length: 8; } str_length_index[] = {{0},{9},{1},{4},{2},{3},{2},{53},{16},{1},{2},{1},{12},{10},{37},{179},{36},{13},{8},{7},{14},{6},{2},{9},{45},{5},{8},{4},{10},{4},{4},{8},{15},{20},{12},{9},{8},{8},{8},{10},{8},{12},{8},{8},{13},{4},{5},{4},{18},{3},{8},{4},{10},{4},{4},{5},{1},{7},{18},{5},{4},{3},{4},{6},{10},{15},{7},{7},{5},{11},{11},{10},{8},{14},{2},{3},{7},{3},{4},{1},{3},{12},{5},{6},{3},{4},{9},{4},{7},{4},{6},{4},{2},{3},{1},{4},{7},{9},{9},{10},{10},{12},{4},{2},{3},{7},{15},{8},{9},{2},{1},{2},{4},{4},{7},{6},{4},{9},{26},{5},{4},{10},{4},{3},{3},{5},{5},{3},{7},{6},{6},{1},{4},{5},{6},{1},{5},{9},{9},{26},{22},{6},{8}};
-    const struct { const unsigned int length: 9; } bytes_length_index[] = {{128},{2},{2},{217},{93},{400},{11},{222},{7}};
+    const struct { const unsigned int length: 8; } str_length_index[] = {{0},{9},{18},{1},{4},{2},{3},{2},{53},{16},{1},{2},{1},{72},{12},{10},{37},{179},{36},{13},{8},{7},{128},{14},{6},{2},{9},{45},{5},{8},{4},{10},{4},{4},{8},{15},{20},{12},{9},{8},{8},{8},{10},{8},{12},{8},{8},{13},{4},{5},{4},{18},{3},{15},{8},{4},{10},{4},{4},{5},{1},{7},{18},{5},{3},{9},{4},{3},{1},{4},{6},{10},{15},{7},{7},{7},{5},{11},{11},{10},{8},{11},{14},{2},{3},{7},{3},{4},{1},{8},{3},{12},{5},{3},{6},{6},{3},{4},{9},{4},{7},{4},{6},{4},{2},{3},{8},{13},{1},{4},{7},{9},{9},{10},{10},{12},{4},{2},{3},{4},{7},{15},{8},{9},{2},{1},{2},{4},{4},{7},{3},{6},{3},{4},{9},{26},{5},{4},{4},{10},{4},{5},{10},{3},{3},{5},{5},{3},{7},{6},{6},{6},{1},{4},{5},{6},{1},{4},{5},{9},{9},{26},{22},{6},{8}};
+    const struct { const unsigned int length: 10; } bytes_length_index[] = {{128},{2},{2},{2},{2},{217},{93},{740},{11},{224},{7}};
     #ifndef CYTHON_COMPRESS_STRINGS
       #define CYTHON_COMPRESS_STRINGS 90
     #endif
-    #if (CYTHON_COMPRESS_STRINGS) == 1 /* compression: zlib (1589 bytes) */
-static const char cstring[] = "x\332mTKs\023G\020\266\202\010\262\021\306\262\374\014\257\021\216#\333\205\005\346\345\004(R\212m\210\013\307 \233G\010\241\266fwG\322\302jG\332\031\311\026\034\302q\217s\234\343\036\367\250\243\216>r\364q\217\374\004\376\001\351\231\225\rU\311\326j\247g\246\273\247\373\373\276\021z^\336z\266\261\213\026\212\305yV,\026\027\357\216\\A\313\313h\375\017\344\023\213v\210\337E5\342\021\037sb#\263\213\250\217-\227\030\246K\255\267F\325\331G\013v\003<\027G \310&.Qn>\335\273\203J\327\366\177\335\334\336\335\330y\2126\267\237>F[\016\343\257l\307\342\257\267\237mm\241\253Kh\353\361o\350\332\376<C\313\250\201\2756v\277\036\271tu\233r\202x\035s\264\326\345u\352!\207\251\374\216\251Kq\273\210q\037\222\021_9y\350\311\306\223\345\233?\337D\330\203\343\311\033bq\206X\333\264\\\314\030a\210V\221\331v\\\356x\210w\233\204\225\320f\025ui\033y\004\352\345\0245\301\357\333\000^\047\036b\204+\003\025\261\347Q\216\271C=\003\302\035\257VD\266\003\305r\247CT\364\003\3542Rz\334T\036\330}\265\206]\027\233.y\365\312\361\370\025\004\237\327W\3206\365\310\353\327\307>j\021\333\266\001\211\211\3550\345\256\201\274ja\277CJ\315.\361\324Z\315rXb\331\340\211\260\"\306\306\034\243\252\343\022\264\340Q\324\301\256cC\3755\250\272J\333\236\275x\007\315\2636\257.\377|T\307:\000\265\336\330\241{\033\276O}E\204\242\340\250\224\047\345\207\033\306\243\315\355uc\273\374\307\306\256a<\351\356\303O\005\031\333d\237\357\220\252a\014\020 \006<\304\003\330\265\261\357p5V\333\236\245\306\006v<=R\273\355jW\0177\364\330\002v\217lN\230\212\032\210\305p\230aQ\237\266\201\033b\270\3244T+\006\367\3671\353z\226CK\307\273\314\3046\274\006\310\213\231\220D\375\014\006\333\304\244v\327\244\3245\273\220\334\262\352\330\007\352,We\204\2128H\226\230\330zk\271\224\201\302\\f\261\216\002\321\206\211M\222\257\312\372\3252|\202\335\301\366\240P\273\001Mi\212J\232\242\304\324\270\047\246*\213x\020\002\372\250\016\236\325d\250\327\314\267\352\026\3557\375\032\341u\2073\007\370\207\316U\025\272a\207\223\006s1H\222\273\016\274\035\322""\240\2008\365\034K\341\346\221=\325\rd\340\236>\2226\211G\031x7\325TC\346Q=0\347\235\2363\003\316I\014F\010D\001&F\342\254,\270>\0047\232\230\327\233\265&m6}\322Q\031|j&^I\036\237\326|\302\030\214\034\324N\354&\363}\023\002m\205\217O\232. \353\023\336\366=\325=\263\260g(a\036\033\245{\360?\001\227\343~i\320\276\246\013`\262\201 \233Tq\333\345\314\245\034\252a\355\006Wb\345uH\005\364\303k\324\211\036\034;\271u\035\320:\203_\233\350\017\333\333\363\0017\3751\200\322\304`-\367\330\370\317\361\377\263\003p\353\325d\017\316\376P\2163\247\203\353\301\256H\305\331\274XQ\263;\242\"lY\014sjeU^\226e\371\",\207/\2437\375\314A\352`\362\000\037yYrJ\362p5\232\213*\340{\230\277\333\277\336\257\364q\177\357\300\374\230\372\352\364M\242?\303JH\"8\346l\300DA\254\004\255\250|8\224\027w\017/^\353\235\355\267\342\323\331x\370LP\t\210\270%3a:\334\214\376\356\347\342L6X\013\366\004\026\25583\034\314\252HQ\206\334ui\207\363a\047\332\211Z\275\341\376\371\203\212\362\334\020\271\244\227\354\2308\tN*j,/\356\310\nx\027\243\\<1#O\311V\230\n\247\243T4\333+\304\223\227`z\"\274\035MD/zk\275\326\221\307\311p\047l\201O\356\323QH\234=\023\274\204\214m\371\233\304\260\220\006`\376\214\236\365\n\275\225^9\276\204\364\302_Q+N\237\016VTc\367\344\373\303\245{\375\307\037W\342\364\311\317SC#\243\203\346\206\303\363\200Zf$\370I\244D\356\270\356\263AK\317\307\306\305O2\245\240\033\r\252\252\327x\346\022`}+JG\345A\362\t\361H\266\342\321\031\231\212G\247\004\r_\036\226\356\367\361\047\r_Ul\312\212B\331\027\223\002\307\351\341\340\222\316\226>\365\201\005s\001l\215\006o\364\312\3549\t\245M\003F\3511\020A:\047\362p\334syCB\330HPP\313\047\304M\261\247\346\231\340Dp[\234\007$\253\341z\004\024OBa\300\363M8\007J=\223\2641\256\260?\2430_\225sP\306\304EI\243J\2045IS@\362\304\005\255\250\312\347\221!\200\276\006\232\300\361\304\264x\027\346\302E\020\307\314\345\303\3137z\253\375\302\247\231\271p%\236[\212\346!4\365\t\362\274QlD\205\350\027@{\220\345y\264\002\220\300\036\326\004\345\047\3421\325\315XN\361\177J\370\362""\007Ph\001\322\316\252d\263?\206\345x\266\020\346\303\337\243\262*J\225\017\345N@\323;\340\234\227\032\336\033\001\016\000\221l\360\273x \227C\036\335\007\025fg\3459\010{\320[\350\027\342\354\264`\262 o\207\343\240\233\363\275\312\341\320\264x\017b|\337+\034\016\375 \227\302\362\347\314\320\311,\344N\217\213\202\202\356{\310\331\021/\344\303P_\263\033z\272\003Y\340bh\354T\r\273@\312\224d\341\217\000\t\320\327\322\253qF_M\205\355\244\2263t628\374z\370\024$}n>\334\005i<\354\255(\t\371\212C\215\200\n\326\232\032\226\343\300\363\330\005\240#;\225\\\244\323\301-\361\235\270,\326\000\370|\230\224\240n\214\202A9\203\303\355\204\313Y9\270QJx_\340\371\347\313\227\177\001\337\362\234i";
-    PyObject *data = __Pyx_DecompressString(cstring, 1589, 1);
+    #if (CYTHON_COMPRESS_STRINGS) == 1 /* compression: zlib (2005 bytes) */
+static const char cstring[] = "x\332mTKw\323H\026\216\3014y\223\027y\360,\223\016!tl\342\220\004\006\350\356\343<\206\311!\035p\302\243i\206\243S\226\312\266@\226lU\331\216a1\275\324\262\226\265\324RK/\275\314\262\227Yj\311O\340\0370\367\226\2350sf|,U\251\352\336[\367~\337w\213\274\316\355\275\3329$wH\323\266\030\361\275&\047\354\310d\314\"\213\213\013|qqq\351\361\3402I\247\311\366o\304g\246\327`~\213\224\230\313|*\300\250\320\"\236OM\207\031\005\3073?\032E\373\210\334\261*`\2714\010N\026s\030\232A\334G$\263r\364\353&\271S\253S_0\237Ti\211-\2214\251z\234\333\005\207\021\263Lm\227Y\367*v\251\033\034\263Y&\025\352\326\251\003\2077l\326$\324j\330\234Y\273\373\207;\007/\311\356\376\313\347d\317\346\342\235e\233\342\375\376\253\275=r\357.\331{\276IV\216\0268D?\363\356\245~\367\336\276\047\030\021e*\310VK\224=\227\330\034\363\264\013\272$\247E\270\360!\030d\010F.y\261\363\"\275\366p\215P\027\022b\037\230)8\341\365\202\351P\316\031\047^\221\024\352\266#l\227\210V\225\361\014\331-\222\226W\047.b(<(\223\377\227\203(3\227p&pB\026\251\353z\202\n\333s\rp\267\335\322\"\261lHV\330\r\206\336\177\247\016g\231\347U\264\240\316\273-\3528\024\260z\367\316v\3052\201\327\373e\262\357\271\354\375\3733\033\\\244\226e@`f\331\034\3155!ij\321*\306}\244\241\377y\301\332$M\352|Lk\334I\th\261~^]\331\314d\312\324)\246\321f\031\260\240\016K\027\204\317\030\200d\325\253\313\204\326\205\227.\332\002\351I\227\031\265\000\251;U\237\245WWV\327\323+\353\344\047r:s( !\370\222>\377\236I\375\006\313T[\314\305\234J&\360\250g\026dJ(\n\314\242\202\222\242\rZ\270\343z\244A\035\333\322\271rR\364\352\256\265\364\210,\360\272(\246\037\236\342\260\rDmW\016\274\346\216\357{>\n\001%p\n\305\213\334\323\035\343\331\356\376\266\261\237\373m\347\3200^\264\216\340A\047c\237\035\211\003V4\214\036\003\314\200\037s\201v=9\262\005\216\305\272k\342X\001\204\364\350YuG\233\272\264\242GP\263s:\027\214\243WO\364\206\315\r\323\363\001\000P\265\341x\005\003K1\204\177Dy\3135m/s\266\313\013\324\202\277\001\210\332\026\366\020;\375\344\005\210\211\217\301\301""\232\025<\253U\360<\247\320\202\263L \316\007%\231\016\036\000\t\n\350DV\240\346G\323\36183\235:\374\2731M\317\341&oX\010\260\005\255\000T\3527\356~\237\031>\243No[\223\215\203\256\305\252@\335\232\305\214f\261;\325\324t\247\230*s\301\023$\314\334\022&\204\372+\366~\017\272C\271T\370\210w\307Q\325/1Q\266\005\267O\353\005\325\002^\230\237\206\311\026\254\302?\262VWA\016\204\024e\307\026\016\310\267\342Ad\317\265M\204\335eM\254\036B\nW\247\343U\231\353q\360\301v\347\366\047v:j4\253h\243ip==\340\216\3663 \233\356\2043\006\241\000X\243k\2143\270\022\030\255T\251(WKU\257\njo\340\203Q|\257\320\265\354\306\362\275\222\3178\207Q@\0273\253\312}\277\000\316\026b\353\263\252\003\024\201\201\317D\335w!%\314\212\233\3245P\366g\223\314\023\270M\241\365\177\311\364\340\322\354cf\200\262\005\234[\254H\353\216\340\216\047t\213\352\227.\021R\345\365\212\300\356\020eX\000\275\301\337(3=\330V\367\232\251W\001j\326\200\026\343\360\324\231~\361f\223\372n\323\007\360\365\313\000\311t\047\274\346\234M\376\047\267\377\263\003T\351\325\356\036d\361g.\356\037\nV\203C\231\210\207\047e\026\277\036\311\274\264\324b8\216+\017\324-\225So\302\\\3706\372\320\351?N\034_>\246\247V\246\232V\"|\020\315Gy\260=\231|\334Y\355\344;\264\323<.\374\225\370n\364\037\201~\017\363!\213\340\230K\001\227)\231\rj2+\363Q\356\244oR>>\271\261\322\276\324\251\305C\303\361\300H\220\017\230\\W\375a2\334\215\376\331\031\217\373\207\203\255\240)\251\254\305\375\003\301\034z\313\034\304/++\\\010\033\321ATk\017t\256\035\347\321rG\216w\353\031\036\223\027\300\010\275\306&\345#\225\007\353\305h<\236\232U\027U-L\2043Q\"\232k\247\342\3137\341\363|\270\021MEo\332[\355\332\251\305\205\360 \254\201\315\370\227S\227xx$x\013\021\353jSQXH\0028\277G\257\332\251v\266\235\213o\022\275\360GT\213\223CA\026\013{\242>\237\334}\322y\376W6N^\370:\33578\332+n \274\006\310\365\017\006\267eB\216\237\345}\tP\301\357\261\ty[%\020\276\321\240\210\265\306\2637\001\357\365(\031\345z\301\247\3443U\213GgU\"\036\235\226^\370\366$\363K\207~\321\360\025""\345\256\312#\322\276\274,i\234\034\010n\352h\311\213\177\362`>\200\255\321\340\203^\231\273\252 \265\031\300(9\215\226c\240\206\344\270\234\2043_\253\373\nV\006\203\024.\237\227k\262\211\337\375\301\371`C^\0038\213\341v\004\\_\206\354\200\36058\014\362\035\351\3262\201\004\214 \360\017\324<\3442uCyQ>\242\232\251i`z\352\272\226V\376\353`\037\340_\002q\320xjF~\n\307\303%P\311\354\255\223[\367\333\017:\251/\263\363a6\236\277\033-\200k\342\013\304\371\200\224D\251\350o\000y/\312\353(\013\270\300\036\325,MN\305cX\322XO~)\225\375\372C\337\310\244\\TS\2207Ei$\345S\265\016|\355\000\353\177\264k\235d\047\327yy\254\325q\016\364\372\024\016\205iRm\001\354\3310\027\217M\001$\257T*\036\303| \300E\351\253+0\235\303\357\271\037\301d\356V\370cHA2@R\224\377\332\337w\345v\370R\247\272\006\271\017v\346;\007\035~<\0172\235K\205\223\341?\320*\322\035\005\0011\374\001\204\234T9\360\2740\014k\311\321@\343}1\250!a\014T\277%k\3007\020+\200\016=\035\n\326\201\033\235QB\316\250\304Y\305\361\310\270\034\227Kj\r\n\270\217iu\223F\047\275\363\223z\031N\205\207\000\346\325\366v\347|\047\333\311}\267@\211\341\353~@\341\360\236 \362q\262\327\273\270\365Pn\250\353\241\025e:\211xhV\r\205\017\243\215\366,t\353\32046\276\272\035\236\013oG\303@\322\020r14\247\256\235,l\264i<tU\323q\355\006\310\002\004Y\323\000\004\317d\355\313\314\025u7\334\ny\224\352i|F~\206\006\377\334N\235\364\341\326wd&d\n\221\371\001\322k\3107\232\255\376n\266\r@\221\343\205\243\245\210\250\036\202\320\247\025Gn\020\271\232^\215\373\365\225\207R\275\254\257\010(}\020`\333\010\047\302Ud-\276\272\000\340$\243\247\355,\266\245\217\010hA\241\263\356\323\0015\001(\217]\2072\206\247\273\227\023\222qN\336\002\232>\001\301\335\024\360\026:\220\ru\240jP\365\30004\217n\2169\325\273\247\260\324o\360\373\327\267o\377\006\255\223\234\r";
+    PyObject *data = __Pyx_DecompressString(cstring, 2005, 1);
     #define __Pyx_DecompressString_LZSS_UNUSED
     if (unlikely(!data)) __PYX_ERR(0, 1, __pyx_L1_error)
     const char* const bytes = __Pyx_PyBytes_AsString(data);
     #if !CYTHON_ASSUME_SAFE_MACROS
     if (likely(bytes)); else { Py_DECREF(data); __PYX_ERR(0, 1, __pyx_L1_error) }
     #endif
-    #elif (CYTHON_COMPRESS_STRINGS) > 0 && (CYTHON_COMPRESS_STRINGS) <= 90 /* compression: lzss (2033 bytes) */
-static const char cstring[] = "\377 VALUES \377(\047\047%s\047\047\047\377);\n, -- \377DM recov\377ery gene\377rated by\377 oracle_\377block_fi\337x (dm\047\000)\n\3362\000dele#\001ro\377w: .0x?I\377NSERT IN\377TO List[\377dict]NUL\377L /* LOB\377 0x%s - \277manuali\007*\377/Note th\377at Cytho\337n is ]\000ib~\206\002ly strJ\000\373er!\001n PEP\377-484 and\376\266\000jects s\377ubclasse\377s of bui\377ltin typ\377es. If y\337ou ne\324\000to\363 p%\000%\tthen\357 set\200\000e \047\377annotati\367on_<\000ing\047w di\235 tiv\242\000\377o False.\373Op\036\001al[Ca\377llable[[\337int, \002\000],\177 None]]\033\006\336\021\001add_V\000ed\363is+\001\304\"/car\177ve.pyen?\001\257gcis\004\003d\200\000 \375a\225Adata f\377ile (no _valid\275\000g\344\000\377found): \177%sutf-8\200\005\375D\363 DmRowE\217rror\205A\377!\247\005P\377AGE_KIND\377_NAMES__\347Pyx\001\0001\001_Ne\177xtRef__\373\004\377e____ent\273er\004\002xit\r\001f\367unc\025\001main\336\003\002odul&\002na\345m.\002q\333@\004\005tes\3742\001\246d_is_co\367rou\231@e_lo\377b_page_t\377rxasynci{o.\025\006sbad\000\000\315_\334`sbB\000\000\001_s\376:\000ebodybo\357olbyZ\000cch\373ar\270@cline\375_\217\000traceb\377ackclose\177colscsv\301!?decode\000\003R\001>\000\007_real\030\004\317\204\004\023dm\322\000\347\204\002.\236B\005\003\251\001\231s\020\003\223\001enO\000\235`f\273ff\000\000ff7\003\003h\367gbk\302\205\001xprg\177ethitsi\227`\370\367\000\307A\354\002items\367lay\205 litl\366\325`mo\361`onic\256\300!new\312\001n\214@n~n\002openos\263 \331p\253!\256\"no\265\"si\313ze\221\002_e\000\003\003se\321e3\000\221 \327\"p\232!_s\375t\340\000mpathp\377gpopprev}_?\000robe_>\007\377rogressp\377rotected_psrrb\231 d\234!\357repl\327 ret\367urn\221Ascan\371_\225\204\001\000\006.<loc\237als>.\370\004\252Bs\377endsetde\377faultslo\377tstrsumt>\261\205\001throw\374@\377@\373_h\374`rx_id\376\360\205\003vvalsva\367lue\000\002swwr\344\265 \000\002_\320@\003\003sql\240\000\006n\016\007\020\354 B\002r\000\003o\377w\200A\330\010\013\2102\377\210S\220\001\330\014""\023\220\3751\n\001:\220Q\220d\230\367\047\240\021\016\0017\230\"\230\377A\230W\240A\240Y\250\377j\270\010\300\001\300\025\300\375a\036\005c\230\026\230t\240\3377\250#\250Q;\000\320\023\377;\2702\270Q\270a\270\237w\300b\310\001\033\007>\010X\337\240Q\240e\250d\000\017\210\377s\220!\2201\210q\250\377A\320\000\023\220;\320\036\3770\260\017\270q\330\013\014\377\330\t\r\210Q\210e\220\3775\230\010\240\004\240I\250\377\\\270\021\330\010\014\210C\377\210w\220a\220q\330\010\267\t\210\0316\001\220A\244\000h\377\230d\240%\240v\250R\377\250q\260\t\270\034\300Q\366&\001E\220\265\0021\330\014\020\363\220\005\311\0002\001\020\023\220:\373\230Q+\000\047\250\021\330\024\377\030\230\007\230q\240\001\240\377\027\250\001\250\031\260!\330\373\025\037\014\000\003\2406\250\024\277\250W\260C\260q\032\005\005o\240R\240q!\000\021\340+\005\337\330\014\r\210Y\205\000u\230\327B\230aA\000\004\226 X\250\377U\260!\2601\260A\330\373\037 \257\000A\240Z\250q\337\330\004\013\2101\325\001<\230\377{\320*<\270O\3101\377\330\004\005\360\026\000\n\016\356\326\004\t\240\034\263 \010\n\210\337&\220\001\220\021\257\006\017\210\375q\013\002\020\022\220&\230\001\335\230\201@\016\210f\350\001\330\030}\037\351 5\250\004\250AV\004\377\024\220K\230q\330\016\030\377\230\001\330\016\026\220o\240\177Y\320.>\270a\340\272\"\357f\220I\230\212 \017\210r\377\220\025\220a\330\004\t\210\375\037I\002\004\007\200s\210#\335\210\245 \016\210j[\002\031\033\265\230\230\000\027\327 \004\020\202`\004\367\021\220\023\330 V\2303\230\3364\000\n\210!\330\024\000\003\220\3674\220w\014\001\010\210\003\210\3676\220\034\307 f\240D\250v\340@\025\220\360 \013\2104e\000\352\254`\r\371#\022\305`\014\r\330\356\361 7\230#\204\000\024\036\230_o\250Q\250a\240B\026\342@{\024\035\315bQ\360\n\000\370 \375g\221`a\330\024\027\220z\357\240\021\240)\232`\030\"\320\377\"3\2607\270!\340\030\377#\2401\330#*\250%\326\335@\001\340E\000j\212A\250!s\2509\353 ?\004V\2501\220 \374a\000\214A\001\330\023\024\330\020\366\312\001\020\021\374A\007\220r\230w\032\2407/""\0001\330\031I\001\377\031$\240A\330\031!\240\037\023\240H\250A\221\001\374\204\001\250`\265\024\315`R*\000\023\230\332\"3\367\210a\210\302@\014\210H\220\377F\230-\240t\250>\270\277\021\330\014\031\230\0334\000F\377\260(\270!\330\014\027\220\177s\230!\2306\240\022\265`\377\034\260Q\320\000\027\220{\377\240%\240{\260!\320\000\377\032\230*\240A\360\010\000\267\005\014\210\365@\022\220\303 \010\373\210\006Q\000v\220W\230G\271\240\342\205\002_\001v\220RC\000\"\324q\000\255 \010\200\001S\362@\026\230\177s\240$\240a\330\010\212`\355\330\022\001\330\010\226\206\002\014\210E\326\312A\220q\326\204\001\nv\0042\240\377T\250\021\330\033%\240S>\230`G\2601\330\014\361A\301@\361\330\376\001\324\000\r\001q\220\t\230m\022\345@\020\035\223`\014\026\303\205\003\377\013\2105\220\002\220\"\220\005C\366 \023\223 \177\001\256\205\001\203!)\0013\010\013\351@\307B\031\230\313\205\004\322\204\001\177\377\377\377\377\177\377\377";
-    PyObject *data = __Pyx_DecompressString_LZSS(cstring, 2033, 2381);
+    #elif (CYTHON_COMPRESS_STRINGS) > 0 && (CYTHON_COMPRESS_STRINGS) <= 90 /* compression: lzss (2622 bytes) */
+static const char cstring[] = "\377 VALUES \377( wide r\377ows exce\377ed \047\047%s\047\377\047\047);\n, -\377- DM rec\377overy ge\337nerat\"\000by\377 oracle_\377block_fi\337x (dm\047\000)\n\2362\000dele#\001U\000:\377 .0x?B (\377quarter \377page) - \377possible\377 chained\317/migW\003\212\001, \277manualz\000v\377iew advi\377sedINSER\377T INTO L\377ist[dict\377]NULL /*\377 LOB 0x%\361s[\0005\006\264\004*/No\377te that \377Cython i\333s \245\000ib\316\002ly\217 strJ\000\237\000\"\000n\377 PEP-484\357 and\376\000jec\377ts subcl\377asses of\377 builtin\377 types. \377If you n\326\300!to\344\000s$\nth\277en set\200\000e\377 \047annota\337tion_<\000in\337g\047 di\345 ti\375v\242\000o Fals\357e.Op\036\001al[\337Calla\251 [[\337int, \002\000],\177 None]]\033\006\336\021\001add_V\000ed\363is+\001\214B-ada\356E\000ve:\366\"=%d\177B walk-\363\"\373 g\224@d=20B\177..half-\233A\375,\211 ale-bt\367ree\242 dup,\377 auto-fi}t\251a-head\311@\377(pre-202\1775-05 + \002\005\273la\207 ts)\214b/\377carve.py\233en\277\001gc\305@\005\002d\366\200  a\335adata\367 fi\211`(no \337valid\242bs \377found): \177%sutf-8\200%\375D\363@DmRowE\217rror\205a\377A\247%P\377AGE_KIND\377_NAMES__\347Pyx\001\0001\001_Ne\177xtRef__\373$\377e____ent\273er\004\002xit\r\001f\367unc\025\001main\336\003\002odul&\002na\275m.\002qual\004\005t\363es2\001\356\204\004_is_\337corou\231`e_\357lob_\356\204\001_tr\377xasyncio\275.\025\006sbad\000\000__rowid\300\205\001e\007\005\263sbQ\000\000\001_sI\000e\377bodybool\373byi\000cchar~\307`cline_\236\000\377tracebac\377kclosecl\371u\000\000N\003colsc\367svd\335!deco\343de\000\003n\001\000\007_re\363al\030\004\037\000uped&\272\206\004dm\365\000\322\206\002.\301B\005\003\262\276\206\001s\020\003\265\207\001enV\000i\237ngeng\215\001\374af\273ff\000\000ff7\003\003h\367gbk\270\207\001xprg\177ethitsi\350\005\307int\255 \375A\242\"it\277emskey\274cl\376P\000thlitli\377vemonotownic\377!new\372\001\365n\313@n\212\002open\363os\362 \246\210\001size\314\000\005\331!sp\361\207\001\202Bno\310\211B\036\001\302""\002_\213\000\003\003se\321eH\000\326 \253Bp\337!_s\375t\230 mpathp\377gpopprev\372\000\001_C\000robe_\376B\007rogress\377protecte\277dpsrrb\325 d\236\330!repl\240@\036\000r\377eturnrow>\356\211\001scan_\363\204\001\000\006\377.<locals\343>.\250$\371B\226\001sen\377dsetdefa\377ultslotswtal\366`ale\336\002\177strsumt\242\207\001\237throw\355`\360`_\267hex\003\001id\341\207\003u\377pdatevva\177lsvalue\000\002\377swwarnwr\344\372 \000\002_\260`\003\003sql\240\000\006\213\016\007\020\250@B\002r\000\003o\377w\200A\330\010\013\2102\377\210S\220\001\330\014\023\220\3751\n\001:\220Q\220d\230\367\047\240\021\016\0017\230\"\230\377A\230W\240A\240Y\250\377j\270\010\300\001\300\025\300\375a\036\005c\230\026\230t\240\3377\250#\250Q;\000\320\023\377;\2702\270Q\270a\270\237w\300b\310\001\033\007>\010X\337\240Q\240e\250d\000\017\210\377s\220!\2201\210q\220\3771\220Q\250A\320\000\023\377\220;\320\0360\260\017\270\377q\330\013\014\330\t\r\210\377Q\210e\2205\230\010\240\377\004\240I\250\\\270\021\330\377\010\014\210C\210w\220a\177\220q\330\010\t\210\031:\001\373\220A\250\000h\230d\240%\377\240v\250R\250q\260\to\270\034\300Q&\001E\220\271\002?1\330\014\020\220\005\315\0002\001\277\020\023\220:\230Q+\000\047\377\250\021\330\024\030\230\007\230\377q\240\001\240\027\250\001\250\277\031\260!\330\025\037\014\000\003\377\2406\250\024\250W\260C\373\260q\032\005\005\240R\240q\366!\000\021\340+\005\330\014\r\210}Y\205\000u\230B\230aA\000\375\004\232 X\250U\260!\260\2771\260A\330\037 \257\000A\377\240Z\250q\330\004\013\210\3751\325\001<\230{\320*<\377\270O\3101\330\004\005\360\357\026\000\n\016\326\004\t\240\034\376\267 \010\n\210&\220\001\220\345\021\257\006\017\223 \014\001\020\022\220\357&\230\001\230\205@\016\210f\356\350\001\330\030\037\355 5\250\004\373\250AV\004\024\220K\230q\377\330\016\030\230\001\330\016\026\377\220o\240Y\320.>\270{a\340\272\"f\220I\230\212 \377\017\210r\220\025\220a\330\357\004\t\210\037I\002\004\007\200\357s\210#\210\245 \016\210j\256[\002\031\033\230\230\000\027""\327 \004\365\026&\001\020\213`\004\021\220\023\336\335 V\2303\2309\000\n\210\377!\330\004\020\220\003\2204\373\220w\014\001\010\210\003\2106{\220\034\314 f\240D\250\351@;\025\220\365 \013\2104j\000\265`u\r\376#\022\316`\014\r\330\366 \3677\230#\211\000\024\036\230o\257\250Q\250a\245B\026\347@\024\275\035\326bQ\360\n\000\375 g\376\232`a\330\024\027\220z\240\367\021\240)\243`\030\"\320\"\3773\2607\270!\340\030#\177\2401\330#*\250%\342@\353\001\340E\000j\217A\250!\25099\360 ?\004V\2501\225 a\000~\221A\001\330\023\024\330\020\317\001\375\020\301\204\004!\2301\360\006\000\277\r\023\220\047\230\024\204`a\276\227a\004\220G\2305\337`E\376\363@Z\260q\270\004\270A\367\270T\300\231b\002\230\"\230\371Gr\000\246`\004\230C\230t\177\2401\240A\330\020\024\360`\237U\230!\330\020\214\001\331`\007\257\220r\230\032\230\000\031\234\001\031\375$ \000\031\"\240$\240a\374\260`\242@\250Q\360\010\000\032\337&\240T\250\021\250\0004\250\377q\260\n\270#\270R\270\377s\300#\300Q\330\031!?\240\023\240H\250A\216!\202\206\001\3271\330\014[\001RP\000\023\230\335A7\000\005\014\210\257`\016\210\376\271@\010\210\007\210q\330\010\377\016\210e\2201\220C\220=q\355@\010\017\210t\214@\006\002\347\013\2105\231@\351\204\002\001\220\027\355\230\307\206\0027\230\357\000\330\r\021\377\220\021\220)\2304\230t\223\2403\223\001\215\205\001\007;\002\025\002+\377\230T\240\024\240S\250\001\377\250\033\260D\270\003\2701\343\270A\030\007\274\204\001\301\204\0013\210a\234z\000\212dQ\330\004\265\206\004\334\204\0018\377\2206\230\035\240d\250.\377\270\001\330\013\030\230\013\240\3778\2506\260\030\270\021\330\377\013\026\220c\230\021\230&\377\240\002\240&\250\014\260A\373\330\013\333a\013\031\230\034\320\177%6\260a\330\013\033\212Bw\034\036\230N\000\007\200q\374\002\377\210K\220q\340\027\032\230\177*\240C\240s\250!\272\205\004\377\027\220{\240%\240{\260\347!\320\000\027\001\220\047\022\220!\337\330\004\010\210\006\234\000v\220\335W\251B\010\013\210\252\001v\220WR\220s\266\210\001\330\374`\010\261A\177S\230\001\230\026\230s""\230Am\330\267 q\330\022\001\330\010\356\210\002\267\014\210E\236\205\001\220q\252\207\001\n\276\264 6\240\022\2402\262A\330\373\033%\232 \004\250G\2601[\330\014\305\205\001\023\220\202`\021\244B\376\r\001q\220\t\230\022\2301\377\330\020\035\230Q\330\014\026\\\227\210\003\211A\002\220\"\244@z\336@\371A~\002\202\210\001R\220v\230R\377\230q\360\006\000\t\014\210\2336\220\230\205\002\031\230\241\210\004\250\207\001\377?\377\377\377\177\377\377";
+    PyObject *data = __Pyx_DecompressString_LZSS(cstring, 2622, 3068);
     #define __Pyx_DecompressString_UNUSED
     if (unlikely(!data)) __PYX_ERR(0, 1, __pyx_L1_error)
     const char* const bytes = __Pyx_PyBytes_AsString(data);
     #if !CYTHON_ASSUME_SAFE_MACROS
     if (likely(bytes)); else { Py_DECREF(data); __PYX_ERR(0, 1, __pyx_L1_error) }
     #endif
-    #else /* compression: none (2381 bytes) */
-static const char bytes[] = " VALUES (\047\047%s\047\047\047);\n, -- DM recovery generated by oracle_block_fix (dmrec)\n-- deleted row: .0x?INSERT INTO List[dict]NULL /* LOB 0x%s - manual recovery */Note that Cython is deliberately stricter than PEP-484 and rejects subclasses of builtin types. If you need to pass subclasses then set the \047annotation_typing\047 directive to False.Optional[Callable[[int, int], None]]Optional[int]add_notedisabledmrec/carve.pyenablegcisenablednot a DM data file (no valid pages found): %sutf-8CallableDictDmRowErrorListNULLOptionalPAGE_KIND_NAMES__Pyx_PyDict_NextRef__annotate____enter____exit____func____main____module____name____qualname____test___deleted_is_coroutine_lob_page_trxasyncio.coroutinesbadbad_rowsbestbest_scorebodyboolbytesccharsetcline_in_tracebackclosecolscsvdatadecodedecode_rowdecode_row_realdecodeddeleteddmduldmrec.carvedmrec.pagesdmrec.rowsencodingffffffff7ffffffhgbkgenexprgethitsiintis_data_pageitemslayoutlitlivemonotonicnamenewlinenextnpagesopenosoutppagepage_nopage_sizepages_hitpages_seenparse_pageparse_streampathpgpopprev_noprobe_page_sizeprogressprotectedpsrrbreadrealreplacereturnrowsscan_filescan_file.<locals>.genexprscoresendsetdefaultslotstrsumtablethrowtrxtrx_hextrx_idtypingvvalsvaluevalueswwritewrite_csvwrite_sqlwrite_sql.<locals>.genexprwrite_sql.<locals>.litwriterwriterow\200A\330\010\013\2102\210S\220\001\330\014\023\2201\330\010\013\210:\220Q\220d\230\047\240\021\330\014\023\2207\230\"\230A\230W\240A\240Y\250j\270\010\300\001\300\025\300a\330\010\013\210:\220Q\220c\230\026\230t\2407\250#\250Q\330\014\023\320\023;\2702\270Q\270a\270w\300b\310\001\330\010\013\210:\220Q\220c\230\021\330\014\023\2207\230\"\230A\230X\240Q\240e\2501\330\010\017\210s\220!\2201\210q\250A\320\000\023\220;\320\0360\260\017\270q\330\013\014\330\t\r\210Q\210e\2205\230\010\240\004\240I\250\\\270\021\330\010\014\210C\210w\220a\220q\330\010\t\210\031\220!\2201\220A\220Q\220h\230d\240%\240v\250R\250q\260\t\270\034\300Q\330\010\014\210E\220\021\330\014\023\2201\330""\014\020\220\005\220Q\220a\220q\330\020\023\220:\230Q\230d\240\047\250\021\330\024\030\230\007\230q\240\001\240\027\250\001\250\031\260!\330\025\037\230q\240\003\2406\250\024\250W\260C\260q\330\024\030\230\007\230q\240\005\240R\240q\250\001\250\021\340\024\030\230\007\230q\240\001\330\014\r\210Y\220a\220u\230B\230a\230q\240\004\240A\240X\250U\260!\2601\260A\330\037 \240\004\240A\240Z\250q\330\004\013\2101\320\000\023\220<\230{\320*<\270O\3101\330\004\005\360\026\000\n\016\210Q\210e\2205\230\t\240\034\250Q\330\010\n\210&\220\001\220\021\330\010\014\210E\220\021\330\014\017\210q\220\001\220\021\330\020\022\220&\230\001\230\021\330\014\016\210f\220A\220Q\330\030\037\230t\2405\250\004\250A\330\004\013\2101\320\000\024\220K\230q\330\016\030\230\001\330\016\026\220o\240Y\320.>\270a\340\t\r\210Q\210f\220I\230Q\330\010\017\210r\220\025\220a\330\004\t\210\037\230\001\230\021\330\004\007\200s\210#\210Q\330\010\016\210j\230\001\230\021\330\031\033\2301\330\004\027\220q\330\004\020\220\001\330\004\021\220\023\220A\220V\2303\230a\330\004\n\210!\330\004\020\220\003\2204\220w\230a\330\004\010\210\003\2106\220\034\230Q\230f\240D\250\001\330\010\025\220Q\330\010\013\2104\210r\220\021\330\014\r\330\010\014\210E\220\022\2201\330\014\r\330\020\023\2207\230#\230Q\330\024\036\230o\250Q\250a\250q\260\t\270\026\270q\330\024\035\230W\240A\240Q\360\n\000\025\037\230g\240Q\240a\330\024\027\220z\240\021\240)\2501\330\030\"\320\"3\2607\270!\340\030#\2401\330#*\250%\250q\260\001\340\024\036\230j\250\001\250\021\250!\2509\260A\330\024\035\230W\240A\240V\2501\250A\330\024\036\230a\230q\240\001\330\023\024\330\020\027\220q\330\020\021\330\014\020\220\007\220r\230\032\2407\250!\2501\330\031#\2401\330\031$\240A\330\031!\240\023\240H\250A\250Q\250a\330\010\013\2101\330\014\024\220A\220R\220r\230\023\230A\330\004\013\2103\210a\210q\330\004\014\210H\220F\230-\240t\250>\270\021\330\014\031\230\033\240H\250F\260(\270!\330\014\027\220s\230!\2306\240\022\2406\250\034\260Q\320\000\027\220{\240%\240{\260!""\320\000\032\230*\240A\360\010\000\005\014\2101\330\004\022\220!\330\004\010\210\006\210a\210v\220W\230G\2401\330\010\013\2103\210a\210v\220R\220s\230\"\230A\330\014\r\330\010\024\220A\220S\230\001\230\026\230s\240$\240a\330\010\017\210q\330\010\024\220A\330\010\023\2201\330\010\014\210E\220\025\220a\220q\330\014\020\220\n\230!\2306\240\022\2402\240T\250\021\330\033%\240S\250\004\250G\2601\330\014\017\210r\220\023\220A\330\020\021\330\014\024\220A\330\014\017\210q\220\t\230\022\2301\330\020\035\230Q\330\014\026\220a\220q\330\010\013\2105\220\002\220\"\220C\220z\240\023\240A\330\014\r\330\010\020\220\005\220R\220r\230\022\2301\330\010\013\2106\220\022\2201\330\014\031\230\021\330\014\023\2201\330\004\013\2101\377\377\377\377\177\377\377";
+    #else /* compression: none (3068 bytes) */
+static const char bytes[] = " VALUES ( wide rows exceed \047\047%s\047\047\047);\n, -- DM recovery generated by oracle_block_fix (dmrec)\n-- deleted row: .0x?B (quarter page) - possible chained/migrated rows, manual review advisedINSERT INTO List[dict]NULL /* LOB 0x%s - manual recovery */Note that Cython is deliberately stricter than PEP-484 and rejects subclasses of builtin types. If you need to pass subclasses then set the \047annotation_typing\047 directive to False.Optional[Callable[[int, int], None]]Optional[int]add_notedisabledmrec-adaptive: page=%dB walk-chain guard=20B..half-page, stale-btree dedup, auto-fit row-header (pre-2025-05 + 2025-05 layouts)dmrec/carve.pyenablegcisenablednot a DM data file (no valid pages found): %sutf-8CallableDictDmRowErrorListNULLOptionalPAGE_KIND_NAMES__Pyx_PyDict_NextRef__annotate____enter____exit____func____main____module____name____qualname____test___deleted_is_coroutine_lob_page_trxasyncio.coroutinesbadbad_rowid_fixedbad_rowsbestbest_scorebodyboolbytesccharsetcline_in_tracebackclosecluclu_rowidcolscsvddatadecodedecode_rowdecode_row_realdecodeddedupeddeleteddmduldmrec.carvedmrec.pagesdmrec.rowsencodingengine_noteffffffff7ffffffhgbkgenexprgethitsiid_fixedintis_data_pageitemskeylayoutlengthlitlivemonotonicnamenewlinenextnpagesopenosoutoversizeoversize_rowsppagepage_nopage_sizepages_hitpages_seenparse_pageparse_streampathpgpopprevprev_noprobe_page_sizeprogressprotectedpsrrbreadrealreplaceresreturnrowrowsscan_filescan_file.<locals>.genexprscoreseensendsetdefaultslotstalestale_rowsstrsumtablethrowtrxtrx_hextrx_idtypingupdatevvalsvaluevalueswwarnwritewrite_csvwrite_sqlwrite_sql.<locals>.genexprwrite_sql.<locals>.litwriterwriterow\200A\330\010\013\2102\210S\220\001\330\014\023\2201\330\010\013\210:\220Q\220d\230\047\240\021\330\014\023\2207\230\"\230A\230W\240A\240Y\250j\270\010\300\001\300\025\300a\330\010\013\210:\220Q\220c\230\026\230t\2407\250#\250Q\330\014\023\320\023;\2702\270Q\270a\270w\300b\310\001\330\010\013\210:\220Q\220c\230\021\330\014\023\2207""\230\"\230A\230X\240Q\240e\2501\330\010\017\210s\220!\2201\210q\2201\220Q\250A\320\000\023\220;\320\0360\260\017\270q\330\013\014\330\t\r\210Q\210e\2205\230\010\240\004\240I\250\\\270\021\330\010\014\210C\210w\220a\220q\330\010\t\210\031\220!\2201\220A\220Q\220h\230d\240%\240v\250R\250q\260\t\270\034\300Q\330\010\014\210E\220\021\330\014\023\2201\330\014\020\220\005\220Q\220a\220q\330\020\023\220:\230Q\230d\240\047\250\021\330\024\030\230\007\230q\240\001\240\027\250\001\250\031\260!\330\025\037\230q\240\003\2406\250\024\250W\260C\260q\330\024\030\230\007\230q\240\005\240R\240q\250\001\250\021\340\024\030\230\007\230q\240\001\330\014\r\210Y\220a\220u\230B\230a\230q\240\004\240A\240X\250U\260!\2601\260A\330\037 \240\004\240A\240Z\250q\330\004\013\2101\320\000\023\220<\230{\320*<\270O\3101\330\004\005\360\026\000\n\016\210Q\210e\2205\230\t\240\034\250Q\330\010\n\210&\220\001\220\021\330\010\014\210E\220\021\330\014\017\210q\220\001\220\021\330\020\022\220&\230\001\230\021\330\014\016\210f\220A\220Q\330\030\037\230t\2405\250\004\250A\330\004\013\2101\320\000\024\220K\230q\330\016\030\230\001\330\016\026\220o\240Y\320.>\270a\340\t\r\210Q\210f\220I\230Q\330\010\017\210r\220\025\220a\330\004\t\210\037\230\001\230\021\330\004\007\200s\210#\210Q\330\010\016\210j\230\001\230\021\330\031\033\2301\330\004\027\220q\330\004\026\220a\330\004\020\220\001\330\004\021\220\023\220A\220V\2303\230a\330\004\n\210!\330\004\020\220\003\2204\220w\230a\330\004\010\210\003\2106\220\034\230Q\230f\240D\250\001\330\010\025\220Q\330\010\013\2104\210r\220\021\330\014\r\330\010\014\210E\220\022\2201\330\014\r\330\020\023\2207\230#\230Q\330\024\036\230o\250Q\250a\250q\260\t\270\026\270q\330\024\035\230W\240A\240Q\360\n\000\025\037\230g\240Q\240a\330\024\027\220z\240\021\240)\2501\330\030\"\320\"3\2607\270!\340\030#\2401\330#*\250%\250q\260\001\340\024\036\230j\250\001\250\021\250!\2509\260A\330\024\035\230W\240A\240V\2501\250A\330\024\036\230a\230q\240\001\330\023\024\330\020\027\220q\330\020\021""\330\014\023\2207\230!\2301\360\006\000\r\023\220\047\230\024\230Q\230a\330\014\020\220\004\220G\2305\240\004\240E\250\024\250Z\260q\270\004\270A\270T\300\021\330\024\030\230\002\230\"\230G\2401\330\024\030\230\004\230C\230t\2401\240A\330\020\024\220A\220U\230!\330\020#\2401\330\014\020\220\007\220r\230\032\2401\330\031#\2401\330\031$\240A\330\031\"\240$\240a\240q\250\004\250A\250Q\360\010\000\032&\240T\250\021\250!\2504\250q\260\n\270#\270R\270s\300#\300Q\330\031!\240\023\240H\250A\250Q\250a\330\010\013\2101\330\014\024\220A\220R\220r\230\023\230A\360\010\000\005\014\2101\330\004\016\210a\330\004\010\210\007\210q\330\010\016\210e\2201\220C\220q\230\001\330\010\017\210t\2204\220q\230\001\330\010\013\2105\220\003\2201\330\014\020\220\001\220\027\230\001\330\014\023\2207\230!\2301\330\r\021\220\021\220)\2304\230t\2403\240a\240q\330\014\020\220\007\220q\230\001\330\r\021\220\021\220+\230T\240\024\240S\250\001\250\033\260D\270\003\2701\270A\330\014\020\220\007\220q\230\001\330\004\013\2101\330\004\013\2103\210a\210q\330\004\021\220\023\220A\220Q\330\004\017\210s\220!\2201\330\004\013\2108\2206\230\035\240d\250.\270\001\330\013\030\230\013\2408\2506\260\030\270\021\330\013\026\220c\230\021\230&\240\002\240&\250\014\260A\330\013\027\220q\330\013\031\230\034\320%6\260a\330\013\033\2301\360\006\000\034\036\230Q\330\004\007\200q\330\010\013\2101\210K\220q\340\027\032\230*\240C\240s\250!\330\004\013\2101\320\000\027\220{\240%\240{\260!\320\000\032\230*\240A\360\010\000\005\014\2101\330\004\022\220!\330\004\010\210\006\210a\210v\220W\230G\2401\330\010\013\2103\210a\210v\220R\220s\230\"\230A\330\014\r\330\010\024\220A\220S\230\001\230\026\230s\240$\240a\330\010\017\210q\330\010\024\220A\330\010\023\2201\330\010\014\210E\220\025\220a\220q\330\014\020\220\n\230!\2306\240\022\2402\240T\250\021\330\033%\240S\250\004\250G\2601\330\014\017\210r\220\023\220A\330\020\021\330\014\024\220A\330\014\017\210q\220\t\230\022\2301\330\020\035\230Q\330\014\026\220a\220q\330\010\013\2105\220""\002\220\"\220C\220z\240\023\240A\330\014\r\330\010\020\220\005\220R\220v\230R\230q\360\006\000\t\014\2106\220\022\2201\330\014\031\230\021\330\014\023\2201\330\004\013\2101\377\377\377\377\177\377\377";
     PyObject *data = NULL;
     #define __Pyx_DecompressString_UNUSED
     #define __Pyx_DecompressString_LZSS_UNUSED
     #endif
     PyObject **stringtab = __pyx_mstate->__pyx_string_tab;
     Py_ssize_t pos = 0;
-    for (int i = 0; i < 143; i++) {
+    for (int i = 0; i < 165; i++) {
       Py_ssize_t bytes_length = str_length_index[i].length;
       PyObject *string = PyUnicode_DecodeUTF8(bytes + pos, bytes_length, NULL);
-      if (likely(string) && i >= 26) PyUnicode_InternInPlace(&string);
+      if (likely(string) && i >= 29) PyUnicode_InternInPlace(&string);
       if (unlikely(!string)) {
         Py_XDECREF(data);
         __PYX_ERR(0, 1, __pyx_L1_error)
@@ -9691,8 +11355,8 @@ static const char bytes[] = " VALUES (\047\047%s\047\047\047);\n, -- DM recovery
       stringtab[i] = string;
       pos += bytes_length;
     }
-    for (int i = 143; i < 152; i++) {
-      Py_ssize_t bytes_length = bytes_length_index[i-143].length;
+    for (int i = 165; i < 176; i++) {
+      Py_ssize_t bytes_length = bytes_length_index[i-165].length;
       PyObject *string = PyBytes_FromStringAndSize(bytes + pos, bytes_length);
       stringtab[i] = string;
       pos += bytes_length;
@@ -9702,15 +11366,15 @@ static const char bytes[] = " VALUES (\047\047%s\047\047\047);\n, -- DM recovery
       }
     }
     Py_XDECREF(data);
-    for (Py_ssize_t i = 0; i < 152; i++) {
+    for (Py_ssize_t i = 0; i < 176; i++) {
       if (unlikely(PyObject_Hash(stringtab[i]) == -1)) {
         __PYX_ERR(0, 1, __pyx_L1_error)
       }
     }
     #if CYTHON_IMMORTAL_CONSTANTS
     {
-      PyObject **table = stringtab + 143;
-      for (Py_ssize_t i=0; i<9; ++i) {
+      PyObject **table = stringtab + 165;
+      for (Py_ssize_t i=0; i<11; ++i) {
         #if PY_VERSION_HEX >= 0x030F0000
         PyUnstable_SetImmortal(table[i]);
         #elif CYTHON_COMPILING_IN_CPYTHON_FREETHREADING
@@ -9733,18 +11397,19 @@ static const char bytes[] = " VALUES (\047\047%s\047\047\047);\n, -- DM recovery
   }
   {
     PyObject **numbertab = __pyx_mstate->__pyx_number_tab + 0;
-    int8_t const cint_constants_1[] = {0,-1,1,2,64};
+    int8_t const cint_constants_1[] = {0,-1,1,2,4,64};
     int16_t const cint_constants_2[] = {4096,8192,16384};
-    int32_t const cint_constants_4[] = {32768L};
-    for (int i = 0; i < 9; i++) {
-      numbertab[i] = PyLong_FromLong((i < 5 ? cint_constants_1[i - 0] : (i < 8 ? cint_constants_2[i - 5] : cint_constants_4[i - 8])));
+    int32_t const cint_constants_4[] = {32768L,65536L};
+    int64_t const cint_constants_8[] = {281474976710655LL};
+    for (int i = 0; i < 12; i++) {
+      numbertab[i] = PyLong_FromLongLong((i < 6 ? cint_constants_1[i - 0] : (i < 9 ? cint_constants_2[i - 6] : (i < 11 ? cint_constants_4[i - 9] : cint_constants_8[i - 11]))));
       if (unlikely(!numbertab[i])) __PYX_ERR(0, 1, __pyx_L1_error)
     }
   }
   #if CYTHON_IMMORTAL_CONSTANTS
   {
     PyObject **table = __pyx_mstate->__pyx_number_tab;
-    for (Py_ssize_t i=0; i<9; ++i) {
+    for (Py_ssize_t i=0; i<12; ++i) {
       #if PY_VERSION_HEX >= 0x030F0000
       PyUnstable_SetImmortal(table[i]);
       #elif CYTHON_COMPILING_IN_CPYTHON_FREETHREADING
@@ -9776,7 +11441,7 @@ typedef struct {
     unsigned int argcount : 3;
     unsigned int num_posonly_args : 1;
     unsigned int num_kwonly_args : 1;
-    unsigned int nlocals : 5;
+    unsigned int nlocals : 6;
     unsigned int flags : 10;
     unsigned int first_line : 8;
 } __Pyx_PyCode_New_function_description;
@@ -9798,44 +11463,54 @@ static int __Pyx_CreateCodeObjects(__pyx_mstatetype *__pyx_mstate) {
   PyObject* tuple_dedup_map = PyDict_New();
   if (unlikely(!tuple_dedup_map)) return -1;
   {
-    const __Pyx_PyCode_New_function_description descr = {0, 0, 0, 1, (unsigned int)(CO_OPTIMIZED|CO_NEWLOCALS|CO_GENERATOR), 89};
+    const __Pyx_PyCode_New_function_description descr = {0, 0, 0, 1, (unsigned int)(CO_OPTIMIZED|CO_NEWLOCALS|CO_GENERATOR), 122};
     PyObject* const varnames[] = {__pyx_mstate->__pyx_n_u_r};
     __pyx_mstate_global->__pyx_codeobj_tab[0] = __Pyx_PyCode_New(descr, varnames, __pyx_mstate->__pyx_kp_u_dmrec_carve_py, __pyx_mstate->__pyx_n_u_genexpr, __pyx_mstate->__pyx_kp_b_iso88591_q, tuple_dedup_map); if (unlikely(!__pyx_mstate_global->__pyx_codeobj_tab[0])) goto bad;
   }
   {
-    const __Pyx_PyCode_New_function_description descr = {3, 0, 0, 5, (unsigned int)(CO_OPTIMIZED|CO_NEWLOCALS|CO_GENERATOR), 95};
+    const __Pyx_PyCode_New_function_description descr = {0, 0, 0, 1, (unsigned int)(CO_OPTIMIZED|CO_NEWLOCALS|CO_GENERATOR), 123};
+    PyObject* const varnames[] = {__pyx_mstate->__pyx_n_u_r};
+    __pyx_mstate_global->__pyx_codeobj_tab[1] = __Pyx_PyCode_New(descr, varnames, __pyx_mstate->__pyx_kp_u_dmrec_carve_py, __pyx_mstate->__pyx_n_u_genexpr, __pyx_mstate->__pyx_kp_b_iso88591_Q, tuple_dedup_map); if (unlikely(!__pyx_mstate_global->__pyx_codeobj_tab[1])) goto bad;
+  }
+  {
+    const __Pyx_PyCode_New_function_description descr = {0, 0, 0, 1, (unsigned int)(CO_OPTIMIZED|CO_NEWLOCALS|CO_GENERATOR), 124};
+    PyObject* const varnames[] = {__pyx_mstate->__pyx_n_u_r};
+    __pyx_mstate_global->__pyx_codeobj_tab[2] = __Pyx_PyCode_New(descr, varnames, __pyx_mstate->__pyx_kp_u_dmrec_carve_py, __pyx_mstate->__pyx_n_u_genexpr, __pyx_mstate->__pyx_kp_b_iso88591_1, tuple_dedup_map); if (unlikely(!__pyx_mstate_global->__pyx_codeobj_tab[2])) goto bad;
+  }
+  {
+    const __Pyx_PyCode_New_function_description descr = {3, 0, 0, 5, (unsigned int)(CO_OPTIMIZED|CO_NEWLOCALS|CO_GENERATOR), 141};
     PyObject* const varnames[] = {__pyx_mstate->__pyx_n_u_data, __pyx_mstate->__pyx_n_u_ps, __pyx_mstate->__pyx_n_u_protected, __pyx_mstate->__pyx_n_u_i, __pyx_mstate->__pyx_n_u_p};
-    __pyx_mstate_global->__pyx_codeobj_tab[1] = __Pyx_PyCode_New(descr, varnames, __pyx_mstate->__pyx_kp_u_dmrec_carve_py, __pyx_mstate->__pyx_n_u_parse_stream, __pyx_mstate->__pyx_kp_b_iso88591__9, tuple_dedup_map); if (unlikely(!__pyx_mstate_global->__pyx_codeobj_tab[1])) goto bad;
+    __pyx_mstate_global->__pyx_codeobj_tab[3] = __Pyx_PyCode_New(descr, varnames, __pyx_mstate->__pyx_kp_u_dmrec_carve_py, __pyx_mstate->__pyx_n_u_parse_stream, __pyx_mstate->__pyx_kp_b_iso88591__9, tuple_dedup_map); if (unlikely(!__pyx_mstate_global->__pyx_codeobj_tab[3])) goto bad;
   }
   {
-    const __Pyx_PyCode_New_function_description descr = {0, 0, 0, 1, (unsigned int)(CO_OPTIMIZED|CO_NEWLOCALS|CO_GENERATOR), 139};
+    const __Pyx_PyCode_New_function_description descr = {0, 0, 0, 1, (unsigned int)(CO_OPTIMIZED|CO_NEWLOCALS|CO_GENERATOR), 185};
     PyObject* const varnames[] = {__pyx_mstate->__pyx_n_u_v};
-    __pyx_mstate_global->__pyx_codeobj_tab[2] = __Pyx_PyCode_New(descr, varnames, __pyx_mstate->__pyx_kp_u_dmrec_carve_py, __pyx_mstate->__pyx_n_u_genexpr, __pyx_mstate->__pyx_kp_b_iso88591_A, tuple_dedup_map); if (unlikely(!__pyx_mstate_global->__pyx_codeobj_tab[2])) goto bad;
+    __pyx_mstate_global->__pyx_codeobj_tab[4] = __Pyx_PyCode_New(descr, varnames, __pyx_mstate->__pyx_kp_u_dmrec_carve_py, __pyx_mstate->__pyx_n_u_genexpr, __pyx_mstate->__pyx_kp_b_iso88591_A, tuple_dedup_map); if (unlikely(!__pyx_mstate_global->__pyx_codeobj_tab[4])) goto bad;
   }
   {
-    const __Pyx_PyCode_New_function_description descr = {1, 0, 0, 1, (unsigned int)(CO_OPTIMIZED|CO_NEWLOCALS), 122};
+    const __Pyx_PyCode_New_function_description descr = {1, 0, 0, 1, (unsigned int)(CO_OPTIMIZED|CO_NEWLOCALS), 168};
     PyObject* const varnames[] = {__pyx_mstate->__pyx_n_u_v};
-    __pyx_mstate_global->__pyx_codeobj_tab[3] = __Pyx_PyCode_New(descr, varnames, __pyx_mstate->__pyx_kp_u_dmrec_carve_py, __pyx_mstate->__pyx_n_u_lit, __pyx_mstate->__pyx_kp_b_iso88591_A_2S_1_Qd_7_AWAYj_a_Qc_t7_Q_2Qaw, tuple_dedup_map); if (unlikely(!__pyx_mstate_global->__pyx_codeobj_tab[3])) goto bad;
+    __pyx_mstate_global->__pyx_codeobj_tab[5] = __Pyx_PyCode_New(descr, varnames, __pyx_mstate->__pyx_kp_u_dmrec_carve_py, __pyx_mstate->__pyx_n_u_lit, __pyx_mstate->__pyx_kp_b_iso88591_A_2S_1_Qd_7_AWAYj_a_Qc_t7_Q_2Qaw, tuple_dedup_map); if (unlikely(!__pyx_mstate_global->__pyx_codeobj_tab[5])) goto bad;
   }
   {
     const __Pyx_PyCode_New_function_description descr = {1, 0, 0, 11, (unsigned int)(CO_OPTIMIZED|CO_NEWLOCALS), 11};
     PyObject* const varnames[] = {__pyx_mstate->__pyx_n_u_data, __pyx_mstate->__pyx_n_u_best, __pyx_mstate->__pyx_n_u_best_score, __pyx_mstate->__pyx_n_u_ps, __pyx_mstate->__pyx_n_u_npages, __pyx_mstate->__pyx_n_u_hits, __pyx_mstate->__pyx_n_u_monotonic, __pyx_mstate->__pyx_n_u_prev_no, __pyx_mstate->__pyx_n_u_i, __pyx_mstate->__pyx_n_u_p, __pyx_mstate->__pyx_n_u_score};
-    __pyx_mstate_global->__pyx_codeobj_tab[4] = __Pyx_PyCode_New(descr, varnames, __pyx_mstate->__pyx_kp_u_dmrec_carve_py, __pyx_mstate->__pyx_n_u_probe_page_size, __pyx_mstate->__pyx_kp_b_iso88591_A_1_avWG1_3avRs_A_AS_s_a_q_A_1, tuple_dedup_map); if (unlikely(!__pyx_mstate_global->__pyx_codeobj_tab[4])) goto bad;
+    __pyx_mstate_global->__pyx_codeobj_tab[6] = __Pyx_PyCode_New(descr, varnames, __pyx_mstate->__pyx_kp_u_dmrec_carve_py, __pyx_mstate->__pyx_n_u_probe_page_size, __pyx_mstate->__pyx_kp_b_iso88591_A_1_avWG1_3avRs_A_AS_s_a_q_A_1, tuple_dedup_map); if (unlikely(!__pyx_mstate_global->__pyx_codeobj_tab[6])) goto bad;
   }
   {
-    const __Pyx_PyCode_New_function_description descr = {5, 0, 0, 23, (unsigned int)(CO_OPTIMIZED|CO_NEWLOCALS), 42};
-    PyObject* const varnames[] = {__pyx_mstate->__pyx_n_u_path, __pyx_mstate->__pyx_n_u_cols, __pyx_mstate->__pyx_n_u_progress, __pyx_mstate->__pyx_n_u_layout, __pyx_mstate->__pyx_n_u_charset, __pyx_mstate->__pyx_n_u_fh, __pyx_mstate->__pyx_n_u_data, __pyx_mstate->__pyx_n_u_ps, __pyx_mstate->__pyx_n_u_rows, __pyx_mstate->__pyx_n_u_pages_hit, __pyx_mstate->__pyx_n_u_pages_seen, __pyx_mstate->__pyx_n_u_bad, __pyx_mstate->__pyx_n_u_protected, __pyx_mstate->__pyx_n_u_i, __pyx_mstate->__pyx_n_u_pg, __pyx_mstate->__pyx_n_u_r, __pyx_mstate->__pyx_n_u_decoded, __pyx_mstate->__pyx_n_u_trx_id, __pyx_mstate->__pyx_n_u_trx_hex, __pyx_mstate->__pyx_n_u_deleted, __pyx_mstate->__pyx_n_u_live, __pyx_mstate->__pyx_n_u_genexpr, __pyx_mstate->__pyx_n_u_genexpr};
-    __pyx_mstate_global->__pyx_codeobj_tab[5] = __Pyx_PyCode_New(descr, varnames, __pyx_mstate->__pyx_kp_u_dmrec_carve_py, __pyx_mstate->__pyx_n_u_scan_file, __pyx_mstate->__pyx_kp_b_iso88591_Kq_oY_a_QfIQ_r_a_s_Q_j_1_q_AV3a, tuple_dedup_map); if (unlikely(!__pyx_mstate_global->__pyx_codeobj_tab[5])) goto bad;
+    const __Pyx_PyCode_New_function_description descr = {5, 0, 0, 36, (unsigned int)(CO_OPTIMIZED|CO_NEWLOCALS), 44};
+    PyObject* const varnames[] = {__pyx_mstate->__pyx_n_u_path, __pyx_mstate->__pyx_n_u_cols, __pyx_mstate->__pyx_n_u_progress, __pyx_mstate->__pyx_n_u_layout, __pyx_mstate->__pyx_n_u_charset, __pyx_mstate->__pyx_n_u_fh, __pyx_mstate->__pyx_n_u_data, __pyx_mstate->__pyx_n_u_ps, __pyx_mstate->__pyx_n_u_rows, __pyx_mstate->__pyx_n_u_bad_rowid_fixed, __pyx_mstate->__pyx_n_u_pages_hit, __pyx_mstate->__pyx_n_u_pages_seen, __pyx_mstate->__pyx_n_u_bad, __pyx_mstate->__pyx_n_u_protected, __pyx_mstate->__pyx_n_u_i, __pyx_mstate->__pyx_n_u_pg, __pyx_mstate->__pyx_n_u_r, __pyx_mstate->__pyx_n_u_decoded, __pyx_mstate->__pyx_n_u_trx_id, __pyx_mstate->__pyx_n_u_trx_hex, __pyx_mstate->__pyx_n_u_deleted, __pyx_mstate->__pyx_n_u_vals, __pyx_mstate->__pyx_n_u_clu, __pyx_mstate->__pyx_n_u_seen, __pyx_mstate->__pyx_n_u_deduped, __pyx_mstate->__pyx_n_u_row, __pyx_mstate->__pyx_n_u_key, __pyx_mstate->__pyx_n_u_prev, __pyx_mstate->__pyx_n_u_live, __pyx_mstate->__pyx_n_u_stale_rows, __pyx_mstate->__pyx_n_u_oversize, __pyx_mstate->__pyx_n_u_res, __pyx_mstate->__pyx_n_u_genexpr, __pyx_mstate->__pyx_n_u_genexpr, __pyx_mstate->__pyx_n_u_genexpr, __pyx_mstate->__pyx_n_u_genexpr};
+    __pyx_mstate_global->__pyx_codeobj_tab[7] = __Pyx_PyCode_New(descr, varnames, __pyx_mstate->__pyx_kp_u_dmrec_carve_py, __pyx_mstate->__pyx_n_u_scan_file, __pyx_mstate->__pyx_kp_b_iso88591_Kq_oY_a_QfIQ_r_a_s_Q_j_1_q_a_AV, tuple_dedup_map); if (unlikely(!__pyx_mstate_global->__pyx_codeobj_tab[7])) goto bad;
   }
   {
-    const __Pyx_PyCode_New_function_description descr = {3, 0, 0, 10, (unsigned int)(CO_OPTIMIZED|CO_NEWLOCALS), 102};
+    const __Pyx_PyCode_New_function_description descr = {3, 0, 0, 10, (unsigned int)(CO_OPTIMIZED|CO_NEWLOCALS), 148};
     PyObject* const varnames[] = {__pyx_mstate->__pyx_n_u_out, __pyx_mstate->__pyx_n_u_cols, __pyx_mstate->__pyx_n_u_rows, __pyx_mstate->__pyx_n_u_csv, __pyx_mstate->__pyx_n_u_fh, __pyx_mstate->__pyx_n_u_w, __pyx_mstate->__pyx_n_u_r, __pyx_mstate->__pyx_n_u_vals, __pyx_mstate->__pyx_n_u_v, __pyx_mstate->__pyx_n_u_c};
-    __pyx_mstate_global->__pyx_codeobj_tab[6] = __Pyx_PyCode_New(descr, varnames, __pyx_mstate->__pyx_kp_u_dmrec_carve_py, __pyx_mstate->__pyx_n_u_write_csv, __pyx_mstate->__pyx_kp_b_iso88591_0_q_Qe5_I_Cwaq_1AQhd_vRq_Q_E_1, tuple_dedup_map); if (unlikely(!__pyx_mstate_global->__pyx_codeobj_tab[6])) goto bad;
+    __pyx_mstate_global->__pyx_codeobj_tab[8] = __Pyx_PyCode_New(descr, varnames, __pyx_mstate->__pyx_kp_u_dmrec_carve_py, __pyx_mstate->__pyx_n_u_write_csv, __pyx_mstate->__pyx_kp_b_iso88591_0_q_Qe5_I_Cwaq_1AQhd_vRq_Q_E_1, tuple_dedup_map); if (unlikely(!__pyx_mstate_global->__pyx_codeobj_tab[8])) goto bad;
   }
   {
-    const __Pyx_PyCode_New_function_description descr = {4, 0, 0, 10, (unsigned int)(CO_OPTIMIZED|CO_NEWLOCALS), 121};
+    const __Pyx_PyCode_New_function_description descr = {4, 0, 0, 10, (unsigned int)(CO_OPTIMIZED|CO_NEWLOCALS), 167};
     PyObject* const varnames[] = {__pyx_mstate->__pyx_n_u_out, __pyx_mstate->__pyx_n_u_table, __pyx_mstate->__pyx_n_u_cols, __pyx_mstate->__pyx_n_u_rows, __pyx_mstate->__pyx_n_u_lit, __pyx_mstate->__pyx_n_u_lit, __pyx_mstate->__pyx_n_u_fh, __pyx_mstate->__pyx_n_u_r, __pyx_mstate->__pyx_n_u_genexpr, __pyx_mstate->__pyx_n_u_genexpr};
-    __pyx_mstate_global->__pyx_codeobj_tab[7] = __Pyx_PyCode_New(descr, varnames, __pyx_mstate->__pyx_kp_u_dmrec_carve_py, __pyx_mstate->__pyx_n_u_write_sql, __pyx_mstate->__pyx_kp_b_iso88591_O1_Qe5_Q_E_q_fAQ_t5_A_1, tuple_dedup_map); if (unlikely(!__pyx_mstate_global->__pyx_codeobj_tab[7])) goto bad;
+    __pyx_mstate_global->__pyx_codeobj_tab[9] = __Pyx_PyCode_New(descr, varnames, __pyx_mstate->__pyx_kp_u_dmrec_carve_py, __pyx_mstate->__pyx_n_u_write_sql, __pyx_mstate->__pyx_kp_b_iso88591_O1_Qe5_Q_E_q_fAQ_t5_A_1, tuple_dedup_map); if (unlikely(!__pyx_mstate_global->__pyx_codeobj_tab[9])) goto bad;
   }
   Py_DECREF(tuple_dedup_map);
   return 0;
@@ -12573,6 +14248,95 @@ static void __Pyx_Generator_Replace_StopIteration(int in_async_gen) {
     Py_DECREF(new_exc);
 }
 
+/* PyObjectCall2Args (used by CallUnboundCMethod1) */
+static CYTHON_INLINE PyObject* __Pyx_PyObject_Call2Args(PyObject* function, PyObject* arg1, PyObject* arg2) {
+    PyObject *args[3] = {NULL, arg1, arg2};
+    return __Pyx_PyObject_FastCall(function, args+1, 2 | __Pyx_PY_VECTORCALL_ARGUMENTS_OFFSET);
+}
+
+/* CallUnboundCMethod1 */
+#if CYTHON_COMPILING_IN_CPYTHON
+static CYTHON_INLINE PyObject* __Pyx_CallUnboundCMethod1(__Pyx_CachedCFunction* cfunc, PyObject* self, PyObject* arg) {
+    int was_initialized =  __Pyx_CachedCFunction_GetAndSetInitializing(cfunc);
+    if (likely(was_initialized == 2 && cfunc->func)) {
+        int flag = cfunc->flag;
+        if (flag == METH_O) {
+            return __Pyx_CallCFunction(cfunc, self, arg);
+        } else if (flag == METH_FASTCALL) {
+            return __Pyx_CallCFunctionFast(cfunc, self, &arg, 1);
+        } else if (flag == (METH_FASTCALL | METH_KEYWORDS)) {
+            return __Pyx_CallCFunctionFastWithKeywords(cfunc, self, &arg, 1, NULL);
+        }
+    }
+#if CYTHON_COMPILING_IN_CPYTHON_FREETHREADING
+    else if (unlikely(was_initialized == 1)) {
+        __Pyx_CachedCFunction tmp_cfunc = {
+#ifndef __cplusplus
+            0
+#endif
+        };
+        tmp_cfunc.type = cfunc->type;
+        tmp_cfunc.method_name = cfunc->method_name;
+        return __Pyx__CallUnboundCMethod1(&tmp_cfunc, self, arg);
+    }
+#endif
+    PyObject* result = __Pyx__CallUnboundCMethod1(cfunc, self, arg);
+    __Pyx_CachedCFunction_SetFinishedInitializing(cfunc);
+    return result;
+}
+#endif
+static PyObject* __Pyx__CallUnboundCMethod1(__Pyx_CachedCFunction* cfunc, PyObject* self, PyObject* arg){
+    PyObject *result = NULL;
+    if (unlikely(!cfunc->func && !cfunc->method) && unlikely(__Pyx_TryUnpackUnboundCMethod(cfunc) < 0)) return NULL;
+#if CYTHON_COMPILING_IN_CPYTHON
+    if (cfunc->func && (cfunc->flag & METH_VARARGS)) {
+        PyObject *args = PyTuple_New(1);
+        if (unlikely(!args)) return NULL;
+        Py_INCREF(arg);
+        PyTuple_SET_ITEM(args, 0, arg);
+        if (cfunc->flag & METH_KEYWORDS)
+            result = __Pyx_CallCFunctionWithKeywords(cfunc, self, args, NULL);
+        else
+            result = __Pyx_CallCFunction(cfunc, self, args);
+        Py_DECREF(args);
+    } else
+#endif
+    {
+        result = __Pyx_PyObject_Call2Args(cfunc->method, self, arg);
+    }
+    return result;
+}
+
+/* dict_getitem_default */
+static PyObject* __Pyx_PyDict_GetItemDefault(PyObject* d, PyObject* key, PyObject* default_value) {
+    PyObject* value;
+#if !CYTHON_COMPILING_IN_PYPY || PYPY_VERSION_NUM >= 0x07020000
+    value = PyDict_GetItemWithError(d, key);
+    if (unlikely(!value)) {
+        if (unlikely(PyErr_Occurred()))
+            return NULL;
+        value = default_value;
+    }
+    Py_INCREF(value);
+    if ((1));
+#else
+    if (PyBytes_CheckExact(key) || PyUnicode_CheckExact(key) || PyLong_CheckExact(key)) {
+        value = PyDict_GetItem(d, key);
+        if (unlikely(!value)) {
+            value = default_value;
+        }
+        Py_INCREF(value);
+    }
+#endif
+    else {
+        if (default_value == Py_None)
+            value = __Pyx_CallUnboundCMethod1(&__pyx_mstate_global->__pyx_umethod_PyDict_Type_get, d, key);
+        else
+            value = __Pyx_CallUnboundCMethod2(&__pyx_mstate_global->__pyx_umethod_PyDict_Type_get, d, key, default_value);
+    }
+    return value;
+}
+
 /* PyObjectLookupSpecial */
 #if CYTHON_USE_PYTYPE_LOOKUP && CYTHON_USE_TYPE_SLOTS
 static CYTHON_INLINE PyObject* __Pyx__PyObject_LookupSpecial(PyObject* obj, PyObject* attr_name, int with_error) {
@@ -12846,6 +14610,863 @@ static int __Pyx_IternextUnpackEndCheck(PyObject *retval, Py_ssize_t expected) {
     return __Pyx_IterFinish();
 }
 
+/* GettItemInt_wraparound (used by GetItemInt) */
+#if CYTHON_USE_TYPE_SLOTS && !CYTHON_COMPILING_IN_PYPY
+static int __Pyx_GetItemInt_wraparound(PyObject *o, PySequenceMethods *sm, Py_ssize_t *i) {
+    assert(*i < 0);
+    if (likely(sm->sq_length)) {
+        Py_ssize_t l = sm->sq_length(o);
+        if (likely(l >= 0)) {
+            *i += l;
+        } else {
+            if (!PyErr_ExceptionMatches(PyExc_OverflowError))
+                return -1;
+            PyErr_Clear();
+        }
+    }
+    return 0;
+}
+#endif
+
+/* GetItemInt */
+static PyObject *__Pyx_GetItemInt_Generic(PyObject *o, PyObject* j) {
+    PyObject *r;
+    if (unlikely(!j)) return NULL;
+    r = PyObject_GetItem(o, j);
+    Py_DECREF(j);
+    return r;
+}
+static PyObject *__Pyx_GetItemInt_Generic_size(PyObject *o, Py_ssize_t i) {
+    return __Pyx_GetItemInt_Generic(o, PyLong_FromSsize_t(i));
+}
+static CYTHON_INLINE PyObject *__Pyx_GetItemInt_List_Fast(PyObject *o, Py_ssize_t i,
+                                                              int wraparound, int boundscheck, int unsafe_shared) {
+    CYTHON_MAYBE_UNUSED_VAR(unsafe_shared);
+#if CYTHON_AVOID_BORROWED_REFS
+    CYTHON_UNUSED_VAR(boundscheck);
+    Py_ssize_t wrapped_i = i;
+    if (wraparound & unlikely(i < 0)) {
+        Py_ssize_t size = __Pyx_PyList_GET_SIZE(o);
+        #if !CYTHON_ASSUME_SAFE_SIZE
+        if (unlikely(size < 0)) return NULL;
+        #endif
+        wrapped_i += size;
+    }
+    return __Pyx_PyList_GetItemRef(o, wrapped_i);
+#elif CYTHON_ASSUME_SAFE_SIZE && CYTHON_ASSUME_SAFE_MACROS
+    Py_ssize_t wrapped_i = i;
+    Py_ssize_t size = (wraparound | boundscheck) ? PyList_GET_SIZE(o) : -1;
+    if (wraparound & unlikely(i < 0)) {
+        wrapped_i += size;
+    }
+    if ((!boundscheck) || likely(__Pyx_is_valid_index(wrapped_i, size))) {
+        return __Pyx_PyList_GET_ITEM_REF(o, wrapped_i, unsafe_shared);
+    }
+    return __Pyx_GetItemInt_Generic_size(o, i);
+#else
+    (void)wraparound;
+    (void)boundscheck;
+    return PySequence_GetItem(o, i);
+#endif
+}
+static CYTHON_INLINE PyObject *__Pyx_GetItemInt_Tuple_Fast(PyObject *o, Py_ssize_t i,
+                                                              int wraparound, int boundscheck, int unsafe_shared) {
+    CYTHON_MAYBE_UNUSED_VAR(unsafe_shared);
+#if CYTHON_AVOID_BORROWED_REFS
+    CYTHON_UNUSED_VAR(boundscheck);
+    Py_ssize_t wrapped_i = i;
+    if (wraparound & unlikely(i < 0)) {
+        Py_ssize_t size = __Pyx_PyTuple_GET_SIZE(o);
+        #if !CYTHON_ASSUME_SAFE_SIZE
+        if (unlikely(size < 0)) return NULL;
+        #endif
+        wrapped_i += size;
+    }
+    #if CYTHON_ASSUME_SAFE_MACROS && !CYTHON_COMPILING_IN_LIMITED_API
+    return PySequence_ITEM(o, wrapped_i);
+    #else
+    if (unlikely(wrapped_i < 0)) {
+        PyErr_SetString(PyExc_IndexError, "tuple index out of range");
+        return NULL;
+    }
+    return PySequence_GetItem(o, wrapped_i);
+    #endif
+#elif CYTHON_ASSUME_SAFE_SIZE && CYTHON_ASSUME_SAFE_MACROS
+    Py_ssize_t wrapped_i = i;
+    Py_ssize_t size = (wraparound | boundscheck) ? PyTuple_GET_SIZE(o) : -1;
+    if (wraparound & unlikely(i < 0)) {
+        wrapped_i += size;
+    }
+    if ((!boundscheck) || likely(__Pyx_is_valid_index(wrapped_i, size))) {
+        return __Pyx_NewRef(__Pyx_PyTuple_GET_ITEM(o, wrapped_i));
+    }
+    return __Pyx_GetItemInt_Generic_size(o, i);
+#else
+    (void)wraparound;
+    (void)boundscheck;
+    return PySequence_GetItem(o, i);
+#endif
+}
+#if CYTHON_USE_TYPE_SLOTS && !CYTHON_COMPILING_IN_PYPY
+static CYTHON_INLINE PyObject *__Pyx_GetItemInt_Fast_mapping(PyObject *o, binaryfunc getitem, Py_ssize_t i) {
+    PyObject *r, *key = PyLong_FromSsize_t(i);
+    if (unlikely(!key)) return NULL;
+    r = getitem(o, key);
+    Py_DECREF(key);
+    return r;
+}
+#endif
+static CYTHON_INLINE PyObject *__Pyx_GetItemInt_Fast(PyObject *o, Py_ssize_t i,
+                                                     int wraparound, int boundscheck, int unsafe_shared) {
+    CYTHON_MAYBE_UNUSED_VAR(unsafe_shared);
+#if CYTHON_ASSUME_SAFE_SIZE
+    if (PyList_CheckExact(o)) {
+        return __Pyx_GetItemInt_List_Fast(o, i, wraparound, boundscheck, unsafe_shared);
+    } else
+    #if CYTHON_ASSUME_SAFE_MACROS && !CYTHON_AVOID_BORROWED_REFS
+    if (PyTuple_CheckExact(o)) {
+        return __Pyx_GetItemInt_Tuple_Fast(o, i, wraparound, boundscheck, unsafe_shared);
+    } else
+    #endif
+#else
+    if ((!wraparound || i >= 0) & PyList_CheckExact(o)) {
+        return boundscheck ? __Pyx_PyList_GetItemRef(o, i) : __Pyx_PyList_GET_ITEM_REF(o, i, unsafe_shared);
+    } else
+#endif
+#if CYTHON_USE_TYPE_SLOTS && !CYTHON_COMPILING_IN_PYPY
+    if (PyDict_CheckExact(o)) {
+        return __Pyx_GetItemInt_Fast_mapping(o, PyDict_Type.tp_as_mapping->mp_subscript, i);
+    #if defined(PyFrozenDict_CheckExact)
+    } else if (PyFrozenDict_CheckExact(o)) {
+        return __Pyx_GetItemInt_Fast_mapping(o, PyFrozenDict_Type.tp_as_mapping->mp_subscript, i);
+    #endif
+    } else
+    {
+        PyTypeObject *obj_type = Py_TYPE(o);
+        int seq_or_mapping = __Pyx_PyType_GetFlags(obj_type) & (Py_TPFLAGS_SEQUENCE|Py_TPFLAGS_MAPPING);
+        if (seq_or_mapping != Py_TPFLAGS_SEQUENCE) {
+            PyMappingMethods *mm = obj_type->tp_as_mapping;
+            if (mm && mm->mp_subscript)
+                return __Pyx_GetItemInt_Fast_mapping(o, mm->mp_subscript, i);
+        }
+        PySequenceMethods *sm = obj_type->tp_as_sequence;
+        if (likely(sm && sm->sq_item)) {
+            if (wraparound && (i < 0) && unlikely(__Pyx_GetItemInt_wraparound(o, sm, &i) == -1))
+                return NULL;
+            return sm->sq_item(o, i);
+        }
+        if (seq_or_mapping == Py_TPFLAGS_SEQUENCE) {
+            PyMappingMethods *mm = obj_type->tp_as_mapping;
+            if (likely(mm && mm->mp_subscript))
+                return __Pyx_GetItemInt_Fast_mapping(o, mm->mp_subscript, i);
+        }
+    }
+#else
+    if (!PyMapping_Check(o)) {
+        return PySequence_GetItem(o, i);
+    }
+#endif
+    (void)wraparound;
+    (void)boundscheck;
+    return __Pyx_GetItemInt_Generic_size(o, i);
+}
+
+/* PyObjectCompare */
+#ifndef __Pyx_DEFINED_PyObject_CompareIntFloatBoolLt
+#define __Pyx_DEFINED_PyObject_CompareIntFloatBoolLt
+static int __Pyx_PyObject_CompareIntFloatBoolLt(PyObject *op1, PyObject *op2) {
+    double float_op2 = __Pyx_PyFloat_AS_DOUBLE(op2);
+    #if !CYTHON_ASSUME_SAFE_MACROS
+    if (unlikely(float_op2 == -1. && PyErr_Occurred())) return -1;
+    #endif
+    #if CYTHON_USE_PYLONG_INTERNALS
+    if (__Pyx_PyLong_IsCompact(op1)) {
+        Py_ssize_t iop1 = __Pyx_PyLong_CompactValue(op1);
+        if (((double)iop1) < float_op2) goto __pyx_return_true; else goto __pyx_return_false;
+    }
+    if (unlikely(!isfinite(float_op2))) {
+        if (0.0 < float_op2) goto __pyx_return_true; else goto __pyx_return_false;
+    } else {
+        int sign1 = __Pyx_PyLong_Sign(op1);
+        if (float_op2 >= 0.) {
+            if (sign1 < 0) goto __pyx_return_true;
+            if (float_op2 < (double) (1L << PyLong_SHIFT)) goto __pyx_return_false;
+        } else {
+            if (sign1 > 0) goto __pyx_return_false;
+            if (float_op2 > -(double) (1L << PyLong_SHIFT)) goto __pyx_return_true;
+        }
+    }
+    #else
+    if (unlikely(!isfinite(float_op2))) {
+        if (0.0 < float_op2) goto __pyx_return_true; else goto __pyx_return_false;
+    } else {
+        int overflow1;
+        long iop1 = PyLong_AsLongAndOverflow(op1, &overflow1);
+        if (likely(!overflow1)) {
+            if ((long long) iop1 >= (1LL << 53)) {
+                overflow1 = 1;
+            } else if ((long long) iop1 <= - (1LL << 53)) {
+                overflow1 = -1;
+            } else {
+                if (((double) iop1) < float_op2) goto __pyx_return_true; else goto __pyx_return_false;
+            }
+        }
+        if (overflow1 < 0) {
+            if (float_op2 > ((double) (1LL << 53))) goto __pyx_return_true;
+        } else {
+            if (float_op2 < - ((double) (1LL << 53))) goto __pyx_return_false;
+        }
+    }
+    #endif
+    return __Pyx_PyObject_RichCompareBool(op1, op2, Py_LT);
+__pyx_return_true:
+    return 1;
+__pyx_return_false:
+    return 0;
+}
+#endif
+#ifndef __Pyx_DEFINED_PyObject_CompareIntIntBoolLt
+#define __Pyx_DEFINED_PyObject_CompareIntIntBoolLt
+static int __Pyx_PyObject_CompareIntIntBoolLt(PyObject *op1, PyObject *op2) {
+#if CYTHON_USE_PYLONG_INTERNALS
+    Py_ssize_t cmp = __Pyx_PyLong_CompareSignAndSize(op1, op2);
+    if (cmp == 0) {
+        Py_ssize_t size = __Pyx_PyLong_DigitCount(op1);
+        if (size > 0) {
+            const digit* digits1 = __Pyx_PyLong_Digits(op1);
+            const digit* digits2 = __Pyx_PyLong_Digits(op2);
+            if (size == 1) {
+                cmp = (Py_ssize_t) digits1[0] - (Py_ssize_t) digits2[0];
+            } else if ((size == 2) && (8 * sizeof(Py_ssize_t) >= 2 * PyLong_SHIFT)) {
+                cmp = (Py_ssize_t) (((((size_t)digits1[1]) << PyLong_SHIFT) | (size_t)digits1[0])) - (Py_ssize_t) (((((size_t)digits2[1]) << PyLong_SHIFT) | (size_t)digits2[0]));
+            } else {
+                for (Py_ssize_t i=size-1; i >= 0 && !cmp; --i) {
+                    cmp = (Py_ssize_t) digits1[i] - (Py_ssize_t) digits2[i];
+                }
+            }
+        }
+        if (cmp == 0) goto __pyx_return_false;
+        if (__Pyx_PyLong_IsNeg(op1)) cmp = -cmp;
+    }
+    if (cmp < 0) goto __pyx_return_true; else goto __pyx_return_false;
+#else
+    int overflow1, overflow2;
+    long long iop1 = PyLong_AsLongLongAndOverflow(op1, &overflow1);
+    long long iop2 = PyLong_AsLongLongAndOverflow(op2, &overflow2);
+    if (likely(!(overflow1 | overflow2))) {
+        if (iop1 < iop2) goto __pyx_return_true; else goto __pyx_return_false;
+    } else if (overflow1 != overflow2) {
+        if (overflow1 < overflow2) goto __pyx_return_true; else goto __pyx_return_false;
+    } else {
+        return __Pyx_PyObject_RichCompareBool(op1, op2, Py_LT);
+    }
+#endif
+__pyx_return_true:
+    return 1;
+__pyx_return_false:
+    return 0;
+}
+#endif
+static CYTHON_INLINE int __Pyx_PyObject_CompareBoolLt_int_object(PyObject *op1, PyObject *op2, int pyop) {
+    CYTHON_UNUSED_VAR(pyop);
+    if (unlikely(op1 == Py_None)) {
+        goto __pyx_richcmp;
+    }
+    if (op1 == op2) goto __pyx_return_false;
+    if (likely(op1 != Py_None)) {
+        if (op1 == op2) goto __pyx_return_false;
+        if (likely(PyLong_CheckExact(op2))) {
+            return __Pyx_PyObject_CompareIntIntBoolLt(op1, op2);
+        }
+        if (PyFloat_CheckExact(op2)) {
+            return __Pyx_PyObject_CompareIntFloatBoolLt(op1, op2);
+        }
+        goto __pyx_richcmp;
+    }
+    if ((0)) goto __pyx_richcmp;
+    if ((0)) goto __pyx_return_true;
+    if ((0)) goto __pyx_return_false;
+__pyx_richcmp:
+    return __Pyx_PyObject_RichCompareBool(op1, op2, Py_LT);
+__pyx_return_true:
+    return 1;
+__pyx_return_false:
+    return 0;
+}
+
+/* PyObjectCompare */
+#ifndef __Pyx_DEFINED_PyObject_CompareFloatIntBoolLe
+#define __Pyx_DEFINED_PyObject_CompareFloatIntBoolLe
+static int __Pyx_PyObject_CompareFloatIntBoolLe(PyObject *op1, PyObject *op2) {
+    double float_op1 = __Pyx_PyFloat_AS_DOUBLE(op1);
+    #if !CYTHON_ASSUME_SAFE_MACROS
+    if (unlikely(float_op1 == -1. && PyErr_Occurred())) return -1;
+    #endif
+    #if CYTHON_USE_PYLONG_INTERNALS
+    if (__Pyx_PyLong_IsCompact(op2)) {
+        Py_ssize_t iop2 = __Pyx_PyLong_CompactValue(op2);
+        if (float_op1 <= ((double)iop2)) goto __pyx_return_true; else goto __pyx_return_false;
+    }
+    if (unlikely(!isfinite(float_op1))) {
+        if (float_op1 <= 0.0) goto __pyx_return_true; else goto __pyx_return_false;
+    } else {
+        int sign2 = __Pyx_PyLong_Sign(op2);
+        if (float_op1 >= 0.) {
+            if (sign2 < 0) goto __pyx_return_false;
+            if (float_op1 < (double) (1L << PyLong_SHIFT)) goto __pyx_return_true;
+        } else {
+            if (sign2 > 0) goto __pyx_return_true;
+            if (float_op1 > -(double) (1L << PyLong_SHIFT)) goto __pyx_return_false;
+        }
+    }
+    #else
+    if (unlikely(!isfinite(float_op1))) {
+        if (float_op1 <= 0.0) goto __pyx_return_true; else goto __pyx_return_false;
+    } else {
+        int overflow2;
+        long iop2 = PyLong_AsLongAndOverflow(op2, &overflow2);
+        if (likely(!overflow2)) {
+            if ((long long) iop2 >= (1LL << 53)) {
+                overflow2 = 1;
+            } else if ((long long) iop2 <= - (1LL << 53)) {
+                overflow2 = -1;
+            } else {
+                if (float_op1 <= ((double) iop2)) goto __pyx_return_true; else goto __pyx_return_false;
+            }
+        }
+        if (overflow2 > 0) {
+            if (float_op1 < ((double) (1LL << 53))) goto __pyx_return_true;
+        } else {
+            if (float_op1 > - ((double) (1LL << 53))) goto __pyx_return_false;
+        }
+    }
+    #endif
+    return __Pyx_PyObject_RichCompareBool(op1, op2, Py_LE);
+__pyx_return_true:
+    return 1;
+__pyx_return_false:
+    return 0;
+}
+#endif
+#ifndef __Pyx_DEFINED_PyObject_CompareIntIntBoolLe
+#define __Pyx_DEFINED_PyObject_CompareIntIntBoolLe
+static int __Pyx_PyObject_CompareIntIntBoolLe(PyObject *op1, PyObject *op2) {
+#if CYTHON_USE_PYLONG_INTERNALS
+    Py_ssize_t cmp = __Pyx_PyLong_CompareSignAndSize(op1, op2);
+    if (cmp == 0) {
+        Py_ssize_t size = __Pyx_PyLong_DigitCount(op1);
+        if (size > 0) {
+            const digit* digits1 = __Pyx_PyLong_Digits(op1);
+            const digit* digits2 = __Pyx_PyLong_Digits(op2);
+            if (size == 1) {
+                cmp = (Py_ssize_t) digits1[0] - (Py_ssize_t) digits2[0];
+            } else if ((size == 2) && (8 * sizeof(Py_ssize_t) >= 2 * PyLong_SHIFT)) {
+                cmp = (Py_ssize_t) (((((size_t)digits1[1]) << PyLong_SHIFT) | (size_t)digits1[0])) - (Py_ssize_t) (((((size_t)digits2[1]) << PyLong_SHIFT) | (size_t)digits2[0]));
+            } else {
+                for (Py_ssize_t i=size-1; i >= 0 && !cmp; --i) {
+                    cmp = (Py_ssize_t) digits1[i] - (Py_ssize_t) digits2[i];
+                }
+            }
+        }
+        if (cmp == 0) goto __pyx_return_true;
+        if (__Pyx_PyLong_IsNeg(op1)) cmp = -cmp;
+    }
+    if (cmp < 0) goto __pyx_return_true; else goto __pyx_return_false;
+#else
+    int overflow1, overflow2;
+    long long iop1 = PyLong_AsLongLongAndOverflow(op1, &overflow1);
+    long long iop2 = PyLong_AsLongLongAndOverflow(op2, &overflow2);
+    if (likely(!(overflow1 | overflow2))) {
+        if (iop1 <= iop2) goto __pyx_return_true; else goto __pyx_return_false;
+    } else if (overflow1 != overflow2) {
+        if (overflow1 <= overflow2) goto __pyx_return_true; else goto __pyx_return_false;
+    } else {
+        return __Pyx_PyObject_RichCompareBool(op1, op2, Py_LE);
+    }
+#endif
+__pyx_return_true:
+    return 1;
+__pyx_return_false:
+    return 0;
+}
+#endif
+static CYTHON_INLINE int __Pyx_PyObject_CompareBoolLe_object_int(PyObject *op1, PyObject *op2, int pyop) {
+    CYTHON_UNUSED_VAR(pyop);
+    if (unlikely(op2 == Py_None)) {
+        goto __pyx_richcmp;
+    }
+    if (op1 == op2) goto __pyx_return_true;
+    if (PyFloat_CheckExact(op1)) {
+        if (likely(op2 != Py_None)) {
+            return __Pyx_PyObject_CompareFloatIntBoolLe(op1, op2);
+        }
+        goto __pyx_richcmp;
+    }
+    if (likely(PyLong_CheckExact(op1))) {
+        if (op1 == op2) goto __pyx_return_true;
+        if (likely(op2 != Py_None)) {
+            return __Pyx_PyObject_CompareIntIntBoolLe(op1, op2);
+        }
+        goto __pyx_richcmp;
+    }
+    if ((0)) goto __pyx_richcmp;
+    if ((0)) goto __pyx_return_true;
+    if ((0)) goto __pyx_return_false;
+__pyx_richcmp:
+    return __Pyx_PyObject_RichCompareBool(op1, op2, Py_LE);
+__pyx_return_true:
+    return 1;
+__pyx_return_false:
+    return 0;
+}
+
+/* PyObjectCompare */
+#ifndef __Pyx_DEFINED_PyObject_CompareStrStrBoolNe
+#define __Pyx_DEFINED_PyObject_CompareStrStrBoolNe
+static CYTHON_INLINE int __Pyx_PyObject_CompareStrStrBoolNe(PyObject* s1, PyObject* s2) {
+    #if __PYX_LIMITED_VERSION_HEX >= 0x030e0000
+    int result = PyUnicode_Equal(s1, s2);
+    #if !CYTHON_COMPILING_IN_CPYTHON
+    if (unlikely(result == -1)) return -1;
+    #endif
+    if (result != 0) goto __pyx_return_false; else goto __pyx_return_true;
+    #else
+    int result = PyUnicode_Compare(s1, s2);
+    if (unlikely((result == -1) && PyErr_Occurred())) return -1;
+    if (result != 0) goto __pyx_return_true; else goto __pyx_return_false;
+    #endif
+__pyx_return_true:
+    return 1;
+__pyx_return_false:
+    return 0;
+}
+#endif
+#if !(CYTHON_COMPILING_IN_PYPY || CYTHON_COMPILING_IN_GRAAL)
+#ifndef __Pyx_DEFINED_PyObject_ComparePyBytesPyBytesBoolNe
+#define __Pyx_DEFINED_PyObject_ComparePyBytesPyBytesBoolNe
+static CYTHON_INLINE int __Pyx_PyObject_ComparePyBytesPyBytesBoolNe(PyObject* s1, PyObject* s2) {
+    #if CYTHON_ASSUME_SAFE_SIZE && CYTHON_ASSUME_SAFE_MACROS
+    const char *ps1, *ps2;
+    Py_ssize_t length = PyBytes_GET_SIZE(s1);
+    if (length != PyBytes_GET_SIZE(s2)) goto __pyx_return_true;
+    ps1 = PyBytes_AS_STRING(s1);
+    ps2 = PyBytes_AS_STRING(s2);
+    #else
+    char *ps1, *ps2;
+    Py_ssize_t length, length2;
+    if (unlikely(PyBytes_AsStringAndSize(s1, &ps1, &length) == -1)) return -1;
+    if (unlikely(PyBytes_AsStringAndSize(s2, &ps2, &length2) == -1)) return -1;
+    if (length != length2) goto __pyx_return_true;
+    #endif
+    if (ps1[0] != ps2[0]) goto __pyx_return_true;
+    if (length == 1) goto __pyx_return_false;
+    {
+        int cmp;
+#if CYTHON_USE_UNICODE_INTERNALS && (PY_VERSION_HEX < 0x030B0000)
+        Py_hash_t hash1 = ((PyBytesObject*)s1)->ob_shash;
+        Py_hash_t hash2 = ((PyBytesObject*)s2)->ob_shash;
+        if (hash1 != hash2 && hash1 != -1 && hash2 != -1) goto __pyx_return_true;
+#endif
+        cmp = memcmp(ps1, ps2, (size_t)length);
+        if (cmp != 0) goto __pyx_return_true; else goto __pyx_return_false;
+    }
+__pyx_return_true:
+    return 1;
+__pyx_return_false:
+    return 0;
+}
+#endif
+#endif
+#if !(CYTHON_COMPILING_IN_PYPY || CYTHON_COMPILING_IN_GRAAL)
+#ifndef __Pyx_DEFINED_PyObject_ComparePyBytesPyByteArrayBoolNe
+#define __Pyx_DEFINED_PyObject_ComparePyBytesPyByteArrayBoolNe
+static CYTHON_INLINE int __Pyx_PyObject_ComparePyBytesPyByteArrayBoolNe(PyObject* s1, PyObject* s2) {
+    #if CYTHON_ASSUME_SAFE_SIZE && CYTHON_ASSUME_SAFE_MACROS
+    const char *ps1, *ps2;
+    Py_ssize_t length = PyBytes_GET_SIZE(s1);
+    if (length != PyByteArray_GET_SIZE(s2)) goto __pyx_return_true;
+    ps1 = PyBytes_AS_STRING(s1);
+    ps2 = PyByteArray_AS_STRING(s2);
+    #else
+    char *ps1, *ps2;
+    Py_ssize_t length, length2;
+    if (unlikely(PyBytes_AsStringAndSize(s1, &ps1, &length) == -1)) return -1;
+    ps2 = __Pyx_PyByteArray_AsString(s2); if (unlikely(!ps2)) return -1;
+    length2 = __Pyx_PyByteArray_GET_SIZE(s2); if (unlikely(length2 == -1)) return -1;
+    if (length != length2) goto __pyx_return_true;
+    #endif
+    if (ps1[0] != ps2[0]) goto __pyx_return_true;
+    if (length == 1) goto __pyx_return_false;
+    {
+        int cmp;
+        cmp = memcmp(ps1, ps2, (size_t)length);
+        if (cmp != 0) goto __pyx_return_true; else goto __pyx_return_false;
+    }
+__pyx_return_true:
+    return 1;
+__pyx_return_false:
+    return 0;
+}
+#endif
+#endif
+#if !(CYTHON_COMPILING_IN_PYPY || CYTHON_COMPILING_IN_GRAAL)
+#ifndef __Pyx_DEFINED_PyObject_ComparePyByteArrayPyBytesBoolNe
+#define __Pyx_DEFINED_PyObject_ComparePyByteArrayPyBytesBoolNe
+static CYTHON_INLINE int __Pyx_PyObject_ComparePyByteArrayPyBytesBoolNe(PyObject* s1, PyObject* s2) {
+    #if CYTHON_ASSUME_SAFE_SIZE && CYTHON_ASSUME_SAFE_MACROS
+    const char *ps1, *ps2;
+    Py_ssize_t length = PyByteArray_GET_SIZE(s1);
+    if (length != PyBytes_GET_SIZE(s2)) goto __pyx_return_true;
+    ps1 = PyByteArray_AS_STRING(s1);
+    ps2 = PyBytes_AS_STRING(s2);
+    #else
+    char *ps1, *ps2;
+    Py_ssize_t length, length2;
+    ps1 = __Pyx_PyByteArray_AsString(s1); if (unlikely(!ps1)) return -1;
+    length = __Pyx_PyByteArray_GET_SIZE(s1); if (unlikely(length == -1)) return -1;
+    if (unlikely(PyBytes_AsStringAndSize(s2, &ps2, &length2) == -1)) return -1;
+    if (length != length2) goto __pyx_return_true;
+    #endif
+    if (length == 0) goto __pyx_return_false;
+    if (ps1[0] != ps2[0]) goto __pyx_return_true;
+    if (length == 1) goto __pyx_return_false;
+    {
+        int cmp;
+        cmp = memcmp(ps1, ps2, (size_t)length);
+        if (cmp != 0) goto __pyx_return_true; else goto __pyx_return_false;
+    }
+__pyx_return_true:
+    return 1;
+__pyx_return_false:
+    return 0;
+}
+#endif
+#endif
+#if !(CYTHON_COMPILING_IN_PYPY || CYTHON_COMPILING_IN_GRAAL)
+#ifndef __Pyx_DEFINED_PyObject_ComparePyByteArrayPyByteArrayBoolNe
+#define __Pyx_DEFINED_PyObject_ComparePyByteArrayPyByteArrayBoolNe
+static CYTHON_INLINE int __Pyx_PyObject_ComparePyByteArrayPyByteArrayBoolNe(PyObject* s1, PyObject* s2) {
+    #if CYTHON_ASSUME_SAFE_SIZE && CYTHON_ASSUME_SAFE_MACROS
+    const char *ps1, *ps2;
+    Py_ssize_t length = PyByteArray_GET_SIZE(s1);
+    if (length != PyByteArray_GET_SIZE(s2)) goto __pyx_return_true;
+    ps1 = PyByteArray_AS_STRING(s1);
+    ps2 = PyByteArray_AS_STRING(s2);
+    #else
+    char *ps1, *ps2;
+    Py_ssize_t length, length2;
+    ps1 = __Pyx_PyByteArray_AsString(s1); if (unlikely(!ps1)) return -1;
+    length = __Pyx_PyByteArray_GET_SIZE(s1); if (unlikely(length == -1)) return -1;
+    ps2 = __Pyx_PyByteArray_AsString(s2); if (unlikely(!ps2)) return -1;
+    length2 = __Pyx_PyByteArray_GET_SIZE(s2); if (unlikely(length2 == -1)) return -1;
+    if (length != length2) goto __pyx_return_true;
+    #endif
+    if (length == 0) goto __pyx_return_false;
+    if (ps1[0] != ps2[0]) goto __pyx_return_true;
+    if (length == 1) goto __pyx_return_false;
+    {
+        int cmp;
+        cmp = memcmp(ps1, ps2, (size_t)length);
+        if (cmp != 0) goto __pyx_return_true; else goto __pyx_return_false;
+    }
+__pyx_return_true:
+    return 1;
+__pyx_return_false:
+    return 0;
+}
+#endif
+#endif
+#ifndef __Pyx_DEFINED_PyObject_CompareFloatIntBoolNe
+#define __Pyx_DEFINED_PyObject_CompareFloatIntBoolNe
+static int __Pyx_PyObject_CompareFloatIntBoolNe(PyObject *op1, PyObject *op2) {
+    double float_op1 = __Pyx_PyFloat_AS_DOUBLE(op1);
+    #if !CYTHON_ASSUME_SAFE_MACROS
+    if (unlikely(float_op1 == -1. && PyErr_Occurred())) return -1;
+    #endif
+    #if CYTHON_USE_PYLONG_INTERNALS
+    if (__Pyx_PyLong_IsCompact(op2)) {
+        Py_ssize_t iop2 = __Pyx_PyLong_CompactValue(op2);
+        if (float_op1 != ((double)iop2)) goto __pyx_return_true; else goto __pyx_return_false;
+    }
+    if (unlikely(!isfinite(float_op1))) {
+        if (float_op1 != 0.0) goto __pyx_return_true; else goto __pyx_return_false;
+    } else {
+        int sign2 = __Pyx_PyLong_Sign(op2);
+        if (float_op1 >= 0.) {
+            if (sign2 < 0) goto __pyx_return_true;
+            if (float_op1 < (double) (1L << PyLong_SHIFT)) goto __pyx_return_true;
+        } else {
+            if (sign2 > 0) goto __pyx_return_true;
+            if (float_op1 > -(double) (1L << PyLong_SHIFT)) goto __pyx_return_true;
+        }
+    }
+    #else
+    if (unlikely(!isfinite(float_op1))) {
+        if (float_op1 != 0.0) goto __pyx_return_true; else goto __pyx_return_false;
+    } else {
+        int overflow2;
+        long iop2 = PyLong_AsLongAndOverflow(op2, &overflow2);
+        if (likely(!overflow2)) {
+            if ((long long) iop2 >= (1LL << 53)) {
+                overflow2 = 1;
+            } else if ((long long) iop2 <= - (1LL << 53)) {
+                overflow2 = -1;
+            } else {
+                if (float_op1 != ((double) iop2)) goto __pyx_return_true; else goto __pyx_return_false;
+            }
+        }
+        if (overflow2 > 0) {
+            if (float_op1 < ((double) (1LL << 53))) goto __pyx_return_true;
+        } else {
+            if (float_op1 > - ((double) (1LL << 53))) goto __pyx_return_true;
+        }
+    }
+    #endif
+    return __Pyx_PyObject_RichCompareBool(op1, op2, Py_NE);
+__pyx_return_true:
+    return 1;
+__pyx_return_false:
+    return 0;
+}
+#endif
+#ifndef __Pyx_DEFINED_PyObject_CompareIntFloatBoolNe
+#define __Pyx_DEFINED_PyObject_CompareIntFloatBoolNe
+static int __Pyx_PyObject_CompareIntFloatBoolNe(PyObject *op1, PyObject *op2) {
+    double float_op2 = __Pyx_PyFloat_AS_DOUBLE(op2);
+    #if !CYTHON_ASSUME_SAFE_MACROS
+    if (unlikely(float_op2 == -1. && PyErr_Occurred())) return -1;
+    #endif
+    #if CYTHON_USE_PYLONG_INTERNALS
+    if (__Pyx_PyLong_IsCompact(op1)) {
+        Py_ssize_t iop1 = __Pyx_PyLong_CompactValue(op1);
+        if (((double)iop1) != float_op2) goto __pyx_return_true; else goto __pyx_return_false;
+    }
+    if (unlikely(!isfinite(float_op2))) {
+        if (0.0 != float_op2) goto __pyx_return_true; else goto __pyx_return_false;
+    } else {
+        int sign1 = __Pyx_PyLong_Sign(op1);
+        if (float_op2 >= 0.) {
+            if (sign1 < 0) goto __pyx_return_true;
+            if (float_op2 < (double) (1L << PyLong_SHIFT)) goto __pyx_return_true;
+        } else {
+            if (sign1 > 0) goto __pyx_return_true;
+            if (float_op2 > -(double) (1L << PyLong_SHIFT)) goto __pyx_return_true;
+        }
+    }
+    #else
+    if (unlikely(!isfinite(float_op2))) {
+        if (0.0 != float_op2) goto __pyx_return_true; else goto __pyx_return_false;
+    } else {
+        int overflow1;
+        long iop1 = PyLong_AsLongAndOverflow(op1, &overflow1);
+        if (likely(!overflow1)) {
+            if ((long long) iop1 >= (1LL << 53)) {
+                overflow1 = 1;
+            } else if ((long long) iop1 <= - (1LL << 53)) {
+                overflow1 = -1;
+            } else {
+                if (((double) iop1) != float_op2) goto __pyx_return_true; else goto __pyx_return_false;
+            }
+        }
+        if (overflow1 < 0) {
+            if (float_op2 > ((double) (1LL << 53))) goto __pyx_return_true;
+        } else {
+            if (float_op2 < - ((double) (1LL << 53))) goto __pyx_return_true;
+        }
+    }
+    #endif
+    return __Pyx_PyObject_RichCompareBool(op1, op2, Py_NE);
+__pyx_return_true:
+    return 1;
+__pyx_return_false:
+    return 0;
+}
+#endif
+#ifndef __Pyx_DEFINED_PyObject_CompareIntIntBoolNe
+#define __Pyx_DEFINED_PyObject_CompareIntIntBoolNe
+static int __Pyx_PyObject_CompareIntIntBoolNe(PyObject *op1, PyObject *op2) {
+#if CYTHON_USE_PYLONG_INTERNALS
+    Py_ssize_t cmp = __Pyx_PyLong_CompareSignAndSize(op1, op2);
+    if (cmp == 0) {
+        Py_ssize_t size = __Pyx_PyLong_DigitCount(op1);
+        if (size > 0) {
+            const digit* digits1 = __Pyx_PyLong_Digits(op1);
+            const digit* digits2 = __Pyx_PyLong_Digits(op2);
+            if (size == 1) {
+                cmp = (Py_ssize_t) digits1[0] - (Py_ssize_t) digits2[0];
+            } else if ((size == 2) && (8 * sizeof(Py_ssize_t) >= 2 * PyLong_SHIFT)) {
+                cmp = (Py_ssize_t) (((((size_t)digits1[1]) << PyLong_SHIFT) | (size_t)digits1[0])) - (Py_ssize_t) (((((size_t)digits2[1]) << PyLong_SHIFT) | (size_t)digits2[0]));
+            } else {
+                for (Py_ssize_t i=size-1; i >= 0 && !cmp; --i) {
+                    cmp = (Py_ssize_t) digits1[i] - (Py_ssize_t) digits2[i];
+                }
+            }
+        }
+        if (cmp == 0) goto __pyx_return_false;
+        if (__Pyx_PyLong_IsNeg(op1)) cmp = -cmp;
+    }
+    goto __pyx_return_true;
+#else
+    int overflow1, overflow2;
+    long long iop1 = PyLong_AsLongLongAndOverflow(op1, &overflow1);
+    long long iop2 = PyLong_AsLongLongAndOverflow(op2, &overflow2);
+    if (likely(!(overflow1 | overflow2))) {
+        if (iop1 != iop2) goto __pyx_return_true; else goto __pyx_return_false;
+    } else if (overflow1 != overflow2) {
+        if (overflow1 != overflow2) goto __pyx_return_true; else goto __pyx_return_false;
+    } else {
+        return __Pyx_PyObject_RichCompareBool(op1, op2, Py_NE);
+    }
+#endif
+__pyx_return_true:
+    return 1;
+__pyx_return_false:
+    return 0;
+}
+#endif
+static CYTHON_INLINE int __Pyx_PyObject_CompareBoolNe_object_object(PyObject *op1, PyObject *op2, int pyop) {
+    CYTHON_UNUSED_VAR(pyop);
+    if (PyFloat_CheckExact(op1)) {
+        if (PyFloat_CheckExact(op2)) {
+            double float_op1 = __Pyx_PyFloat_AS_DOUBLE(op1);
+            #if !CYTHON_ASSUME_SAFE_MACROS
+            if (unlikely(float_op1 == -1. && PyErr_Occurred())) return -1;
+            #endif
+            double float_op2 = __Pyx_PyFloat_AS_DOUBLE(op2);
+            #if !CYTHON_ASSUME_SAFE_MACROS
+            if (unlikely(float_op2 == -1. && PyErr_Occurred())) return -1;
+            #endif
+            if (float_op1 != float_op2) goto __pyx_return_true; else goto __pyx_return_false;
+        }
+        if (PyLong_CheckExact(op2)) {
+            return __Pyx_PyObject_CompareFloatIntBoolNe(op1, op2);
+        }
+        goto __pyx_richcmp;
+    }
+    if (PyLong_CheckExact(op1)) {
+        if (op1 == op2) goto __pyx_return_false;
+        if (PyLong_CheckExact(op2)) {
+            return __Pyx_PyObject_CompareIntIntBoolNe(op1, op2);
+        }
+        if (PyFloat_CheckExact(op2)) {
+            return __Pyx_PyObject_CompareIntFloatBoolNe(op1, op2);
+        }
+        goto __pyx_richcmp;
+    }
+    
+    if (PyUnicode_CheckExact(op1)) {
+        if (op1 == op2) goto __pyx_return_false;
+        if (PyUnicode_CheckExact(op2)) {
+            return __Pyx_PyObject_CompareStrStrBoolNe(op1, op2);
+        }
+        goto __pyx_richcmp;
+    }
+    
+    #if !(CYTHON_COMPILING_IN_PYPY || CYTHON_COMPILING_IN_GRAAL)
+    if (PyBytes_CheckExact(op1)) {
+        if (op1 == op2) goto __pyx_return_false;
+        if (PyBytes_CheckExact(op2)) {
+            return __Pyx_PyObject_ComparePyBytesPyBytesBoolNe(op1, op2);
+        }
+        if (PyByteArray_CheckExact(op2)) {
+            return __Pyx_PyObject_ComparePyBytesPyByteArrayBoolNe(op1, op2);
+        }
+        goto __pyx_richcmp;
+    }
+    #endif
+    #if !(CYTHON_COMPILING_IN_PYPY || CYTHON_COMPILING_IN_GRAAL)
+    if (PyByteArray_CheckExact(op1)) {
+        if (op1 == op2) goto __pyx_return_false;
+        if (PyByteArray_CheckExact(op2)) {
+            return __Pyx_PyObject_ComparePyByteArrayPyByteArrayBoolNe(op1, op2);
+        }
+        if (PyBytes_CheckExact(op2)) {
+            return __Pyx_PyObject_ComparePyByteArrayPyBytesBoolNe(op1, op2);
+        }
+        goto __pyx_richcmp;
+    }
+    #endif
+    if ((0)) goto __pyx_richcmp;
+    if ((0)) goto __pyx_return_true;
+    if ((0)) goto __pyx_return_false;
+__pyx_richcmp:
+    return __Pyx_PyObject_RichCompareBool(op1, op2, Py_NE);
+__pyx_return_true:
+    return 1;
+__pyx_return_false:
+    return 0;
+}
+
+/* SetItemInt */
+static int __Pyx_SetItemInt_Generic(PyObject *o, PyObject *j, PyObject *v) {
+    int r;
+    if (unlikely(!j)) return -1;
+    r = PyObject_SetItem(o, j, v);
+    Py_DECREF(j);
+    return r;
+}
+#if CYTHON_USE_TYPE_SLOTS && !CYTHON_COMPILING_IN_PYPY
+static CYTHON_INLINE int __Pyx_SetItemInt_Fast_mapping(PyObject *o, objobjargproc setitem, Py_ssize_t i, PyObject *value) {
+    PyObject *key = PyLong_FromSsize_t(i);
+    if (unlikely(!key)) return -1;
+    int r = setitem(o, key, value);
+    Py_DECREF(key);
+    return r;
+}
+#endif
+static CYTHON_INLINE int __Pyx_SetItemInt_Fast(PyObject *o, Py_ssize_t i, PyObject *v,
+                                               int wraparound, int boundscheck, int unsafe_shared) {
+    CYTHON_MAYBE_UNUSED_VAR(unsafe_shared);
+#if CYTHON_ASSUME_SAFE_MACROS && CYTHON_ASSUME_SAFE_SIZE && !CYTHON_AVOID_BORROWED_REFS
+    if (PyList_CheckExact(o)) {
+        Py_ssize_t n = (!wraparound) ? i : ((likely(i >= 0)) ? i : i + PyList_GET_SIZE(o));
+        if ((CYTHON_AVOID_THREAD_UNSAFE_BORROWED_REFS && !__Pyx_IS_UNIQUELY_REFERENCED(o, unsafe_shared))) {
+            Py_INCREF(v);
+            return PyList_SetItem(o, n, v);
+        } else if ((!boundscheck) || likely(__Pyx_is_valid_index(n, PyList_GET_SIZE(o)))) {
+            PyObject* old;
+            Py_INCREF(v);
+            old = PyList_GET_ITEM(o, n);
+            PyList_SET_ITEM(o, n, v);
+            Py_DECREF(old);
+            return 0;
+        }
+    } else
+#endif
+#if CYTHON_USE_TYPE_SLOTS && !CYTHON_COMPILING_IN_PYPY
+    if (PyDict_CheckExact(o)) {
+        return __Pyx_SetItemInt_Fast_mapping(o, PyDict_Type.tp_as_mapping->mp_ass_subscript, i, v);
+    } else
+    {
+        PyTypeObject *obj_type = Py_TYPE(o);
+        int seq_or_mapping = __Pyx_PyType_GetFlags(obj_type) & (Py_TPFLAGS_SEQUENCE|Py_TPFLAGS_MAPPING);
+        if (seq_or_mapping != Py_TPFLAGS_SEQUENCE) {
+            PyMappingMethods *mm = obj_type->tp_as_mapping;
+            if (mm && mm->mp_ass_subscript)
+                return __Pyx_SetItemInt_Fast_mapping(o, mm->mp_ass_subscript, i, v);
+        }
+        PySequenceMethods *sm = obj_type->tp_as_sequence;
+        if (likely(sm && sm->sq_ass_item)) {
+            if (wraparound && (i < 0) && unlikely(__Pyx_GetItemInt_wraparound(o, sm, &i) == -1))
+                return -1;
+            return sm->sq_ass_item(o, i, v);
+        }
+        if (seq_or_mapping == Py_TPFLAGS_SEQUENCE) {
+            PyMappingMethods *mm = obj_type->tp_as_mapping;
+            if (likely(mm && mm->mp_ass_subscript))
+                return __Pyx_SetItemInt_Fast_mapping(o, mm->mp_ass_subscript, i, v);
+        }
+    }
+#else
+    if (!PyMapping_Check(o)) {
+        return PySequence_SetItem(o, i, v);
+    }
+#endif
+    (void)wraparound;
+    (void)boundscheck;
+    return __Pyx_SetItemInt_Generic(o, PyLong_FromSsize_t(i), v);
+}
+
 /* ListAppendAndDecrefInternal (used by ListAppend) */
 #if CYTHON_USE_PYLIST_INTERNALS && CYTHON_ASSUME_SAFE_MACROS && CYTHON_ASSUME_SAFE_SIZE
 static CYTHON_INLINE void __Pyx__ListComp_AppendAndDecref(PyObject* list, Py_ssize_t len, PyObject* x) {
@@ -12865,6 +15486,90 @@ static CYTHON_INLINE int __Pyx_PyList_Append(PyObject* list, PyObject* x) {
         return 0;
     }
     return PyList_Append(list, x);
+}
+#endif
+
+/* PyLongBinop */
+#if !CYTHON_COMPILING_IN_PYPY
+static PyObject* __Pyx_Fallback___Pyx_PyLong_FloorDivideObjC(PyObject *op1, PyObject *op2, int inplace) {
+    return (inplace ? PyNumber_InPlaceFloorDivide : PyNumber_FloorDivide)(op1, op2);
+}
+#if CYTHON_USE_PYLONG_INTERNALS
+static PyObject* __Pyx_Unpacked___Pyx_PyLong_FloorDivideObjC(PyObject *op1, PyObject *op2, long intval, int inplace, int zerodivision_check) {
+    CYTHON_MAYBE_UNUSED_VAR(inplace);
+    CYTHON_UNUSED_VAR(zerodivision_check);
+    const long b = intval;
+    long a;
+    const PY_LONG_LONG llb = intval;
+    PY_LONG_LONG lla;
+    if (unlikely(__Pyx_PyLong_IsZero(op1))) {
+        return __Pyx_NewRef(op1);
+    }
+    const int is_positive = __Pyx_PyLong_IsPos(op1);
+    const digit* digits = __Pyx_PyLong_Digits(op1);
+    const Py_ssize_t size = __Pyx_PyLong_DigitCount(op1);
+    if (likely(size == 1)) {
+        a = (long) digits[0];
+        if (!is_positive) a *= -1;
+    } else {
+        if (size == 2 && 8 * sizeof(long) - 1 > 2 * PyLong_SHIFT) {
+            a = (long) (((((unsigned long)digits[1]) << PyLong_SHIFT) | (unsigned long)digits[0]));
+            if (!is_positive) a *= -1;
+            goto calculate_long;
+        } else if (size == 2 && 8 * sizeof(PY_LONG_LONG) - 1 > 2 * PyLong_SHIFT) {
+            lla = (PY_LONG_LONG) (((((unsigned PY_LONG_LONG)digits[1]) << PyLong_SHIFT) | (unsigned PY_LONG_LONG)digits[0]));
+            if (!is_positive) lla *= -1;
+            goto calculate_long_long;
+        } else
+        if (size == 3 && 8 * sizeof(long) - 1 > 3 * PyLong_SHIFT) {
+            a = (long) (((((((unsigned long)digits[2]) << PyLong_SHIFT) | (unsigned long)digits[1]) << PyLong_SHIFT) | (unsigned long)digits[0]));
+            if (!is_positive) a *= -1;
+            goto calculate_long;
+        } else if (size == 3 && 8 * sizeof(PY_LONG_LONG) - 1 > 3 * PyLong_SHIFT) {
+            lla = (PY_LONG_LONG) (((((((unsigned PY_LONG_LONG)digits[2]) << PyLong_SHIFT) | (unsigned PY_LONG_LONG)digits[1]) << PyLong_SHIFT) | (unsigned PY_LONG_LONG)digits[0]));
+            if (!is_positive) lla *= -1;
+            goto calculate_long_long;
+        } else
+        if (size == 4 && 8 * sizeof(long) - 1 > 4 * PyLong_SHIFT) {
+            a = (long) (((((((((unsigned long)digits[3]) << PyLong_SHIFT) | (unsigned long)digits[2]) << PyLong_SHIFT) | (unsigned long)digits[1]) << PyLong_SHIFT) | (unsigned long)digits[0]));
+            if (!is_positive) a *= -1;
+            goto calculate_long;
+        } else if (size == 4 && 8 * sizeof(PY_LONG_LONG) - 1 > 4 * PyLong_SHIFT) {
+            lla = (PY_LONG_LONG) (((((((((unsigned PY_LONG_LONG)digits[3]) << PyLong_SHIFT) | (unsigned PY_LONG_LONG)digits[2]) << PyLong_SHIFT) | (unsigned PY_LONG_LONG)digits[1]) << PyLong_SHIFT) | (unsigned PY_LONG_LONG)digits[0]));
+            if (!is_positive) lla *= -1;
+            goto calculate_long_long;
+        } else
+        {}
+        return PyLong_Type.tp_as_number->nb_floor_divide(op1, op2);
+    }
+    calculate_long:
+        {
+            long q, r;
+            q = a / b;
+            r = a - q*b;
+            q -= ((r != 0) & ((r ^ b) < 0));
+            return PyLong_FromLong(q);
+        }
+    calculate_long_long:
+        {
+            PY_LONG_LONG q, r;
+            q = lla / llb;
+            r = lla - q*llb;
+            q -= ((r != 0) & ((r ^ llb) < 0));
+            return PyLong_FromLongLong(q);
+        }
+    
+}
+#endif
+static CYTHON_INLINE PyObject* __Pyx_PyLong_FloorDivideObjC(PyObject *op1, PyObject *op2, long intval, int inplace, int zerodivision_check) {
+    CYTHON_MAYBE_UNUSED_VAR(intval);
+    CYTHON_UNUSED_VAR(zerodivision_check);
+    #if CYTHON_USE_PYLONG_INTERNALS
+    if (likely(PyLong_CheckExact(op1))) {
+        return __Pyx_Unpacked___Pyx_PyLong_FloorDivideObjC(op1, op2, intval, inplace, zerodivision_check);
+    }
+    #endif
+    return __Pyx_Fallback___Pyx_PyLong_FloorDivideObjC(op1, op2, inplace);
 }
 #endif
 
@@ -12949,6 +15654,97 @@ static CYTHON_INLINE PyObject* __Pyx__PyNumber_Subtract_int_object(PyObject *op1
     return (inplace) ? PyNumber_InPlaceSubtract(op1, op2) : PyNumber_Subtract(op1, op2);
 }
 #endif
+
+/* PyObjectFormatAndDecref */
+static CYTHON_INLINE PyObject* __Pyx_PyObject_FormatSimpleAndDecref(PyObject* s, PyObject* f) {
+    if (unlikely(!s)) return NULL;
+    if (likely(PyUnicode_CheckExact(s))) return s;
+    return __Pyx_PyObject_FormatAndDecref(s, f);
+}
+static CYTHON_INLINE PyObject* __Pyx_PyObject_FormatAndDecref(PyObject* s, PyObject* f) {
+    PyObject *result;
+    if (unlikely(!s)) return NULL;
+    result = PyObject_Format(s, f);
+    Py_DECREF(s);
+    return result;
+}
+
+/* JoinPyUnicode */
+static PyObject* __Pyx_PyUnicode_Join(PyObject** values, Py_ssize_t value_count, Py_ssize_t result_ulength, int kind) {
+#if __Pyx_PyUnicode_Join_CAN_USE_KIND_AND_LENGTH && CYTHON_USE_UNICODE_INTERNALS
+    PyObject *result_uval;
+    int result_ukind, kind_shift;
+    Py_ssize_t i, char_pos;
+    void *result_udata;
+    static const Py_UCS4 max_char[5] = {0x7fU, 0xffU, 0xffffU, 0xffffU, 0x10ffffU};
+    assert (kind >= 0);
+    if (kind > PyUnicode_4BYTE_KIND) kind = PyUnicode_4BYTE_KIND;
+    result_uval = PyUnicode_New(result_ulength, max_char[kind]);
+    if (unlikely(!result_uval)) return NULL;
+    kind_shift = kind >> 1;  // 0, 1, 2
+    result_ukind = 1 << kind_shift;  // 1, 2, 4
+    result_udata = PyUnicode_DATA(result_uval);
+    assert(kind_shift == 2 || kind_shift == 1 || kind_shift == 0);
+    if (unlikely((PY_SSIZE_T_MAX >> kind_shift) - result_ulength < 0))
+        goto overflow;
+    char_pos = 0;
+    for (i=0; i < value_count; i++) {
+        int ukind;
+        Py_ssize_t ulength;
+        void *udata;
+        PyObject *uval = values[i];
+        if (__Pyx_PyUnicode_READY(uval) == (-1))
+            goto bad;
+        ulength = __Pyx_PyUnicode_GET_LENGTH(uval);
+        #if !CYTHON_ASSUME_SAFE_SIZE
+        if (unlikely(ulength < 0)) goto bad;
+        #endif
+        if (unlikely(!ulength))
+            continue;
+        if (unlikely((PY_SSIZE_T_MAX >> kind_shift) - ulength < char_pos))
+            goto overflow;
+        ukind = __Pyx_PyUnicode_KIND(uval);
+        udata = __Pyx_PyUnicode_DATA(uval);
+        if (ukind == result_ukind) {
+            memcpy((char *)result_udata + (char_pos << kind_shift), udata, (size_t) (ulength << kind_shift));
+        } else {
+            #if PY_VERSION_HEX >= 0x030d0000
+            if (unlikely(PyUnicode_CopyCharacters(result_uval, char_pos, uval, 0, ulength) < 0)) goto bad;
+            #elif CYTHON_COMPILING_IN_CPYTHON || defined(_PyUnicode_FastCopyCharacters)
+            _PyUnicode_FastCopyCharacters(result_uval, char_pos, uval, 0, ulength);
+            #else
+            Py_ssize_t j;
+            for (j=0; j < ulength; j++) {
+                Py_UCS4 uchar = __Pyx_PyUnicode_READ(ukind, udata, j);
+                __Pyx_PyUnicode_WRITE(result_ukind, result_udata, char_pos+j, uchar);
+            }
+            #endif
+        }
+        char_pos += ulength;
+    }
+    return result_uval;
+overflow:
+    PyErr_SetString(PyExc_OverflowError, "join() result is too long for a Python string");
+bad:
+    Py_DECREF(result_uval);
+    return NULL;
+#else
+    Py_ssize_t i;
+    PyObject *result = NULL;
+    PyObject *value_tuple = PyTuple_New(value_count);
+    if (unlikely(!value_tuple)) return NULL;
+    CYTHON_UNUSED_VAR(kind);
+    CYTHON_UNUSED_VAR(result_ulength);
+    for (i=0; i<value_count; i++) {
+        Py_INCREF(values[i]);
+        if (__Pyx_PyTuple_SET_ITEM(value_tuple, i, values[i]) != (0)) goto bad;
+    }
+    result = PyUnicode_Join(__pyx_mstate_global->__pyx_empty_unicode, value_tuple);
+bad:
+    Py_DECREF(value_tuple);
+    return result;
+#endif
+}
 
 /* HasAttr (used by ImportImpl) */
 #if __PYX_LIMITED_VERSION_HEX < 0x030d0000
@@ -13124,95 +15920,6 @@ static CYTHON_INLINE int __Pyx_ListComp_AppendAndDecref(PyObject* list, PyObject
     return result;
 }
 #endif
-
-/* PyObjectCall2Args (used by CallUnboundCMethod1) */
-static CYTHON_INLINE PyObject* __Pyx_PyObject_Call2Args(PyObject* function, PyObject* arg1, PyObject* arg2) {
-    PyObject *args[3] = {NULL, arg1, arg2};
-    return __Pyx_PyObject_FastCall(function, args+1, 2 | __Pyx_PY_VECTORCALL_ARGUMENTS_OFFSET);
-}
-
-/* CallUnboundCMethod1 */
-#if CYTHON_COMPILING_IN_CPYTHON
-static CYTHON_INLINE PyObject* __Pyx_CallUnboundCMethod1(__Pyx_CachedCFunction* cfunc, PyObject* self, PyObject* arg) {
-    int was_initialized =  __Pyx_CachedCFunction_GetAndSetInitializing(cfunc);
-    if (likely(was_initialized == 2 && cfunc->func)) {
-        int flag = cfunc->flag;
-        if (flag == METH_O) {
-            return __Pyx_CallCFunction(cfunc, self, arg);
-        } else if (flag == METH_FASTCALL) {
-            return __Pyx_CallCFunctionFast(cfunc, self, &arg, 1);
-        } else if (flag == (METH_FASTCALL | METH_KEYWORDS)) {
-            return __Pyx_CallCFunctionFastWithKeywords(cfunc, self, &arg, 1, NULL);
-        }
-    }
-#if CYTHON_COMPILING_IN_CPYTHON_FREETHREADING
-    else if (unlikely(was_initialized == 1)) {
-        __Pyx_CachedCFunction tmp_cfunc = {
-#ifndef __cplusplus
-            0
-#endif
-        };
-        tmp_cfunc.type = cfunc->type;
-        tmp_cfunc.method_name = cfunc->method_name;
-        return __Pyx__CallUnboundCMethod1(&tmp_cfunc, self, arg);
-    }
-#endif
-    PyObject* result = __Pyx__CallUnboundCMethod1(cfunc, self, arg);
-    __Pyx_CachedCFunction_SetFinishedInitializing(cfunc);
-    return result;
-}
-#endif
-static PyObject* __Pyx__CallUnboundCMethod1(__Pyx_CachedCFunction* cfunc, PyObject* self, PyObject* arg){
-    PyObject *result = NULL;
-    if (unlikely(!cfunc->func && !cfunc->method) && unlikely(__Pyx_TryUnpackUnboundCMethod(cfunc) < 0)) return NULL;
-#if CYTHON_COMPILING_IN_CPYTHON
-    if (cfunc->func && (cfunc->flag & METH_VARARGS)) {
-        PyObject *args = PyTuple_New(1);
-        if (unlikely(!args)) return NULL;
-        Py_INCREF(arg);
-        PyTuple_SET_ITEM(args, 0, arg);
-        if (cfunc->flag & METH_KEYWORDS)
-            result = __Pyx_CallCFunctionWithKeywords(cfunc, self, args, NULL);
-        else
-            result = __Pyx_CallCFunction(cfunc, self, args);
-        Py_DECREF(args);
-    } else
-#endif
-    {
-        result = __Pyx_PyObject_Call2Args(cfunc->method, self, arg);
-    }
-    return result;
-}
-
-/* dict_getitem_default */
-static PyObject* __Pyx_PyDict_GetItemDefault(PyObject* d, PyObject* key, PyObject* default_value) {
-    PyObject* value;
-#if !CYTHON_COMPILING_IN_PYPY || PYPY_VERSION_NUM >= 0x07020000
-    value = PyDict_GetItemWithError(d, key);
-    if (unlikely(!value)) {
-        if (unlikely(PyErr_Occurred()))
-            return NULL;
-        value = default_value;
-    }
-    Py_INCREF(value);
-    if ((1));
-#else
-    if (PyBytes_CheckExact(key) || PyUnicode_CheckExact(key) || PyLong_CheckExact(key)) {
-        value = PyDict_GetItem(d, key);
-        if (unlikely(!value)) {
-            value = default_value;
-        }
-        Py_INCREF(value);
-    }
-#endif
-    else {
-        if (default_value == Py_None)
-            value = __Pyx_CallUnboundCMethod1(&__pyx_mstate_global->__pyx_umethod_PyDict_Type_get, d, key);
-        else
-            value = __Pyx_CallUnboundCMethod2(&__pyx_mstate_global->__pyx_umethod_PyDict_Type_get, d, key, default_value);
-    }
-    return value;
-}
 
 /* RaiseErrorWithObjectType (used by SliceObject) */
 static void __Pyx_RaiseErrorWithType(PyObject* exc_type, const char* message, PyTypeObject *type_obj) {
@@ -14852,83 +17559,6 @@ static PyTypeObject *__Pyx_Get_CyFunction_Type(void) {
     PyTypeObject *tp = __pyx_mstate_global->__pyx_CyFunctionType;
     Py_INCREF((PyObject*)tp);
     return tp;
-}
-
-/* JoinPyUnicode */
-static PyObject* __Pyx_PyUnicode_Join(PyObject** values, Py_ssize_t value_count, Py_ssize_t result_ulength, int kind) {
-#if __Pyx_PyUnicode_Join_CAN_USE_KIND_AND_LENGTH && CYTHON_USE_UNICODE_INTERNALS
-    PyObject *result_uval;
-    int result_ukind, kind_shift;
-    Py_ssize_t i, char_pos;
-    void *result_udata;
-    static const Py_UCS4 max_char[5] = {0x7fU, 0xffU, 0xffffU, 0xffffU, 0x10ffffU};
-    assert (kind >= 0);
-    if (kind > PyUnicode_4BYTE_KIND) kind = PyUnicode_4BYTE_KIND;
-    result_uval = PyUnicode_New(result_ulength, max_char[kind]);
-    if (unlikely(!result_uval)) return NULL;
-    kind_shift = kind >> 1;  // 0, 1, 2
-    result_ukind = 1 << kind_shift;  // 1, 2, 4
-    result_udata = PyUnicode_DATA(result_uval);
-    assert(kind_shift == 2 || kind_shift == 1 || kind_shift == 0);
-    if (unlikely((PY_SSIZE_T_MAX >> kind_shift) - result_ulength < 0))
-        goto overflow;
-    char_pos = 0;
-    for (i=0; i < value_count; i++) {
-        int ukind;
-        Py_ssize_t ulength;
-        void *udata;
-        PyObject *uval = values[i];
-        if (__Pyx_PyUnicode_READY(uval) == (-1))
-            goto bad;
-        ulength = __Pyx_PyUnicode_GET_LENGTH(uval);
-        #if !CYTHON_ASSUME_SAFE_SIZE
-        if (unlikely(ulength < 0)) goto bad;
-        #endif
-        if (unlikely(!ulength))
-            continue;
-        if (unlikely((PY_SSIZE_T_MAX >> kind_shift) - ulength < char_pos))
-            goto overflow;
-        ukind = __Pyx_PyUnicode_KIND(uval);
-        udata = __Pyx_PyUnicode_DATA(uval);
-        if (ukind == result_ukind) {
-            memcpy((char *)result_udata + (char_pos << kind_shift), udata, (size_t) (ulength << kind_shift));
-        } else {
-            #if PY_VERSION_HEX >= 0x030d0000
-            if (unlikely(PyUnicode_CopyCharacters(result_uval, char_pos, uval, 0, ulength) < 0)) goto bad;
-            #elif CYTHON_COMPILING_IN_CPYTHON || defined(_PyUnicode_FastCopyCharacters)
-            _PyUnicode_FastCopyCharacters(result_uval, char_pos, uval, 0, ulength);
-            #else
-            Py_ssize_t j;
-            for (j=0; j < ulength; j++) {
-                Py_UCS4 uchar = __Pyx_PyUnicode_READ(ukind, udata, j);
-                __Pyx_PyUnicode_WRITE(result_ukind, result_udata, char_pos+j, uchar);
-            }
-            #endif
-        }
-        char_pos += ulength;
-    }
-    return result_uval;
-overflow:
-    PyErr_SetString(PyExc_OverflowError, "join() result is too long for a Python string");
-bad:
-    Py_DECREF(result_uval);
-    return NULL;
-#else
-    Py_ssize_t i;
-    PyObject *result = NULL;
-    PyObject *value_tuple = PyTuple_New(value_count);
-    if (unlikely(!value_tuple)) return NULL;
-    CYTHON_UNUSED_VAR(kind);
-    CYTHON_UNUSED_VAR(result_ulength);
-    for (i=0; i<value_count; i++) {
-        Py_INCREF(values[i]);
-        if (__Pyx_PyTuple_SET_ITEM(value_tuple, i, values[i]) != (0)) goto bad;
-    }
-    result = PyUnicode_Join(__pyx_mstate_global->__pyx_empty_unicode, value_tuple);
-bad:
-    Py_DECREF(value_tuple);
-    return result;
-#endif
 }
 
 /* AllocateExtensionType */

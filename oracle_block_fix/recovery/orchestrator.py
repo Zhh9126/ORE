@@ -37,6 +37,7 @@ import os
 import shlex
 import shutil
 import subprocess
+import time
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
@@ -479,16 +480,47 @@ def _exec_logical(t: DBConn, s: str, out: str, cols: str, kw) -> Optional[Dict]:
     try:
         if t.kind == KIND_MYSQL and _mysql_client():
             if s == SCENARIO_DELETE:
-                # delegate to flashback if a binlog path was given
+                # one-shot: auto-fetch the current binlog from the target
+                # when the caller supplies none (recover-any 族命令的
+                # "连接库直接恢复" 能力).  Works when this tool runs ON the
+                # database host (log_bin_basename locally readable) or with
+                # an explicit binlog path; otherwise raises so the plan's
+                # physical fallback still applies.
                 bl = kw.get("binlog")
+                if not bl:
+                    bl = _mysql_autobinlog(t, out)
                 if bl:
                     from mysqlrec.flashback import undo_sql
                     from mysqlrec.binlog import BinlogReader
-                    evs = list(BinlogReader(bl).events())
-                    sql = "\n".join(undo_sql(evs, table=t.table, schema=t.schema))
+                    rd = BinlogReader(bl)
+                    try:
+                        rd.open()
+                        evs = list(rd.events())
+                    finally:
+                        rd.close()
+                    cut = int(time.time()) - 60 * int(kw.get("minutes", 5))
+                    near = [e for e in evs
+                            if int(getattr(e, "timestamp", 0) or 0) >= cut]
+                    if not near:
+                        near = evs          # clock skew safe: keep all
+                    tab = kw.get("table") or t.table
+                    # delete scenario = undo the DELETEs: only the DELETE row
+                    # events of the target table produce reverse INSERTs.
+                    # Reverse-replaying the whole window would also undo the
+                    # INSERTs/UPDATEs (fixture/业务续写) and lose fresh data -
+                    # see E2E: events=2292 generated 501 undo statements and
+                    # would wipe the live table.
+                    dels = [e for e in near if e.is_row_event()
+                            and e.kind == "delete"
+                            and (not tab or tab in (e.table or ""))]
+                    if not dels:
+                        return {"error": "no DELETE row events of table %r in the last %s minutes - nothing to roll back" % (tab, kw.get("minutes", 5))}
+                    sql = "\n".join(undo_sql(dels, table=tab, schema=t.schema))
                     p = os.path.join(out, "undo.sql")
                     open(p, "w").write(sql)
-                    return {"path": p, "rows": sql.count("INSERT")}
+                    return {"path": p, "rows": sql.count("INSERT"),
+                            "binlog": os.path.basename(bl),
+                            "events": len(near)}
             if s == SCENARIO_WHOLE_DB:
                 dump = os.path.join(out, "%s.sql" % (t.schema or "db"))
                 args = ["mysqldump", "-h", t.host, "-P", str(t.port or 3306),
@@ -525,9 +557,66 @@ def _exec_logical(t: DBConn, s: str, out: str, cols: str, kw) -> Optional[Dict]:
     return None
 
 
+def _mysql_run(t: DBConn, sql: str) -> str:
+    """Run one SQL statement with the mysql CLI; return stripped stdout."""
+    args = [_mysql_client(), "-h", t.host, "-P", str(t.port or 3306),
+            "-u", t.user, "-N", "-s", "-e", sql]
+    env = os.environ.copy()
+    if t.password:
+        env["MYSQL_PWD"] = t.password
+    r = subprocess.run(args, env=env, capture_output=True, timeout=30)
+    if r.returncode != 0:
+        return ""
+    return r.stdout.decode("utf-8", "replace").strip()
+
+
+def _mysql_autobinlog(t: DBConn, out: str) -> Optional[str]:
+    """Discover and copy the latest binlog of the target (same-host case).
+
+    Returns the local path of the binlog file, or None when the binlog is
+    not reachable from this machine (then the caller explains why)."""
+    last_err = []
+    txt = ""
+    for stmt in ("SHOW BINARY LOG STATUS", "SHOW MASTER STATUS",
+                 "SHOW BINARY LOGS"):
+        txt = _mysql_run(t, stmt)
+        if txt:
+            break
+    if not txt:
+        LOG.warning("mysql autobinlog: no master status (binlog off?)")
+        return None
+    base = _mysql_run(t, "SELECT @@log_bin_basename")
+    if not base:
+        LOG.warning("mysql autobinlog: no log_bin_basename")
+        return None
+    bdir = os.path.dirname(base.strip())
+    # newest log file: last line's first field (SHOW BINARY LOGS) or first
+    # column of the status (file)
+    name = ""
+    lines = [l for l in txt.splitlines() if l.strip()]
+    if "SHOW BINARY LOGS" in txt:
+        pass
+    if lines:
+        name = lines[-1].split("\t")[0].split()[0]
+    if not name:
+        return None
+    src = os.path.join(bdir, name)
+    if not os.path.exists(src):
+        LOG.warning("mysql autobinlog: %s not readable on this host - "
+                    "pass --binlog for a copy", src)
+        return None
+    dst = os.path.join(out, name)
+    shutil.copyfile(src, dst)
+    LOG.info("mysql autobinlog: pulled %s -> %s", src, dst)
+    return dst
+
+
 def _exec_physical(ft: FileTarget, s: str, out: str, cols: str, kw) -> Optional[Dict]:
     if not ft.path or not os.path.exists(ft.path):
-        return {"error": "no file to salvage (db offline, no copy supplied)"}
+        return {"error": "physical salvage needs a datafile copy "
+                         "(pass the .dbf path as target); the logical path "
+                         "was unavailable - see the warning above for the "
+                         "sqlplus/ORA- reason"}
     ftype = detect_file_type(ft.path, ft.db_kind)
     try:
         if "oracle" in ftype:

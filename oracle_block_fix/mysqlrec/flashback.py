@@ -140,8 +140,10 @@ def undo_sql(events: Iterable[Any], cols: Optional[Sequence[str]] = None,
             elif ev.kind == "insert":
                 out.append(build_delete(ev.table, after or [], names))
             else:
-                out.append(build_update(ev.table, before or [],
-                                        after or [], names))
+                # undo an UPDATE: restore BEFORE image matched by AFTER
+                # (AIDBM-BUG8: was SET(after) WHERE(before) - inverted)
+                out.append(build_update(ev.table, after or [],
+                                        before or [], names))
     return out
 
 

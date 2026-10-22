@@ -1243,6 +1243,8 @@ def cmd_mybinlog(args) -> int:
         return C.EXIT_IO
     limit = int(kw.get("LIMIT", "0") or 0)
     shown = 0
+    out = kw.get("OUT")
+    fh = open(out, "w", encoding="utf-8", errors="replace") if out else None
     try:
         for ev in reader.events(start_pos=int(kw.get("POS", "4") or 4),
                                 stop_pos=(int(kw["END"]) if kw.get("END")
@@ -1253,28 +1255,37 @@ def cmd_mybinlog(args) -> int:
                 continue
             if kw.get("SCHEMA") and kw["SCHEMA"] not in (ev.schema or ""):
                 continue
-            out_lines.append("%-14s %8d %8d  %s  %s"
-                             % (ev.type_name, ev.start_pos, ev.end_pos,
-                                ev.when, ev.statement or ev.table))
+            if fh:
+                fh.write("%-14s %8d %8d  %s  %s\n"
+                         % (ev.type_name, ev.start_pos, ev.end_pos,
+                            ev.when, ev.statement or ev.table))
+            else:
+                out_lines.append("%-14s %8d %8d  %s  %s"
+                                 % (ev.type_name, ev.start_pos, ev.end_pos,
+                                    ev.when, ev.statement or ev.table))
             if ev.rows and kw.get("ROWS", "1") not in ("0", "no", "off"):
                 for before, after in ev.rows:
-                    out_lines.append("    %-6s before=%s after=%s"
-                                     % (ev.kind, before, after))
+                    if fh:
+                        fh.write("    %-6s before=%s after=%s\n"
+                                 % (ev.kind, before, after))
+                    else:
+                        out_lines.append("    %-6s before=%s after=%s"
+                                         % (ev.kind, before, after))
             shown += 1
             if limit and shown >= limit:
                 break
+        if fh:
+            fh.flush()
+            print("written: %s" % kw["OUT"])
         out_lines.insert(0, "Binlog %s (server %s, checksum %d bytes)"
                          % (args.file, reader.server_version,
                             reader.checksum_len))
     finally:
+        if fh:
+            fh.close()
         reader.close()
     text = "\n".join(out_lines)
-    out = kw.get("OUT")
-    if out:
-        with open(out, "w") as fh:
-            fh.write(text + "\n")
-        print("written: %s" % out)
-    else:
+    if not fh:
         print(text)
     return C.EXIT_OK
 
@@ -1375,7 +1386,7 @@ def cmd_myscan(args) -> int:
     from mysqlrec.innodb import InnodbScanner, parse_columns
 
     kw = parse_kwargs(getattr(args, "kwargs", None),
-                      ("COLS", "PK", "PAGESIZE", "LIMIT", "OUT", "ALL",
+                      ("COLS", "PK", "PAGESIZE", "LIMIT", "OUT", "ALL", "UNIQ",
                        "PAGES", "CSV"))
     cols = parse_columns(kw.get("COLS", ""))
     if not cols:
@@ -1392,28 +1403,49 @@ def cmd_myscan(args) -> int:
     if kw.get("PAGES"):
         pages = [int(x) for x in _split_list(kw["PAGES"])]
     include_deleted = str(kw.get("ALL", "0")).lower() in ("1", "yes", "true")
-    rows = scanner.scan(cols, pk_count=int(kw.get("PK", "1") or 1),
-                        include_deleted=include_deleted,
-                        limit=int(kw.get("LIMIT", "0") or 0), pages=pages)
+    uniq = str(kw.get("UNIQ", "0")).lower() in ("1", "yes", "true")
+    limit = int(kw.get("LIMIT", "0") or 0)
     names = [c.name for c in cols] + ["_page"]
     if include_deleted:
         names.append("_deleted")
-    lines = []
-    if str(kw.get("CSV", "1")).lower() not in ("0", "no", "off"):
-        lines.append(",".join(names))
-    for r in rows:
-        vals = [r.get(n) for n in names]
-        lines.append(",".join("" if v is None else str(v) for v in vals))
-    text = "\n".join(lines)
+    # Stream rows into the output: joining 1M rows x wide payload into one
+    # string peaked GBs of RAM and died with MemoryError on the 723MB
+    # big-table salvage test (the scan itself had already succeeded).
+    write_header = str(kw.get("CSV", "1")).lower() not in ("0", "no", "off")
+
+    def _fmt(r):
+        return ",".join("" if r.get(n) is None else str(r.get(n))
+                        for n in names)
+
     out = kw.get("OUT")
+    n_recs = 0
+    seen = set()
+    fh = open(out, "w", encoding="utf-8", errors="replace") if out else None
+    aout = fh if fh is not None else sys.stdout
+    try:
+        if write_header:
+            aout.write(",".join(names) + "\n")
+        pk_n = int(kw.get("PK", "1") or 1)
+        for r in scanner.iter_rows(cols, pk_count=pk_n,
+                                   include_deleted=include_deleted,
+                                   limit=0, pages=pages,
+                                   skip_corrupt=True):
+            if uniq:
+                key = tuple(r.get(c.name) for c in cols[:pk_n])
+                if key in seen:
+                    continue
+                seen.add(key)
+            if limit and n_recs >= limit:
+                break
+            aout.write(_fmt(r) + "\n")
+            n_recs += 1
+    finally:
+        if fh is not None:
+            fh.close()
     print("index pages: %d, rows salvaged: %d"
-          % (len(scanner.index_pages()), len(rows)))
+          % (len(scanner.index_pages()), n_recs))
     if out:
-        with open(out, "w") as fh:
-            fh.write(text + "\n")
         print("written: %s" % out)
-    else:
-        print(text)
     return C.EXIT_OK
 
 
@@ -2429,14 +2461,14 @@ def cmd_pgrecover(args) -> int:
     if fmt == "sql":
         qname = tab.qname if tab else "recovered_table"
         fake = type("T", (), {"qname": qname})()
-        write_sql(out + ".sql", fake, columns, rows)
-        print("written: %s.sql" % out)
+        write_sql(out, fake, columns, rows)
+        print("written: %s" % out)
     elif fmt == "json":
-        write_json(out + ".json", columns, rows)
-        print("written: %s.json" % out)
+        write_json(out, columns, rows)
+        print("written: %s" % out)
     else:
-        write_csv(out + ".csv", columns, rows)
-        print("written: %s.csv" % out)
+        write_csv(out, columns, rows)
+        print("written: %s" % out)
     return C.EXIT_OK
 
 
@@ -2644,10 +2676,10 @@ def cmd_dmrecover(args) -> int:
     print("page_size=%(page_size)d pages=%(pages_seen)d rows=%(live)d "
           "deleted=%(deleted)d bad=%(bad_rows)d" % res)
     if fmt == "sql":
-        p = write_sql(out + ".sql", getattr(args, "table", "") or
+        p = write_sql(out, getattr(args, "table", "") or
                       "recovered_table", cols, res["rows"])
     else:
-        p = write_csv(out + ".csv", cols, res["rows"])
+        p = write_csv(out, cols, res["rows"])
     print("written: %s" % p)
     from core.audit import record as _ar
     _ar(action="dmrecover", source="cli", user=_cli_user(), target=path,

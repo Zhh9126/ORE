@@ -32,7 +32,9 @@ def probe_page_size(data: bytes) -> Optional[int]:
             prev_no = p.page_no
         if hits < 2 or monotonic != hits:
             continue                             # weak/fragmented evidence
-        score = hits * 2 + ps                   # larger size wins ties
+        score = hits * 65536 + ps               # hits dominate: real row
+        # pages are sparse; a wrong larger stride must not outrank them
+        # (DMTEST MAIN.DBF: 3 pages/186 rows @8K lost to 0 rows @32K before)
         if score > best_score:
             best_score = score
             best = ps
@@ -50,6 +52,7 @@ def scan_file(path: str, cols: List[dict],
         raise ValueError("not a DM data file (no valid pages found): %s"
                          % path)
     rows: List[dict] = []
+    bad_rowid_fixed = 0
     pages_hit = 0
     pages_seen = len(data) // ps
     bad = 0
@@ -80,16 +83,59 @@ def scan_file(path: str, cols: List[dict],
             except DmRowError:
                 bad += 1
                 continue
-            rows.append({"values": decoded["values"],
+            vals = decoded["values"]
+            # reconcile col[0] against the cluster rowid (PK): deleted
+            # versions carry the undo pointer in that slot instead
+            clu = decoded.get("clu_rowid")
+            if (clu is not None and vals and isinstance(vals[0], int)
+                    and 0 < clu <= 0xFFFFFFFFFFFF
+                    and clu != vals[0]):
+                vals[0] = clu
+                bad_rowid_fixed += 1
+            rows.append({"values": vals,
                          "trx_id": trx_id,
                          "deleted": deleted,
+                         "stale": bool(r.get("stale")),
+                         # DM row/migration watchdog: rows wider than a
+                         # quarter page hint at chaining/migration forms
+                         # (knowledge case: update-driven migration rows).
+                         "oversize": bool(r.get("length", 0) > ps // 4),
                          "page": i, "slot": r["slot"]})
         if progress:
             progress(i + 1, pages_seen)
+    # dedup: the 2025-05 build keeps stale row copies on b-tree internal
+    # pages (kind 0x15, tree_level>=1) after page reorganisation; prefer
+    # the fresh leaf copy and drop the b-tree twin when both decode equal
+    seen = {}
+    deduped = []
+    for row in rows:
+        key = tuple(row["values"])
+        prev = seen.get(key)
+        if prev is None:
+            seen[key] = row
+            deduped.append(row)
+        elif prev["stale"] and not row["stale"]:
+            prev.update(row)
+        elif prev["deleted"] and not row["deleted"] and row["stale"]:
+            prev.update(row)
+    rows = deduped
     live = sum(1 for r in rows if not r["deleted"])
-    return {"path": path, "page_size": ps, "pages_seen": pages_seen,
-            "pages_hit": pages_hit, "rows": rows, "live": live,
-            "deleted": len(rows) - live, "bad_rows": bad}
+    stale_rows = sum(1 for r in rows if r.get("stale"))
+    oversize = sum(1 for r in rows if r.get("oversize"))
+    res = {"path": path, "page_size": ps, "pages_seen": pages_seen,
+           "pages_hit": pages_hit, "rows": rows, "live": live,
+           "deleted": len(rows) - live, "bad_rows": bad,
+           "id_fixed": bad_rowid_fixed,
+           "stale_rows": stale_rows, "oversize_rows": oversize,
+           "engine_note": ("dmrec-adaptive: page=%dB walk-chain guard="
+                           "20B..half-page, stale-btree dedup, auto-fit "
+                           "row-header (pre-2025-05 + 2025-05 layouts)"
+                           % ps)}
+    if oversize:
+        res["warn"] = ("%d wide rows exceed %dB (quarter page) - possible "
+                       "chained/migrated rows, manual review advised"
+                       % (oversize, ps // 4))
+    return res
 
 
 def parse_stream(data: bytes, ps: int, protected: bool = False):

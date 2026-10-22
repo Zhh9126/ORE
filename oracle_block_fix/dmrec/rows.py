@@ -150,61 +150,200 @@ def _dm_number(raw: bytes) -> str:
     return "0x" + raw.hex()
 
 
-def decode_row_real(body: bytes, cols: List[dict],
-                    charset: str = "gbk") -> dict:
-    """Decode one row body in the REAL DM8 layout (calibrated against a live
-    DM8 server, docs/dmrec_calibration.md).
+def _decode_columns(body: bytes, cols: List[dict], charset: str,
+                    TRX: int, meta: int, states: Optional[List[int]] = None):
+    """Decode columns starting at body[meta]; returns
+    (values, off, violations) or (None, 0, 0) when the layout busts.
 
-    body = row bytes AFTER the length/status word:
-        [flag 1B] [columns...] [19B trx tail]
-    Columns are stored back-to-back:
-      * fixed ints: little-endian machine width
-      * varchars / numerics / everything else: 1-byte prefix = 0x80 | len,
-        followed by ``len`` raw bytes (strings decoded with ``charset``;
-        unknown types are emitted as 0x-hex so no data is ever dropped)
-    A prefix byte < 0x80 decodes as NULL (nothing consumed - verified on
-    real rows; all observed prefixes carry the 0x80 bit).
-    """
-    TRX = 19
-    out: List[Any] = []
-    # calibrated on a real DM8 MAIN.DBF (t_recov, page 88): the row body
-    # starts DIRECTLY with the first column value - there is no flag byte
-    # (the old off=1 shifted every column by one and garbled all rows)
-    off = 0
-    end = max(0, len(body) - TRX)
-    for col in cols:
+    ``states`` carries the per-column metadata from the leading bitmap
+    (2-bit/col; 11=NULL -> the column stores NO bytes at all, matching
+    the live-DM NULL-row layout).  Without a bitmap (legacy auto-fit) the
+    reader keeps the 0x80-prefix triad: 0x80 empty, 0x81..0xFE short,
+    < 0x80 first byte of a 2-byte BE length."""
+    vals: List[Any] = []
+    off = meta
+    viol = 0
+    end = len(body) - TRX
+    if end < meta:
+        return None, 0, 0
+    if states is not None and len(states) < len(cols):
+        states = None                       # bitmap shorter than cols: bogus
+    for ci, col in enumerate(cols):
+        if states is not None and states[ci] == META_NULL:
+            vals.append(None)               # NULL: no bytes stored
+            continue
         kind = col["type"]
         if off >= end:
-            out.append(None)
+            vals.append(None)
             continue
         if kind in ("int", "int4"):
-            out.append(struct.unpack_from("<i", body, off)[0])
+            if off + 4 > len(body) or (states is not None and
+                                       states[ci] in (META_LOB, META_REJECT)):
+                return None, 0, 0
+            vals.append(struct.unpack_from("<i", body, off)[0])
             off += 4
         elif kind in ("int8", "bigint"):
-            out.append(struct.unpack_from("<q", body, off)[0])
+            if off + 8 > len(body):
+                return None, 0, 0
+            vals.append(struct.unpack_from("<q", body, off)[0])
             off += 8
         elif kind == "int2":
-            out.append(struct.unpack_from("<h", body, off)[0])
+            if off + 2 > len(body):
+                return None, 0, 0
+            vals.append(struct.unpack_from("<h", body, off)[0])
             off += 2
         elif kind in ("varchar", "char", "text"):
-            n = body[off] & 0x7F
-            off += 1
-            out.append(body[off:off + n].decode(charset, "replace"))
-            off += n
-        elif kind in ("numeric", "decimal", "number") or \
-                kind.startswith("decimal") or kind.startswith("numeric"):
-            n = body[off] & 0x7F
-            off += 1
-            out.append(_dm_number(body[off:off + n]))
-            off += n
+            m = body[off]
+            if m == 0x80:
+                vals.append("")        # empty value, no payload
+                off += 1
+                continue
+            if m >= 0x81:
+                n = m - 0x80
+                consumed = 1
+            else:                       # < 0x80: first byte of a 2-byte BE length
+                if off + 2 > len(body):
+                    return None, 0, 0
+                n = struct.unpack_from(">H", body, off)[0]
+                consumed = 2
+            if off + consumed + n > end:
+                viol += 1
+                vals.append(body[off + consumed:min(end, off + consumed + n)].decode(charset, "replace"))
+            else:
+                vals.append(body[off + consumed:off + consumed + n].decode(charset, "replace"))
+            off += consumed + n
+        elif kind.split("(")[0].strip().lower() in \
+                ("numeric", "decimal", "number", "dec"):
+            m = body[off]
+            if m == 0x80:
+                vals.append("0")       # empty numeric
+                off += 1
+                continue
+            if m >= 0x81:
+                n = m - 0x80
+                consumed = 1
+            else:
+                if off + 2 > len(body):
+                    return None, 0, 0
+                n = struct.unpack_from(">H", body, off)[0]
+                consumed = 2
+            if off + consumed + n > end:
+                viol += 1
+                vals.append(_dm_number(body[off + consumed:end]))
+            else:
+                vals.append(_dm_number(body[off + consumed:off + consumed + n]))
+            off += consumed + n
         else:
             # unknown type: length-prefixed hex fallback - the row is never
             # abandoned, matching the pgder "decode('hex')" doctrine
-            n = body[off] & 0x7F
-            off += 1
-            out.append("0x" + body[off:off + n].hex())
-            off += n
-    return {"values": out, "trx": body[end:][:TRX].hex()}
+            m = body[off]
+            if m == 0x80:
+                vals.append("0x")
+                off += 1
+                continue
+            if m >= 0x81:
+                n = m - 0x80
+                consumed = 1
+            else:
+                if off + 2 > len(body):
+                    return None, 0, 0
+                n = struct.unpack_from(">H", body, off)[0]
+                consumed = 2
+            if off + consumed + n > end:
+                viol += 1
+                vals.append("0x" + body[off + consumed:end].hex())
+            else:
+                vals.append("0x" + body[off + consumed:off + consumed + n].hex())
+            off += consumed + n
+    return vals, off, viol
+
+
+def _value_quality(vals: List[Any], cols: List[dict]) -> int:
+    """Loser-count for tie-breaks between byte-order variants that both
+    close the boundary: numeric columns collapsing to a hex fallback and
+    string columns carrying low-control bytes are almost always the wrong
+    interpretation of the metadata bitmap."""
+    penal = 0
+    for v, col in zip(vals, cols):
+        kind = col["type"]
+        if isinstance(v, str) and kind.split("(")[0].strip().lower() in \
+                ("numeric", "decimal", "number", "dec") and v.startswith("0x"):
+            penal += 2                     # numeric read as raw bytes
+        elif isinstance(v, str) and kind.split("(")[0].strip().lower() in \
+                ("varchar", "char", "text") and v:
+            if sum(1 for ch in v if ord(ch) < 0x20) > len(v) // 3:
+                penal += 1                 # string full of control bytes
+    return penal
+
+
+def decode_row_real(body: bytes, cols: List[dict],
+                    charset: str = "gbk") -> dict:
+    """Decode one row body in the REAL DM8 layout.
+
+    Row bytes (after the length/status word)::
+
+        [ceil(ncols/4) B column-metadata bitmap] [fixed int columns LE]
+        [0x80|len-prefixed varchar/numeric columns] [19B trx tail]
+
+    The 2025-05 build carries the metadata bitmap (0x00 = all inline); the
+    pre-calibration build did not - decode_row_real auto-fits both offsets
+    and keeps the candidate whose column consumption lands exactly on the
+    trx-tail boundary (fewest prefix violations wins ties).
+    A value prefix < 0x80 decodes as NULL and consumes no bytes.
+    """
+    TRX = 19
+    n_meta = (len(cols) + 3) // 4
+    best = None
+    for meta in (n_meta, 0):
+        cand_ords = [None, None]
+        if meta:
+            nbytes = meta
+            if len(body) >= nbytes:
+                raw = body[:nbytes]
+                st_lsb = []
+                st_msb = []
+                for i in range(len(cols)):
+                    byte = raw[i // 4] if i // 4 < len(raw) else 0
+                    st_lsb.append((byte >> (2 * (i % 4))) & 0x03)
+                    st_msb.append((byte >> (2 * (3 - i % 4))) & 0x03
+                                  if i % 4 <= 3 else 0)
+                # LSB-first pair order is the 2025-05 build convention
+                # (col i -> bits 2i/2i+1 of byte i//4, verified live);
+                # MSB-first retained as a fallback for other builds.
+                cand_ords = [st_lsb, st_msb]
+        for st in cand_ords:
+            vals, offm, viol = _decode_columns(body, cols, charset, TRX,
+                                               meta, st)
+            if vals is None:
+                continue
+            key = (viol, abs(offm - (len(body) - TRX)),
+                   _value_quality(vals, cols), -meta)
+            if best is None or key < best[0]:
+                best = (key, vals, offm, meta)
+    if best is None:
+        raise DmRowError("no column layout matches the trx tail")
+    # garble guard: a row whose best layout still trips more violations than
+    # a third of the columns is almost certainly not a row of this table
+    # (row header/bytecode layouts shift between DM builds - never force it).
+    if best[0][0] > max(1, len(cols) // 3):
+        raise DmRowError("too many column violations (%d/%d) - layout "
+                         "mismatch, row skipped" % (best[0][0], len(cols)))
+    # 2025-05 build B-tree-org tables: the trx tail opens with the
+    # 48-bit cluster rowid which equals the primary key for these tables;
+    # deleted versions drop the inline PK column in favour of the undo
+    # pointer, so surface clu_rowid for the caller to reconcile col[0].
+    # The tail starts at the column-consumption end - chain bodies may
+    # still carry trailing bytes of the next row's state word, so never
+    # anchor the clu slice to len(body)-TRX.
+    offm = best[2]
+    clu = None
+    if 0 < offm <= len(body) - 6:
+        clu = int.from_bytes(body[offm:offm + 6], "little")
+    return {"values": best[1],
+            "trx": body[-TRX:].hex(),
+            "clu_rowid": clu,
+            "layout": {"meta_bytes": best[3], "off": best[2]}}
+
 
 
 def decode_row(body: bytes, cols: List[dict]) -> dict:

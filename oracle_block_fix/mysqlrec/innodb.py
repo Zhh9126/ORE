@@ -42,6 +42,7 @@ Value encodings (all verified on 8.0.46):
 from __future__ import annotations
 
 import datetime
+import re
 import struct
 from typing import Any, Dict, List, Optional, Sequence
 
@@ -289,7 +290,12 @@ def parse_columns(spec: str) -> List[Column]:
                 kind = k
                 break
         if kind in ("int", "uint") and not size:
-            size = _INT_SIZE.get(typ, 4)
+            _m = re.fullmatch(r"(u?int)([0-9]+)", typ)
+            if _m:
+                _n = int(_m.group(2))
+                size = _n if _n in (1, 2, 3, 4, 6, 8) else 4
+            else:
+                size = _INT_SIZE.get(typ, 4)
         if kind == "char" and not size:
             size = 1
         if kind in ("varchar", "blob") and not size:
@@ -461,6 +467,32 @@ class InnodbScanner:
             return decompress_page(pg, self.page_size)
         except Exception:
             return pg
+    def iter_rows(self, cols: Sequence[Column], pk_count: int = 1,
+                  include_deleted: bool = False, limit: int = 0,
+                  pages: Optional[Sequence[int]] = None,
+                  skip_corrupt: bool = True) -> Any:
+        """Streaming variant of :meth:`scan`:
+yields parsed rows lazily so callers can write them out incrementally instead of holding every row of a multi-GB salvage in memory at once (AIDBM-BUG12: list-based scan peaked >1.6 GB anon RSS and was OOM-killed on 2 GB hosts)."""
+        emitted = 0
+        for pn in (pages if pages is not None else self.index_pages()):
+            if skip_corrupt and not page_report(self.page(pn),
+                                                self.page_size)["ok"]:
+                LOG.warning("innodb: page %d failed checksum, skipped", pn)
+                continue
+            if self.page_info(pn)["level"] != 0:
+                continue
+            for rec in self.records(pn):
+                if rec["deleted"] and not include_deleted:
+                    continue
+                parsed = self.parse_record(pn, rec["origin"], cols, pk_count)
+                if parsed is None:
+                    continue
+                parsed["_page"] = pn
+                parsed["_deleted"] = rec["deleted"]
+                yield parsed
+                emitted += 1
+                if limit and emitted >= limit:
+                    return
 
     # ------------------------------------------------------------- records
     def records(self, page_no: int) -> List[Dict[str, Any]]:
@@ -534,13 +566,35 @@ class InnodbScanner:
         n_null_bytes = (len([c for c in cols if c.nullable]) + 7) // 8
         varlens = [c for c in cols if c.is_varlen]
         lens: Dict[str, int] = {}
+        # The varlen block sits immediately before the NULL bitmap + record
+        # header; its *top* byte (closest to the header) is at origin-6-nb.
+        # For columns whose declared max length exceeds 255 bytes InnoDB
+        # stores the length as two consecutive bytes, layout
+        # [len & 0xFF][0x80 | (len >> 8)] - the flag/high byte closest to the
+        # header.  Reading the pair as one big-endian short turned 268 into
+        # 0x8100=33024 and every wide row surfaced as ''/off-page garbage.
         base = origin - 6 - n_null_bytes
-        for i, c in enumerate(varlens):
-            addr = base - i
-            if addr < 0:
-                return None
-            lens[c.name] = (int.from_bytes(pg[addr:addr + 2], "big")
-                            if c.size > 255 else pg[addr])
+        for c in varlens:
+            if c.size > 255:
+                if base - 1 < 0:
+                    return None
+                low, flag = pg[base - 1], pg[base]
+                if flag & 0x80:
+                    # genuine 2-byte length: flag byte always keeps its MSB
+                    lens[c.name] = low | ((flag & 0x7F) << 8)
+                    base -= 2
+                else:
+                    # declared >255 but the lengths block has only one byte
+                    # here (on-disk schema is <=255 - user spec drift):
+                    # trust the single byte, otherwise the huge fake length
+                    # swallows following records and emits binary junk
+                    lens[c.name] = flag
+                    base -= 1
+            else:
+                if base < 0:
+                    return None
+                lens[c.name] = pg[base]
+                base -= 1
         # InnoDB stores the compact NULL bitmap *byte-reversed*: field i lives
         # in byte (nb-1 - i//8), bit (i%8).  Reading the bytes in file order
         # corrupted every record whose NULL pattern was not all-zero.
@@ -684,26 +738,10 @@ class InnodbScanner:
         their record chain is unreliable and produces garbage rows.  Pass
         ``skip_corrupt=False`` to try them anyway.
         """
-        rows: List[Dict[str, Any]] = []
-        for pn in (pages if pages is not None else self.index_pages()):
-            if skip_corrupt and not page_report(self.page(pn),
-                                                self.page_size)["ok"]:
-                LOG.warning("innodb: page %d failed checksum, skipped", pn)
-                continue
-            if self.page_info(pn)["level"] != 0:
-                continue
-            for rec in self.records(pn):
-                if rec["deleted"] and not include_deleted:
-                    continue
-                parsed = self.parse_record(pn, rec["origin"], cols, pk_count)
-                if parsed is None:
-                    continue
-                parsed["_page"] = pn
-                parsed["_deleted"] = rec["deleted"]
-                rows.append(parsed)
-                if limit and len(rows) >= limit:
-                    return rows
-        return rows
+        return list(self.iter_rows(cols, pk_count=pk_count,
+                                   include_deleted=include_deleted,
+                                   limit=limit, pages=pages,
+                                   skip_corrupt=skip_corrupt))
 
 
 # ---------------------------------------------------------------------------

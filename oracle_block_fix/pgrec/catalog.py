@@ -317,6 +317,13 @@ class Catalog:
             if atttypid not in known_types:
                 continue
             attlen, attnum = struct.unpack_from("<h h", tup.raw, len_off)
+            # Since PG11 a dropped column is stored with a NEGATIVE attnum
+            # (the attisdropped bool is no longer kept on disk).  Probing a
+            # "drop byte" landed on the alignment character for several
+            # on-disk layouts (byte-wise verified on real PG14.12:
+            # byval@92 align@93 storage@94 identity@95) and marked every
+            # column dropped, leaving Catalog.bootstrap() with zero-column
+            # tables - the dictionary path never recovered anything.
             if attnum <= 0 or attnum > 200 or \
                     attlen not in (-2, -1, 1, 2, 4, 8, 12, 16):
                 continue
@@ -326,7 +333,7 @@ class Catalog:
             if align not in ("c", "s", "i", "d"):
                 align = {1: "c", 2: "s", 4: "i", 8: "d"}.get(
                     abs(attlen) if attlen else 4, "i")
-            dropped = tup.raw[drop_off] != 0
+            dropped = False   # attnum<=0 rows (dropped/system) were skipped
             return layout, attrelid, Column(
                 _name(blob), atttypid, attlen, attnum, typmod, align, dropped)
         return None

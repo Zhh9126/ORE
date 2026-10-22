@@ -17,18 +17,22 @@ from pgrec.recover import RowDecoder
 def _plausible_page(blk: bytes) -> bool:
     if len(blk) < BLOCKSZ:
         return False
-    (_lsn, _cks, _flags, lower, upper, special,
-     pv, _prune) = __import__("struct").unpack_from("<I I H H H H H H I",
-                                                    blk, 0)
+    # PageHeaderData: pd_lsn is TWO uint32 (lo, hi), then cks/flags/lower/
+    # upper/special/pagesize_version as 2-byte fields and prune_xid (4).
+    # The previous binding was shifted one slot (flags read as lower etc)
+    # so every real heap page was rejected as implausible.
+    (_lsn_lo, _lsn_hi, _cks, _flags, lower, upper, special,
+     pv, _prune) = __import__("struct").unpack_from(
+        "<I I H H H H H H I", blk, 0)
     if (pv & 0xFF) != PAGE_LAYOUT_VSN:
         return False
     if not (PAGE_HEADER_SZ <= lower <= BLOCKSZ):
         return False
-    if not (PAGE_HEADER_SZ <= upper <= lower):
-        return False
+    if not (lower <= upper <= special):          # line pointers grow down,
+        return False                             # tuples pushed from the top
     if special > BLOCKSZ:
         return False
-    return (lower - upper) >= 8                  # at least one line pointer
+    return (lower - PAGE_HEADER_SZ) >= 4         # >=1 (ItemPointer=4B)
 
 
 def carve(source: str, columns: List, out_path: str,

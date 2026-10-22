@@ -462,10 +462,17 @@ class TableDataBlock:
                     return False
                 rel = self._u16(off)
                 off += 2
-                # rows live between fseo and the tailchk, all relative to c
-                if not (fseo <= rel <= self.block_size - 4 - c):
-                    return False
-                t["offsets"].append(rel + c)      # store absolute offset
+                # rows live between fseo and the tailchk, all relative to c.
+                # A slot outside that range has been freed and its directory
+                # entry reused by Oracle's free-slot chain, so it no longer
+                # points at a row.  Skipping such a slot keeps the live rows
+                # of a dense block (E2E: 8K block with 190 live rows + 15
+                # freed slots decoded as 0 rows when the whole block was
+                # rejected).
+                if fseo <= rel <= self.block_size - 4 - c:
+                    t["offsets"].append(rel + c)  # store absolute offset
+                else:
+                    t["offsets"].append(None)
         if off != c + fsbo:
             return False
 
@@ -559,15 +566,32 @@ class TableDataBlock:
             #   descending -> offs[i-1] (first row ends at the tailchk)
             # A real kdrh carries no length prefix, so this neighbour gives the
             # exact row boundary.  Legacy/synthetic fixtures keep the length byte.
-            ascending = n > 1 and offs[0] < offs[1]
+            # freed slots carry None (real layout) - they have no row bytes
+            # addressable through the directory any more.
+            def _next_valid(k: int) -> int:
+                for j in range(k + 1, n):
+                    if offs[j] is not None:
+                        return offs[j]
+                return self.block_size - 4
+
+            def _prev_valid(k: int) -> int:
+                for j in range(k - 1, -1, -1):
+                    if offs[j] is not None:
+                        return offs[j]
+                return self.block_size - 4
+
+            first = [_o for _o in offs[:n] if _o is not None]
+            ascending = len(first) > 1 and first[0] < first[1]
             for slot in range(n):
                 off = offs[slot]
+                if off is None:
+                    continue
                 end = 0
                 if self.kdbh_off:
                     if ascending:
-                        end = offs[slot + 1] if slot + 1 < n else self.block_size - 4
+                        end = _next_valid(slot)
                     else:
-                        end = offs[slot - 1] if slot > 0 else self.block_size - 4
+                        end = _prev_valid(slot)
                 piece = self._parse_row_piece(off, slot, end)
                 piece.slot = slot
                 self.rows.append(piece)
