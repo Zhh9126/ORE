@@ -340,7 +340,12 @@ class Unloader:
                       rows: List[List[str]], ctl: Path,
                       table_label: str) -> None:
         """sql*loader pair: pipe-delimited .dat + generated .ctl."""
-        def esc(v: str) -> str:
+        def esc(v) -> str:
+            # rows may carry non-string cells (e.g. the numeric _objd column)
+            if v is None:
+                return ""
+            if not isinstance(v, str):
+                v = str(v)
             return v.replace("\\", "\\\\").replace("|", "\\|") \
                     .replace("\r\n", "\\n").replace("\n", "\\n")
         with open(dat, "w", encoding="utf-8", newline="") as f:

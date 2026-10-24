@@ -32,7 +32,7 @@ cd oracle_block_fix
 python oracle_block_fix.py web                    # Web UI（默认 8080）
 python oracle_block_fix.py help                   # CLI 帮助（50+ 命令）
 python oracle_block_fix.py recover-any <target>   # 统一恢复调度
-python -m unittest discover -s tests              # 362 个测试
+python -m unittest discover -s tests              # 366 个测试
 ```
 
 > 运行环境要求：Python 3.8+（纯标准库，零第三方依赖）。CentOS 7 默认 3.6 不受支持——

@@ -178,16 +178,23 @@ class TestDateAndTimestamp(unittest.TestCase):
         self.assertEqual(decode_oracle_date(raw), "2026-09-02 14:30:05")
 
     def test_timestamp_big_endian(self):
-        frac = struct.pack(">I", 1 << 31)          # 0.5 second
+        frac = struct.pack(">I", 500_000_000)      # 0.5 s in nanoseconds
         raw = bytes([120, 126, 9, 2, 15, 31, 6]) + frac
         self.assertEqual(decode_oracle_timestamp(raw, ">"),
                          "2026-09-02 14:30:05.500000")
 
     def test_timestamp_little_endian(self):
-        frac = struct.pack("<I", 1 << 31)
+        frac = struct.pack("<I", 500_000_000)
         raw = bytes([120, 126, 9, 2, 15, 31, 6]) + frac
         self.assertEqual(decode_oracle_timestamp(raw, "<"),
                          "2026-09-02 14:30:05.500000")
+
+    def test_timestamp_trimmed_fraction(self):
+        # Oracle trims trailing zero bytes of the big-endian field:
+        # .123456 s = 123456000 ns = 07 5B CA 00 -> stored as 3 bytes
+        raw = bytes([120, 126, 9, 2, 15, 31, 6]) + b"\x07\x5b\xca"
+        self.assertEqual(decode_oracle_timestamp(raw, ">"),
+                         "2026-09-02 14:30:05.123456")
 
 
 class TestInlineLob(unittest.TestCase):

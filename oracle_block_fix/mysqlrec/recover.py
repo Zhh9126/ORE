@@ -299,6 +299,10 @@ def rows_to_sql(rows: Sequence[Dict[str, Any]], cols: Sequence[Column],
     Each row is one VALUES tuple so malformed rows never break the whole
     statement.  Deleted rows (``_deleted`` set) are commented out but kept so
     the operator can decide whether to re-insert them.
+
+    ``INSERT IGNORE`` (M6): replaying the script against a table that already
+    holds some of these rows (a previous recovery pass, a partial restore) must
+    not abort on duplicate primary keys - the run stays idempotent.
     """
     col_names = ", ".join("`%s`" % c.name for c in cols)
     head = ("-- recovered from %s.%s (%d columns)\n"
@@ -470,26 +474,32 @@ class MysqlRecovery:
         cols, pk, db_name, table_name = resolve_columns(
             self.path, self.page_size, columns, pk, db_name, table_name,
             dict_dir, sdi_dir, cols_spec)
-        rows = self._collect(cols, pk,
-                             include_deleted=recover_deleted,
-                             skip_corrupt=not recover_corrupt,
-                             target_index_id=target_index_id,
-                             corrupt_heuristic=recover_corrupt,
-                             blob_recovery=blob_recovery)
+        all_rows = self._collect(cols, pk,
+                                 include_deleted=recover_deleted,
+                                 skip_corrupt=not recover_corrupt,
+                                 target_index_id=target_index_id,
+                                 corrupt_heuristic=recover_corrupt,
+                                 blob_recovery=blob_recovery)
         live_rows, n_del, n_stale, dead_out = _split_rows(
-            rows, cols, pk, out, rows_per_txn, recover_deleted,
+            all_rows, cols, pk, out, rows_per_txn, recover_deleted,
             db=db_name, table=table_name)
-        rows = live_rows
         os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
         with open(out, "w", encoding="utf-8") as fh:
-            fh.write(rows_to_sql(rows, cols, db_name, table_name,
+            fh.write(rows_to_sql(live_rows, cols, db_name, table_name,
                                  rows_per_txn))
+        # the summary counts EVERY salvaged record (live + deleted): the
+        # replayable script only carries live rows, deleted ones go to the
+        # <out>.deleted.sql sidecar (M6/MY-O1)
         conf = {100: 0, 50: 0, 30: 0}
-        for r in rows:
+        for r in all_rows:
             conf[r.get("_confidence", 100)] = conf.get(r.get("_confidence", 100), 0) + 1
-        LOG.info("recover %s.%s: %d rows (conf 100/50/30 = %d/%d/%d) -> %s",
-                 db_name, table_name, len(rows), conf[100], conf[50], conf[30], out)
-        return {"rows": len(rows), "confidence": conf, "out": out,
+        LOG.info("recover %s.%s: %d rows (%d live, %d deleted, %d stale "
+                 "dropped; conf 100/50/30 = %d/%d/%d) -> %s",
+                 db_name, table_name, len(all_rows), len(live_rows), n_del,
+                 n_stale, conf[100], conf[50], conf[30], out)
+        return {"rows": len(all_rows), "live": len(live_rows),
+                "deleted": n_del, "stale_dropped": n_stale,
+                "deleted_out": dead_out, "confidence": conf, "out": out,
                 "db": db_name, "table": table_name}
 
     # ------------------------------------------------------------- engine

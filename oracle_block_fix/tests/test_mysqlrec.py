@@ -114,11 +114,11 @@ class TestFlashback(unittest.TestCase):
 
     def test_insert_uses_names_when_known(self):
         s = build_insert("`db`.`t`", [1, "a"], ["id", "name"])
-        self.assertEqual(s, "INSERT INTO `db`.`t` (`id`,`name`) VALUES (1, 'a');")
+        self.assertEqual(s, "INSERT IGNORE INTO `db`.`t` (`id`,`name`) VALUES (1, 'a');")
 
     def test_insert_positional_without_names(self):
         s = build_insert("`db`.`t`", [1, "a"], [])
-        self.assertEqual(s, "INSERT INTO `db`.`t` VALUES (1, 'a');")
+        self.assertEqual(s, "INSERT IGNORE INTO `db`.`t` VALUES (1, 'a');")
 
     def test_delete_needs_column_names(self):
         self.assertTrue(build_delete("`db`.`t`", [1], []).startswith("-- SKIP"))
@@ -137,7 +137,7 @@ class TestFlashback(unittest.TestCase):
         stmts = undo_sql([ev], cols=["id", "name"], header=False)
         self.assertEqual(len(stmts), 2)
         self.assertEqual(stmts[1],
-                         "INSERT INTO `db`.`t` (`id`,`name`) VALUES (1, 'a');")
+                         "INSERT IGNORE INTO `db`.`t` (`id`,`name`) VALUES (1, 'a');")
 
     def test_undo_processes_events_in_reverse_order(self):
         e1 = FakeEvent("insert", rows=[(None, [1, "a"])], start_pos=10)

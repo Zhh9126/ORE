@@ -1740,6 +1740,9 @@ def cmd_myrecover(args) -> int:
             print("recover %s.%s: %d rows (conf 100/50/30 = %d/%d/%d) -> %s"
                   % (r["db"], r["table"], r["rows"], r["confidence"][100],
                      r["confidence"][50], r["confidence"][30], r["out"]))
+            if r.get("deleted_out"):
+                print("deleted rows -> %s (stale copies dropped: %d)"
+                      % (r["deleted_out"], r.get("stale_dropped", 0)))
             from core.audit import record as _ar
             _ar(action="mysql-recover", source="cli", user=_cli_user(),
                 target=path, ok=True,

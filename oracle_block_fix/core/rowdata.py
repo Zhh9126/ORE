@@ -156,7 +156,10 @@ def decode_oracle_timestamp(raw: bytes, endian: str = ">") -> str:
     frac_bytes = raw[7:11]
     if not frac_bytes:
         return base
-    ns = int.from_bytes(frac_bytes, "big")
+    # honour the file byte order: in a byte-swapped image the whole 4-byte
+    # fraction field is reversed, so it must be read little-endian there
+    bo = "little" if endian == "<" else "big"
+    ns = int.from_bytes(frac_bytes, bo)
     ns <<= 8 * (4 - len(frac_bytes))          # left-align trimmed bytes
     if ns > 999999999:
         return base

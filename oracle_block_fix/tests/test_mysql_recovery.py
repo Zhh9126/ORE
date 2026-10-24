@@ -106,7 +106,9 @@ class TestHelpers(unittest.TestCase):
             {"id": 2, "name": None, "note": None, "_deleted": True},
         ]
         sql = rows_to_sql(rows, cols, "db", "t", rows_per_txn=1000)
-        self.assertIn("INSERT INTO `db`.`t`", sql)
+        # INSERT IGNORE: replaying an already-(partially-)restored table must
+        # not abort on duplicate primary keys (M6 idempotency)
+        self.assertIn("INSERT IGNORE INTO `db`.`t`", sql)
         # blob bytes are emitted as a quoted string (decode utf-8), not X'..'
         self.assertIn("(1, 'alice', 'hello')", sql)
         # NULLs render as NULL, not the python string 'None'

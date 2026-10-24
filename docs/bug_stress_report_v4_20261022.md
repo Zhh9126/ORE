@@ -326,3 +326,32 @@ set session sql_log_bin=0; drop table t_off; -- 文件被 unlink（模拟“库�
 4. **C1/C2/C4**：类型码白名单告警、数据文件头校验（`kcvfh`/块大小）、跨段输出加 `_seg/_objd` 列；
 5. MySQL 再补：`GEOMETRY`、`SET`、`BIT`、`PARTIAL_UPDATE_ROWS`（8.0 部分更新）、`RESET MASTER` 窗口提示；
 6. 129（Oracle 19c）恢复后补单命令 `scantab`、块清零 dbv 告警复测，并跑同一矩阵。
+
+---
+
+## 9. 续轮修复（build16，2026-10-24）
+
+> 背景：build15 打包完成于源码最后一批编辑之前约 1 秒（`dist/aidbm` 16:46:54 vs
+> `dmrec/carve.py` 等 16:46:55），`dmrec`/`licensing`/`core` 的 `.so` 亦为旧构建；
+> 且该批修改引入了两个未回归的缺陷。本轮（续作）先修复回归、同步测试、重建全部
+> 机器码与单文件二进制，366/366 全绿后重新部署 133。
+
+### 9.1 续作发现并修复的缺陷
+
+| ID | 严重度 | 引擎 | 描述 | 状态 |
+|---|---|---|---|---|
+| R1 | P1 | MySQL | `recover()` 汇总被 `live_rows` 覆写：删除行既不进汇总也不进 `.deleted.sql` 计数（15 vs 20、`confidence[50]=0`）——`_split_rows` 接入时漏改 | **已修复**：汇总统计全部采集行（live+deleted+stale），返回键与 `unload()` 对齐（`live/deleted/stale_dropped/deleted_out`）|
+| R2 | P1 | Oracle | `unload ... FORMAT=sqlldr` 全量崩溃：`esc()` 假定单元格为 str，`_objd` 列为 int → `AttributeError` | **已修复**：`esc()` 兼容 `None`/非字符串单元格 |
+| R3 | P2 | Oracle | `decode_oracle_timestamp` 忽略 `endian` 参数：字节交换镜像的小数字段恒按大端读出 → 乱码时间戳 | **已修复**：按文件字节序读取；补 3 字节裁剪字段用例（`.123456`）|
+| T1 | — | 测试 | 两个时间戳用例编码的是**旧错误语义**（fraction 当 2^32 小数；`1<<31` ns = 2.1 s 本就是非法值，LE 用例从未通过）| **已修复**：改为合法纳秒取值（500000000 → `.500000`，BE/LE 各一）|
+| T2 | — | 测试 | M6 幂等化（`INSERT IGNORE`）后 4 个用例仍期望 `INSERT INTO` | **已同步**：`build_insert`/`rows_to_sql` 的 undo 与回放脚本统一 `INSERT IGNORE`，重复执行不再主键冲突 |
+
+### 9.2 重建与部署
+
+| 项 | 值 |
+|---|---|
+| Cython 机器码 | `licensing/*`、`core/{audit,recovery_store}`、`dmrec/{pages,rows,carve}` 全部按当前源码重建（旧 `.so` 缺 `INSERT IGNORE` 等最后一批修改）|
+| 二进制 | `dist/aidbm` **build16** `c55e4c1995918e22631de66a31d8c59f`（67 MB，PyInstaller 单文件，Python 3.14.3）|
+| 部署 | 133 `/usr/local/bin/aidbm` 已替换为 build16 并校验 md5；`machineid` 稳定 `M1-B37E-0E57-9FFD-9E72` |
+| 回归 | 源码直跑 **366/366 OK**（skipped=1, expected failures=1）；二进制冒烟：`--version`/`help`/`machineid`/`unload FORMAT=sqlldr`（esc 修复端到端验证）|
+| 已知遗留 | build15（`292e3c78…`）不含本轮修复，137/139 若仍为旧构建需在恢复出网后同步；C3（`recover-any` 退出码）与审计报告 P0/P1 项仍未动，见 §8 与 `audit_stress_report` §5 |
