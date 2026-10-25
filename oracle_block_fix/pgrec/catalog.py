@@ -300,7 +300,12 @@ class Catalog:
             "pg12-13": (h + 4, h + 68, h + 76, h + 78, h + 84, h + 89, h + 93),
             "pg14-15": (h + 4, h + 68, h + 74, h + 76, h + 82, h + 87, h + 91),
         }
-        known_types = set(TYPE_NAMES) | {
+        # KingBase 专属 oid（blob/clob/varcharbyte/tinyint 等，oid 实测自
+        # 真实 V9R3 实例）必须放行——否则 KES 表的 pg_attribute 行会被
+        # 逐列整批拒绝，KES 表永远解析不出结构（借鉴 PGDER 的衍生库
+        # 专属类型表 + 布局核验兼容路径）
+        from pgrec.types import KES_TYPE_NAMES
+        known_types = set(TYPE_NAMES) | set(KES_TYPE_NAMES) | {
             18, 19, 21, 23, 20, 25, 26, 700, 701, 1042, 1043, 1082, 1083,
             1114, 1184, 1186, 1266, 1700, 2950, 3802, 869, 829, 17, 114,
             2202, 2203, 2204, 2205, 2206, 1000, 1001, 1005, 1007, 1009,

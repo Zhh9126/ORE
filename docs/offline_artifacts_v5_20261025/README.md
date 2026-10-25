@@ -4,10 +4,10 @@
 
 | 文件 | 说明 |
 |---|---|
-| `aidbm` | Linux 单文件可执行（CLI + Web，零运行时依赖），70,740,408 字节 |
+| `aidbm` | Linux 单文件可执行（CLI + Web，零运行时依赖），70,740,808 字节 |
 | `aidbm.md5` | md5 校验和 |
 
-`aidbm` md5: `2e2518fda92c1fd910d2608fe6e41057`（build17，2026-10-25 22:2x）
+`aidbm` md5: `0645e4b4ae2f9a5c0aeab24d04cec027`（build18 v2.2.1，2026-10-25 22:4x）
 
 ## 部署
 
@@ -21,7 +21,7 @@ aidbm web                    # Web 控制台，默认 0.0.0.0:8080
 
 ## 本版要点（v2.2 / v2.2b / v2.2c / v2.2d）
 
-- **431 项自动化测试全绿**，含真实实例 e2e（无 mock，真值逐行比对）：
+- **438 项自动化测试全绿**，含真实实例 e2e（无 mock，真值逐行比对）：
   - Oracle 11g：在线（flashback undo 回放）+ 离线（热备 .dbf → OBJ 卸载 + 死元组找回，GBK）
   - MySQL 8.0：在线（binlog undo/forward 闭环）+ 离线（SDI 卸载 / 删行抢救 / .ibd 雕刻全链）
   - PostgreSQL 16：离线（initdb 自动起实例 → decode_file / pgcarve == 真值）

@@ -185,6 +185,19 @@ class WalReader:
             return None
         tot_len, xid, prev, info_b, rmid = struct.unpack_from(
             "<I I Q B B", raw, 0)
+        # Only HEAP/HEAP2 records carry row tuples - the only thing row
+        # recovery consumes.  Feeding other rmgr records (XLOG/XACT/BTREE,
+        # e.g. KES info=0xB0 housekeeping records observed on a live V9R3)
+        # through the block-ref parser raises "past end" and DROPS the
+        # neighbouring heap records' statistics - skip them instead.
+        heap_id = 13 if self.kes else RM_HEAP_ID
+        heap2_id = 14 if self.kes else RM_HEAP2_ID
+        if rmid not in (heap_id, heap2_id):
+            rec = WalRecord(lsn, xid, rmid, info_b)
+            rec.main_data = raw[SIZEOF_XLOG_RECORD:]
+            return rec
+        tot_len, xid, prev, info_b, rmid = struct.unpack_from(
+            "<I I Q B B", raw, 0)
         rec = WalRecord(lsn, xid, rmid, info_b)
         pos = SIZEOF_XLOG_RECORD
         last_rnode: Optional[tuple] = None
@@ -235,6 +248,9 @@ class WalReader:
                             p += 2                    # hole_length stored
                     if not flags & BKPBLOCK_SAME_REL:
                         if p + 12 > len(raw):
+                            if os.environ.get("ORE_WAL_DEBUG"):
+                                print("[wal-debug] past-end @lsn %d raw[:96]=%s"
+                                      % (lsn, raw[:96].hex()))
                             raise WalError("block ref past end")
                         rnode = struct.unpack_from("<I I I", raw, p)
                         p += 12

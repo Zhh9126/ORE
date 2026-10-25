@@ -60,14 +60,22 @@ def kb_encryption(pgdata: str) -> str:
 
 
 def kb_version(pgdata: str) -> Optional[str]:
-    """Read PG_VERSION and map it to a KingBase release family."""
+    """Read PG_VERSION and map it to a KingBase release family.
+
+    Version↔kernel mapping verified in the field: V9R3C011 reports
+    ``server_version 12.1`` (PG12 kernel) - so "12" covers both V8 R6 and
+    V9 R1-R3; they cannot be told apart from PG_VERSION alone.
+    """
     try:
         with open(os.path.join(pgdata, "PG_VERSION"), encoding="ascii") as fh:
             ver = fh.read().strip()
     except OSError:
         return None
-    mapping = {"8": "V6 (PG8.x)", "9": "V7 (PG9.x)", "12": "V8 (PG12)",
-               "14": "V9 (PG14)", "15": "V9 (PG15)", "16": "V9R2 (PG16)"}
+    mapping = {"8": "V6 (PG8.x)", "9": "V7 (PG9.x)",
+               "12": "V8 R6 / V9 R1-R3 (PG12)",
+               "13": "V9 R1-R3 (PG13)",
+               "14": "V9 (PG14)", "15": "V9 (PG15)",
+               "16": "V9R2+ (PG16)"}
     return mapping.get(ver.split(".")[0], "PG " + ver)
 
 

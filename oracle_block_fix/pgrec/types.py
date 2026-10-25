@@ -48,6 +48,39 @@ TYPE_NAMES = {
     T_JSONB: "jsonb", T_INET: "inet", T_MACADDR: "macaddr",
 }
 
+# ---------------------------------------------------------------------------
+# KingBase (人大金仓) 专属类型 —— oid 实测自真实 V9R3C011 实例
+# (server_version 12.1, 192.168.220.137:54321, pg_type 查询 2026-10-25)。
+# PGDER（数据库数据救援工具）的兼容路径即"heap 页结构沿用 PG 基准 +
+# 系统表逐版本布局核验 + 衍生库专属类型表"；这里吸收其类型通路：
+# KES 的 varlena 专属类型（blob/clob/...）与 PG text/bytea 物理格式一致，
+# 解码前做语义归一化即可，无需新解码器。
+# ---------------------------------------------------------------------------
+KES_TYPE_NAMES = {
+    8013: "blob",         # varlena, align i
+    8014: "clob",         # varlena, align i
+    8015: "nclob",        # varlena, align i
+    8016: "bpcharbyte",   # varlena, align i（字节语义 bpchar）
+    8018: "varcharbyte",  # varlena, align i（字节语义 varchar）
+    8100: "tinyint",      # 1 字节, align c
+    7014: "int1",         # 4 字节, align i
+    7020: "tinytext",     # varlena, align i
+    7023: "tinyblob",     # varlena, align i
+    4659: "int16",        # 16 字节, align d（KES numeric 内部定长变体）
+}
+
+# 语义归一化：KES oid -> 物理/语义等价的 PG oid
+KES_TYPE_SEMANTICS = {
+    8013: T_BYTEA, 7023: T_BYTEA,
+    8014: T_TEXT, 8015: T_TEXT, 8016: T_TEXT, 8018: T_TEXT, 7020: T_TEXT,
+    7014: T_INT4,
+}
+
+
+def semantic_oid(oid: int) -> int:
+    """Map a KingBase-specific oid onto its PG semantic equivalent."""
+    return KES_TYPE_SEMANTICS.get(oid, oid)
+
 _EPOCH = datetime.datetime(2000, 1, 1)
 _INF_DATE = 0x7FFFFFFF
 _INF_TS = 0x7FFFFFFFFFFFFFFF
@@ -278,6 +311,8 @@ def decode_timestamptz(d: bytes) -> str:
 # ---------------------------------------------------------------------------
 def decode_by_oid(oid: int, data: bytes, typmod: int = 0) -> Any:
     """Decode one datum (already de-varlena'd / fixed-length slice)."""
+    if oid == 8100:                       # KES tinyint: 1 byte signed
+        return struct.unpack("<b", data[:1])[0]
     if oid == T_BOOL:
         return "t" if data and data[0] else "f"
     if oid == T_INT2:

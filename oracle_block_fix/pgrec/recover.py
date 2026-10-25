@@ -69,21 +69,25 @@ class RowDecoder:
                 ln = abs(col.typlen)
                 if off + ln > n:
                     raise T.DecodeError("tuple body short")
-                val = T.decode_by_oid(col.typid, buf[off:off + ln])
+                val = T.decode_by_oid(T.semantic_oid(col.typid),
+                                      buf[off:off + ln])
                 off += ln
             out.append(val)
         return out
 
     def _varlena_value(self, col, payload: bytes):
-        if col.typid == T.T_NUMERIC:
+        # KingBase 专属类型（blob/clob/varcharbyte/...）与 PG text/bytea
+        # 物理格式一致：解码前做语义归一化
+        typid = T.semantic_oid(col.typid)
+        if typid == T.T_NUMERIC:
             return T.decode_numeric(payload)
-        if col.typid in (T.T_TEXT, T.T_VARCHAR, T.T_JSON, T.T_NAME, T.T_CHAR):
+        if typid in (T.T_TEXT, T.T_VARCHAR, T.T_JSON, T.T_NAME, T.T_CHAR):
             return T._text(payload)
-        if col.typid == T.T_BYTEA:
+        if typid == T.T_BYTEA:
             return "\\x" + payload.hex()
-        if col.typid == T.T_UUID:
+        if typid == T.T_UUID:
             return str(T._uuid.UUID(bytes=payload[:16]))
-        if col.typid == T.T_JSONB:
+        if typid == T.T_JSONB:
             return T.decode_jsonb(payload)
         # inline compressed datum (PG14+): first byte 0 markers
         if len(payload) >= 5 and payload[0] == 0x00 and payload[1] in (0x02, 0x03):
