@@ -1,6 +1,7 @@
 """dmrec.pages: DM8/DM9 heap page parsing.
 
-Page header (all little-endian), distilled from the dmdul research docs:
+Page header (all little-endian), distilled from the dmdul research docs and
+re-calibrated against a live DM8 server (32K pages)::
 
 ======  ====  =============  ====================================
 offset  size  field          notes
@@ -15,20 +16,27 @@ offset  size  field          notes
 0x18    4     checksum       CRC32/CRC32C depending on PAGE_CHECK
 0x1C    4     (scn?)         candidate interpretation
 0x24    2     n_slot         slot count (may exceed live rows)
-0x26    2     free_end       row-area end / free boundary
-0x2C    2     n_rec          directory record counter (may lag)
+0x26    2     free_end       end of the row area
+0x2C    2     n_rec          directory record counter
 0x2E    2     free_row_head  0xFFFF = no free chain
 0x38    2     tree_level     0 = leaf
-0x3A    4     storage_id      owning storage object
+0x3A    4     storage_id     owning storage object (low 16 bits = segment)
 ======  ====  =============  ====================================
 
-Slot directory lives at the *tail* of the page::
+Row layout (calibrated on a live DM8 instance, both the heap and the
+clustered-table case)::
 
-    fixed_slot_start     = page_size - 8 - n_slot * 2
-    protected_slot_start = page_size - protection_tail - n_slot * 2
-    protection_tail      = (page_size / 4096 - 1) * 4 + 12      (16/32K pages)
+    [2-byte length word, BIG-endian, bit15 = deleted flag]
+    [column metadata bitmap, ceil(ncols/4) bytes, 2 bits per column]
+    [fixed-width columns]
+    [variable-width columns]
+    [transaction tail - variable length, 18..19 bytes on the samples]
 
-Each slot is a little-endian u16 row offset.
+The length word counts the word itself, so a row that starts at offset
+``s`` occupies ``[s, s + length)`` and the *next* row starts at ``s +
+length``.  The row area of a page is the contiguous range ``[0x40,
+free_end)`` and the rows tile it exactly - which is what
+:func:`_chain_rows` reconstructs.
 """
 from __future__ import annotations
 
@@ -53,6 +61,14 @@ PAGE_KIND_NAMES = {
 VALID_PAGE_SIZES = (4096, 8192, 16384, 32768)
 
 TRX_TAIL_SIZE = 19
+ROW_HEADER_SIZE = 2
+ROW_AREA_START = 0x40
+MIN_ROW_SIZE = ROW_HEADER_SIZE + TRX_TAIL_SIZE      # 21 bytes
+
+# the slot directory always ends 10 bytes before the page end and the two
+# outermost slots are sentinels (0x005a / 0x0052) on the live instance
+SLOT_TAIL_GAP = 10
+SLOT_SENTINELS = (0x005A, 0x0052)
 
 
 def protection_tail_size(page_size: int) -> int:
@@ -67,6 +83,7 @@ def protection_tail_size(page_size: int) -> int:
 @dataclass
 class DMPage:
     """Parsed DM heap page."""
+
     page_no: int
     group_id: int
     file_id: int
@@ -87,142 +104,135 @@ class DMPage:
         return self.page_kind == PAGE_KIND_DATA
 
 
-def _row_state_word(raw: bytes, off: int):
-    """Row length/status word is BIG-ENDIAN: low 15 bits = length,
-    bit 15 = deleted flag.  (Both reference tools read it LE - wrong.)"""
-    w = struct.unpack_from(">H", raw, off)[0]
-    return w & 0x7FFF, bool(w & 0x8000)
-
-
 def _row_state_word(raw: bytes, off: int, page_size: int = 32768):
     """Row length/status word.  Byte order is not fixed across page
-    rewrites (same logical page observed both ``25 00`` and ``00 25``);
-    accept whichever order yields a plausible length."""
+    rewrites (the same logical page was observed both ``25 00`` and ``00
+    25``); accept whichever order yields a plausible length."""
     wle = struct.unpack_from("<H", raw, off)[0]
     wbe = struct.unpack_from(">H", raw, off)[0]
-    for w in (wle, wbe):
+    for w in (wbe, wle):
         if 8 <= (w & 0x7FFF) <= page_size:
             return w & 0x7FFF, bool(w & 0x8000)
     return wle & 0x7FFF, bool(wle & 0x8000)
 
 
-def _walk_rows(pg: bytes, n_rec: int, free_end: int):
-    """Contiguous row-area walk for REAL DM8 server pages.
+def _chain_rows(pg: bytes, free_end: int):
+    """Reconstruct the row chain that tiles ``[X, free_end)``.
 
-    Rows live back-to-back after the page header, each preceded by a u16
-    length/status word (bit 15 = deleted).  The word's byte order is NOT
-    fixed across page rewrites (the same logical page was observed with
-    ``25 00`` on one copy and ``00 25`` on another after a DM checkpoint),
-    so we try BOTH orders and keep whichever chain closes over more rows.
-    The slot-directory model does not apply to these pages (all slots read
-    as garbage), so we walk and resync instead.
+    Every row of the area starts with a big-endian length word that counts
+    the word itself, so a row ``[q, p)`` satisfies ``word(q) == p - q``.
+    The rows therefore form a path in a graph whose edges are known from
+    the bytes; a dynamic program over the area finds the longest such path
+    that ends exactly at ``free_end``.  The longest path wins because a
+    stale byte inside a row can imitate a length word, but it can never
+    imitate a whole run of them.
     """
-    # +4 slack: the last row may abut the free-space boundary exactly
-    limit = free_end + 4 if 0 < free_end <= len(pg) - 4 else len(pg)
-    best: List[dict] = []
-    for strict in (True, False):
-        for order in (">H", "<H"):
-            rows = _walk_rows_order(pg, n_rec, limit, order, strict)
-            key = (len(rows), sum(r["length"] for r in rows))
-            if key > (len(best), sum(r["length"] for r in best)):
-                best = rows
-    return best
+    nbytes = min(free_end, len(pg)) - ROW_AREA_START
+    if nbytes < MIN_ROW_SIZE:
+        return []
+    n = nbytes // 2
+    # rows may start on any byte offset, so the area is scanned twice:
+    # once on the even offsets and once on the odd ones
+    try:
+        scans = (struct.unpack_from(">%dH" % n, pg, ROW_AREA_START),
+                 struct.unpack_from(">%dH" % n, pg, ROW_AREA_START + 1))
+    except struct.error:
+        return []
+    ends: dict = {}
+    for parity, words in enumerate(scans):
+        for i, w in enumerate(words):
+            ln = w & 0x7FFF
+            q = ROW_AREA_START + 2 * i + parity
+            if ln < MIN_ROW_SIZE or q + ln > free_end:
+                continue
+            ends.setdefault(q + ln, []).append(q)
+    best: dict = {}
+    choice: dict = {}
+    for p in range(ROW_AREA_START, free_end + 1):
+        opts = ends.get(p)
+        if not opts:
+            continue
+        bq, bc = 0, None
+        for q in opts:
+            c = best.get(q, 0)
+            if bc is None or c > bq or (c == bq and q < bc):
+                bq, bc = c, q
+        if bc is not None:
+            best[p] = bq + 1
+            choice[p] = bc
+    anchor = free_end if free_end in best else None
+    if anchor is None:
+        if not best:
+            return []
+        anchor = max(best, key=lambda p: (best[p], p))
+    out: List[dict] = []
+    p = anchor
+    while p in choice:
+        q = choice[p]
+        w = struct.unpack_from(">H", pg, q)[0]
+        ln = w & 0x7FFF
+        out.append({"offset": q, "length": ln,
+                    "deleted": bool(w & 0x8000),
+                    "body": pg[q + ROW_HEADER_SIZE:q + ln],
+                    "slot": -1, "src": "chain"})
+        p = q
+    out.reverse()
+    return out
 
 
-def _walk_rows_order(pg: bytes, n_rec: int, limit: int,
-                     fmt: str, strict: bool = True) -> List[dict]:
-    best: List[dict] = []
-    start = 0x40
-    want = n_rec if 0 < n_rec <= 4096 else 10 ** 9
-    while start + 2 <= limit and len(best) < want:
-        rows: List[dict] = []
-        pos = start
-        misses = 0
-        while pos + 2 <= limit and misses < 0x40:
-            w = struct.unpack_from(fmt, pg, pos)[0]
-            length = w & 0x7FFF
-            deleted = bool(w & 0x8000)
-            # DM storage rule: records cannot span pages and are capped at
-            # half the page size - reject anything longer so page-management
-            # bytes never get carved as giant fake rows (valid for 4K..32K).
-            if 20 <= length <= limit - pos and length <= len(pg) // 2:
-                body = pg[pos + 2:pos + 2 + length]
-                # strict (real-server): fixed-int first column and the first
-                # varlen prefix exactly at body[4] - rejects the 1-byte
-                # shifted false starts.  lenient: the synthetic-page layout
-                # (older dmdul-style rows) keeps any 0x80 prefix in the
-                # first 12 bytes.
-                if strict:
-                    # 2025-05 DM8 build: body = int32 col (LE, bytes 1..3
-                    # zero for ids < 65536) + varlen columns from body[4].
-                    # No magnitude cap on body[0]: ids >= 100 (0x64..0xFF)
-                    # are legal; misaligned varlen prefixes still fail the
-                    # body[1..3]==0 test.
-                    ok = (len(body) >= 8 and
-                          body[1] == 0 and body[2] == 0 and body[3] == 0 and
-                          (body[4] & 0x80) and (body[4] & 0x7F) >= 1)
-                else:
-                    ok = (len(body) >= 6 and body[0] in (0, 1, 2, 3) and
-                          any(body[i] & 0x80
-                              for i in range(4, min(12, len(body)))))
-                if ok:
-                    rows.append({"offset": pos, "length": length,
-                                 "deleted": deleted, "body": body,
-                                 "slot": -1})
-                    pos += length
-                    misses = 0
-                    continue
-            pos += 1
-            misses += 1
-        if len(rows) > len(best):
-            best = rows
-        start += 1
-        if len(best) >= 2:
-            break
-    return best
+def _slot_rows(pg: bytes, page_size: int, free_end: int):
+    """Row candidates taken from the slot directory.
 
-
-def _slot_rows(pg: bytes, page_size: int, protected: bool = False):
-    """Row enumeration straight from the page slot directory.
-
-    Slots hold little-endian u16 offsets to the row's 2-byte state word.
-    Used as a fallback when the contiguous chain walk finds fewer rows
-    than the page claims (NULL-heavy rows break the chain resync).  Each
-    accepted row needs a plausible length in either byte order; the state
-    word's byte order drifts per row the same way it does in the chain.
+    The slot array lives at ``page_size - 8 - n_slot*2``; a slot is only
+    accepted when the length word behind it yields a row that still fits
+    into the row area, so stale slots are dropped instead of producing
+    garbage rows.
     """
-    n_slot, free_end = struct.unpack_from("<H H", pg, 0x24)
-    tail = protection_tail_size(page_size) if protected else 8
-    slot_start = page_size - tail - n_slot * 2
-    if slot_start < 0 or slot_start < free_end:
+    n_slot = struct.unpack_from("<H", pg, 0x24)[0]
+    if n_slot < 2:
         return []
     base = page_size - 8 - n_slot * 2
-    if base < 0x40:
+    if base < ROW_AREA_START:
         return []
-    rows = []
+    out: List[dict] = []
+    seen = set()
     for i in range(n_slot):
-        r_off = struct.unpack_from("<H", pg, base + i * 2)[0]
-        if r_off < 0x40 or r_off >= slot_start:
+        o = struct.unpack_from("<H", pg, base + i * 2)[0]
+        if o in seen or o < ROW_AREA_START or o >= free_end:
             continue
-        # state word: accept whichever byte order yields a plausible length
-        wle = struct.unpack_from("<H", pg, r_off)[0]
-        wbe = struct.unpack_from(">H", pg, r_off)[0]
-        maxlen = slot_start - r_off - 2
-        for w in (wle, wbe):
-            length = w & 0x7FFF
-            if 20 <= length <= maxlen:
-                rows.append({"offset": r_off, "length": length,
-                             "deleted": bool(w & 0x8000),
-                             "body": pg[r_off + 2:r_off + 2 + length],
-                             "slot": i, "src": "slot"})
-                break
-    return rows
+        if o + ROW_HEADER_SIZE > len(pg):
+            continue
+        seen.add(o)
+        w = struct.unpack_from(">H", pg, o)[0]
+        ln = w & 0x7FFF
+        if ln < MIN_ROW_SIZE or o + ln > free_end:
+            continue
+        out.append({"offset": o, "length": ln, "deleted": bool(w & 0x8000),
+                    "body": pg[o + ROW_HEADER_SIZE:o + ln],
+                    "slot": i, "src": "slot"})
+    out.sort(key=lambda r: r["offset"])
+    return out
+
+
+def _merge_rows(chain: List[dict], slots: List[dict]) -> List[dict]:
+    """Chain rows win; slot rows fill the holes (deleted rows whose space
+    was already recycled are not part of the contiguous chain)."""
+    out = list(chain)
+    taken = [(r["offset"], r["offset"] + r["length"]) for r in chain]
+    for r in slots:
+        s, e = r["offset"], r["offset"] + r["length"]
+        if any(s < te and ts < e for ts, te in taken):
+            continue                      # overlaps a chain row
+        out.append(r)
+        taken.append((s, e))
+    out.sort(key=lambda r: r["offset"])
+    return out
 
 
 def parse_page(data: bytes, off: int, page_size: int,
                protected: bool = False) -> Optional[DMPage]:
-    """Parse one DM page at ``off``.  Returns None when the header does not
-    look like a plausible DM page (used by the carver)."""
+    """Parse one DM page at ``off``.  Returns None when the header does
+    not look like a plausible DM page (used by the carver)."""
     if off + page_size > len(data):
         return None
     pg = data[off:off + page_size]
@@ -238,81 +248,39 @@ def parse_page(data: bytes, off: int, page_size: int,
         return None
     tail = protection_tail_size(page_size) if protected else 8
     slot_start = page_size - tail - n_slot * 2
-    if slot_start < 0 or slot_start < free_end:
+    if slot_start < 0:
         return None
     p = DMPage(page_no=page_no, group_id=group_id, file_id=file_id,
                page_kind=page_kind, n_slot=n_slot, n_rec=n_rec,
                free_end=free_end, free_row_head=free_row_head,
                tree_level=tree_level, storage_id=storage_id,
                page_size=page_size, slot_start=slot_start)
-    # rows - real DM8 2025-05 server pages keep rows in a contiguous chain
-    # (validated row bodies); the slot directory of this build holds stale
-    # pointers, so the chain walk runs FIRST for heap/btree row pages and
-    # the dmdul slot model is only a fallback for synthetic pages
-    if p.page_kind in (PAGE_KIND_DATA, PAGE_KIND_BTREE_INTERNAL) and \
-            free_end and 0 < free_end <= page_size - TRX_TAIL_SIZE:
-        wr = _walk_rows(pg, n_rec, free_end)
-        stale = p.page_kind == PAGE_KIND_BTREE_INTERNAL and p.tree_level >= 1
-        for r in wr:
+    if page_kind in (PAGE_KIND_DATA, PAGE_KIND_BTREE_INTERNAL):
+        stale = page_kind == PAGE_KIND_BTREE_INTERNAL and tree_level >= 1
+        rows = _merge_rows(_chain_rows(pg, free_end),
+                           _slot_rows(pg, page_size, free_end))
+        for r in rows:
             r["stale"] = stale
-        # chain shorter than the page claims (NULL-heavy rows break the
-        # resync)?  the slot directory of real server pages is reliable
-        # ground truth - prefer it when it lists (nearly) every row back
-        if n_rec and len(wr) < n_rec:
-            sr = _slot_rows(pg, page_size, protected)
-            if sr and len(sr) >= n_rec - 1:
-                for r in sr:
-                    r["stale"] = stale
-                p.rows = sr
-                p.bad_slots = 0
-                return p
-        if wr:
-            p.rows = wr
-            p.bad_slots = 0
-            return p
+        p.rows = rows
+        p.bad_slots = 0
+        return p
     if free_row_head != 0xFFFF:
         for i in range(n_slot):
             r_off = struct.unpack_from("<H", pg, slot_start + i * 2)[0]
-            if r_off < 0x40 or r_off >= slot_start:
+            if r_off < ROW_AREA_START or r_off >= slot_start:
                 p.bad_slots += 1
                 continue
             length, deleted = _row_state_word(pg, r_off, page_size)
             if length < TRX_TAIL_SIZE + 1 or r_off + length > slot_start:
                 p.bad_slots += 1
                 continue
-            body = pg[r_off + 2:r_off + length]  # strip the 2-byte state word
+            body = pg[r_off + ROW_HEADER_SIZE:r_off + length]
             p.rows.append({"offset": r_off, "length": length,
-                           "deleted": deleted, "body": body,
-                           "slot": i})
+                           "deleted": deleted, "body": body, "slot": i})
         if p.bad_slots < n_slot and p.rows:
             return p
-        # slot directory invalid (all slots garbage) or empty: fall back to
-        # the contiguous walk - calibrated on a live MAIN.DBF whose slot
-        # directory sits at page offset 0x30, not at the page tail
-        if free_end and 0 < free_end <= page_size:
-            p.rows = _walk_rows(pg, n_rec, free_end)
-            p.bad_slots = 0
-            if p.rows:
-                return p
-        return None
     if n_rec:
-        p.rows = _walk_rows(pg, n_rec, free_end)
-        return p
-    for i in range(n_slot):
-        r_off = struct.unpack_from("<H", pg, slot_start + i * 2)[0]
-        if r_off < 0x40 or r_off >= slot_start:
-            p.bad_slots += 1
-            continue
-        length, deleted = _row_state_word(pg, r_off, page_size)
-        if length < TRX_TAIL_SIZE + 1 or r_off + length > slot_start:
-            p.bad_slots += 1
-            continue
-        body = pg[r_off + 2:r_off + length]      # strip the 2-byte state word
-        p.rows.append({"offset": r_off, "length": length,
-                       "deleted": deleted, "body": body,
-                       "slot": i})
-    if p.bad_slots == n_slot:
-        return None                       # every slot invalid: not a page
+        p.rows = _chain_rows(pg, free_end)
     return p
 
 

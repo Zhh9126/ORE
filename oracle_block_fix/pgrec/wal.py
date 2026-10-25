@@ -139,13 +139,27 @@ class WalReader:
         return self._summary()
 
     def _reattach_trailing(self, rec: WalRecord, raw: bytes, pos: int) -> None:
-        """Reattach an unmarked trailing section (PG14+/KES heap INSERT):
-        [tuple tail bytes...][xl_heap_insert {offnum, flags}].  Without this
-        the tuple continuation is lost and varlena datums (numeric etc.)
-        decode truncated (100.50 -> 100.00)."""
+        """Reattach an unmarked trailing section (PG14+/KES heap records
+        carry their main data WITHOUT a DATA_SHORT marker, as plain bytes
+        behind the last block reference):
+        - INSERT (0x00): [tuple tail...][xl_heap_insert {offnum, flags}]
+          -> tuple tail goes to the block, last 3 bytes are the main data
+        - UPDATE / HOT_UPDATE (0x20 / 0x30 / 0x40): the whole trailing is
+          the 14..16-byte xl_heap_(hot_)update main
+          {old_xmax u32, old_offnum u16, old_infobits u8, old_flags u8,
+           [pad u32], new_offnum u16} (layout verified against pg_waldump
+          + pg_walex on a live PG16; PG16 logs HOT_UPDATE as 0x40)
+        - DELETE (0x10): 8-byte xl_heap_delete
+          {old_xmax u32, offnum u16, infobits u8, flags u8} -> offnum@4
+        Without this the tuple continuation is lost and varlena datums
+        (numeric etc.) decode truncated (100.50 -> 100.00)."""
         if pos >= len(raw) or raw[pos] in (255, 254, 253):
             return
         trailing = raw[pos:]
+        base_op = rec.op & 0x70
+        if rec.rmid == RM_HEAP_ID and base_op in (0x20, 0x30, 0x40):
+            rec.main_data = trailing
+            return
         if len(trailing) > 3 and rec.blocks:
             cont, rec.main_data = trailing[:-3], trailing[-3:]
             blk = rec.blocks[-1]
@@ -158,6 +172,14 @@ class WalReader:
             rec.main_data = trailing
 
     def _finish_record(self, raw: bytes, lsn: int) -> Optional[WalRecord]:
+        """PG14+/KES record layout (verified byte-exact against a live
+        PG16 via pg_waldump + cross-checked with the pg_walex research
+        tool): section HEADERS come first (block refs, then main-data
+        marker), and the FPI images / block data / main data are PACKED at
+        the record tail in block-id order.  The previous single-pass
+        "data inline after each ref" model only worked for single-block
+        records by alignment luck and silently corrupted multi-block
+        records and prefix-compressed UPDATEs."""
         if len(raw) < SIZEOF_XLOG_RECORD:
             self.warnings.append("short record at lsn %d" % lsn)
             return None
@@ -166,22 +188,29 @@ class WalReader:
         rec = WalRecord(lsn, xid, rmid, info_b)
         pos = SIZEOF_XLOG_RECORD
         last_rnode: Optional[tuple] = None
+        refs: List[dict] = []                # header metadata, in order
+        main_len = 0
+        main_long = False
         try:
             while pos < len(raw):
-                if pos + 2 > len(raw):
-                    raise WalError("block ref past end")
                 block_id = raw[pos]
                 if block_id == XLR_BLOCK_ID_DATA_SHORT:
-                    ln = raw[pos + 1]
-                    rec.main_data = raw[pos + 2:pos + 2 + ln]
-                    pos += 2 + ln
+                    main_len = raw[pos + 1]
+                    main_long = False
+                    pos += 2
+                    break
                 elif block_id == XLR_BLOCK_ID_DATA_LONG:
-                    ln = struct.unpack_from("<I", raw, pos + 1)[0]
-                    rec.main_data = raw[pos + 5:pos + 5 + ln]
-                    pos += 5 + ln
+                    main_len = struct.unpack_from("<I", raw, pos + 1)[0]
+                    main_long = True
+                    pos += 5
+                    break
                 elif block_id == XLR_BLOCK_ID_ORIGIN:
-                    pos += 9
+                    pos += 5                 # 4-byte origin id
+                elif block_id == 252:
+                    pos += 5                 # top-level xid (PG16+)
                 elif block_id <= 31:
+                    if pos + 2 > len(raw):
+                        break
                     flags = raw[pos + 1]
                     fork = flags & BKPBLOCK_FORK_MASK
                     p = pos + 2
@@ -214,30 +243,55 @@ class WalReader:
                         rnode = last_rnode or (0, 0, 0)
                     blkno = struct.unpack_from("<I", raw, p)[0]
                     p += 4
-                    block = {"id": block_id, "rnode": rnode, "blkno": blkno,
-                             "fork": fork, "has_data": bool(
-                                 flags & BKPBLOCK_HAS_DATA),
-                             "data": raw[p:p + data_len] if data_len else b""}
-                    p += data_len
-                    if has_image:
-                        img = raw[p:p + bimg_len]
-                        p += bimg_len
-                        block["fpi"] = self._restore_fpi(img, bimg_info,
-                                                         hole_off, blkno)
-                        self.fpis.append({"rnode": rnode, "blkno": blkno,
-                                          "fork": fork})
-                    rec.blocks.append(block)
+                    refs.append({"id": block_id, "rnode": rnode,
+                                 "blkno": blkno, "fork": fork,
+                                 "has_data": bool(flags & BKPBLOCK_HAS_DATA),
+                                 "has_image": has_image,
+                                 "data_len": data_len,
+                                 "bimg_len": bimg_len, "hole_off": hole_off,
+                                 "bimg_info": bimg_info})
                     pos = p
                 else:
-                    # not a known section id: PG14+ heap INSERT ends with an
-                    # UNMARKED trailing section [tuple tail][xl_heap_insert] -
-                    # stop the block loop and let the trailing handler below
-                    # reattach it (verified byte-exact on PG16 + KingBase V9)
+                    # unknown section id: stop the header walk; whatever
+                    # remains is handled by the length accounting below
                     break
-            self._reattach_trailing(rec, raw, pos)
+            # ---- packed tail: FPI images, then block data, then main
+            datatotal = sum((r["data_len"] if r["has_data"] else 0) +
+                            (r["bimg_len"] if r["has_image"] else 0)
+                            for r in refs) + main_len
+            if pos + datatotal > len(raw):
+                # be tolerant: clamp to what the record actually carries
+                datatotal = len(raw) - pos
+            cur = pos
+            data_by_id: Dict[int, dict] = {}
+            for r in refs:                       # images first, id order
+                if r["has_image"]:
+                    img = raw[cur:cur + r["bimg_len"]]
+                    cur += r["bimg_len"]
+                    r["fpi_raw"] = img
+            for r in refs:                       # then block data
+                if r["has_data"]:
+                    r["data_raw"] = raw[cur:cur + r["data_len"]]
+                    cur += r["data_len"]
+            rec.main_data = raw[cur:cur + main_len] if main_len else \
+                raw[cur:] if cur < len(raw) else b""
+            for r in refs:
+                block = {"id": r["id"], "rnode": r["rnode"],
+                         "blkno": r["blkno"], "fork": r["fork"],
+                         "has_data": r["has_data"],
+                         "data": r.get("data_raw", b"")}
+                if r["has_image"]:
+                    img = r.get("fpi_raw", b"")
+                    block["fpi"] = self._restore_fpi(img, r["bimg_info"],
+                                                     r["hole_off"],
+                                                     r["blkno"])
+                    self.fpis.append({"rnode": r["rnode"],
+                                      "blkno": r["blkno"],
+                                      "fork": r["fork"]})
+                data_by_id[r["id"]] = block
+            rec.blocks = [data_by_id[k] for k in sorted(data_by_id)]
         except (WalError, struct.error) as e:
             self.warnings.append("record at lsn %d: %s" % (lsn, e))
-            self._reattach_trailing(rec, raw, pos)
             return rec
         return rec
 
@@ -255,17 +309,22 @@ class WalReader:
                     self.warnings.append("zstd FPI on blk %d: not supported"
                                          % blkno)
                     return None
-                hole_length = BLOCKSZ - hole_off if hole_off else 0
+                # NOTE: per PG RestoreBlockImage semantics the hole length
+                # is BLCKSZ minus the STORED (decompressed) size - the hole
+                # may sit anywhere, it is NOT always the page tail.  The
+                # previous "BLOCKSZ - hole_off" only matched tail holes and
+                # silently corrupted mid-page-hole FPI restores.
                 if img and len(img) >= 4:
                     rawsize = struct.unpack_from("<I", img, 0)[0]
                     plain = T.pglz_decompress(img[4:], rawsize)
                 else:
                     return None
+                hole_length = BLOCKSZ - rawsize if hole_off else 0
                 return plain[:hole_off] + b"\x00" * hole_length + \
                     plain[hole_off:]
-            hole_length = BLOCKSZ - hole_off if hole_off else 0
+            hole_length = BLOCKSZ - len(img) if hole_off else 0
             return img[:hole_off] + b"\x00" * hole_length + \
-                img[hole_off:hole_off + (BLOCKSZ - hole_off - hole_length)]
+                img[hole_off:]
         except Exception as e:
             self.warnings.append("FPI restore blk %d: %s" % (blkno, e))
             return None
@@ -295,10 +354,9 @@ def _rebuild_tuple(leading: int, chunk: bytes, overflow: bytes = b"") -> Optiona
     PG logs heap tuples *without* the leading ``leading`` bytes of the
     fixed header, so the image is reconstructed with zeroed xmin/xmax/cid
     (visibility must come from the WAL context, not the image).
-    ``leading`` is 16 for RM_HEAP insert/update (logged from t_ctid+4:
-    posid tail, infomask2, infomask, hoff, t_bits, body - layout verified
-    against on-disk tuples on PG15/16) and 12 for heap2 multi_insert
-    (logged from t_ctid)."""
+    ``leading`` is 18 for RM_HEAP insert/update (PG14+ block data starts
+    at t_infomask2, i.e. tuple offset 18) and 12 for heap2 multi_insert
+    (logged from t_ctid, offset 12)."""
     img = b"\x00" * leading + chunk + overflow
     if len(img) < 24:
         return None
@@ -327,22 +385,18 @@ def extract_rows(rec: WalRecord, columns: List,
     if rec.rmid == heap_id:
         # xl_info carries the op in bits 0x70; XLOG_HEAP_INIT_PAGE (0x80) may
         # be ORed on top for the first tuple of a fresh page (regression: a
-        # plain INSERT into a new page was missed entirely)
+        # plain INSERT into a new page was missed entirely).  PG16 logs
+        # HOT_UPDATE as 0x40 (verified against pg_waldump + pg_walex).
         base_op = rec.op & 0x70
-        if base_op in (0x00, 0x20, 0x30):         # insert / update / hot update
+        if base_op in (0x00, 0x20, 0x30, 0x40):   # insert / update / hot update
             blk = next((b for b in rec.blocks if b.get("has_data")), None)
-            # block payload (PG14+ layout, hole_offset handled by the reader):
-            # xl_heap_header{infomask2 u16, infomask u16, hoff u8} + t_bits +
-            # tuple body - the complete tuple from offset 18 on.  Rebuild
-            # with 18 zeroed leading bytes (xmin/xmax/cid/ctid are unknown;
-            # visibility comes from the WAL context).
+            # block payload (PG14+ packed layout): xl_heap_header
+            # {infomask2 u16, infomask u16, hoff u8} + t_bits + tuple body -
+            # the complete tuple from offset 18 on.  Rebuild with 18 zeroed
+            # leading bytes (xmin/xmax/cid/ctid are unknown; visibility
+            # comes from the WAL context).
             payload = blk["data"] if blk else b""
-            overflow = (rec.main_data or b"")
-            if len(overflow) >= 3:
-                overflow = overflow[:-3]      # strip xl_heap_insert trailer
-            else:
-                overflow = b""
-            img = _rebuild_tuple(16, payload, overflow) if payload else None
+            img = _rebuild_tuple(18, payload) if payload else None
             if img:
                 from pgrec.pages import HeapTuple
                 try:
@@ -361,22 +415,29 @@ def extract_rows(rec: WalRecord, columns: List,
     elif rec.rmid == heap2_id and \
             rec.op in (0x40, 0x50, 0xD0):   # multi_insert (COPY)
         main = rec.main_data or b""
-        if len(main) >= 3:
-            ntuples = struct.unpack_from("<H", main, 1)[0]
+        if len(main) >= 4:
+            # main = flags u8, pad u8, ntuples u16 @2, offsets[] @4; block
+            # data (pg_walex-verified): per tuple, 2-byte aligned,
+            # [datalen u16][im2 u16][infm u16][hoff u8][body]
+            ntuples = struct.unpack_from("<H", main, 2)[0]
             blk = next((b for b in rec.blocks if b.get("has_data")), None)
             if blk and ntuples:
                 data = blk["data"]
                 from pgrec.pages import HeapTuple
-                p = 2 * ntuples                       # OffsetNumber offsets[]
-                for _ in range(ntuples):
-                    if p + 3 > len(data):
+                ptr = 0
+                for i in range(ntuples):
+                    ptr = (ptr + 1) & ~1
+                    if ptr + 7 > len(data):
                         break
-                    datalen = struct.unpack_from("<H", data, p)[0]
-                    p += 3                            # datalen u16 + infobits u8
-                    chunk = data[p:p + datalen]
-                    p += datalen
-                    # logged from t_ctid (offset 12 of the tuple header)
-                    img = _rebuild_tuple(12, chunk)
+                    datalen = struct.unpack_from("<H", data, ptr)[0]
+                    if ptr + 7 + datalen > len(data):
+                        break
+                    im2, infm = struct.unpack_from("<HH", data, ptr + 2)
+                    hoff = data[ptr + 6]
+                    body = data[ptr + 7:ptr + 7 + datalen]
+                    ptr += 7 + datalen
+                    chunk = struct.pack("<HHB", im2, infm, hoff) + body
+                    img = _rebuild_tuple(18, chunk)
                     if not img:
                         continue
                     try:

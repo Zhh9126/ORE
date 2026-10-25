@@ -21,7 +21,7 @@
 | **PostgreSQL** | 9.5–17 数据目录 / 堆文件 / WAL | 死元组恢复 / TOAST 重组+pglz 解压 / 目录运行时版本探测 / WAL 解析与统计 / 裸设备页雕刻 | ✅ PG15.7/16 实测（死元组+TOAST+中文）；⚠️ **`pgwal --cols` 行提取当前不可用**（heap INSERT 载荷布局缺陷待修，修复方案已实验钉死） |
 | **达梦 DM** | DM8/DM9 数据文件（4/8/16/32K 页） | 页大小自动探测 / 数据页·LOB 页识别 / 行级恢复 / CSV·SQL 导出 | ✅ 合成页 10 用例 + Cython 编译产物行为一致 |
 | **金仓 KingBase** | V6–V9 数据目录（PG 内核衍生） | 目录诊断与版本识别；恢复复用 PostgreSQL 引擎 | ⚠️ **设计目标，未在真实 KingBase 实例上验证**（列为预览能力） |
-| **Linux** | ext4 + XFS 文件系统 / 裸设备 | inode 扫描 / JBD2 journal 回放（ext4）/ XFS 日志挖矿（尽力而为）/ 内容雕刻（30 种签名）/ lsof / 只读冻结 | ✅ ext4 真实镜像 21/21；**XFS 真实镜像实测**：live 文件字节精确恢复、freed inode 如实报告、雕刻兼容；删除文件恢复依赖脏日志/雕刻（见诚实边界） |
+| **Linux** | ext4 + XFS 文件系统 / 裸设备 | inode 扫描 / JBD2 journal 回放（ext4）+ **删除文件原名/父目录重建** / **备份超级块+备份 GDT 回退（文件系统损坏场景）** / XFS 日志挖矿（尽力而为）/ 内容雕刻（30 种签名，**Oracle rdba 与 InnoDB 页号分片重装**）/ lsof / 只读冻结 | ✅ ext4 真实镜像 21/21；**v2.2 e2e**：超级块毁/GDT 毁注入恢复、真 rm 恢复原文件名、真 MySQL .ibd 删除→雕刻重装→行级卸载==真值；**XFS 真实镜像实测**：live 字节精确、freed inode 如实、雕刻兼容 |
 | **统一调度** | 在线 DB / 离线文件 / 远程主机 | `recover-any` 自动探测并选逻辑/物理/远程路径 | ✅ 19c 在线 + 离线双路径实测；探测/执行 sqlplus 发现一致性已修复 |
 | **联网学习** | 文件签名/规则知识库 | `kb update` 在线拉取签名包 | 未复验 |
 
@@ -32,7 +32,7 @@ cd oracle_block_fix
 python oracle_block_fix.py web                    # Web UI（默认 8080）
 python oracle_block_fix.py help                   # CLI 帮助（50+ 命令）
 python oracle_block_fix.py recover-any <target>   # 统一恢复调度
-python -m unittest discover -s tests              # 366 个测试
+python -m unittest discover -s tests              # 427 个测试（含真机 e2e）
 ```
 
 > 运行环境要求：Python 3.8+（纯标准库，零第三方依赖）。CentOS 7 默认 3.6 不受支持——
@@ -85,7 +85,7 @@ python oracle_block_fix.py recover-any <target> --probe-only   # 只看路径规
 - **Oracle 19c 在线**：`recover-any` Flashback Versions Query 端到端——删除行 4/4 精确、新插入行 0 误报（修复 diff 语义缺陷）；audit.jsonl 记录完整
 - **MySQL**：8.0.46/5.7.44/8.4 真实实例造数验证；binlog 闪回（DELETE→INSERT 回滚 SQL）精确恢复被删行含中文；8.4 发现 SDI 缺失真实兼容性变化
 - **PostgreSQL 15.7/16**：死元组恢复、TOAST+pglz 重组、中文、WAL 解析统计、`kill -9` 崩溃现场离线恢复；发现并修复 `pgrecover --db` 库名解析与跨库查找缺陷
-- **Linux**：真实 ext4 镜像雕刻 21/21（修复解压炸弹 OOM、mp4/innodb 零洪泛签名）
+- **Linux**：真实 ext4 镜像雕刻 21/21（修复解压炸弹 OOM、mp4/innodb 零洪泛签名）；v2.2 新增损坏注入（超级块/GDT 毁）恢复、真 rm 原文件名重建、真 MySQL .ibd 删除→雕刻重装→行级卸载==真值 的 e2e
 - **授权**：修复 `machine_code()` 非确定性缺陷（uuid.getnode 随机回退导致机器码漂移、授权失效），三机实测稳定
 - **兼容性**：CentOS 7（glibc 2.17 + Python 3.11）362/362、RHEL 8.8 + python39 全量绿；麒麟/Oracle Linux **未实测**（el 系同构，预期兼容，待真机验证）
 
@@ -100,6 +100,9 @@ python oracle_block_fix.py recover-any <target> --probe-only   # 只看路径规
 | v1.9 | 远程/离线统一调度 + SSH 采集 + JBD2 修复 + 30 种文件签名 + 联网学习知识库 |
 | v2.0 | 软件授权平台：机器码硬件绑定 + RSA-2048 离线签名验证 + 过期/特性开关 + Web 激活页与 API 网关强制 |
 | v2.1 | 真机深度测试轮：Oracle 19c 在线/离线/崩溃现场、MySQL 8.4、PG 15/16、dmrec 引擎 Cython 化；修复 machine_code 非确定性、rebuildhdr 字节序、recover-any 凭据/闪回语义、linux 雕刻 OOM 等 10+ 真实缺陷 |
+| v2.2 | 文件系统层+在线恢复真实性轮：ext4 备份超级块/GDT 回退（损坏注入）、journal 重建删除文件原名（extundelete 级）、InnoDB .ibd 按页号分片重装+行级卸载全链路 e2e；Oracle 在线修复（密码含 @ 解析、DSN 双斜杠、SCN 锚点/细步进闪回探测、undo 回放幂等）；MySQL binlog undo/forward 互逆闭环 e2e。412 测试全绿 |
+| v2.2b | **纯块扫描深化（零挂载）**：InnoDB 校验和损坏页抢救、PG 雕刻修复（未定义变量/页号漂移）+ 字节级非对齐页扫描、scandev 捕获 kcvfh + recoverdev 重建文件自带文件头（关闭 4096 退化缺口）+ BLKSIZE=0 自动探测、分片重装整块零校验 + raw blob 部分重装保留。422 测试全绿 |
+| v2.2c | **真实例在线/离线 e2e 补齐**：Oracle 离线（真 11g 热备拷 .dbf → OBJ 过滤卸载 → 真值逐行比对 + DELETED=1 死元组找回，GBK 中文验证）；PG 离线（initdb 自动起真 PG16 → decode_file 死元组恢复 + pgcarve 网格/字节级均与真值一致；顺带修字节级扫描尾部窗口 bug）；MySQL 在线（binlog 闭环）与离线（SDI 卸载/删行抢救/.ibd 雕刻全链）此前已覆盖。DM/金仓本机无实例，真机 e2e 待补（如实标注）。427 测试全绿 |
 
 ## 文档
 

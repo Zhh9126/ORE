@@ -20,7 +20,7 @@
 | 依赖 | **仅 Python 3.8+ 标准库**，零第三方运行时依赖，现场无需联网/装包 |
 | 平台 | Windows / Linux 行为一致；Linux 实测 **CentOS 7 / RHEL 8.8 / 麒麟 V10** 全量通过 |
 | 支持对象 | Oracle（9i–23ai，4K/8K/16K/32K，大小端）、MySQL/InnoDB（5.6–8.4）、PostgreSQL（9.5–17）、达梦 DM8/DM9、（预览）金仓 KingBase V9、ext4 + XFS 文件系统 |
-| 质量基线 | **365 个自动化测试全绿**（1 skip 环境项 + 1 expected failure 为已知项） |
+| 质量基线 | **427 个自动化测试全绿**（1 skip 环境项；含真实实例 e2e，见 §18） |
 | 取证特性 | 分析/雕刻过程对源介质**只读**（已用镜像 md5 前后比对验证） |
 
 ---
@@ -72,7 +72,7 @@ AIDBM 针对上述两个现实约束设计：
 - **离线 + 在线**：既支持卸载/冷拷贝后的离线取证，也支持**不卸载盘直接在线扫描块设备**恢复。
 
 本文所有能力声明均附**可复现的实测证据**：15 项故障演练（注入真实故障 → 执行恢复 → 校验数据）
-与 365 项自动化测试，全部通过（v2.1 基线）。
+与 427 项自动化测试，全部通过（v2.2 基线）。
 
 ## 2. 行业现实：没有备份才是常态
 
@@ -234,9 +234,15 @@ GaussDB / openGauss（PG 内核衍生）：设计支持，复用 PostgreSQL 引�
 | 只读冻结（止血） | `linux-recover ro` | ✅ |
 | 制作证据镜像 | `linux-recover image` | ✅ |
 | inode / journal 扫描（ext4）| `linux-recover scan` | ✅ |
+| **删除文件原名/父目录重建**（journal 目录块挖掘，extundelete 级） | `linux-recover scan` / `scan` 输出 `name` 字段 | ✅ |
+| **主超级块被毁回退**（sparse_super 备份超级块 + 备份 GDT，文件系统损坏场景） | 自动，无需参数 | ✅ |
 | XFS 引擎（live 文件恢复字节精确、freed inode 如实报告、日志挖矿尽力而为） | `linux-recover scan`（magic 自动路由） | ✅ |
-| **内容雕刻**（30 种类型） | `linux-recover carve` | ✅ |
+| **内容雕刻**（30 种类型；Oracle 数据文件按 rdba 分片重装、**InnoDB .ibd 按 FIL_PAGE_OFFSET 分片重装**） | `linux-recover carve` | ✅ |
 | 已删但被进程持有的文件 | `linux-recover lsof` | ✅ |
+
+> **全链路实战能力（实测）**：真 ext4 上 `rm` 掉数据库文件 → `carve` 从空闲块
+> 按页号重装出字节一致的 `.ibd`/`.dbf` → 直接交给 mysqlrec/oracle 引擎按行
+> 卸载并与真值比对。对应 e2e：`tests/test_linux_fs_deep.py`（5 用例全绿）。
 
 ### 4.7 统一恢复调度（v1.9 新增）—— 在线 / 离线 / 远程一个入口
 
@@ -919,10 +925,27 @@ python oracle_block_fix.py dbv ORCL01.dbf
 ```bash
 cd oracle_block_fix
 python -m unittest discover -s tests -v
-# Ran 365 tests → OK (skipped=1, expected failures=1)
+# Ran 412 tests → OK (skipped=1)
 ```
 
 样例数据由测试代码程序化构造，无需真实 Oracle 文件；MySQL 用例在真实 8.0 实例上运行。
+
+**真实性 e2e（真机真数据，无 mock）**
+
+| 文件 | 链路 |
+|---|---|
+| `test_oracle_offline_e2e.py` | **Oracle 离线**：真 11g 建表插 20 行（含 GBK 中文）→ CHECKPOINT + SUSPEND 拷数据文件 → Unloader 离线卸载（OBJ= 过滤，无需字典）→ 与 SELECT 真值逐行比对；DELETE 3 行 → DELETED=1 卸回 20 行（死元组找回） |
+| `test_pg_recovery_e2e.py` | **PG 离线**：自动 initdb 起真 PG16 → 建表 20 行（含中文）→ DELETE 3 → 干净停库 → decode_file 死元组恢复（17 live + 3 deleted 状态逐行校验）== 真值；pgcarve 对齐网格/字节级扫描均与真值一致 |
+| `test_block_scan_deep.py` | **纯块扫描（零挂载）**：合成原始 blob——InnoDB 表空间散落 → 按页号重装字节一致 → 行级卸载；丢一页 → 前缀重装保留；Oracle 16K 数据文件按 rdba 重装字节一致；校验和损坏页行抢救；PG 非对齐页字节级扫描；scandev 自动块大小 + 重建文件带回文件头 |
+| `test_linux_fs_deep.py` | 真 ext4：主超级块毁/组描述符毁 → 备份回退恢复；真 rm → journal 重建**原文件名+inode**；真 MySQL .ibd 删除 → 雕刻重装（md5 一致）→ mysqlrec 按行卸载 == 真值；Oracle .dbf 分片重装字节一致 |
+| `test_mysql_binlog_e2e.py` | 连真实 MySQL 8.0（ROW binlog）→ 挖 binlog → **undo 回放恢复基线 / forward 回放复现真值（互逆闭环）**；误删行找回；中文/NULL/特殊字符字节一致 |
+| `test_oracle_online_e2e.py` | 连真实 11g 实例（sys/sysdba）→ 真实误删 → Flashback 挖 undo → 回放 → 全表与真值严格比对；probe 识别在线实例 |
+| `test_mysql_recovery.py` | 真实 8.0 实例：SDI 字典直读卸载、已删行抢救（读视图阻塞 purge）、页扫描报告 |
+
+> e2e 前置：`mkfs.ext4/mount/losetup`（root）、`/usr/local/mysql`、sqlplus +
+> `oracle://sys@//127.0.0.1:1521/orcl11g`；缺环境自动 skip。
+> Oracle e2e 的验证表 `SYS.ORE_E2E_DEL` 首次创建后需等待 SCN<->TIME 映射窗口
+> （~6 分钟，一次性），表持久保留供后续运行复用。
 
 **项目结构**
 
@@ -938,7 +961,7 @@ oracle_block_fix/
 ├── linux_recovery/         ext4 恢复（ext4_undelete / carve / lsof_recover / safety）
 ├── cli/                    命令行（commands / handlers / bbed）
 ├── web/                    Web（server / api / static_index）
-├── tests/                  自动化测试（365 用例）
+├── tests/                  自动化测试（427 用例，含真机 e2e）
 └── build/                  PyInstaller 双平台 spec
 ```
 
@@ -1045,12 +1068,32 @@ executed: True
 
 **文件类型签名 17→30 种**（`linux_recovery/carve.py`）：新增 BMP / TIFF / WEBP / WAV / AVI / MP3 / MP4 / FLAC / OGG / OLE2(Office doc/xls/ppt) / InnoDB page / UTF-8 文本 / HTML。覆盖图片/音视频/Office 文档/数据库/文本主流格式。
 
+### 21.3b 文件系统层与在线恢复深化（v2.2）
+
+**ext4 损坏鲁棒性（对照 ext4magic）**：主超级块被毁时自动回退 sparse_super 备份超级块（按 1K/2K/4K/8K 候选几何探测组 1/3^k/5^k/7^k）；主组描述符表（GDT）被毁时回退备份 GDT（描述符越界校验触发）。真实镜像注入破坏实测恢复。
+
+**删除文件原名重建（对照 extundelete --restore-file）**：JBD2 journal 保留父目录块的已提交副本——把 journal 内容块按 ext4 线性目录项解析（inode>10 且名字合法），恢复被删文件的**原文件名+inode 号+父目录**；输出文件命名 `rec_<inode>_<原名>`，结果字典带 `name`/`parent`。journal tag 解码不可靠时用 payload 槽位探测把内容精确归位到 inode（inode 表块内槽位确定）。
+
+**InnoDB .ibd 雕刻重装（对照 Oracle rdba 路径）**：`.ibd` 页自带 FIL_PAGE_OFFSET（大端 @4，@0 是校验和）+ 页 0 的 FSP_SIZE（实测校准：大端 @46，随页数增长）。给 innodb 签名接上 sizer（页大小从 FSP_SPACE_FLAGS 位 6-9 解码）+ block_head/block_id 回调——碎片化的表空间按页号重装，重建文件字节一致（真实 MySQL 8.0 .ibd 删除→雕刻→mysqlrec 行级卸载 e2e 全绿）。
+
+**纯块扫描深化（v2.2b，全部无挂载、合成原始 blob 实测，`tests/test_block_scan_deep.py`）**：
+1. **InnoDB 校验和损坏页抢救**（`mysqlrec/carve.py`）：`iter_pages` 不再把校验和不匹配的页直接丢弃——FIL 头结构完好（页号/链指针合法）即保留并标记 `damaged`，行仍可解码（旧校验和算法/半页写坏的真实场景）。`recover_rows` 默认包含 damaged 页并带 `_damaged` 溯源，`include_damaged=False` 回到严格模式。
+2. **PG 雕刻三项**（`pgrec/carve.py`）：修 `Page()` 异常时使用未定义变量的隐患；页号改为块号（`offset//8192`，不再随 step 漂移）；新增 `align=1` **字节级预过滤扫描**（以 pd_pagesize_version 布局版本字节为锚）——找回非扇区对齐的堆页（重装错位/搬移场景），普通对齐扫描默认不变。
+3. **scandev/recoverdev 关闭"重建文件无文件头"已知缺口**：scandev 捕获 kcvfh（block 1）到 `scan.json` 的 `file_headers`；recoverdev 重建时回置文件头——重建文件自带块大小（不再退化 4096），且 `BLKSIZE=0` 自动探测（2K/4K/8K/16K/32K 候选按文件头自洽性验证）。
+4. **分片重装增强**（`linux_recovery/carve.py`）：缺失块占位只接受**整块全零**（原来仅校验前 64 字节，会把 junk 头块拼进重装文件）；无 bitmap 的 raw blob 上，多段非连续放置本身就是碎片证据——**部分重装保留**（原来直接放弃回退连续乱读）。
+
+**Oracle 在线恢复三项修复（真实 11g 实测发现）**：
+1. `_parse_recovery_target`：密码含 `@`（如 `Oracle@123`）时 URL 解析错位 → host 变 `123@127.0.0.1` → 假 ORA-12154。改用 rpartition 从最后一个 `@` 分割（oracle/mysql 两路）。
+2. `_sqlplus_cmd`：DSN 已带 `//` 前缀时二次拼接产生 `@////` → ORA-12154。归一化处理。
+3. Flashback 快照探测两处：锚点从 `TIMESTAMP_TO_SCN(SYSTIMESTAMP)`（SMON_SCN_TIME 粗粒度，空闲库上会落到建表之前 → 全部 ORA-01466）改为精确的 `v$database.current_scn`；SCN 回退从粗步进（1,2,3,5,8…）改为**逐 SCN 细步进**（1..60 再放宽）——空闲库 SCN ~1/秒，建表到误删之间的可寻址窗口只有几个 SCN 宽，粗步进会整个跳过并谎报"0 行"。ORA-01466 单调越过建表边界后提前停止。**undo 回放幂等**：rowid 重放加 `ROWID NOT IN (SELECT ROWID ...)`，UNDO 窗口内历史 delete/restore 残留不再让整条 INSERT..SELECT 中止。
+
 ### 21.4 诚实边界
 
 - **"什么数据都可以恢复"是目标非承诺**：已覆写的数据物理上不可恢复（磁盘只存当前磁态）。工具恢复的是"仍在盘上但索引/目录已断链"的数据。
 - **远程 DB 在线逻辑路径**：Oracle 需 sqlplus（OS 认证需 dba 组身份）；MySQL 需 mysql 客户端 + binlog。
+- **达梦 DM / 金仓真机 e2e 待补**：本机未安装 DM/金仓实例，现有测试均为按研究格式标定的合成页（结构级正确性已覆盖）；安装实例的机器上可按 test_oracle_offline_e2e / test_pg_recovery_e2e 的模式补真值链路。
 - **非 ext4 文件系统**（XFS/Btrfs/NTFS）：carve 内容签名雕刻可用（FS 无关），但 inode/journal 级 undelete 仍仅 ext4。
-- **JBD2 精确 inode 匹配**：数据可恢复，但 `source=="journal"` 的 per-inode 溯源待优化（当前走 payload carve 回退）。
+- **JBD2 精确 inode 匹配**：已修复（payload 槽位探测精确归位 inode；仅当 journal 环已覆写且内核未截断 inode 时才走 carve 兜底，内容不丢）。
 
 ### 21.5 联网学习进步（v1.9 知识库）
 

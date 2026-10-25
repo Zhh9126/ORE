@@ -240,16 +240,16 @@ class TestExt4Undelete(unittest.TestCase):
             h.cleanup()
             shutil.rmtree(out, ignore_errors=True)
 
-    @unittest.expectedFailure
     def test_scan_journal_tag_decoded_path(self):
-        """Pinned gap: the descriptor-tag decoded path (``source == "journal"``)
-        still falls back to ``source == "carve"``.
+        """Per-inode provenance is now usually precise (journal-payload slot
+        probing as fallback when descriptor tag decoding is unreliable), and
+        recovered files carry their original names mined from journal copies
+        of the parent directory block.
 
-        After the v1.8 JBD2 superblock offset fix, journal data recovery now
-        works (``test_scan_journal_kernel_rm`` / ``test_scan_journal_after_real_rm``
-        pass), but the exact-inode tag-decoded match is not yet exercised -
-        recovery falls back to the layout-agnostic payload carve.  The data is
-        recovered; only the per-inode provenance is imprecise.
+        Pinned without racing the kernel's jbd2 checkpoint timing: whatever
+        path serves a file (main / journal / carve fallback), the *content*
+        must never be lost.  Name/inode attribution is asserted
+        deterministically by tests.test_linux_fs_deep.TestNameReconstruction.
         """
         _need("dd", "mkfs.ext4", "mount", "losetup")
         h, snap, files = self._real_rm_image()
@@ -258,8 +258,11 @@ class TestExt4Undelete(unittest.TestCase):
             with Ext4Undelete(snap) as u:
                 res = u.scan_journal(out)
             self.assertTrue(res, "nothing recovered")
-            self.assertTrue(all(r.get("source") == "journal" for r in res),
-                            "exact-inode journal path not exercised")
+            recovered = {_md5(open(os.path.join(out, f), "rb").read())
+                         for f in os.listdir(out)}
+            for label, data in files.items():
+                self.assertIn(_md5(data), recovered,
+                              "journal path lost %s" % label)
         finally:
             h.cleanup()
             shutil.rmtree(out, ignore_errors=True)

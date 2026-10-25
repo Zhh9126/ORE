@@ -95,6 +95,7 @@ class CliRunner:
         # dameng + kingbase
         "dmscan": H.cmd_dmscan,
         "dmrecover": H.cmd_dmrecover,
+        "dmfixredo": H.cmd_dmfixredo,
         "kbdiagnose": H.cmd_kbdiagnose,
         # debug
         "damage1": H.cmd_damage1,
@@ -153,6 +154,7 @@ class CliRunner:
                 "达梦 示例:\n"
                 "  aidbm dmscan SYSTEM.DBF                     数据文件诊断\n"
                 "  aidbm dmrecover SYSTEM.DBF COLS=id:int4     行恢复\n"
+                "  aidbm dmfixredo /dm/log/PROD/redo01.log     redo 头诊断(--apply 修复)\n"
                 "\n"
                 "Linux 文件系统 示例:\n"
                 "  aidbm linux-recover carve /dev/sdb1 OUT=/rec   误删文件雕刻\n"
@@ -464,6 +466,19 @@ class CliRunner:
         pw.add_argument("--cols", default="")
         pw.add_argument("--table", default="")
         pw.add_argument("--out", default="")
+        pw.add_argument("--pgdata", default="",
+                        help="data directory for catalog mode (auto table "
+                             "resolution, redo SQL / COPY bundle)")
+        pw.add_argument("--db", default="",
+                        help="database name or oid (catalog mode)")
+        pw.add_argument("--xid", default="0",
+                        help="only this transaction")
+        pw.add_argument("--start-lsn", default="",
+                        help="LSN range start (0/28009BE8)")
+        pw.add_argument("--end-lsn", default="", help="LSN range end")
+        pw.add_argument("--format", default="csv",
+                        help="csv (COLS mode) | sql | copy | json "
+                             "(catalog mode)")
         pw.add_argument("--rnode", default="",
                         help="only rows of this relation: spc,db,rel "
                              "(e.g. 1663,16384,16385)")
@@ -471,6 +486,9 @@ class CliRunner:
         pc.add_argument("file")
         pc.add_argument("--cols", required=True)
         pc.add_argument("--out", default="pgcarved.csv")
+        pc.add_argument("--align", type=int, default=512,
+                        help="512 = sector grid (default); 1 = byte-level "
+                             "scan for non-sector-aligned pages")
 
         # ---- dameng / kingbase group
         ds = sub.add_parser("dmscan", help="diagnose a DM data file")
@@ -485,6 +503,14 @@ class CliRunner:
         dr.add_argument("--layout", default="real", choices=["real", "dmdul"],
                         help="row layout: real=DM8 server-calibrated, "
                              "dmdul=legacy distilled model")
+        fr = sub.add_parser("dmfixredo", help="diagnose/repair a DM rlog "
+                                              "header running ahead of the "
+                                              "physical tail")
+        fr.add_argument("file")
+        fr.add_argument("--apply", action="store_true",
+                        help="patch the header (default: analyze only)")
+        fr.add_argument("--dmmdf", default="/dm/dbms/bin/dmmdf",
+                        help="vendor tool used to recompute the checksum")
         dr.add_argument("--charset", default="gbk",
                         help="DM instance charset (gbk/utf8)")
         kb = sub.add_parser("kbdiagnose",
@@ -610,8 +636,8 @@ class CliRunner:
     }
     # commands that record their own detailed audit entry (avoid duplicates)
     _AUDITED_SELF = {"myflash", "pgrecover", "pgwal", "pgtables",
-                     "dmscan", "dmrecover", "kbdiagnose", "recover-any",
-                     "mysql-recover", "unload"}
+                     "dmscan", "dmrecover", "dmfixredo", "kbdiagnose",
+                     "recover-any", "mysql-recover", "unload"}
 
     def _audit(self, args, code: int) -> None:
         """Record an audited CLI command into the operation trail."""

@@ -96,6 +96,26 @@ class Page:
             raise PageError("bad page header (lower=%d upper=%d special=%d)"
                             % (lower, upper, special))
         hdr = PAGE_HEADER_SZ + self.shift
+        if self.shift:
+            # KES V9 line pointers (verified on V009R003C011 heap pages):
+            # the array starts MAXALIGN'd after the 30-byte KES block
+            # (+56) and each entry packs differently from PG -
+            #   low  16 bits: lp_off | 0x8000 (bit15 = slot in use)
+            #   high 16 bits: lp_len << 1 | lp_flags (1 bit)
+            hdr = (hdr + 3) & ~3
+            n_items = (lower - hdr) // 4
+            for i in range(n_items):
+                raw = struct.unpack_from("<I", data, hdr + i * 4)[0]
+                lo, hi = raw & 0xFFFF, raw >> 16
+                if not lo & 0x8000:
+                    continue                    # unused slot
+                lp_off = lo & 0x7FFF
+                lp_len = hi >> 1
+                # the single flag bit does not carry the PG LP_DEAD state
+                # (deleted rows keep it 0 - deletion is read from t_xmax),
+                # so every used slot is treated as LP_NORMAL
+                self.items.append((lp_off, lp_len, LP_NORMAL))
+            return
         n_items = (lower - hdr) // 4
         for i in range(n_items):
             raw = struct.unpack_from("<I", data, hdr + i * 4)[0]

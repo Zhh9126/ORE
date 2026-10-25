@@ -3,6 +3,111 @@
 样本：`/tmp/dm_p87_89.bin`（本机）/ 137:`/tmp/MAIN_t.dbf`（DM8 PROD，32K 页）。
 真值：`obf_test` 无关；测试表 `SYSDBA.T_RECOV`（5 行，删 2 行）。
 
+## 任务1 标定结论：DM 行物理布局（已钉死，代码 `dmrec/layout.py`，复验 `tests/test_dm_layout.py`）
+
+行骨架（相对行首偏移）：
+
+```
++0            [长度字]     2 字节，BIG-ENDIAN u16
++2            [元数据位图] ceil(ncols/4) 字节，每列 2 bit
++2+位图       [定长区]     定宽列，机器字节序 LE；char = 声明长度补齐
+(定长区尾)    [变长区]     前缀长度串接的变长列
+(行尾-19)     [事务尾]     定长 19 字节
+```
+
+1. **长度字**：bit15 = 删除标志；bits14:0 = 行总长（**含长度字自身**），
+   行从 `s` 起占 `[s, s+length)`，下一行始于 `s+length`（行区平铺）。
+   真机证据：alice `00 25`=37（35B 体+2B 字）、张三 `80 24`=bit15 置位+36。
+   部分页改写后字节序颠倒（`25 00`），判别用"长度不得越过所在缓冲区"
+   交叉校验（`parse_length_word`，big 优先）。
+2. **元数据位图**：列 i 占字节 `i//4` 的 bit `2*(i%4)..+1`（**LSB 优先**）；
+   00 内联 / 01 LOB / 10 不支持 / 11 NULL（该列**不占任何字节**）。
+3. **定长-变长区**：定宽列在前（每组内按声明序，LE），变长列随后；
+   变长值前缀：`0x80`=空串（非 NULL）、`0x81..0xFE`=短长度、
+   `<0x80`=2 字节 BIG-ENDIAN 长度的首字节。
+4. **事务尾（19 字节定长）**：
+
+   | 偏移 | 长度 | 字段 | 说明 |
+   |---|---|---|---|
+   | 0 | 6 | clu_rowid | u48 LE 聚簇 rowid |
+   | 6 | 1 | roll_file | 回滚段文件号 |
+   | 7 | 4 | roll_page | u32 LE 回滚页号 |
+   | 11 | 2 | roll_off | u16 LE 回滚偏移 |
+   | 13 | 6 | trx_id | u48 LE 事务号 |
+
+   个别版本出现 18 字节尾（见下方"尾长可变"注记）——标定值为 19，
+   偏差由 `calibrate_row` 以 `tail.size_deviation` 如实上报而非默认吞掉。
+
+以上四项均由 `tests/test_dm_layout.py` 16 个用例逐字段钉死
+（含真机 `00 25`=37 alice 行复现、LSB 位序、NULL 不占字节、
+19B 尾字段偏移、字节序颠倒判别）。
+
+## 任务2 标定结论：DM 在线 redo（rfil）头部与包结构 + 尾部修复（已钉死，代码 `dmrec/rlog.py`，CLI `dmfixredo`，复验 `tests/test_dm_rlog.py`）
+
+来源：2026-10-25 PROD（137, 5236）真实故障——实例崩溃后无法启动，
+`redo pwr log collect failed, code=-723`（0 条有效 / 35 条无效 PWR 记录）。
+
+### rfil 文件结构（实测钉死，与 dmmdf 输出逐字段核对）
+
+```
+4096 字节头部页 + 4096 字节等距对齐的日志包槽位
+
+头部字段（LE，字节偏移）:
+  +0   10  sig+ver        "DMRLOG" + "7007"
+  +10  4   chksum          u32，闭源算法（只能经 dmmdf 重算）
+  +14  2   sta             +18 4 n_magic    +22 4 db_magic
+  +26  8   clsn            +34 4 clsn_fil   +36 4 clsn_off
+  +44  8   len             +52 8 free（写入终点）
+  +103 8   next_seq        +111 8 g_next_seq（EP 孪生）
+  +149 8   apply_info_lsn
+  +619 8   c_seqno (EP0)   +627 8 c_lsn (EP0)
+  +635 8   c_seqno (EP1)   +643 8 c_lsn (EP1)
+
+日志包（每槽 4096B）:
+  +0 4 len(=4096)   +8 4 magic=0x13579BDF   +12 4 db_magic
+  +22 8 本包 next_seq   +96 8 本包 seqno
+  +104 8 首 LSN        +46 8 末 LSN
+  +128.. redo 记录流，零填充到槽尾
+```
+
+### 故障机理（PROD 实测）
+
+崩溃发生在"头部已推进、日志包未落盘"的窗口：头部声称
+`next_seq=34197 / c_seqno=34196 / c_lsn=574732 / free=193290240`，
+物理只有到 seqno=34193 / LSN=574712（末尾 2 槽全零，缺口 3 个 seqno
+——1 个包可能已写入 redo02 或彻底丢失）。PWR 收集按头部推进的终点
+回扫，遇到零槽/序号断裂 → -723 → 实例退出（exit 45）。
+
+### 修复流程（`dmfixredo`，已实战验证）
+
+1. `analyze`：从 clsn_off 逐槽步进校验（len/魔数/db_magic/seqno 连续性），
+   找到物理终点，对照头部五字段给出诊断与修复值（尾部包无效时
+   拒绝自动修复并如实报告）。
+2. 补丁：free→物理终点、next_seq/g_next_seq→末包 seq+1、
+   c_seqno→末包 seqno、c_lsn→末包末 LSN（原始 dd 补丁）。
+3. chksum：算法闭源，经 pty 驱动 dmmdf 重算——**关键交互发现**：
+   dmmdf 修改字段后直接进入 "quit and save (y/n)"，输入序列必须是
+   `字段号\n值\ny\n`（此前把 `q` 当成 y/n 的回答导致永不落盘）；
+   dmmdf 只重写被改字段+chksum，其余字节原样保留（字节级 diff 验证）。
+   直接补丁后再触发 dmmdf 对字段 15 原值改写即可获得合法 chksum。
+4. 跳过 chksum 补丁会得到 `rfil grp init log file error, code=-717`
+   （启动时强校验头部 chksum，实测确认）。
+
+### 结果
+
+- PROD 实例原地修复启动成功：crash recovery 完成（1 个已提交事务
+  重放 + purge），`SYSTEM IS READY`，5236 监听。
+- 数据逐行验收：MIGDM.T_TYPES=5、T_TYPES_PG=5、U1=3、
+  S4SYNC.ORA_EMP=9（含 10-18 压测 CDC 行 777-782，时间线吻合）、
+  ORA_USER=2；干净停止/启动循环后行数不变；DmServicePROD systemd
+  自启（enabled）恢复。
+- 物理代价（如实报告）：崩溃瞬间未落盘的 3 个包（≤20 LSN、
+  对应未 checkpoint 的事务尾部）不可恢复——日志尾撕裂的物理边界。
+- 证据样本：`dm_forensic/h1-h4.bin`（四实例头部 4KB 快照）、
+  `dm_forensic/redo01_active.bin`（clsn_off→free 活动区间）。
+- 备份：137:/root/recov_bak_20261025/（dm.ctl、dm.ini、
+  redo01.log.bak_1048）；137:/dm/redo_bak_20261023/（原始 redo 对）。
+
 ## 已破解的行结构（页 88，行区偏移实测）
 
 ```
@@ -38,17 +143,36 @@ DM 实例默认 **GBK**（张三 = `d5 c5 c8 fd`）——解码需按实例字�
 137 上：disql 造数（已知真值）→ cp MAIN.DBF → dmrecover → 与真值比对。
 
 
-## 金仓 V9 (BMJ 安全版) 页头逆向笔记（137 实测，未完成）
+## 金仓 V9 (V009R003C011) 页格式逆向（137 实测，已完成）
 
-样本：/tmp/kesdata_copy/global/1262 (sys_database)、base/12898/12160。
+样本：/tmp/kesdata_copy/global/1262 (sys_database)、base/12898/12160、
+2026-10-25 实测 test 库 kb_num/kb_del（relfilenode 90209/90217）。
 - pd_lsn 在标准位置 0-8（真值 ✓）
 - +30 偏移处发现自洽字段：+42=lower(84/144)、+44=upper(6640/448)、
   +46=special(8192)、+48=version(0x2005，KES 页版本 5)
-- 已实现：Page 自适应（version 5 + 30B 偏移），items 数量正确（sys_database 7 项 ✓）
-- 未解：itemid 编码非标准 4B LP 格式（54..84 字节不符合 lp_off/flags/len 位域），
-  需"单行逐条插入 + 页 diff"方法定位 itemid 真实布局
-- 工具侧就绪：kbdiagnose/kbtables/kbrecover/kbwal 页面与 API 已上线，
-  页格式一旦破解即全链路可用
+- 【已破解】**itemid 编码**（V009R003C011 实测钉死）：
+  行指针数组 MAXALIGN 对齐在 +56（30B KES 块 + 2B 对齐），每项 u32：
+  - 低 16 位 = lp_off | 0x8000（bit15 = 槽位使用中）
+  - 高 16 位 = (lp_len << 1) | flag(1 bit)
+  - flag 位不携带 PG 的 LP_DEAD 语义（已删行仍为 0），删除状态读 t_xmax
+  - 槽位分配为 LIFO（item0 指向最后一个元组槽）
+  - 实测 5 行：off 7992/8032/8072/8112/8152、len 34-37 全部自洽
+- 【已修复】`pgrec/pages.py` KES itemid 解码落地：kb_del 页面路径
+  live=3/deleted=2 与真值逐行一致（lisi/zhaoliu 精确标记 deleted），
+  kb_num numeric 全部精确（100.50/400.00/0.01/999999.99/12345.67），
+  从"carved 兜底"升级为精确 line-pointer 解析
+- 【已修复】`pgrec/wal.py` FPI 洞长计算：按 PG RestoreBlockImage 语义
+  `hole_length = BLCKSZ - 存储长度`（旧代码用 `BLCKSZ - hole_off`，
+  只对页尾洞成立，页中洞的 FPI 恢复会被静默打错位）
+- 【待攻坚】V009R003C011 的 **WAL 记录构造已变化**：记录链在跨页续接
+  区域失步（rem_len=52 却找不到对应跨页记录、prev 字段链在页 44 全程
+  自洽却与续接矛盾——疑似 KES 改了续接/记录边界机制），用户表 INSERT
+  大量落在失步区被丢弃；目录表记录可正常解析。需"单行逐条插入 + 页
+  diff"方法论专场逆向（同 itemid 破解流程）
+- 工具侧就绪：kbdiagnose/kbtables/kbrecover/kbwal 页面与 API 已上线
+- 回归：`tests/test_kes_pages.py`（KES 页构造 + itemid 位域 + LIFO +
+  标准 PG 页不受影响），全量 391/391 通过
+
 
 
 ## PG16 heap2 multi_insert 最小样本（137/本机实测，待收尾）

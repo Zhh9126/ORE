@@ -68,3 +68,44 @@ Columns、TableStruct；动作：Info / BeginMining / Export / Clear / **Decoder
 
 - 原生函数级反编译（Ghidra/IDA）未做——需要单独的逆向会话
 - 远端 /tmp 自动清理导致大文件分析需在本地进行（已在本地点完成）
+
+## REA 深度反编译轮（2026-10-25，capstone 定向 xref）
+
+本机即 133（样本在 /opt/）。工具链：pefile 段映射 + 定向 rip-rel
+`lea/mov` 字节模式扫描（免线性反汇编失步）+ capstone 函数级反汇编
+（`dm_forensic/pgder_re.py`、`pgder_xref2.py`）。
+
+新增情报：
+- `[DDL] auto-add-col rel=%u attnum=%d '%s' typid=%u len=%d align=%c`
+  —— DDL 登记为**属性级**（typid/len/align 全收），佐证其机制 = 从
+  WAL 内 pg_class/pg_attribute 元组（含 FPI）自动建目录，与 pg_walex
+  `pwe_catalog.c` 同源；
+- `onKesLocalWalBeginMining` / `onGaussLocalWalBeginMining` 等信号确认
+  每库一套独立 WAL 挖掘前端；
+- KES 类型名表实证：`varcharbyte`（0x141675798）等。
+
+### 能力落地（pgrec 吸收，397→402 测试全绿）
+
+1. **`pgrec/walcat.py`：WAL 目录自动登记**（零外部字典）——收割
+   pg_class(1259)/pg_attribute(1249)/pg_type(1247) 的 HEAP 记录块数据、
+   HEAP2 multi_insert 与 FPI 页像，元组 deform 支持 lead 16/18/12；
+   `aidbm pgwal --format sql` 无需 --pgdata/--cols 即可零配置挖掘
+   （auto-catalog 模式，CREATE TABLE 在窗口内即可注册）。
+2. **布局版本门控**：pg_attribute 的 attstattarget/attcompression 列位
+   跨版本漂移（PG16 实测 attlen@4/attnum@5/atttypmod@7/attalign@10/
+   attisdropped@18），多布局候选 + 逐记录验证（attnum/attlen/attalign/
+   attname 合法性）择优，未知版本优雅降级。
+3. **对齐坐标修正**：目录元组 deform 的 att_align 必须在**元组坐标**
+   （chunk 偏移 + lead）上计算——此前在 chunk 坐标上对齐导致
+   relnamespace 之后全部错位。
+4. **KES 类型通路**：pg_type 行同窗收割（oid@1 typname@2），KES 专属
+   类型（varcharbyte/clob/tinyint 等）经 typid→typname 解析。
+
+### 遗留（如实）
+
+- HEAP2 multi_insert 块数据的**元组间 4 字节间隔规则未破解**
+  （实测 tuple0 len=117 结束于 data[119]，下一个 len 出现在 data[123]，
+  非简单 MAXALIGN）——同表多属性行只解出首个属性，其余属性待专场；
+  单属性场景（含全部 DML redo）已端到端可用；
+- pgder 的 TOAST 装配（LZ4 分支）与 ctid 精确 undo 未移植（已有
+  decode-hex 兜底与 LSN/blk 溯源注释，见 redo 写出器）。

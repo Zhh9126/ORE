@@ -83,13 +83,75 @@ class Ext4Undelete:
 
     # ----------------------------------------------------------- superblock
     def _read_superblock(self) -> None:
+        """Parse the superblock, falling back to sparse_super backup copies
+        when the primary one is destroyed (a common real-world corruption:
+        the first blocks of the device get overwritten / zeroed).  Backup
+        superblocks live at the start of groups 1, 3^k, 5^k, 7^k; the block
+        size itself is unknown at that point, so standard geometry per
+        candidate size is probed.  ``self.sb_source`` records what was used
+        and ``self._backup_gdt_blocks`` keeps the backup group-descriptor
+        table locations for the damaged-GDT fallback."""
+        sb, self.sb_source = self._load_superblock_bytes()
+        if sb is None:
+            raise ValueError("not an ext2/3/4 filesystem "
+                             "(primary and backup superblocks unreadable)")
+        self._parse_superblock_bytes(sb)
+        self._compute_backup_gdt_blocks()
+
+    def _load_superblock_bytes(self):
+        fsize = self.f.seek(0, 2)
+        # primary: always 1024 bytes into the device
         self.f.seek(1024)
         sb = self.f.read(1024)
-        if len(sb) < 1024:
-            raise ValueError("file too small to be an ext filesystem")
-        # ext magic is at offset 56
-        if _u16(sb, 56) != 0xEF53:
-            raise ValueError("not an ext2/3/4 filesystem (bad magic)")
+        if len(sb) >= 1024 and _u16(sb, 56) == 0xEF53:
+            return sb, "primary"
+        # backups: group 1 and powers of 3/5/7 carry a spare copy
+        for bs in (4096, 1024, 2048, 8192):
+            fdb = 1 if bs == 1024 else 0
+            bpg = 8 * bs
+            for g in (1, 3, 5, 7, 9, 25, 27, 49, 125, 243, 343, 625,
+                      729, 2401, 3125):
+                # backup superblock copy: first block of the group (+1 block
+                # for 1KiB filesystems whose group 0 holds the primary sb) -
+                # same byte formula for every block size, no extra delta
+                off = (fdb + g * bpg) * bs
+                if off + 1024 > fsize:
+                    continue
+                self.f.seek(off)
+                sb = self.f.read(1024)
+                if len(sb) == 1024 and _u16(sb, 56) == 0xEF53:
+                    # remember where the backup GDT copy sits
+                    gdt = off // bs + 1
+                    self._backup_gdt_blocks = [gdt]
+                    return sb, "backup@%d(group %d,bs %d)" % (off, g, bs)
+        self._backup_gdt_blocks = []
+        return None, ""
+
+    def _compute_backup_gdt_blocks(self) -> None:
+        """Locations of the backup group-descriptor tables (one right after
+        each sparse_super backup superblock), used when the primary GDT is
+        damaged.  The backup sb copy occupies block ``fdb + g*bpg`` (for
+        every block size), so its GDT is the next block."""
+        bs = self.block_size
+        bpg = self.s_blocks_per_group or 8 * bs
+        fdb = self.s_first_data_block
+        cands = {1, 3, 5, 7}
+        for p in (3, 5, 7):
+            v = p * p
+            while v < self.groups:
+                cands.add(v)
+                v *= p
+        out = []
+        for g in sorted(cands):
+            if g >= self.groups:
+                continue
+            gdt = fdb + g * bpg + 1
+            if gdt < self.s_blocks_count:
+                out.append(gdt)
+        self._backup_gdt_blocks = out
+
+    def _parse_superblock_bytes(self, sb: bytes) -> None:
+        self._sb_cache = sb
         self.s_inodes_count = _u32(sb, 0)
         self.s_blocks_count = _u32(sb, 4)
         self.s_first_data_block = _u32(sb, 20)
@@ -119,7 +181,29 @@ class Ext4Undelete:
         return self.f.read(self.block_size * count)
 
     def _group_descriptor(self, g: int) -> Dict[str, int]:
-        off = self.gdt_block * self.block_size + g * self.desc_size
+        gd = self._group_descriptor_from(self.gdt_block, g)
+        if self._descriptor_is_sane(gd):
+            return gd
+        # primary GDT damaged -> try the backup tables (one per sparse group)
+        for gdt in getattr(self, "_backup_gdt_blocks", []) or []:
+            alt = self._group_descriptor_from(gdt, g)
+            if self._descriptor_is_sane(alt):
+                return alt
+        return gd
+
+    def _descriptor_is_sane(self, gd: Dict[str, int]) -> bool:
+        """A parsed group descriptor must reference in-range bitmaps/table;
+        destroyed (zeroed/random) GDT entries fail these bounds."""
+        b = gd.get("block_bitmap", 0)
+        i = gd.get("inode_bitmap", 0)
+        t = gd.get("inode_table", 0)
+        n = getattr(self, "s_blocks_count", 0) or 0
+        if not n:            # bounds not known yet - accept
+            return True
+        return 0 < b < n and 0 < i < n and 0 < t < n and t < 2 ** 40
+
+    def _group_descriptor_from(self, gdt_block: int, g: int) -> Dict[str, int]:
+        off = gdt_block * self.block_size + g * self.desc_size
         self.f.seek(off)
         d = self.f.read(self.desc_size)
         bmp_lo = _u32(d, 0)
@@ -403,20 +487,118 @@ class Ext4Undelete:
                 found.append(ino)
         return found
 
+    # ------------------------------------------------ directory entry names
+    # rm removes the directory entry, but the JBD2 journal keeps committed
+    # copies of the parent directory's blocks (from while the file still
+    # existed).  Parsing those as ext4 directory blocks recovers the deleted
+    # file's original name and parent directory - the same idea extundelete
+    # uses, implemented layout-agnostically over the journal block map.
+    EXT4_FT_REG = 1
+    EXT4_FT_DIR = 2
+
+    @staticmethod
+    def _parse_dir_block(buf: bytes) -> List[Tuple[int, bytes, int]]:
+        """Parse a linear ext4 directory block into (inode, name, ftype).
+
+        Tolerant: stops at the first malformed record (htree dx / crc'd
+        tail / non-directory data simply yield few or no entries)."""
+        entries: List[Tuple[int, bytes, int]] = []
+        n = len(buf)
+        off = 0
+        while off + 8 <= n:
+            inode, rec_len, name_len, ftype = struct.unpack_from(
+                "<IHBB", buf, off)
+            if rec_len < 8 or rec_len & 3 or off + rec_len > n \
+                    or name_len > rec_len - 8:
+                break
+            if inode and name_len:
+                entries.append((inode, buf[off + 8:off + 8 + name_len],
+                                ftype))
+            off += rec_len
+        return entries
+
+    def _dir_block_owners(self) -> Dict[int, int]:
+        """Map on-disk directory data block -> owning directory inode, by
+        walking the live directory tree.  Used to attribute journaled
+        directory-block copies to their parent directory."""
+        owners: Dict[int, int] = {}
+        stack, seen = [2], set()
+        while stack:
+            d = stack.pop()
+            if d in seen:
+                continue
+            seen.add(d)
+            try:
+                ino = self.read_inode(d)
+                if not ino.is_dir:
+                    continue
+                data = self.read_file_data(ino)
+            except Exception:  # noqa: BLE001
+                continue
+            if ino.extent_based:
+                try:
+                    for _l, length, phys, init in self._walk_extents(
+                            ino.i_block):
+                        if init:
+                            for k in range(length):
+                                owners[phys + k] = d
+                except Exception:  # noqa: BLE001
+                    pass
+            for child, _name, ftype in self._parse_dir_block(data):
+                if child > 10 and ftype == self.EXT4_FT_DIR:
+                    stack.append(child)
+        return owners
+
+    def _deleted_name_map(self, journal_blocks) -> Dict[int, Tuple[str, int]]:
+        """inode -> (original name, parent dir inode) mined from journal
+        copies of directory blocks.  Names of still-live files are recorded
+        too but only ever consulted for deleted inodes."""
+        names: Dict[int, Tuple[str, int]] = {}
+        if not journal_blocks:
+            return names
+        owners = self._dir_block_owners()
+        for blocknr, copies in journal_blocks.items():
+            parent = owners.get(blocknr, 0)
+            for c in copies:
+                for ino_no, name, _ftype in self._parse_dir_block(c):
+                    if ino_no > 10 and name:
+                        names.setdefault(ino_no,
+                                         (self._safe_name(name), parent))
+        self._name_map = names
+        return names
+
+    @staticmethod
+    def _safe_name(raw: bytes) -> str:
+        try:
+            s = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            s = raw.decode("latin-1")
+        return s.replace("/", "_").replace("\x00", "")[:255] or "unnamed"
+
+    def _out_name(self, prefix: str, ino_number: int,
+                  known: Optional[Tuple[str, int]]) -> str:
+        """Output filename: append the recovered original name when known."""
+        if known:
+            return "%s_%d_%s" % (prefix, ino_number, known[0])
+        return "%s_%d.bin" % (prefix, ino_number)
+
     def scan(self, outdir: str, regular_only: bool = True,
              progress: Optional[callable] = None) -> List[Dict[str, object]]:
-        """Recover unlinked regular files into outdir; each is named
-        `rec_<inode>.bin`.  Returns a list of result dicts.
-
-        Note: the original name is lost once the directory entry is removed;
-        recovering it requires journal parsing (out of scope here).
-        """
+        """Recover unlinked regular files into outdir.  Output files are
+        named `rec_<inode>.bin`, or `rec_<inode>_<origname>` when the
+        original name could be mined from journal copies of the parent
+        directory block.  Result dicts carry ``name``/``parent`` then."""
         out = Path(outdir)
         out.mkdir(parents=True, exist_ok=True)
         results: List[Dict[str, object]] = []
         inodes = self.find_unlinked_inodes(regular_only=regular_only)
+        try:
+            name_map = self._deleted_name_map(self._parse_journal())
+        except Exception:  # noqa: BLE001 - naming is best-effort
+            name_map = {}
         for i, ino in enumerate(inodes):
-            name = out / ("rec_%d.bin" % ino.number)
+            known = name_map.get(ino.number)
+            name = out / self._out_name("rec", ino.number, known)
             try:
                 data = self.read_file_data(ino)
                 name.write_bytes(data)
@@ -432,6 +614,8 @@ class Ext4Undelete:
                 "extent_based": ino.extent_based,
                 "recovered": ok,
                 "output": str(name) if ok else "",
+                "name": known[0] if known else "",
+                "parent": known[1] if known else 0,
                 "error": err,
             })
             if progress:
@@ -469,8 +653,10 @@ class Ext4Undelete:
     JFS_REVOKE = 4
 
     def _journal_inum(self):
-        self.f.seek(1024)
-        sb = self.f.read(1024)
+        sb = getattr(self, "_sb_cache", None)
+        if sb is None:
+            self.f.seek(1024)
+            sb = self.f.read(1024)
         jnum = _u32(sb, 224)          # s_journal_inum
         return jnum if jnum else None
 
@@ -726,6 +912,35 @@ class Ext4Undelete:
                     break
         return out
 
+    def _journal_inode_copy(self, payload_blocks: List[bytes],
+                            ino_number: int) -> Optional[Inode]:
+        """Find the pre-deletion inode copy for a *known* inode number in the
+        journal payload, without relying on descriptor tags (whose decoding
+        is not always reliable).
+
+        The inode's slot inside its inode-table block is deterministic
+        ((n-1) % inodes_per_block), so every payload block is probed at that
+        slot and a copy is accepted only if it looks like a healthy deleted
+        regular file: links > 0, non-empty size/block map, and data blocks
+        that are now free (live files' copies point at allocated blocks).
+        The largest-size copy wins (latest pre-delete version).
+        """
+        per = self.block_size // self.s_inode_size
+        local_idx = (ino_number - 1) % per
+        best = None
+        for blk in payload_blocks:
+            variants = [blk]
+            if struct.unpack_from(">I", blk, 0)[0] == self.JBD2_MAGIC:
+                variants.append(bytes(b ^ 0xFF for b in blk))
+            for variant in variants:
+                cand = self._parse_inode_bytes(variant, ino_number, local_idx)
+                if (cand and cand.is_regular and cand.links_count > 0
+                        and cand.size > 0 and cand.i_blocks > 0
+                        and self._inode_points_at_free_blocks(cand)):
+                    if best is None or cand.size > best.size:
+                        best = cand
+        return best
+
     def _inode_points_at_free_blocks(self, inode: Inode) -> bool:
         """True when the inode's first data block is free in the block bitmap.
 
@@ -769,6 +984,11 @@ class Ext4Undelete:
         results: List[Dict[str, object]] = []
         seen_md5: set = set()
 
+        try:
+            name_map = self._deleted_name_map(self._parse_journal())
+        except Exception:  # noqa: BLE001 - naming is best-effort
+            name_map = {}
+
         def _emit(data: bytes, name: str, source: str,
                   ino_number: int = 0, size: int = 0) -> bool:
             if not data:
@@ -779,11 +999,14 @@ class Ext4Undelete:
             seen_md5.add(m)
             p = out / name
             p.write_bytes(data)
+            known = name_map.get(ino_number)
             results.append({
                 "inode": ino_number,
                 "size": size or len(data),
                 "recovered": True,
                 "output": str(p),
+                "name": known[0] if known else "",
+                "parent": known[1] if known else 0,
                 "error": "",
                 "source": source,
             })
@@ -791,14 +1014,17 @@ class Ext4Undelete:
 
         # 1) intact unlinked files found on the main filesystem
         for ino in self.find_unlinked_inodes(regular_only=regular_only):
+            known = name_map.get(ino.number)
             try:
                 data = self.read_file_data(ino)
-                _emit(data, "jrec_%d.bin" % ino.number, "main", ino.number,
-                      ino.size)
+                _emit(data, self._out_name("jrec", ino.number, known),
+                      "main", ino.number, ino.size)
             except Exception as e:  # noqa: BLE001
                 results.append({
                     "inode": ino.number, "size": ino.size, "recovered": False,
                     "output": "", "error": str(e), "source": "main",
+                    "name": known[0] if known else "",
+                    "parent": known[1] if known else 0,
                 })
 
         # 2) truncated on-disk inodes -> look up pre-delete copy in the journal
@@ -808,37 +1034,41 @@ class Ext4Undelete:
                      if i.size <= 0 and not any(r.get("inode") == i.number
                                                 and r["recovered"]
                                                 for r in results)]
+        payload = self._journal_payload_blocks()
         for ino in truncated:
-            if journal_blocks is None:
-                break
-            g = (ino.number - 1) // self.inodes_per_group
-            local = (ino.number - 1) % self.inodes_per_group
-            gd = self._group_descriptor(g)
-            b = gd["inode_table"] + local // per_block
-            local_idx = local % per_block
-            copies = journal_blocks.get(b)
-            if not copies:
-                continue
             best = None
-            for c in copies:
-                cand = self._parse_inode_bytes(c, ino.number, local_idx)
-                if (cand and cand.links_count > 0 and cand.size > 0
-                        and (best is None or cand.size > best.size)):
-                    best = cand
+            if journal_blocks:
+                # primary path: tag-decoded copies of the inode's table block
+                g = (ino.number - 1) // self.inodes_per_group
+                local = (ino.number - 1) % self.inodes_per_group
+                gd = self._group_descriptor(g)
+                b = gd["inode_table"] + local // per_block
+                local_idx = local % per_block
+                for c in journal_blocks.get(b, []):
+                    cand = self._parse_inode_bytes(c, ino.number, local_idx)
+                    if (cand and cand.links_count > 0 and cand.size > 0
+                            and (best is None or cand.size > best.size)):
+                        best = cand
+            if best is None:
+                # fallback: probe the raw journal payload at this inode's
+                # table slot - works even when descriptor tags are unreliable
+                best = self._journal_inode_copy(payload, ino.number)
             if best is None:
                 continue
             try:
                 data = self.read_file_data(best)
-                _emit(data, "jrec_%d.bin" % ino.number, "journal",
-                      ino.number, best.size)
+                _emit(data, self._out_name("jrec", ino.number,
+                                           name_map.get(ino.number)),
+                      "journal", ino.number, best.size)
             except Exception as e:  # noqa: BLE001
                 results.append({
                     "inode": ino.number, "size": best.size, "recovered": False,
                     "output": "", "error": str(e), "source": "journal",
                 })
 
-        # 3) layout-agnostic carve of deleted inode copies from journal payload
-        payload = self._journal_payload_blocks()
+        # 3) layout-agnostic carve of deleted inode copies from journal
+        #    payload (``payload`` was loaded before step 2; md5 dedup in
+        #    _emit drops files already recovered with a known inode)
         if payload:
             for k, ino in enumerate(self._carve_deleted_inodes(payload)):
                 try:

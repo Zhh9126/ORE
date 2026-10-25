@@ -702,10 +702,9 @@ class ScanDevRecoverDevTest(unittest.TestCase):
         self.assertEqual(recovered.stat().st_size, 10 * 8192)
 
         # rebuilt file can be OPENED by dbv (T6 acceptance: '可被 dbv 打开').
-        # NOTE: because scandev deliberately does not classify block 1 (the
-        # kcvfh acid bytes overlap the kcbh type byte), the rebuilt file has no
-        # block-1 header; dbv still runs (exit 0) but reports errors - see
-        # test_rebuilt_file_missing_header_known_gap below.
+        # v2.2: scandev captures the kcvfh and recoverdev restores it, so the
+        # rebuilt file carries its own header (see
+        # test_rebuilt_file_carries_header below).
         code, out = run_cli(["dbv", str(recovered)])
         self.assertEqual(code, 0, out)
 
@@ -713,26 +712,26 @@ class ScanDevRecoverDevTest(unittest.TestCase):
         self.assertEqual(read_block_bytes(recovered, 5),
                          read_block_bytes(self.img1, 5))
 
-    def test_rebuilt_file_missing_header_known_gap(self):
-        """Observed gap (design consequence, NOT a hard bug): scandev skips
-        block 1 (documented in recovery/scandev.py - acid shares offsets with
-        the kcbh type byte), so the recoverdev output has a zero block 1 and
-        the tool can no longer detect the real block size (falls back to 4096).
-        Real-world usage must restore the header via restorehdr/initfake.
-        This test pins the current behaviour so the gap stays visible."""
+    def test_rebuilt_file_carries_header(self):
+        """Former known gap, now CLOSED (v2.2): scandev captures the kcvfh
+        (block 1) as ``file_headers`` even though the block cannot be
+        classified as regular data, and recoverdev places it back - so the
+        rebuilt file carries its own header and the real block size is
+        detected again (no more silent 4096 fallback)."""
         scan_json = self.tmp / "scan.json"
         code, out = run_cli(["scandev", str(self.img1), "BLKSIZE=8192",
                              "OUTPUT=%s" % scan_json])
         self.assertEqual(code, 0, out)
-        recovered = self.tmp / "recovered_nohdr.dbf"
+        recovered = self.tmp / "recovered_hdr.dbf"
         code, out = run_cli(["recoverdev", str(scan_json), "DBNAME=ORCL",
                              "OUTPUT=%s" % recovered])
         self.assertEqual(code, 0, out)
+        # block 1 of the rebuilt file == block 1 of the source image
+        self.assertEqual(read_block_bytes(recovered, 1),
+                         read_block_bytes(self.img1, 1))
         io = BlockIO(str(recovered), block_size=0)
         io.open()
-        # current behaviour: header missing -> fallback 4096 -> 20 blocks
-        self.assertEqual(io.block_size, 4096)
-        self.assertEqual(io.num_blocks(), 20)
+        self.assertEqual(io.block_size, 8192)
         io.close()
 
 

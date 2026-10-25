@@ -728,6 +728,9 @@ def cmd_recoverdev(args) -> int:
     res = rec.rebuild()
     print("Recovered: %s (%s, %d blocks, %d KB)"
           % (res["output"], args.scan_json, res["blocks"], res["size_kb"]))
+    if res.get("header_restored"):
+        print("file header (kcvfh, block 1) restored from scan - the rebuilt "
+              "file carries its own block size")
     if res.get("skipped_encrypted"):
         print("skipped %d encrypted-looking block(s) (entropy > %.2f) - "
               "left zero-filled"
@@ -1314,10 +1317,11 @@ def cmd_mybinlog(args) -> int:
 def cmd_myflash(args) -> int:
     """Generate inverse SQL (flashback) for DELETE / INSERT / UPDATE."""
     from mysqlrec.binlog import BinlogReader
-    from mysqlrec.flashback import stats, undo_sql
+    from mysqlrec.flashback import forward_sql, stats, undo_sql
 
     kw = parse_kwargs(getattr(args, "kwargs", None),
-                      ("TABLE", "SCHEMA", "COLS", "OUT", "POS", "END"))
+                      ("TABLE", "SCHEMA", "COLS", "OUT", "POS", "END",
+                       "MODE"))
     events = []
     try:
         reader = BinlogReader(args.file)
@@ -1335,8 +1339,12 @@ def cmd_myflash(args) -> int:
         reader.close()
     cols = _split_list(kw.get("COLS", "")) or None
     st = stats(events, kw.get("TABLE", ""))
-    stmts = undo_sql(events, cols=cols, table=kw.get("TABLE", ""),
-                     schema=kw.get("SCHEMA", ""))
+    if (kw.get("MODE") or "undo").lower() == "forward":
+        stmts = forward_sql(events, cols=cols, table=kw.get("TABLE", ""),
+                            schema=kw.get("SCHEMA", ""))
+    else:
+        stmts = undo_sql(events, cols=cols, table=kw.get("TABLE", ""),
+                         schema=kw.get("SCHEMA", ""))
     text = "\n".join(stmts)
     out = kw.get("OUT")
     if out:
@@ -1867,7 +1875,11 @@ def _parse_recovery_target(s: str):
     from recovery.orchestrator import KIND_ORACLE, KIND_MYSQL
     if s.startswith("oracle://"):
         rest = s[len("oracle://"):]
-        creds, _, hostpart = rest.partition("@")
+        # passwords may legally contain '@' (e.g. Oracle@123): split at the
+        # LAST '@' - the host part never carries one.  partition() broke
+        # "sys:Oracle@123@host" into pwd="Oracle" host="123@host" and the
+        # probe then died with a misleading ORA-12154.
+        creds, _, hostpart = rest.rpartition("@")
         user, _, pwd = creds.partition(":")
         if pwd == "" and "/" in creds:
             # tolerate user/pwd (slash) - the documented form is user:pwd,
@@ -1883,7 +1895,8 @@ def _parse_recovery_target(s: str):
                       port, sid or "orcl")
     if s.startswith("mysql://"):
         rest = s[len("mysql://"):]
-        creds, _, hostpart = rest.partition("@")
+        # same as oracle://: passwords may contain '@' - split at the last one
+        creds, _, hostpart = rest.rpartition("@")
         user, _, pwd = creds.partition(":")
         host, _, schema = hostpart.partition("/")
         port = 3306
@@ -2523,8 +2536,12 @@ def cmd_pgrecover(args) -> int:
 
 
 def cmd_pgwal(args) -> int:
-    """Parse a WAL segment: operation stats + optional row extraction."""
+    """Parse a WAL segment: operation stats + row extraction + transaction
+    redo SQL / COPY bundle / record JSON dump (pg_walex capability set)."""
     from pgrec.wal import WalReader, extract_rows
+    from pgrec.redo import (collect_ops, dump_records_json, parse_lsn,
+                            table_map_from_catalog, write_copy_bundle,
+                            write_sql_redo)
     path = getattr(args, "file", "")
     r = WalReader(path)
     stats = r.parse()
@@ -2539,6 +2556,10 @@ def cmd_pgwal(args) -> int:
     spec = getattr(args, "cols", "")
     table = getattr(args, "table", "")
     out = getattr(args, "out", "")
+    fmt = getattr(args, "format", "csv")
+    start_lsn = parse_lsn(getattr(args, "start_lsn", "") or "") or 0
+    end_lsn = parse_lsn(getattr(args, "end_lsn", "") or "") or 0
+    xid_f = int(getattr(args, "xid", 0) or 0)
     from core.audit import record as _ar
     _ar(action="pgwal", source="cli", user=_cli_user(), target=path,
         ok=True, detail={"records": stats.get("records"),
@@ -2547,6 +2568,94 @@ def cmd_pgwal(args) -> int:
                          "update": stats.get("update"),
                          "truncate": stats.get("truncate"),
                          "warnings": len(r.warnings)})
+    pgdata = getattr(args, "pgdata", "") or ""
+    dbspec = getattr(args, "db", "") or ""
+
+    # ---- catalog mode: resolve tables + columns from the data dictionary
+    tables = {}
+    dbname = ""
+    if pgdata and dbspec:
+        from pgrec.catalog import Catalog
+        dboid = 0
+        if dbspec.isdigit():
+            dboid = int(dbspec)
+        else:
+            match = [d for d in Catalog.list_databases(pgdata)
+                     if d["name"] == dbspec]
+            if not match:
+                print("Error: database not found: %s" % dbspec)
+                return C.EXIT_ARG
+            dboid, dbname = match[0]["oid"], dbspec
+        tables = table_map_from_catalog(pgdata, dboid, dbname, table)
+        if not tables:
+            print("Error: no user tables resolved%s"
+                  % (" for %s" % table if table else ""))
+            return C.EXIT_ARG
+        print("catalog mode : %d table(s)%s" % (
+            len(tables), " (filtered: %s)" % table if table else ""))
+        if out:
+            ops = collect_ops(r.records, tables, kes=getattr(r, "kes",
+                                                             False),
+                              start_lsn=start_lsn, end_lsn=end_lsn,
+                              xid=xid_f)
+            print("redo ops    : %d" % len(ops))
+            if fmt == "sql":
+                n = write_sql_redo(out, ops, dbname=dbname, tables=tables)
+                print("redo stmts  : %d -> %s" % (n, out))
+            elif fmt == "copy":
+                d = write_copy_bundle(out, ops, tables, dbname=dbname)
+                print("copy bundle : manifest.txt in %s" % d)
+            elif fmt == "json":
+                dump_records_json(out, r.records)
+                print("records     : %d -> %s" % (len(r.records), out))
+            else:
+                print("Error: catalog mode supports --format sql|copy|json")
+                return C.EXIT_ARG
+            _ar(action="pgwal-redo", source="cli", user=_cli_user(),
+                target=path, ok=True,
+                detail={"ops": len(ops), "fmt": fmt, "out": out})
+            return C.EXIT_OK
+
+    # ---- auto-catalog mode (pgder/pg_walex capability): no external
+    # dictionary at all - the table structures are mined from the WAL's
+    # own catalog changes (pg_class/pg_attribute/pg_type tuples + FPIs)
+    if not spec and not (pgdata and dbspec) and out:
+        from pgrec.walcat import WalCatalog
+        from pgrec.redo import TableSpec
+        cat = WalCatalog()
+        for rec in r.records:
+            cat.feed(rec, kes=getattr(r, "kes", False))
+        tables = {}
+        for rnode, qname, cols in cat.table_specs():
+            tables[rnode] = TableSpec(rnode, qname, cols)
+        if not tables:
+            print("auto-catalog : no user tables registered in this WAL "
+                  "window (need the CREATE TABLE + DML in-window)")
+            return C.EXIT_ARG
+        summ = cat.summary()
+        print("auto-catalog : %d table(s) mined from WAL "
+              "(rels=%d attrs=%d types=%d)" % (
+                  len(tables), summ["rels"], summ["attrs"], summ["types"]))
+        for ev in cat.events[:8]:
+            print("  [%s]" % ev)
+        if fmt == "sql":
+            ops = collect_ops(r.records, tables, kes=getattr(r, "kes",
+                                                             False),
+                              start_lsn=start_lsn, end_lsn=end_lsn,
+                              xid=xid_f)
+            print("redo ops    : %d" % len(ops))
+            n = write_sql_redo(out, ops, tables=tables)
+            print("redo stmts  : %d -> %s" % (n, out))
+        else:
+            print("Error: auto-catalog mode supports --format sql "
+                  "(use --cols for copy/json)")
+            return C.EXIT_ARG
+        _ar(action="pgwal-redo", source="cli", user=_cli_user(),
+            target=path, ok=True,
+            detail={"ops": len(ops), "fmt": fmt, "out": out,
+                    "auto_catalog": summ})
+        return C.EXIT_OK
+
     if spec and out:
         columns = _pg_columns_from_spec(spec)
         rnode_filter = str(getattr(args, "rnode", "") or "").strip()
@@ -2635,7 +2744,13 @@ def cmd_pgcarve(args) -> int:
     if not cols:
         print("Error: COLS= is required (e.g. COLS=id:int4,name:varchar(50))")
         return C.EXIT_ARG
-    res = carve(path, cols, out)
+    align = 512
+    if getattr(args, "align", None):
+        try:
+            align = int(args.align)
+        except (TypeError, ValueError):
+            align = 512
+    res = carve(path, cols, out, align=align)
     print("pages_seen=%(pages_seen)d pages_hit=%(pages_hit)d rows=%(rows)d"
           % res)
     print("written: %s" % res["out"])
@@ -2747,6 +2862,67 @@ def cmd_dmrecover(args) -> int:
         ok=True, detail={"live": res["live"], "deleted": res["deleted"],
                          "bad_rows": res["bad_rows"], "out": p,
                          "page_size": res["page_size"]})
+    return C.EXIT_OK
+
+
+def cmd_dmfixredo(args) -> int:
+    """Diagnose (default) or repair a DM rlog header running ahead of the
+    physical tail - the -723 PWR-collect failure shape."""
+    from dmrec.rlog import analyze, repair
+    path = getattr(args, "file", "")
+    if not os.path.exists(path):
+        print("Error: no such file: %s" % path)
+        return C.EXIT_IO
+    try:
+        rep = analyze(path)
+    except ValueError as e:
+        print("Error: %s" % e)
+        return C.EXIT_IO
+    h = rep["header"]
+    print("file          : %s" % path)
+    print("version       : %s  db_magic: 0x%08X" % (h["version"],
+                                                    h["db_magic"]))
+    print("clsn          : %d @ %d" % (h["clsn"], h["clsn_off"]))
+    print("header        : free=%d next_seq=%d c_seqno=%d c_lsn=%d"
+          % (h["free"], h["next_seq"], h["c_seqno"], h["c_lsn"]))
+    print("physical      : packages=%d last_seq=%s last_lsn=%s"
+          % (rep["packages"], rep["last_seq"], rep["last_lsn"]))
+    for d in rep["diag"]:
+        print("issue         : %s" % d)
+    fix = rep.get("repair")
+    if not fix:
+        if not rep["diag"]:
+            print("verdict       : header consistent with the physical tail")
+        from core.audit import record as _ar
+        _ar(action="dmfixredo", source="cli", user=_cli_user(), target=path,
+            ok=True, detail={"packages": rep["packages"]})
+        return C.EXIT_OK
+    print("lost          : %d package(s), %d LSN(s) never flushed"
+          % (rep["lost"]["packages"], rep["lost"]["lsns"]))
+    print("repair        : free=%d next_seq=%d g_next_seq=%d "
+          "c_seqno=%d c_lsn=%d"
+          % (fix["free"], fix["next_seq"], fix["g_next_seq"],
+             fix["c_seqno"], fix["c_lsn"]))
+    if not getattr(args, "apply", False):
+        print("mode          : analyze only (add --apply to patch; work on "
+              "a BACKUP copy)")
+        from core.audit import record as _ar
+        _ar(action="dmfixredo", source="cli", user=_cli_user(), target=path,
+            ok=True, detail={"packages": rep["packages"], "apply": False})
+        return C.EXIT_OK
+    res = repair(path, dmmdf=getattr(args, "dmmdf",
+                                     "/dm/dbms/bin/dmmdf"), apply=True)
+    print("patched       : %s" % res["patched"])
+    print("checksum      : %s" %
+          ("recomputed via dmmdf" if res.get("chksum_ok")
+           else "NOT recomputed - the instance will refuse this header "
+                "(run dmmdf type=2 on the file to fix field 15)"))
+    from core.audit import record as _ar
+    _ar(action="dmfixredo", source="cli", user=_cli_user(), target=path,
+        ok=bool(res.get("chksum_ok")),
+        detail={"apply": True, "patched": res["patched"],
+                "chksum_ok": res.get("chksum_ok", False),
+                "lost_lsns": rep["lost"]["lsns"]})
     return C.EXIT_OK
 
 

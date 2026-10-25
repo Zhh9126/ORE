@@ -70,6 +70,24 @@ class RecoverDev:
 
         max_bno = max(int(fr.get("end_bno", 0)) for fr in frags)
         size_blocks = max_bno + 1
+
+        # the file header (kcvfh, block 1) captured by scandev: it is not a
+        # classifiable data block, so without this the rebuilt file would
+        # start with a zero block 1 and tools could no longer detect the
+        # real block size.  Place it back when it matches the selection.
+        headers = doc.get("file_headers") or []
+        header = None
+        if headers:
+            for h in headers:
+                if self.dbname and (h.get("dbname") or "").upper() \
+                        != self.dbname:
+                    continue
+                if self.id is not None and self.id not in (
+                        h.get("rfn"), h.get("fno")):
+                    continue
+                header = h
+                break
+
         out_size = size_blocks * blksize
 
         self.output.parent.mkdir(parents=True, exist_ok=True)
@@ -78,6 +96,9 @@ class RecoverDev:
 
         # map block_no -> (path, offset) ; first copy wins
         blockmap: Dict[int, tuple] = {}
+        if header is not None and 1 not in blockmap:
+            blockmap[1] = (str(header.get("path", "")),
+                           int(header.get("offset", blksize)))
         for fr in frags:
             path = str(fr.get("path", ""))
             offset = int(fr.get("offset", 0))
@@ -142,6 +163,7 @@ class RecoverDev:
             "recovered_blocks": recovered,
             "missing": missing,
             "gaps_zero_filled": gaps,
+            "header_restored": header is not None,
             "skipped_encrypted": skipped_enc,
             "entropy_limit": self.entropy_limit if self.skip_encrypted else 0,
             "size_kb": out_size // 1024,

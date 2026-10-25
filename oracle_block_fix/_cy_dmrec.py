@@ -6,6 +6,7 @@ from setuptools import setup, Extension
 mods = [("dmrec.pages", "dmrec/pages.py"),
         ("dmrec.rows", "dmrec/rows.py"),
         ("dmrec.carve", "dmrec/carve.py"),
+        ("dmrec.rlog", "dmrec/rlog.py"),
         ("dmrec", "dmrec/__init__.py")]
 setup(name="x", script_args=["build_ext", "--inplace"],
       ext_modules=cythonize(

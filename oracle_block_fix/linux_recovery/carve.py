@@ -307,6 +307,63 @@ def _oracle_block_id(frmt: int) -> Callable[[bytes], Optional[int]]:
     return f
 
 
+# --------------------------------------------------------------- InnoDB .ibd
+# FIL header - all integers BIG-endian (verified against real MySQL 8.0.46):
+#   @0  FIL_PAGE_SPACE_OR_CHKSUM u32 - page checksum (random-looking)
+#   @4  FIL_PAGE_OFFSET     u32 BE - the page's own number (like Oracle rdba)
+#   @24 FIL_PAGE_TYPE       u16 BE - 0x0008 == FSP_HDR (page 0 / xdes)
+# FSP header (page 0; offsets calibrated against live 8.0 files - FSP_SIZE
+# tracks the page count exactly: 7 pages -> 7, 14 pages -> 14):
+#   @46 FSP_SIZE            u32 BE - tablespace size in pages
+#   @54 FSP_SPACE_FLAGS     u32 BE - bits 6-9 = logical page size code
+_INNODB_PAGE_SSIZE = {0: 16384, 1: 1024, 2: 2048, 3: 4096, 4: 8192,
+                      5: 16384, 6: 32768, 7: 65536}
+# MySQL 8.0 fil0fil.h page types (mirrors mysqlrec.innodb.PAGE_TYPES; kept
+# inline so linux_recovery stays dependency-free)
+_INNODB_PAGE_TYPES = frozenset(
+    list(range(0x0000, 0x000B))        # ALLOCATED..BLOB (incl. FSP_HDR/XDES)
+    + list(range(0x000C, 0x001E))      # ZBLOB2..ZLOB_FRAG_ENTRY
+    + [0x45BD, 0x45BE, 0x45BF])        # SDI / RTREE / INDEX
+
+
+def _innodb_page_size(fh: BinaryIO, off: int) -> Optional[int]:
+    """Page size of the tablespace anchored at ``off`` (page 0, FSP_HDR)."""
+    h = _read_at(fh, off, 64)
+    if len(h) < 64 or struct.unpack_from(">H", h, 24)[0] != 0x0008:
+        return None
+    flags = struct.unpack_from(">I", h, 54)[0]
+    return _INNODB_PAGE_SSIZE.get((flags >> 6) & 0xF)
+
+
+def _size_ibd(fh: BinaryIO, off: int) -> Optional[int]:
+    """InnoDB tablespace: ``FSP_SIZE`` (pages) * page size (from flags)."""
+    psz = _innodb_page_size(fh, off)
+    if psz is None:
+        return None
+    h = _read_at(fh, off, 64)
+    fsp_size = struct.unpack_from(">I", h, 46)[0]
+    if not 1 < fsp_size <= (1 << 32) // psz:
+        return None
+    return fsp_size * psz
+
+
+def _innodb_block_head(head: bytes) -> bool:
+    """Structurally plausible InnoDB page: known FIL page type and a sane
+    page number (never 0xFFFFFFFF)."""
+    if len(head) < 26:
+        return False
+    pno = struct.unpack_from(">I", head, 4)[0]
+    ptype = struct.unpack_from(">H", head, 24)[0]
+    return pno != 0xFFFFFFFF and ptype in _INNODB_PAGE_TYPES
+
+
+def _innodb_block_id(head: bytes) -> Optional[int]:
+    """The page's own FIL_PAGE_OFFSET - places it in the reassembled file."""
+    if len(head) < 8:
+        return None
+    return struct.unpack_from(">I", head, 4)[0]
+
+
 def _size_7z(fh: BinaryIO, off: int) -> Optional[int]:
     h = _read_at(fh, off, 32)
     if len(h) < 32:
@@ -534,9 +591,15 @@ SIGNATURES: List[Signature] = _oracle_signatures() + [
     # InnoDB .ibd page (MySQL data) - FIL header page_type 0x0008 @24-25.
     # Anchor on the page-type bytes themselves: an 8-zero-byte magic would
     # match every position inside a zero run and flood the scanner.
+    # Sizer + block callbacks enable full-size recovery and page-number
+    # based reassembly of fragmented tablespaces (mirrors the Oracle path).
     Signature("innodb", "ibd", b"\x00\x08", 0.40, magic_offset=24,
               validator=lambda h: len(h) >= 26 and h[24] == 0x00 and h[25] == 0x08,
-              check=lambda fh, off, size: _read_at(fh, off + 24, 2) == b"\x00\x08"),
+              check=lambda fh, off, size: _read_at(fh, off + 24, 2) == b"\x00\x08",
+              sizer=_size_ibd,
+              block_size_of=_innodb_page_size,
+              block_head=_innodb_block_head,
+              block_id=_innodb_block_id),
     # plain text / source - low confidence, ASCII printable run
     Signature("utf8text", "txt", b"\xef\xbb\xbf", 0.50, footer=None,
               validator=lambda h: h[:3] == b"\xef\xbb\xbf"),
@@ -981,7 +1044,11 @@ class ContentCarver:
             if len(head) < 64:
                 continue
             if head == b"\x00" * 64:
-                zeros.append(blk_off)
+                # only a FULLY zero block may stand in for a missing one - a
+                # block that merely starts with zeros would smuggle junk into
+                # the reassembled file
+                if self._read(blk_off, bsz) == b"\x00" * bsz:
+                    zeros.append(blk_off)
                 continue
             if not sig.block_head(head):
                 continue
@@ -1015,12 +1082,25 @@ class ContentCarver:
             return None
         got = sum(length for _, length in segs)
         if got < want:
-            # incomplete.  Keep the partial rebuild only when there is real
-            # evidence of fragmentation - the block right after our run belongs
-            # to something else.  Otherwise the plain contiguous read is safer.
+            # incomplete.  Keep the partial rebuild only with real evidence
+            # of fragmentation - otherwise the plain contiguous read is safer.
+            if len(segs) > 1:
+                # blocks were found at several disjoint places: a contiguous
+                # read would silently produce interleaved garbage
+                return [(o, length) for o, length in segs]
             nxt = (segs[-1][0] + segs[-1][1]) // self.block_size
-            if self.freemap is None or self.freemap.is_free(nxt):
-                return None
+            if self.freemap is not None and not self.freemap.is_free(nxt):
+                return [(o, length) for o, length in segs]
+            # no bitmap (raw blob / device)?  An identified block of the same
+            # format sitting right after our run whose id is NOT the next
+            # expected page is fragmentation evidence on its own.
+            nxt_off = segs[-1][0] + segs[-1][1]
+            head = self._read(nxt_off, 64)
+            if len(head) >= 8 and sig.block_head(head):
+                bid = sig.block_id(head)
+                if bid != anchor_id + (nblk - anchor_idx):
+                    return [(o, length) for o, length in segs]
+            return None
         return [(o, length) for o, length in segs]
 
     def _evaluate(self, off: int, sig: Signature) -> Optional[Candidate]:

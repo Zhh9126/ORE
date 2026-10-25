@@ -35,15 +35,29 @@ def _quote_ident(name: str) -> str:
     return '"%s"' % name.upper() if name else name
 
 
-def _sqlplus_cmd(user: str, password: str, dsn: str, as_sysdba: bool) -> List[str]:
+def _sqlplus_cmd(user: str, password: str, dsn: str, as_sysdba: bool,
+                 script: str = "") -> Tuple[List[str], str]:
+    """Build the sqlplus invocation.  Passwords containing ``@`` / ``/``
+    break the argv logon parse (SP2-0306 / ORA-12154), so the connection is
+    made via ``sqlplus -S /nolog`` + a CONNECT line prepended to the
+    script - the only form that reliably handles special-char passwords on
+    11g."""
     from recovery.orchestrator import _sqlplus
     cli = _sqlplus()          # ORACLE_HOME or PATH - keep in sync with probe
     if not cli:
         cli = "sqlplus"
-    cmd = [cli, "-S", "-L", "%s/%s@//%s" % (user, password, dsn)]
+    pw = password
+    if pw and any(c in pw for c in '@/()"') and '"' not in pw:
+        pw = '"%s"' % pw
+    # callers may pass the Easy-Connect prefix already ("//host:port/svc" -
+    # the documented oracle:// target form) or a bare "host:port/svc"; never
+    # emit a doubled "@////" (ORA-12154)
+    host = dsn[2:] if dsn.startswith("//") else dsn
+    conn = "%s/%s@//%s" % (user, pw, host)
     if as_sysdba:
-        cmd[-1] += " as sysdba"
-    return cmd
+        conn += " as sysdba"
+    cmd = [cli, "-S", "/nolog"]
+    return cmd, "connect %s\n%s" % (conn, script)
 
 
 def _sqlplus_env(cmd: List[str]) -> Dict[str, str]:
@@ -138,8 +152,9 @@ def flashback_undelete(conn, outdir: str, minutes: int = 5,
         schema, table = table.split(".", 1)
     qtab = (_quote_ident(schema) + "." if schema else "") + _quote_ident(table)
 
-    cmd = _sqlplus_cmd(user or conn.user, password or conn.password,
-                       dsn or conn.oracle_dsn, as_sysdba)
+    cmd, conn_line = _sqlplus_cmd(user or conn.user,
+                                  password or conn.password,
+                                  dsn or conn.oracle_dsn, as_sysdba)
 
     sep = "~|~"
 
@@ -159,7 +174,7 @@ EXIT
     cpath = os.path.join(outdir, "columns.csv")
     if os.path.exists(cpath):
         os.unlink(cpath)
-    _run_sqlplus(cmd, cscript, timeout=timeout)
+    _run_sqlplus(cmd, conn_line + "\n" + cscript, timeout=timeout)
     cols: List[str] = []
     coltypes: List[str] = []
     if os.path.exists(cpath):
@@ -191,7 +206,7 @@ SPOOL OFF
 EXIT
 """ % {"dir": outdir, "schema": schema, "table": table}
     try:
-        _run_sqlplus(cmd, tscript, timeout=timeout)
+        _run_sqlplus(cmd, conn_line + "\n" + tscript, timeout=timeout)
         tpath = os.path.join(outdir, "created.txt")
         if os.path.exists(tpath):
             txt = [ln.strip() for ln in
@@ -256,7 +271,7 @@ SPOOL OFF
 EXIT
 """ % {"markup": "SET MARKUP CSV ON\n" if _markup else "",
        "dir": outdir, "query": _build_query(mode, asof_expr, kind)}
-        _run_sqlplus(cmd, script, timeout=timeout)
+        _run_sqlplus(cmd, conn_line + "\n" + script, timeout=timeout)
         if not os.path.exists(path):
             return []
         if _markup:
@@ -342,7 +357,7 @@ EXIT
                   "LINESIZE 60\nSELECT TIMESTAMP_TO_SCN(%s) FROM dual;\n"
                   "EXIT\n" % expr)
         try:
-            out = _run_sqlplus(cmd, script, timeout=timeout)
+            out = _run_sqlplus(cmd, conn_line + "\n" + script, timeout=timeout)
         except RuntimeError:
             return 0
         for ln in out.splitlines():
@@ -351,20 +366,63 @@ EXIT
                 return int(ln)
         return 0
 
+    def _current_scn() -> int:
+        """Exact *now* SCN from v$database.
+
+        TIMESTAMP_TO_SCN(SYSTIMESTAMP) goes through the SMON_SCN_TIME
+        mapping whose granularity can be several seconds - on an instance
+        that advances ~1 SCN/second the anchor lands *behind* the CREATE
+        and every walk target then fails with ORA-01466.  current_scn is
+        exact (11.1+; falls back to the mapping on ancient releases)."""
+        script = ("SET PAGESIZE 0 FEEDBACK OFF HEADING OFF TRIMSPOOL ON "
+                  "LINESIZE 60\nSELECT current_scn FROM v$database;\n"
+                  "EXIT\n")
+        try:
+            out = _run_sqlplus(cmd, conn_line + "\n" + script,
+                               timeout=timeout)
+        except RuntimeError:
+            return _scn_of("SYSTIMESTAMP")
+        for ln in out.splitlines():
+            ln = ln.strip()
+            if ln.isdigit():
+                return int(ln)
+        return _scn_of("SYSTIMESTAMP")
+
     if not rows:
-        cur_scn = _scn_of("SYSTIMESTAMP")
+        cur_scn = _current_scn()
         if cur_scn:
-            for delta in (1, 2, 3, 5, 8, 12, 20, 30, 50, 80, 120, 200, 300,
-                          500, 800, 1200, 2000, 3000, 5000, 8000, 12000,
-                          20000, 50000, 100000):
+            # Fine-grained SCN walk.  The window between CREATE TABLE and the
+            # DELETE can be only a few SCNs wide (an idle instance advances
+            # ~1 SCN/second, and "create + insert + accidentally delete"
+            # happens within seconds) - a coarse ladder (1, 2, 3, 5, 8, 12,
+            # ...) steps right over that window and silently reports
+            # "rows: 0".  Walk *every* SCN for the first minute-scale range,
+            # then widen (covers old deletes on busy instances where the SCN
+            # rate is high).  ORA-01466 means the target SCN is older than
+            # the CREATE - that boundary is monotonic (targets only get
+            # older), so a few consecutive hits mean everything further back
+            # is unreachable too and the walk can stop.
+            deltas = (list(range(1, 61))
+                      + [70, 80, 90, 100, 120, 150, 180, 220, 260, 300,
+                         400, 600, 900, 1300, 2000, 3000, 5000, 8000,
+                         12000, 20000, 50000, 100000])
+            o1466_run = 0
+            for delta in deltas:
                 target = cur_scn - delta
                 if target <= 0:
                     continue
                 try:
                     r2 = _run_diff("minus", str(target), kind="SCN")
                     ok_any = True
+                    o1466_run = 0
                 except RuntimeError as e:
                     last_err = e
+                    if "ORA-01466" in str(e):
+                        o1466_run += 1
+                        if o1466_run >= 3:
+                            break       # older than CREATE for sure
+                    else:
+                        o1466_run = 0
                     continue
                 if r2:
                     rows = r2
@@ -416,7 +474,7 @@ SPOOL OFF
 EXIT
 """ % {"dir": outdir, "tab": qtab, "asof": asof_expr, "kind": kind}
         try:
-            _run_sqlplus(cmd, script, timeout=timeout)
+            _run_sqlplus(cmd, conn_line + "\n" + script, timeout=timeout)
         except RuntimeError:
             return []
         if not os.path.exists(path):
@@ -446,7 +504,7 @@ EXIT
                   "LINESIZE 120\nSELECT TO_CHAR(%s,'YYYY-MM-DD "
                   "HH24:MI:SS.FF6') FROM dual;\nEXIT\n" % expr)
         try:
-            out = _run_sqlplus(cmd, script, timeout=timeout)
+            out = _run_sqlplus(cmd, conn_line + "\n" + script, timeout=timeout)
         except RuntimeError:
             return ""
         for ln in out.splitlines():
@@ -464,6 +522,7 @@ EXIT
     asof_kind = "SCN" if scn_used else "TIMESTAMP"
     collist = ", ".join(_quote_ident(c) for c in cols)
     rowids = _rowids_asof(asof_sql, asof_kind) if rows else []
+    rowids = list(dict.fromkeys(rowids))     # dedupe, keep order
     sql_path = os.path.join(outdir, "undo_insert.sql")
     with open(sql_path, "w", encoding="utf-8") as fh:
         fh.write("-- flashback query undo for %s\n-- as of %s %s%s\n"
@@ -472,16 +531,22 @@ EXIT
         if rowids:
             # exact replay: re-select the pre-delete image by ROWID, so DATE /
             # TIMESTAMP / RAW / LOB values survive and the replay session's
-            # NLS_DATE_FORMAT does not matter.
-            fh.write("-- rowid + AS OF TIMESTAMP: exact for DATE/TIMESTAMP/"
-                     "RAW/LOB and NLS-independent.\n")
+            # NLS_DATE_FORMAT does not matter.  ``ROWID NOT IN`` keeps the
+            # script idempotent: a longer UNDO window may contain earlier
+            # delete/restore cycles whose rowids already exist again - a
+            # plain INSERT would abort the whole INSERT..SELECT statement on
+            # the first duplicate and silently skip the rows we came for.
+            fh.write("-- rowid + AS OF: exact for DATE/TIMESTAMP/RAW/LOB, "
+                     "NLS-independent, idempotent (existing rowids skipped).\n")
             step = 400
             for i in range(0, len(rowids), step):
                 chunk = rowids[i:i + step]
                 fh.write("INSERT INTO %s (%s)\n  SELECT %s FROM %s "
-                         "AS OF %s %s\n  WHERE ROWID IN (%s);\n"
+                         "AS OF %s %s\n  WHERE ROWID IN (%s)\n"
+                         "    AND ROWID NOT IN (SELECT ROWID FROM %s);\n"
                          % (qtab, collist, collist, qtab, asof_kind,
-                            asof_sql, ", ".join("'%s'" % r for r in chunk)))
+                            asof_sql, ", ".join("'%s'" % r for r in chunk),
+                            qtab))
         else:
             fh.write("-- value-based fallback (rowids unavailable): implicit\n"
                      "-- conversions apply, set NLS_DATE_FORMAT to match.\n")

@@ -60,18 +60,21 @@ def _mk_row(values: tuple, deleted: bool = False) -> bytes:
 
 
 def _mk_page(rows: list, page_no: int = 5) -> bytes:
+    """Build a page per the calibrated layout: the row area tiles
+    [ROW_AREA_START, free_end) exactly, slots live at the page tail."""
     page = bytearray(PS)
     struct.pack_into("<H H I", page, 0, 1, 2, page_no)
     struct.pack_into("<I", page, 0x14, PAGE_KIND_DATA)
-    struct.pack_into("<H", page, 0x26, 0x40)       # free_end
-    # rows from low addresses (start 0x62), slots from the tail
-    off = 0x62
+    # rows from the row-area start, slots from the tail
+    off = 0x40
     slot_start = PS - 8 - len(rows) * 2
     for i, r in enumerate(rows):
         page[off:off + len(r)] = r
         struct.pack_into("<H", page, slot_start + i * 2, off)
         off += len(r)
-    struct.pack_into("<H H", page, 0x24, len(rows), len(rows))
+    struct.pack_into("<H", page, 0x24, len(rows))      # n_slot
+    struct.pack_into("<H", page, 0x26, off)            # free_end = row-area end
+    struct.pack_into("<H", page, 0x2C, len(rows))      # n_rec
     return bytes(page)
 
 

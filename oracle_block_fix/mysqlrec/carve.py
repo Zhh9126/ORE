@@ -59,17 +59,44 @@ class CarveResult:
 # ---------------------------------------------------------------------------
 # page discovery
 # ---------------------------------------------------------------------------
+def _fil_header_plausible(page: bytes) -> bool:
+    """Cheap structural sanity check for a page whose checksum failed.
+
+    Real pages frequently survive with a broken checksum (an old
+    ``innodb_checksum_algorithm``, a torn write, a partial overwrite) and
+    still hold perfectly decodable rows; pure garbage almost never carries a
+    sane FIL header.  ``FIL_PAGE_OFFSET`` (BE u32 @4) must be a real page
+    number (never 0 for an index leaf, never FIL_NULL) and the page type
+    filter has already been applied by the caller."""
+    page_no = int.from_bytes(page[4:8], "big")
+    if page_no == 0 or page_no >= 0xFFFFFFFF - 1:   # 0 / FIL_NULL
+        return False
+    prev = int.from_bytes(page[0 + 8:12], "big")
+    nxt = int.from_bytes(page[12:16], "big")
+    for ptr in (prev, nxt):
+        if ptr != 0xFFFFFFFF and ptr >= 0xFFFFFFFF - 1:
+            return False
+    return True
+
+
 def iter_pages(path: str, page_size: int = 16384, step: int = DEFAULT_STEP,
                start: int = 0, end: Optional[int] = None,
                types: Sequence[int] = (FIL_PAGE_INDEX, FIL_PAGE_SDI),
-               chunk: int = 4 << 20
+               chunk: int = 4 << 20,
+               include_damaged: bool = True
                ) -> Iterator[Tuple[int, bytes, Dict[str, Any]]]:
-    """Yield (offset, page_bytes, report) for every valid InnoDB page found.
+    """Yield (offset, page_bytes, report) for every InnoDB page found.
 
     The scan is unaligned by default: a page is accepted whenever its own
     checksum validates, so pages that do not start on a page_size boundary are
     still recovered.  ``step`` controls the granularity (512 = sector aligned,
     ``step=page_size`` = fast aligned-only scan).
+
+    Pages whose checksum does not validate are still yielded (marked
+    ``rep["damaged"] = True``) when their FIL header is structurally plausible
+    - a checksum mismatch alone must not lose the page; the row decoder
+    decides what it can salvage.  Pass ``include_damaged=False`` for the old
+    strict behaviour.
     """
     step = max(1, int(step))
     try:
@@ -89,10 +116,15 @@ def iter_pages(path: str, page_size: int = 16384, step: int = DEFAULT_STEP,
             for i in range(0, limit, step):
                 page = blob[i:i + page_size]
                 rep = page_report(page, page_size)
-                if rep["empty"] or not rep["ok"]:
+                if rep["empty"]:
                     continue
                 if types and rep["type"] not in types:
                     continue
+                if not rep["ok"]:
+                    if not include_damaged or not _fil_header_plausible(page):
+                        continue
+                    rep = dict(rep)
+                    rep["damaged"] = True
                 rep["offset"] = pos + i
                 yield pos + i, page, rep
             if len(blob) < chunk + page_size:
@@ -126,11 +158,18 @@ def carve(path: str, page_size: int = 16384, step: int = DEFAULT_STEP,
 # ---------------------------------------------------------------------------
 def recover_rows(result: CarveResult, cols: Sequence[Column],
                  pk_count: int = 1, index_id: Optional[int] = None,
-                 include_deleted: bool = False, limit: int = 0
+                 include_deleted: bool = False, limit: int = 0,
+                 include_damaged: bool = True
                  ) -> List[Dict[str, Any]]:
-    """Decode rows out of carved pages (works without any data dictionary)."""
+    """Decode rows out of carved pages (works without any data dictionary).
+
+    Pages carved with a failed checksum (``rep["damaged"]``) are decoded too
+    by default - a checksum mismatch usually means a stale/old-style checksum,
+    not garbage; pass ``include_damaged=False`` to skip them."""
     rows: List[Dict[str, Any]] = []
     for off, page, rep in result.pages:
+        if rep.get("damaged") and not include_damaged:
+            continue
         if index_id is not None and rep.get("index_id") != index_id:
             continue
         if rep.get("type") != FIL_PAGE_INDEX:
@@ -146,6 +185,7 @@ def recover_rows(result: CarveResult, cols: Sequence[Column],
                 continue
             parsed["_offset"] = off
             parsed["_index_id"] = rep.get("index_id", -1)
+            parsed["_damaged"] = bool(rep.get("damaged"))
             if include_deleted:
                 parsed["_deleted"] = rec["deleted"]
             rows.append(parsed)
@@ -156,11 +196,15 @@ def recover_rows(result: CarveResult, cols: Sequence[Column],
 
 def describe(result: CarveResult) -> str:
     """Human readable summary of a carve run."""
+    damaged = sum(1 for _o, _p, r in result.pages if r.get("damaged"))
     lines = ["Source        : %s" % result.path,
              "Scanned bytes : %d" % result.scanned,
              "Page size     : %d, step %d"
              % (result.page_size, result.step),
              "Pages found   : %d" % result.count]
+    if damaged:
+        lines.append("  (checksum-damaged but structurally plausible: %d "
+                      "- rows salvageable, verify against truth)" % damaged)
     if result.count:
         by = result.by_index()
         lines.append("Index pages by index_id:")

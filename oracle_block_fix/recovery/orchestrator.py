@@ -202,18 +202,41 @@ def _probe_oracle(t: DBConn, r: ProbeResult) -> ProbeResult:
     env.setdefault("ORACLE_SID", t.sid or "orcl")
     # when the home was discovered from /etc/oratab (not exported), pass it
     # down - sqlplus refuses to start without ORACLE_HOME in its environment
-    env.setdefault("ORACLE_HOME", cli[:cli.rfind("/bin/")])
+    oh = cli[:cli.rfind("/bin/")]
+    # an EMPTY-but-present ORACLE_HOME in the caller's env would defeat
+    # setdefault - the discovered home is authoritative
+    env["ORACLE_HOME"] = env.get("ORACLE_HOME") or oh
+    # EZ-connect identifier resolution needs the home's network admin dir on
+    # TNS_ADMIN when running as a user without an Oracle login profile
+    env["TNS_ADMIN"] = env.get("TNS_ADMIN") or os.path.join(
+        oh, "network", "admin")
+    lib = os.path.join(oh, "lib")
+    cur = env.get("LD_LIBRARY_PATH", "")
+    if lib not in cur.split(":"):
+        env["LD_LIBRARY_PATH"] = lib + (":" + cur if cur else "")
     # liveness probe: dual works for every user/privilege level; the version
     # is best-effort (v$version needs catalog access)
     sql = ("select 'OBF_OK' from dual;\n"
            "select banner from v$version where rownum = 1;\n"
            "exit;")
     try:
-        out = subprocess.run([cli, "-S", "%s/%s@//%s" % (t.user, t.password,
-                                                         t.oracle_dsn)
-                              if t.password else "/ as sysdba"],
-                             input=sql.encode(), capture_output=True, env=env,
-                             timeout=15)
+        # /nolog + CONNECT: the only form that reliably handles passwords
+        # containing @ / " (argv logon aborts with SP2-0306 on 11g)
+        if t.password:
+            pw = t.password
+            if any(c in pw for c in '@/()"'):
+                pw = '"%s"' % pw
+            # SYS (and internal accounts) must connect AS SYSDBA - a plain
+            # connect aborts with ORA-28009
+            suffix = " as sysdba" if t.user.upper() in ("SYS", "/") else ""
+            logon = "connect %s/%s@//%s%s\n" % (t.user, pw, t.oracle_dsn,
+                                                suffix)
+            argv = [cli, "-S", "/nolog"]
+        else:
+            logon = ""
+            argv = [cli, "-S", "/ as sysdba"]
+        out = subprocess.run(argv, input=(logon + sql).encode(),
+                             capture_output=True, env=env, timeout=15)
         txt = (out.stdout + out.stderr).decode("utf-8", "replace")
         if "ORA-" not in txt and out.returncode == 0 and "OBF_OK" in txt:
             r.reachable = True

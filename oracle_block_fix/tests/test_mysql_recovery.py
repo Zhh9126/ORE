@@ -148,12 +148,14 @@ class MysqlHarness:
     against it.
     """
 
-    def __init__(self, port=33077):
+    def __init__(self, port=33077, log_bin=False):
         self.tmp = tempfile.mkdtemp(prefix="mysql_rec_")
         self.datadir = os.path.join(self.tmp, "data")
         os.makedirs(self.datadir)
         self.socket = os.path.join(self.tmp, "m.sock")
         self.port = port
+        self.log_bin = log_bin
+        self.binlog_dir = os.path.join(self.tmp, "bin")
         self.base = _mysql_home()
         self.mysqld = _find("mysqld")
         self.mysql = _find("mysql")
@@ -177,6 +179,16 @@ class MysqlHarness:
                 "--basedir=" + self.base, "--datadir=" + self.datadir,
                 "--socket=" + self.socket, "--port=" + str(self.port),
                 "--innodb_buffer_pool_size=128M"]
+        if self.log_bin:
+            # ROW binlog with FULL row metadata so the flashback engine can
+            # resolve column names straight from the TABLE_MAP event
+            os.makedirs(self.binlog_dir, exist_ok=True)
+            args += ["--log-bin=" + os.path.join(self.binlog_dir, "binlog"),
+                     "--log-bin-index=" + os.path.join(self.binlog_dir, "index"),
+                     "--server-id=742057",
+                     "--binlog-format=ROW",
+                     "--binlog-row-metadata=FULL",
+                     "--binlog-row-image=FULL"]
         self.proc = subprocess.Popen(args, stdout=subprocess.DEVNULL,
                                      stderr=subprocess.DEVNULL)
         for _ in range(120):
@@ -194,6 +206,27 @@ class MysqlHarness:
         if r.returncode != 0:
             raise RuntimeError("SQL failed [%s]: %s" % (stmt, r.stderr[-300:]))
         return r.stdout
+
+    def query_rows(self, sql):
+        """Run a SELECT and return parsed tab-separated rows (``-B`` mode)."""
+        r = subprocess.run(
+            [self.mysql, "-uroot", "--socket=" + self.socket, "-B", "-e", sql],
+            capture_output=True, text=True)
+        if r.returncode != 0:
+            raise RuntimeError("SQL failed [%s]: %s" % (sql, r.stderr[-300:]))
+        lines = r.stdout.rstrip("\n").split("\n")
+        if not lines or lines == [""]:
+            return []
+        return [ln.split("\t") for ln in lines[1:]]
+
+    def latest_binlog(self):
+        """Path of the newest binlog file (``FLUSH BINARY LOGS`` first when
+        the events of interest must be isolated in their own segment)."""
+        files = sorted(f for f in os.listdir(self.binlog_dir)
+                       if f.startswith("binlog."))
+        if not files:
+            raise RuntimeError("no binlog files under %s" % self.binlog_dir)
+        return os.path.join(self.binlog_dir, files[-1])
 
     def ibd_of(self, db, table):
         return os.path.join(self.datadir, db, table + ".ibd")

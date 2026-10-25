@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 from core import constants as C
+from core.constants import LOG
 from core.header import DatafileHeader
 from core.oracle import OracleBlock
 
@@ -20,34 +21,75 @@ TSV_HEADER = "# rfile frag start_bno end_bno blocks offset rdba_start dbname tab
 class BlockScanner:
     """Scans raw devices/images and classifies Oracle data blocks."""
 
+    #: block-size candidates for auto-detection (most common first)
+    BLKSIZE_CANDIDATES = (8192, 4096, 16384, 2048, 32768)
+
     def __init__(self, endian: str = ">", blksize: int = 8192, maxblk: int = 0,
                  minblks: int = 0, ausize: int = 0, tail: bool = True):
         self.endian = endian if endian in ("<", ">") else ">"
-        self.blksize = int(blksize or 8192)
+        self.blksize = int(blksize or 0)     # 0 = auto-detect per path
         self.maxblk = int(maxblk or 0)
         self.minblks = int(minblks or 0)
         self.ausize = int(ausize or 0)
         self.tail = bool(tail)
 
     # ------------------------------------------------------------- classify
-    def _read_path_header(self, f) -> Optional[tuple]:
-        """Try to read dbname/tablespace from block 1 (offset = blksize).
+    def _detect_blksize(self, f) -> int:
+        """Guess the block size by validating kcvfh at offset = candidate.
+
+        The file header lives at byte offset ``blksize`` (block 1), so the
+        candidate that yields a self-consistent header IS the block size.
+        """
+        for cand in self.BLKSIZE_CANDIDATES:
+            try:
+                f.seek(cand)
+                data = f.read(cand)
+                if len(data) < cand:
+                    continue
+                ob = OracleBlock(data, cand, self.endian)
+                hdr = DatafileHeader(ob)
+                if hdr.is_valid_header():
+                    return cand
+            except Exception:
+                continue
+        return 0
+
+    def _read_file_header(self, f) -> Optional[Dict[str, object]]:
+        """Parse block 1 (kcvfh) - the datafile header.
 
         Block 1 cannot be classified as a regular data block in this tool's
         coordinate system (kcvfh acid shares offsets with the kcbh type byte),
-        so the file header is parsed directly.
+        but it IS the file header: capturing it lets recoverdev rebuild a
+        datafile that carries its own header (and therefore its real block
+        size) instead of a header-less block pile.
         """
         try:
             f.seek(self.blksize)
             data = f.read(self.blksize)
-            if len(data) < C.KCBH_SIZE:
+            if len(data) < self.blksize:
                 return None
             ob = OracleBlock(data, self.blksize, self.endian)
             hdr = DatafileHeader(ob)
-            if hdr.is_valid_header():
-                return (hdr.dbnx, hdr.tnm)
+            if not hdr.is_valid_header():
+                return None
+            return {
+                "path": "",             # filled by the caller
+                "offset": self.blksize,
+                "blksize": hdr.bsz or self.blksize,
+                "dbname": hdr.dbnx,
+                "tablespace": hdr.tnm,
+                "rfn": hdr.rfn,
+                "fno": hdr.fno,
+                "fsz": hdr.fsz,
+            }
         except Exception:
-            pass
+            return None
+
+    def _read_path_header(self, f) -> Optional[tuple]:
+        """dbname/tablespace tuple for block annotation."""
+        hdr = self._read_file_header(f)
+        if hdr:
+            return (hdr["dbname"], hdr["tablespace"])
         return None
 
     def _classify_block(self, data: bytes, offset: int,
@@ -99,18 +141,32 @@ class BlockScanner:
             "blocks_scanned": 0, "classified": 0,
         }
         blocks: Dict[Tuple[int, int], List[Dict[str, object]]] = {}
+        file_headers: List[Dict[str, object]] = []
         for path in paths:
             p = Path(path)
             if not p.exists():
                 raise C.ObfIOError("Error: path not found: %s" % p)
             if not p.is_file():
                 raise C.ObfIOError("Error: not a file: %s" % p)
+            if not self.blksize:
+                # BLKSIZE=0: auto-detect from the file header of this path
+                with open(p, "rb") as f:
+                    detected = self._detect_blksize(f)
+                if detected:
+                    LOG.info("blksize auto-detected: %d (%s)", detected, p)
+                    self.blksize = detected
+                else:
+                    self.blksize = 8192       # last resort default
             fsize = p.stat().st_size
             n = fsize // self.blksize
             if self.maxblk and n > self.maxblk:
                 n = self.maxblk
             with open(p, "rb") as f:
                 path_hdr = self._read_path_header(f)
+                fh_info = self._read_file_header(f)
+                if fh_info:
+                    fh_info["path"] = str(p)
+                    file_headers.append(fh_info)
                 for bno in range(n):
                     f.seek(bno * self.blksize)
                     data = f.read(self.blksize)
@@ -147,7 +203,8 @@ class BlockScanner:
         stats["never_formatted"] = never_formatted
 
         out_path = Path(output) if output else Path("scan.json")
-        self._write_outputs(out_path, fragments, survivors, stats, paths)
+        self._write_outputs(out_path, fragments, survivors, stats, paths,
+                            file_headers)
         return stats
 
     # ---------------------------------------------------------------- dedup
@@ -238,7 +295,9 @@ class BlockScanner:
     # ---------------------------------------------------------------- output
     def _write_outputs(self, out_path: Path, fragments: List[Dict[str, object]],
                        survivors: List[Dict[str, object]],
-                       stats: Dict[str, object], paths: List[str]) -> None:
+                       stats: Dict[str, object], paths: List[str],
+                       file_headers: Optional[List[Dict[str, object]]] = None
+                       ) -> None:
         doc = {
             "generated": "# Generated by oracleKcvfhWeb scandev",
             "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
@@ -251,6 +310,7 @@ class BlockScanner:
                 "tail": self.tail,
             },
             "paths": [str(p) for p in paths],
+            "file_headers": file_headers or [],
             "fragments": fragments,
             "blocks": [
                 {
