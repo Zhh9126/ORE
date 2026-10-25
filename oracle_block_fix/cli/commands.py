@@ -461,6 +461,9 @@ class CliRunner:
         pr.add_argument("--format", default="csv", help="csv|sql|json")
         pr.add_argument("--out", default="pgrecovered")
         pr.add_argument("--deleted", default="1", help="include deleted rows")
+        pr.add_argument("--force", action="store_true",
+                        help="attempt recovery even on TDE-encrypted KES "
+                             "instances (pages are ciphertext)")
         pw = sub.add_parser("pgwal", help="parse a WAL segment")
         pw.add_argument("file")
         pw.add_argument("--cols", default="")

@@ -2452,11 +2452,21 @@ def cmd_pgrecover(args) -> int:
     """Offline recovery of one PG heap file (dictionary or COLS driven)."""
     from pgrec.catalog import Catalog, toast_file
     from pgrec.recover import decode_file, write_csv, write_sql, write_json
-    from pgrec.kingbase import detect_kingbase, kb_version
+    from pgrec.kingbase import detect_kingbase, kb_encryption, kb_version
     pgdata = getattr(args, "pgdata", "") or ""
     if pgdata and detect_kingbase(pgdata):
         print("engine        : KingBase (%s) -> PG-compatible engine" %
               (kb_version(pgdata) or "unknown version"))
+        enc = kb_encryption(pgdata)
+        if enc and not getattr(args, "force", False):
+            print("TDE           : %s - whole-cluster transparent encryption "
+                  "is ON" % enc)
+            print("                every data page is ciphertext; physical "
+                  "row recovery is NOT possible")
+            print("                (initdb --encrypt-algorithm). Use vendor "
+                  "export tools instead;")
+            print("                pass --force to attempt the scan anyway.")
+            return C.EXIT_IO
     dbspec = str(getattr(args, "db", "") or "")
     dboid = 0
     if dbspec:
@@ -2943,6 +2953,9 @@ def cmd_kbdiagnose(args) -> int:
     print("pg_control    : %s" %
           ("OK (%d bytes)" % res["pg_control_size"] if res.get("pg_control")
            else "MISSING"))
+    if res.get("encryption"):
+        print("TDE           : %s - data pages are ciphertext, physical row "
+              "recovery is NOT possible" % res["encryption"])
     print("recovery      : use pgtables/pgrecover/pgwal (PG-compatible engine)")
     from core.audit import record as _ar
     _ar(action="kbdiagnose", source="cli", user=_cli_user(),

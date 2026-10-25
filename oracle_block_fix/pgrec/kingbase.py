@@ -34,6 +34,31 @@ def detect_kingbase(pgdata: str) -> bool:
     return False
 
 
+def kb_encryption(pgdata: str) -> str:
+    """TDE algorithm of a KES data dir ("" = not encrypted).
+
+    KES V9 whole-cluster transparent encryption (``initdb
+    --encrypt-algorithm=sm4``) encrypts EVERY data page - physical row
+    recovery is impossible on such instances, the engine only sees
+    ciphertext.  The flag lives in ``initdb.conf`` (NOT in kingbase.conf),
+    observed on a real V9R3 instance: data pages decode as garbage while
+    initdb.conf carries ``--encrypt-algorithm=sm4``.
+    """
+    import re
+    for name in ("initdb.conf", "kingbase.conf", "kingbase.opts",
+                 "kingbase.auto.conf"):
+        path = os.path.join(pgdata, name)
+        try:
+            with open(path, encoding="utf-8", errors="replace") as fh:
+                for ln in fh:
+                    m = re.search(r"encrypt[-_]algorithm\s*[=\s]\s*(\S+)", ln)
+                    if m:
+                        return m.group(1).strip("'\"")
+        except OSError:
+            continue
+    return ""
+
+
 def kb_version(pgdata: str) -> Optional[str]:
     """Read PG_VERSION and map it to a KingBase release family."""
     try:
@@ -68,4 +93,5 @@ def diagnose(pgdata: str) -> Dict[str, Any]:
     out["pg_control"] = os.path.exists(pc)
     if out["pg_control"]:
         out["pg_control_size"] = os.path.getsize(pc)
+    out["encryption"] = kb_encryption(pgdata)
     return out

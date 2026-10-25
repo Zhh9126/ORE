@@ -32,7 +32,7 @@ cd oracle_block_fix
 python oracle_block_fix.py web                    # Web UI（默认 8080）
 python oracle_block_fix.py help                   # CLI 帮助（50+ 命令）
 python oracle_block_fix.py recover-any <target>   # 统一恢复调度
-python -m unittest discover -s tests              # 427 个测试（含真机 e2e）
+python -m unittest discover -s tests              # 431 个测试（含真机 e2e）
 ```
 
 > 运行环境要求：Python 3.8+（纯标准库，零第三方依赖）。CentOS 7 默认 3.6 不受支持——
@@ -103,6 +103,7 @@ python oracle_block_fix.py recover-any <target> --probe-only   # 只看路径规
 | v2.2 | 文件系统层+在线恢复真实性轮：ext4 备份超级块/GDT 回退（损坏注入）、journal 重建删除文件原名（extundelete 级）、InnoDB .ibd 按页号分片重装+行级卸载全链路 e2e；Oracle 在线修复（密码含 @ 解析、DSN 双斜杠、SCN 锚点/细步进闪回探测、undo 回放幂等）；MySQL binlog undo/forward 互逆闭环 e2e。412 测试全绿 |
 | v2.2b | **纯块扫描深化（零挂载）**：InnoDB 校验和损坏页抢救、PG 雕刻修复（未定义变量/页号漂移）+ 字节级非对齐页扫描、scandev 捕获 kcvfh + recoverdev 重建文件自带文件头（关闭 4096 退化缺口）+ BLKSIZE=0 自动探测、分片重装整块零校验 + raw blob 部分重装保留。422 测试全绿 |
 | v2.2c | **真实例在线/离线 e2e 补齐**：Oracle 离线（真 11g 热备拷 .dbf → OBJ 过滤卸载 → 真值逐行比对 + DELETED=1 死元组找回，GBK 中文验证）；PG 离线（initdb 自动起真 PG16 → decode_file 死元组恢复 + pgcarve 网格/字节级均与真值一致；顺带修字节级扫描尾部窗口 bug）；MySQL 在线（binlog 闭环）与离线（SDI 卸载/删行抢救/.ibd 雕刻全链）此前已覆盖。DM/金仓本机无实例，真机 e2e 待补（如实标注）。427 测试全绿 |
+| v2.2d | **DM/KES 真机 e2e（137 实例）**：DM8 真值全链（disql 造数→停服刷盘拷 MAIN.DBF→dmrec 行恢复→17 live 逐行==真值+3 deleted 匹配；实测修复 decode 缺 trx 键整页崩溃、clu_rowid 回填破坏完好主键两个真实缺陷；被删行 id 被 undo 指针顶掉属页内物理事实，诚实标注）；KES V9 为 SM4 整库 TDE——物理恢复不可行，实现 kb_encryption() 检测 + pgrecover/kbdiagnose 明确拒绝提示（--force 可强扫）。431 测试全绿 |
 
 ## 文档
 

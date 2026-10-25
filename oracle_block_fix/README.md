@@ -20,7 +20,7 @@
 | 依赖 | **仅 Python 3.8+ 标准库**，零第三方运行时依赖，现场无需联网/装包 |
 | 平台 | Windows / Linux 行为一致；Linux 实测 **CentOS 7 / RHEL 8.8 / 麒麟 V10** 全量通过 |
 | 支持对象 | Oracle（9i–23ai，4K/8K/16K/32K，大小端）、MySQL/InnoDB（5.6–8.4）、PostgreSQL（9.5–17）、达梦 DM8/DM9、（预览）金仓 KingBase V9、ext4 + XFS 文件系统 |
-| 质量基线 | **427 个自动化测试全绿**（1 skip 环境项；含真实实例 e2e，见 §18） |
+| 质量基线 | **431 个自动化测试全绿**（1 skip 环境项；含真实实例 e2e，见 §18） |
 | 取证特性 | 分析/雕刻过程对源介质**只读**（已用镜像 md5 前后比对验证） |
 
 ---
@@ -72,7 +72,7 @@ AIDBM 针对上述两个现实约束设计：
 - **离线 + 在线**：既支持卸载/冷拷贝后的离线取证，也支持**不卸载盘直接在线扫描块设备**恢复。
 
 本文所有能力声明均附**可复现的实测证据**：15 项故障演练（注入真实故障 → 执行恢复 → 校验数据）
-与 427 项自动化测试，全部通过（v2.2 基线）。
+与 431 项自动化测试，全部通过（v2.2 基线）。
 
 ## 2. 行业现实：没有备份才是常态
 
@@ -961,7 +961,7 @@ oracle_block_fix/
 ├── linux_recovery/         ext4 恢复（ext4_undelete / carve / lsof_recover / safety）
 ├── cli/                    命令行（commands / handlers / bbed）
 ├── web/                    Web（server / api / static_index）
-├── tests/                  自动化测试（427 用例，含真机 e2e）
+├── tests/                  自动化测试（431 用例，含真机 e2e）
 └── build/                  PyInstaller 双平台 spec
 ```
 
@@ -1091,7 +1091,7 @@ executed: True
 
 - **"什么数据都可以恢复"是目标非承诺**：已覆写的数据物理上不可恢复（磁盘只存当前磁态）。工具恢复的是"仍在盘上但索引/目录已断链"的数据。
 - **远程 DB 在线逻辑路径**：Oracle 需 sqlplus（OS 认证需 dba 组身份）；MySQL 需 mysql 客户端 + binlog。
-- **达梦 DM / 金仓真机 e2e 待补**：本机未安装 DM/金仓实例，现有测试均为按研究格式标定的合成页（结构级正确性已覆盖）；安装实例的机器上可按 test_oracle_offline_e2e / test_pg_recovery_e2e 的模式补真值链路。
+- **达梦 DM / 金仓 KES 真机 e2e（192.168.220.137，v2.2d）**：DM8（PROD 实例）真值全链已自动化（`test_dm_kes_remote_e2e.py`，ssh 可达即运行）——造数→停服刷盘拷 MAIN.DBF→dmrec 行恢复→17 live 逐行==真值 + 3 deleted 按 (name/note/amt) 匹配；实测修复两个真实缺陷：decode 回退路径缺 `trx` 键整页崩溃、deleted 行 clu_rowid 回填把完好主键改坏（undo 指针地址 > 小主键的判定启发式）。**被删行主键在页上已被 undo 指针顶掉**（页内无真值），恢复被删行 id 需 undo 链解析（rlog 路径），诚实边界。KES V9 实例为 **SM4 整库 TDE**——数据页是密文，物理行恢复不可行；已实现 `kb_encryption()` 检测（initdb.conf）并在 pgrecover/kbdiagnose 给出明确拒绝提示（--force 可强扫）。
 - **非 ext4 文件系统**（XFS/Btrfs/NTFS）：carve 内容签名雕刻可用（FS 无关），但 inode/journal 级 undelete 仍仅 ext4。
 - **JBD2 精确 inode 匹配**：已修复（payload 槽位探测精确归位 inode；仅当 journal 环已覆写且内核未截断 inode 时才走 carve 兜底，内容不丢）。
 

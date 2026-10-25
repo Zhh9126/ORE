@@ -65,31 +65,45 @@ def scan_file(path: str, cols: List[dict],
             try:
                 if layout == "real":
                     decoded = decode_row_real(r["body"], cols, charset)
-                    trx_id = decoded["trx"]
                     # deleted flag (calibrated on a real DM8 MAIN.DBF):
                     # live rows carry an all-0xFF roll pointer in the trx
                     # tail; deleted rows show their undo chain there
                     # (alice: ff*7; 张三/李四: 4f010000/6a00eb...)
-                    trx_hex = decoded["trx"]
-                    if isinstance(trx_hex, str):
-                        deleted = "ffffffff7fffff" not in trx_hex
+                    # decode_row_real may omit "trx" on fallback paths
+                    # (clu-only / short-tail rows) - fall back to the slot
+                    # flag instead of raising KeyError on a whole page.
+                    trx_raw = decoded.get("trx")
+                    if trx_raw is None:
+                        trx_id = ""
+                        deleted = bool(r.get("deleted"))
                     else:
-                        deleted = (b"\xff\xff\xff\xff\x7f\xff\xff"
-                                   not in bytes(trx_hex))
+                        trx_id = trx_raw
+                        if isinstance(trx_raw, str):
+                            deleted = "ffffffff7fffff" not in trx_raw
+                        else:
+                            deleted = (b"\xff\xff\xff\xff\x7f\xff\xff"
+                                       not in bytes(trx_raw))
                 else:
                     decoded = decode_row(r["body"], cols)
-                    trx_id = decoded["trx"]["trx_id"]
+                    trx_id = decoded.get("trx", {}).get("trx_id", "") \
+                        if isinstance(decoded.get("trx"), dict) else ""
                     deleted = r["deleted"]
             except DmRowError:
                 bad += 1
                 continue
             vals = decoded["values"]
             # reconcile col[0] against the cluster rowid (PK): deleted
-            # versions carry the undo pointer in that slot instead
+            # versions carry the undo pointer in that slot instead.
+            # Only trust the rowid when it is SMALLER than the column value:
+            # an undo pointer is a buffer address (typically huge), a real
+            # PK id is small.  The reverse (rowid 65535 vs id 2, observed on
+            # a live PROD instance) means the column value is intact and the
+            # "rowid" is garbage - replacing it corrupted the PK.
             clu = decoded.get("clu_rowid")
             if (clu is not None and vals and isinstance(vals[0], int)
                     and 0 < clu <= 0xFFFFFFFFFFFF
-                    and clu != vals[0]):
+                    and clu != vals[0]
+                    and (not isinstance(vals[0], int) or clu < vals[0])):
                 vals[0] = clu
                 bad_rowid_fixed += 1
             rows.append({"values": vals,
