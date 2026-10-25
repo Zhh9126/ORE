@@ -18,3 +18,7 @@ docs/offline_artifacts_v4_20261022.zip
 *.bak
 *.bak_*
 bakblk/
+
+# v5 offline delivery: binaries stay out of git (md5/notes are tracked)
+docs/offline_artifacts_v5_20261025.zip
+docs/offline_artifacts_v5_20261025/aidbm

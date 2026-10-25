@@ -11,7 +11,7 @@ import sys
 from typing import Dict, List, Optional, Tuple
 
 PROG = "aidbm"
-VERSION = "2.1.0"
+VERSION = "2.2.0"
 COPYRIGHT = "AIDBM 多引擎数据恢复平台 (engine set: oracle_block_fix)"
 
 # ---------------------------------------------------------------------------
