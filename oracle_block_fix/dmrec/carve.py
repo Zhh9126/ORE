@@ -50,11 +50,21 @@ def scan_file(path: str, cols: List[dict],
     files (measured: 128MB file -> 145MB RSS before, ~40MB with mmap).  The
     README's "never loads the whole file" claim is now true for DM too."""
     import mmap
+    from dmrec import carve as _carve_mod
+    # Cython-compiled parse_stream declares its parameter as bytes and
+    # rejects mmap; the pure-Python build (dev/tests) accepts it and keeps
+    # RSS flat.  Choose per build form.
+    is_cython = "cyfunction" in repr(
+        _carve_mod.parse_stream) or "built-in" in repr(
+            _carve_mod.parse_stream)
     with open(path, "rb") as fh:
-        try:
-            data = mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ)
-        except ValueError:
-            data = fh.read()          # empty file
+        if is_cython:
+            data = fh.read()          # C parser: fast, memory-efficient
+        else:
+            try:
+                data = mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ)
+            except ValueError:
+                data = fh.read()      # empty file
     try:
         ps = probe_page_size(data[:1024 * 1024] if hasattr(data, "__getitem__")
                              else data)

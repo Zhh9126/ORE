@@ -1721,7 +1721,7 @@ struct __pyx_obj_5dmrec_5pages___pyx_scope_struct_2_genexpr {
 };
 
 
-/* "dmrec/pages.py":287
+/* "dmrec/pages.py":291
  * 
  * 
  * def iter_pages(data: bytes, page_size: int, protected: bool = False):             # <<<<<<<<<<<<<<
@@ -2686,14 +2686,11 @@ static CYTHON_INLINE PyObject* __Pyx__PyNumber_Add_int_int(PyObject *op1, PyObje
 /* PyObjectCompare.proto */
 static CYTHON_INLINE int __Pyx_PyObject_CompareBoolGt_int_int(PyObject *op1, PyObject *op2, int pyop);
 
-/* PySequenceContains.proto */
-static CYTHON_INLINE int __Pyx_PySequence_ContainsTF(PyObject* item, PyObject* seq, int eq) {
-    int result = PySequence_Contains(seq, item);
-    return unlikely(result < 0) ? result : (result == (eq == Py_EQ));
-}
-
 /* PyLongCompare.proto */
 static CYTHON_INLINE int __Pyx_PyLong_BoolEqObjC(PyObject *op1, PyObject *op2, long intval, long inplace);
+
+/* PyObjectCompare.proto */
+static CYTHON_INLINE int __Pyx_PyObject_CompareBoolEq_object_int(PyObject *op1, PyObject *op2, int pyop);
 
 /* PyNumberBinop.proto */
 #if CYTHON_COMPILING_IN_PYPY || CYTHON_COMPILING_IN_GRAAL || CYTHON_COMPILING_IN_LIMITED_API
@@ -3235,7 +3232,7 @@ namespace {
     PyObject *__pyx_tuple[6];
     PyObject *__pyx_codeobj_tab[12];
     PyObject *__pyx_string_tab[170];
-    PyObject *__pyx_number_tab[27];
+    PyObject *__pyx_number_tab[28];
 /* #### Code section: module_state_contents ### */
 /* PyFrozenDict.module_state_decls */
 #if CYTHON_COMPILING_IN_LIMITED_API
@@ -3509,6 +3506,7 @@ static __pyx_mstatetype * const __pyx_mstate_global = &__pyx_mstate_global_stati
 #define __pyx_int_32767 __pyx_number_tab[24]
 #define __pyx_int_32768 __pyx_number_tab[25]
 #define __pyx_int_65535 __pyx_number_tab[26]
+#define __pyx_int_4294967295 __pyx_number_tab[27]
 /* #### Code section: module_state_clear ### */
 #if CYTHON_USE_MODULE_STATE
 static CYTHON_SMALL_CODE int __pyx_m_clear(PyObject *m) {
@@ -3538,7 +3536,7 @@ static CYTHON_SMALL_CODE int __pyx_m_clear(PyObject *m) {
   for (int i=0; i<6; ++i) { Py_CLEAR(clear_module_state->__pyx_tuple[i]); }
   for (int i=0; i<12; ++i) { Py_CLEAR(clear_module_state->__pyx_codeobj_tab[i]); }
   for (int i=0; i<170; ++i) { Py_CLEAR(clear_module_state->__pyx_string_tab[i]); }
-  for (int i=0; i<27; ++i) { Py_CLEAR(clear_module_state->__pyx_number_tab[i]); }
+  for (int i=0; i<28; ++i) { Py_CLEAR(clear_module_state->__pyx_number_tab[i]); }
 /* #### Code section: module_state_clear_contents ### */
 /* CommonTypesMetaclass.module_state_clear */
 Py_CLEAR(clear_module_state->__pyx_CommonTypesMetaclassType);
@@ -3579,7 +3577,7 @@ static CYTHON_SMALL_CODE int __pyx_m_traverse(PyObject *m, visitproc visit, void
   for (int i=0; i<6; ++i) { __Pyx_VISIT_CONST(traverse_module_state->__pyx_tuple[i]); }
   for (int i=0; i<12; ++i) { __Pyx_VISIT_CONST(traverse_module_state->__pyx_codeobj_tab[i]); }
   for (int i=0; i<170; ++i) { __Pyx_VISIT_CONST(traverse_module_state->__pyx_string_tab[i]); }
-  for (int i=0; i<27; ++i) { __Pyx_VISIT_CONST(traverse_module_state->__pyx_number_tab[i]); }
+  for (int i=0; i<28; ++i) { __Pyx_VISIT_CONST(traverse_module_state->__pyx_number_tab[i]); }
 /* #### Code section: module_state_traverse_contents ### */
 /* CommonTypesMetaclass.module_state_traverse */
 Py_VISIT(traverse_module_state->__pyx_CommonTypesMetaclassType);
@@ -7921,7 +7919,7 @@ static PyObject *__pyx_pf_5dmrec_5pages_10parse_page(CYTHON_UNUSED PyObject *__p
  *     pg = data[off:off + page_size]
  *     group_id, file_id, page_no = struct.unpack_from("<H H I", pg, 0)             # <<<<<<<<<<<<<<
  *     page_kind, = struct.unpack_from("<I", pg, 0x14)
- *     if page_kind not in PAGE_KIND_NAMES:
+ *     # NOTE: page-kind codes differ across DM builds (0x13/0x11 observed on a
 */
   __pyx_t_1 = NULL;
   __Pyx_GetModuleGlobalName(__pyx_t_8, __pyx_mstate_global->__pyx_n_u_struct); if (unlikely(!__pyx_t_8)) __PYX_ERR(0, 239, __pyx_L1_error)
@@ -8019,8 +8017,8 @@ static PyObject *__pyx_pf_5dmrec_5pages_10parse_page(CYTHON_UNUSED PyObject *__p
  *     pg = data[off:off + page_size]
  *     group_id, file_id, page_no = struct.unpack_from("<H H I", pg, 0)
  *     page_kind, = struct.unpack_from("<I", pg, 0x14)             # <<<<<<<<<<<<<<
- *     if page_kind not in PAGE_KIND_NAMES:
- *         return None
+ *     # NOTE: page-kind codes differ across DM builds (0x13/0x11 observed on a
+ *     # DM8 build where 0x14 was the data-page code).  Do not hard-reject
 */
   __pyx_t_8 = NULL;
   __Pyx_GetModuleGlobalName(__pyx_t_1, __pyx_mstate_global->__pyx_n_u_struct); if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 240, __pyx_L1_error)
@@ -8092,23 +8090,33 @@ static PyObject *__pyx_pf_5dmrec_5pages_10parse_page(CYTHON_UNUSED PyObject *__p
   __pyx_v_page_kind = __pyx_t_9;
   __pyx_t_9 = 0;
 
-  /* "dmrec/pages.py":241
- *     group_id, file_id, page_no = struct.unpack_from("<H H I", pg, 0)
- *     page_kind, = struct.unpack_from("<I", pg, 0x14)
- *     if page_kind not in PAGE_KIND_NAMES:             # <<<<<<<<<<<<<<
+  /* "dmrec/pages.py":245
+ *     # unknown kinds - the row/slot validators below are the real gate, and a
+ *     # strict whitelist silently skipped whole data pages on that build.
+ *     if page_kind == 0 or page_kind == 0xFFFFFFFF:             # <<<<<<<<<<<<<<
  *         return None
  *     n_slot, free_end = struct.unpack_from("<H H", pg, 0x24)
 */
-  __Pyx_GetModuleGlobalName(__pyx_t_3, __pyx_mstate_global->__pyx_n_u_PAGE_KIND_NAMES); if (unlikely(!__pyx_t_3)) __PYX_ERR(0, 241, __pyx_L1_error)
-  __Pyx_GOTREF(__pyx_t_3);
-  __pyx_t_4 = (__Pyx_PySequence_ContainsTF(__pyx_v_page_kind, __pyx_t_3, Py_NE)); if (unlikely((__pyx_t_4 < 0))) __PYX_ERR(0, 241, __pyx_L1_error)
-  __Pyx_DECREF(__pyx_t_3); __pyx_t_3 = 0;
+  __pyx_t_13 = (__Pyx_PyLong_BoolEqObjC(__pyx_v_page_kind, __pyx_mstate_global->__pyx_int_0, 0, 0)); if (unlikely((__pyx_t_13 < 0))) __PYX_ERR(0, 245, __pyx_L1_error)
+  if (!__pyx_t_13) {
+
+  } else {
+
+    __pyx_t_4 = __pyx_t_13;
+
+    goto __pyx_L9_bool_binop_done;
+  }
+  __pyx_t_13 = __Pyx_PyObject_CompareBoolEq_object_int(__pyx_v_page_kind, __pyx_mstate_global->__pyx_int_4294967295, Py_EQ); if (unlikely((__pyx_t_13 < 0))) __PYX_ERR(0, 245, __pyx_L1_error)
+
+  __pyx_t_4 = __pyx_t_13;
+
+  __pyx_L9_bool_binop_done:;
   if (__pyx_t_4) {
 
 
-    /* "dmrec/pages.py":242
- *     page_kind, = struct.unpack_from("<I", pg, 0x14)
- *     if page_kind not in PAGE_KIND_NAMES:
+    /* "dmrec/pages.py":246
+ *     # strict whitelist silently skipped whole data pages on that build.
+ *     if page_kind == 0 or page_kind == 0xFFFFFFFF:
  *         return None             # <<<<<<<<<<<<<<
  *     n_slot, free_end = struct.unpack_from("<H H", pg, 0x24)
  *     n_rec, free_row_head = struct.unpack_from("<H H", pg, 0x2C)
@@ -8123,26 +8131,26 @@ static PyObject *__pyx_pf_5dmrec_5pages_10parse_page(CYTHON_UNUSED PyObject *__p
     }
     goto __pyx_L0;
 
-    /* "dmrec/pages.py":241
- *     group_id, file_id, page_no = struct.unpack_from("<H H I", pg, 0)
- *     page_kind, = struct.unpack_from("<I", pg, 0x14)
- *     if page_kind not in PAGE_KIND_NAMES:             # <<<<<<<<<<<<<<
+    /* "dmrec/pages.py":245
+ *     # unknown kinds - the row/slot validators below are the real gate, and a
+ *     # strict whitelist silently skipped whole data pages on that build.
+ *     if page_kind == 0 or page_kind == 0xFFFFFFFF:             # <<<<<<<<<<<<<<
  *         return None
  *     n_slot, free_end = struct.unpack_from("<H H", pg, 0x24)
 */
   }
 
-  /* "dmrec/pages.py":243
- *     if page_kind not in PAGE_KIND_NAMES:
+  /* "dmrec/pages.py":247
+ *     if page_kind == 0 or page_kind == 0xFFFFFFFF:
  *         return None
  *     n_slot, free_end = struct.unpack_from("<H H", pg, 0x24)             # <<<<<<<<<<<<<<
  *     n_rec, free_row_head = struct.unpack_from("<H H", pg, 0x2C)
  *     tree_level, = struct.unpack_from("<H", pg, 0x38)
 */
   __pyx_t_9 = NULL;
-  __Pyx_GetModuleGlobalName(__pyx_t_8, __pyx_mstate_global->__pyx_n_u_struct); if (unlikely(!__pyx_t_8)) __PYX_ERR(0, 243, __pyx_L1_error)
+  __Pyx_GetModuleGlobalName(__pyx_t_8, __pyx_mstate_global->__pyx_n_u_struct); if (unlikely(!__pyx_t_8)) __PYX_ERR(0, 247, __pyx_L1_error)
   __Pyx_GOTREF(__pyx_t_8);
-  __pyx_t_1 = __Pyx_PyObject_GetAttrStr(__pyx_t_8, __pyx_mstate_global->__pyx_n_u_unpack_from); if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 243, __pyx_L1_error)
+  __pyx_t_1 = __Pyx_PyObject_GetAttrStr(__pyx_t_8, __pyx_mstate_global->__pyx_n_u_unpack_from); if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 247, __pyx_L1_error)
   __Pyx_GOTREF(__pyx_t_1);
   __Pyx_DECREF(__pyx_t_8); __pyx_t_8 = 0;
   __pyx_t_10 = 1;
@@ -8162,7 +8170,7 @@ static PyObject *__pyx_pf_5dmrec_5pages_10parse_page(CYTHON_UNUSED PyObject *__p
     __pyx_t_3 = __Pyx_PyObject_FastCall((PyObject*)__pyx_t_1, __pyx_callargs+__pyx_t_10, (4-__pyx_t_10) | (__pyx_t_10*__Pyx_PY_VECTORCALL_ARGUMENTS_OFFSET));
     __Pyx_XDECREF(__pyx_t_9); __pyx_t_9 = 0;
     __Pyx_DECREF(__pyx_t_1); __pyx_t_1 = 0;
-    if (unlikely(!__pyx_t_3)) __PYX_ERR(0, 243, __pyx_L1_error)
+    if (unlikely(!__pyx_t_3)) __PYX_ERR(0, 247, __pyx_L1_error)
     __Pyx_GOTREF(__pyx_t_3);
   }
   if ((likely(PyTuple_CheckExact(__pyx_t_3))) || (PyList_CheckExact(__pyx_t_3))) {
@@ -8171,7 +8179,7 @@ static PyObject *__pyx_pf_5dmrec_5pages_10parse_page(CYTHON_UNUSED PyObject *__p
     if (unlikely(size != 2)) {
       if (size > 2) __Pyx_RaiseTooManyValuesError(2);
       else if (size >= 0) __Pyx_RaiseNeedMoreValuesError(size);
-      __PYX_ERR(0, 243, __pyx_L1_error)
+      __PYX_ERR(0, 247, __pyx_L1_error)
     }
     #if CYTHON_ASSUME_SAFE_MACROS && !CYTHON_AVOID_BORROWED_REFS
     if (likely(PyTuple_CheckExact(sequence))) {
@@ -8181,46 +8189,46 @@ static PyObject *__pyx_pf_5dmrec_5pages_10parse_page(CYTHON_UNUSED PyObject *__p
       __Pyx_INCREF(__pyx_t_9);
     } else {
       __pyx_t_1 = __Pyx_PyList_GET_ITEM_REF(sequence, 0, __Pyx_ReferenceSharing_SharedReference);
-      if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 243, __pyx_L1_error)
+      if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 247, __pyx_L1_error)
       __Pyx_XGOTREF(__pyx_t_1);
       __pyx_t_9 = __Pyx_PyList_GET_ITEM_REF(sequence, 1, __Pyx_ReferenceSharing_SharedReference);
-      if (unlikely(!__pyx_t_9)) __PYX_ERR(0, 243, __pyx_L1_error)
+      if (unlikely(!__pyx_t_9)) __PYX_ERR(0, 247, __pyx_L1_error)
       __Pyx_XGOTREF(__pyx_t_9);
     }
     #else
-    __pyx_t_1 = __Pyx_PySequence_ITEM(sequence, 0); if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 243, __pyx_L1_error)
+    __pyx_t_1 = __Pyx_PySequence_ITEM(sequence, 0); if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 247, __pyx_L1_error)
     __Pyx_GOTREF(__pyx_t_1);
-    __pyx_t_9 = __Pyx_PySequence_ITEM(sequence, 1); if (unlikely(!__pyx_t_9)) __PYX_ERR(0, 243, __pyx_L1_error)
+    __pyx_t_9 = __Pyx_PySequence_ITEM(sequence, 1); if (unlikely(!__pyx_t_9)) __PYX_ERR(0, 247, __pyx_L1_error)
     __Pyx_GOTREF(__pyx_t_9);
     #endif
     __Pyx_DECREF(__pyx_t_3); __pyx_t_3 = 0;
   } else {
     Py_ssize_t index = -1;
-    __pyx_t_8 = PyObject_GetIter(__pyx_t_3); if (unlikely(!__pyx_t_8)) __PYX_ERR(0, 243, __pyx_L1_error)
+    __pyx_t_8 = PyObject_GetIter(__pyx_t_3); if (unlikely(!__pyx_t_8)) __PYX_ERR(0, 247, __pyx_L1_error)
     __Pyx_GOTREF(__pyx_t_8);
     __Pyx_DECREF(__pyx_t_3); __pyx_t_3 = 0;
     __pyx_t_12 = (CYTHON_COMPILING_IN_LIMITED_API) ? PyIter_Next : __Pyx_PyObject_GetIterNextFunc(__pyx_t_8);
-    index = 0; __pyx_t_1 = __pyx_t_12(__pyx_t_8); if (unlikely(!__pyx_t_1)) goto __pyx_L9_unpacking_failed;
+    index = 0; __pyx_t_1 = __pyx_t_12(__pyx_t_8); if (unlikely(!__pyx_t_1)) goto __pyx_L11_unpacking_failed;
     __Pyx_GOTREF(__pyx_t_1);
-    index = 1; __pyx_t_9 = __pyx_t_12(__pyx_t_8); if (unlikely(!__pyx_t_9)) goto __pyx_L9_unpacking_failed;
+    index = 1; __pyx_t_9 = __pyx_t_12(__pyx_t_8); if (unlikely(!__pyx_t_9)) goto __pyx_L11_unpacking_failed;
     __Pyx_GOTREF(__pyx_t_9);
-    if (__Pyx_IternextUnpackEndCheck(__pyx_t_12(__pyx_t_8), 2) < (0)) __PYX_ERR(0, 243, __pyx_L1_error)
+    if (__Pyx_IternextUnpackEndCheck(__pyx_t_12(__pyx_t_8), 2) < (0)) __PYX_ERR(0, 247, __pyx_L1_error)
     __pyx_t_12 = NULL;
     __Pyx_DECREF(__pyx_t_8); __pyx_t_8 = 0;
-    goto __pyx_L10_unpacking_done;
-    __pyx_L9_unpacking_failed:;
+    goto __pyx_L12_unpacking_done;
+    __pyx_L11_unpacking_failed:;
     __Pyx_DECREF(__pyx_t_8); __pyx_t_8 = 0;
     __pyx_t_12 = NULL;
     if (__Pyx_IterFinish() == 0) __Pyx_RaiseNeedMoreValuesError(index);
-    __PYX_ERR(0, 243, __pyx_L1_error)
-    __pyx_L10_unpacking_done:;
+    __PYX_ERR(0, 247, __pyx_L1_error)
+    __pyx_L12_unpacking_done:;
   }
   __pyx_v_n_slot = __pyx_t_1;
   __pyx_t_1 = 0;
   __pyx_v_free_end = __pyx_t_9;
   __pyx_t_9 = 0;
 
-  /* "dmrec/pages.py":244
+  /* "dmrec/pages.py":248
  *         return None
  *     n_slot, free_end = struct.unpack_from("<H H", pg, 0x24)
  *     n_rec, free_row_head = struct.unpack_from("<H H", pg, 0x2C)             # <<<<<<<<<<<<<<
@@ -8228,9 +8236,9 @@ static PyObject *__pyx_pf_5dmrec_5pages_10parse_page(CYTHON_UNUSED PyObject *__p
  *     storage_id, = struct.unpack_from("<I", pg, 0x3A)
 */
   __pyx_t_9 = NULL;
-  __Pyx_GetModuleGlobalName(__pyx_t_1, __pyx_mstate_global->__pyx_n_u_struct); if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 244, __pyx_L1_error)
+  __Pyx_GetModuleGlobalName(__pyx_t_1, __pyx_mstate_global->__pyx_n_u_struct); if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 248, __pyx_L1_error)
   __Pyx_GOTREF(__pyx_t_1);
-  __pyx_t_8 = __Pyx_PyObject_GetAttrStr(__pyx_t_1, __pyx_mstate_global->__pyx_n_u_unpack_from); if (unlikely(!__pyx_t_8)) __PYX_ERR(0, 244, __pyx_L1_error)
+  __pyx_t_8 = __Pyx_PyObject_GetAttrStr(__pyx_t_1, __pyx_mstate_global->__pyx_n_u_unpack_from); if (unlikely(!__pyx_t_8)) __PYX_ERR(0, 248, __pyx_L1_error)
   __Pyx_GOTREF(__pyx_t_8);
   __Pyx_DECREF(__pyx_t_1); __pyx_t_1 = 0;
   __pyx_t_10 = 1;
@@ -8250,7 +8258,7 @@ static PyObject *__pyx_pf_5dmrec_5pages_10parse_page(CYTHON_UNUSED PyObject *__p
     __pyx_t_3 = __Pyx_PyObject_FastCall((PyObject*)__pyx_t_8, __pyx_callargs+__pyx_t_10, (4-__pyx_t_10) | (__pyx_t_10*__Pyx_PY_VECTORCALL_ARGUMENTS_OFFSET));
     __Pyx_XDECREF(__pyx_t_9); __pyx_t_9 = 0;
     __Pyx_DECREF(__pyx_t_8); __pyx_t_8 = 0;
-    if (unlikely(!__pyx_t_3)) __PYX_ERR(0, 244, __pyx_L1_error)
+    if (unlikely(!__pyx_t_3)) __PYX_ERR(0, 248, __pyx_L1_error)
     __Pyx_GOTREF(__pyx_t_3);
   }
   if ((likely(PyTuple_CheckExact(__pyx_t_3))) || (PyList_CheckExact(__pyx_t_3))) {
@@ -8259,7 +8267,7 @@ static PyObject *__pyx_pf_5dmrec_5pages_10parse_page(CYTHON_UNUSED PyObject *__p
     if (unlikely(size != 2)) {
       if (size > 2) __Pyx_RaiseTooManyValuesError(2);
       else if (size >= 0) __Pyx_RaiseNeedMoreValuesError(size);
-      __PYX_ERR(0, 244, __pyx_L1_error)
+      __PYX_ERR(0, 248, __pyx_L1_error)
     }
     #if CYTHON_ASSUME_SAFE_MACROS && !CYTHON_AVOID_BORROWED_REFS
     if (likely(PyTuple_CheckExact(sequence))) {
@@ -8269,46 +8277,46 @@ static PyObject *__pyx_pf_5dmrec_5pages_10parse_page(CYTHON_UNUSED PyObject *__p
       __Pyx_INCREF(__pyx_t_9);
     } else {
       __pyx_t_8 = __Pyx_PyList_GET_ITEM_REF(sequence, 0, __Pyx_ReferenceSharing_SharedReference);
-      if (unlikely(!__pyx_t_8)) __PYX_ERR(0, 244, __pyx_L1_error)
+      if (unlikely(!__pyx_t_8)) __PYX_ERR(0, 248, __pyx_L1_error)
       __Pyx_XGOTREF(__pyx_t_8);
       __pyx_t_9 = __Pyx_PyList_GET_ITEM_REF(sequence, 1, __Pyx_ReferenceSharing_SharedReference);
-      if (unlikely(!__pyx_t_9)) __PYX_ERR(0, 244, __pyx_L1_error)
+      if (unlikely(!__pyx_t_9)) __PYX_ERR(0, 248, __pyx_L1_error)
       __Pyx_XGOTREF(__pyx_t_9);
     }
     #else
-    __pyx_t_8 = __Pyx_PySequence_ITEM(sequence, 0); if (unlikely(!__pyx_t_8)) __PYX_ERR(0, 244, __pyx_L1_error)
+    __pyx_t_8 = __Pyx_PySequence_ITEM(sequence, 0); if (unlikely(!__pyx_t_8)) __PYX_ERR(0, 248, __pyx_L1_error)
     __Pyx_GOTREF(__pyx_t_8);
-    __pyx_t_9 = __Pyx_PySequence_ITEM(sequence, 1); if (unlikely(!__pyx_t_9)) __PYX_ERR(0, 244, __pyx_L1_error)
+    __pyx_t_9 = __Pyx_PySequence_ITEM(sequence, 1); if (unlikely(!__pyx_t_9)) __PYX_ERR(0, 248, __pyx_L1_error)
     __Pyx_GOTREF(__pyx_t_9);
     #endif
     __Pyx_DECREF(__pyx_t_3); __pyx_t_3 = 0;
   } else {
     Py_ssize_t index = -1;
-    __pyx_t_1 = PyObject_GetIter(__pyx_t_3); if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 244, __pyx_L1_error)
+    __pyx_t_1 = PyObject_GetIter(__pyx_t_3); if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 248, __pyx_L1_error)
     __Pyx_GOTREF(__pyx_t_1);
     __Pyx_DECREF(__pyx_t_3); __pyx_t_3 = 0;
     __pyx_t_12 = (CYTHON_COMPILING_IN_LIMITED_API) ? PyIter_Next : __Pyx_PyObject_GetIterNextFunc(__pyx_t_1);
-    index = 0; __pyx_t_8 = __pyx_t_12(__pyx_t_1); if (unlikely(!__pyx_t_8)) goto __pyx_L11_unpacking_failed;
+    index = 0; __pyx_t_8 = __pyx_t_12(__pyx_t_1); if (unlikely(!__pyx_t_8)) goto __pyx_L13_unpacking_failed;
     __Pyx_GOTREF(__pyx_t_8);
-    index = 1; __pyx_t_9 = __pyx_t_12(__pyx_t_1); if (unlikely(!__pyx_t_9)) goto __pyx_L11_unpacking_failed;
+    index = 1; __pyx_t_9 = __pyx_t_12(__pyx_t_1); if (unlikely(!__pyx_t_9)) goto __pyx_L13_unpacking_failed;
     __Pyx_GOTREF(__pyx_t_9);
-    if (__Pyx_IternextUnpackEndCheck(__pyx_t_12(__pyx_t_1), 2) < (0)) __PYX_ERR(0, 244, __pyx_L1_error)
+    if (__Pyx_IternextUnpackEndCheck(__pyx_t_12(__pyx_t_1), 2) < (0)) __PYX_ERR(0, 248, __pyx_L1_error)
     __pyx_t_12 = NULL;
     __Pyx_DECREF(__pyx_t_1); __pyx_t_1 = 0;
-    goto __pyx_L12_unpacking_done;
-    __pyx_L11_unpacking_failed:;
+    goto __pyx_L14_unpacking_done;
+    __pyx_L13_unpacking_failed:;
     __Pyx_DECREF(__pyx_t_1); __pyx_t_1 = 0;
     __pyx_t_12 = NULL;
     if (__Pyx_IterFinish() == 0) __Pyx_RaiseNeedMoreValuesError(index);
-    __PYX_ERR(0, 244, __pyx_L1_error)
-    __pyx_L12_unpacking_done:;
+    __PYX_ERR(0, 248, __pyx_L1_error)
+    __pyx_L14_unpacking_done:;
   }
   __pyx_v_n_rec = __pyx_t_8;
   __pyx_t_8 = 0;
   __pyx_v_free_row_head = __pyx_t_9;
   __pyx_t_9 = 0;
 
-  /* "dmrec/pages.py":245
+  /* "dmrec/pages.py":249
  *     n_slot, free_end = struct.unpack_from("<H H", pg, 0x24)
  *     n_rec, free_row_head = struct.unpack_from("<H H", pg, 0x2C)
  *     tree_level, = struct.unpack_from("<H", pg, 0x38)             # <<<<<<<<<<<<<<
@@ -8316,9 +8324,9 @@ static PyObject *__pyx_pf_5dmrec_5pages_10parse_page(CYTHON_UNUSED PyObject *__p
  *     if n_slot == 0 or n_slot > page_size // 4:
 */
   __pyx_t_9 = NULL;
-  __Pyx_GetModuleGlobalName(__pyx_t_8, __pyx_mstate_global->__pyx_n_u_struct); if (unlikely(!__pyx_t_8)) __PYX_ERR(0, 245, __pyx_L1_error)
+  __Pyx_GetModuleGlobalName(__pyx_t_8, __pyx_mstate_global->__pyx_n_u_struct); if (unlikely(!__pyx_t_8)) __PYX_ERR(0, 249, __pyx_L1_error)
   __Pyx_GOTREF(__pyx_t_8);
-  __pyx_t_1 = __Pyx_PyObject_GetAttrStr(__pyx_t_8, __pyx_mstate_global->__pyx_n_u_unpack_from); if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 245, __pyx_L1_error)
+  __pyx_t_1 = __Pyx_PyObject_GetAttrStr(__pyx_t_8, __pyx_mstate_global->__pyx_n_u_unpack_from); if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 249, __pyx_L1_error)
   __Pyx_GOTREF(__pyx_t_1);
   __Pyx_DECREF(__pyx_t_8); __pyx_t_8 = 0;
   __pyx_t_10 = 1;
@@ -8338,7 +8346,7 @@ static PyObject *__pyx_pf_5dmrec_5pages_10parse_page(CYTHON_UNUSED PyObject *__p
     __pyx_t_3 = __Pyx_PyObject_FastCall((PyObject*)__pyx_t_1, __pyx_callargs+__pyx_t_10, (4-__pyx_t_10) | (__pyx_t_10*__Pyx_PY_VECTORCALL_ARGUMENTS_OFFSET));
     __Pyx_XDECREF(__pyx_t_9); __pyx_t_9 = 0;
     __Pyx_DECREF(__pyx_t_1); __pyx_t_1 = 0;
-    if (unlikely(!__pyx_t_3)) __PYX_ERR(0, 245, __pyx_L1_error)
+    if (unlikely(!__pyx_t_3)) __PYX_ERR(0, 249, __pyx_L1_error)
     __Pyx_GOTREF(__pyx_t_3);
   }
   if ((likely(PyTuple_CheckExact(__pyx_t_3))) || (PyList_CheckExact(__pyx_t_3))) {
@@ -8347,7 +8355,7 @@ static PyObject *__pyx_pf_5dmrec_5pages_10parse_page(CYTHON_UNUSED PyObject *__p
     if (unlikely(size != 1)) {
       if (size > 1) __Pyx_RaiseTooManyValuesError(1);
       else if (size >= 0) __Pyx_RaiseNeedMoreValuesError(size);
-      __PYX_ERR(0, 245, __pyx_L1_error)
+      __PYX_ERR(0, 249, __pyx_L1_error)
     }
     #if CYTHON_ASSUME_SAFE_MACROS && !CYTHON_AVOID_BORROWED_REFS
     if (likely(PyTuple_CheckExact(sequence))) {
@@ -8355,37 +8363,37 @@ static PyObject *__pyx_pf_5dmrec_5pages_10parse_page(CYTHON_UNUSED PyObject *__p
       __Pyx_INCREF(__pyx_t_1);
     } else {
       __pyx_t_1 = __Pyx_PyList_GET_ITEM_REF(sequence, 0, __Pyx_ReferenceSharing_SharedReference);
-      if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 245, __pyx_L1_error)
+      if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 249, __pyx_L1_error)
       __Pyx_XGOTREF(__pyx_t_1);
     }
     #else
-    __pyx_t_1 = __Pyx_PySequence_ITEM(sequence, 0); if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 245, __pyx_L1_error)
+    __pyx_t_1 = __Pyx_PySequence_ITEM(sequence, 0); if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 249, __pyx_L1_error)
     __Pyx_GOTREF(__pyx_t_1);
     #endif
     __Pyx_DECREF(__pyx_t_3); __pyx_t_3 = 0;
   } else {
     Py_ssize_t index = -1;
-    __pyx_t_9 = PyObject_GetIter(__pyx_t_3); if (unlikely(!__pyx_t_9)) __PYX_ERR(0, 245, __pyx_L1_error)
+    __pyx_t_9 = PyObject_GetIter(__pyx_t_3); if (unlikely(!__pyx_t_9)) __PYX_ERR(0, 249, __pyx_L1_error)
     __Pyx_GOTREF(__pyx_t_9);
     __Pyx_DECREF(__pyx_t_3); __pyx_t_3 = 0;
     __pyx_t_12 = (CYTHON_COMPILING_IN_LIMITED_API) ? PyIter_Next : __Pyx_PyObject_GetIterNextFunc(__pyx_t_9);
-    index = 0; __pyx_t_1 = __pyx_t_12(__pyx_t_9); if (unlikely(!__pyx_t_1)) goto __pyx_L13_unpacking_failed;
+    index = 0; __pyx_t_1 = __pyx_t_12(__pyx_t_9); if (unlikely(!__pyx_t_1)) goto __pyx_L15_unpacking_failed;
     __Pyx_GOTREF(__pyx_t_1);
-    if (__Pyx_IternextUnpackEndCheck(__pyx_t_12(__pyx_t_9), 1) < (0)) __PYX_ERR(0, 245, __pyx_L1_error)
+    if (__Pyx_IternextUnpackEndCheck(__pyx_t_12(__pyx_t_9), 1) < (0)) __PYX_ERR(0, 249, __pyx_L1_error)
     __pyx_t_12 = NULL;
     __Pyx_DECREF(__pyx_t_9); __pyx_t_9 = 0;
-    goto __pyx_L14_unpacking_done;
-    __pyx_L13_unpacking_failed:;
+    goto __pyx_L16_unpacking_done;
+    __pyx_L15_unpacking_failed:;
     __Pyx_DECREF(__pyx_t_9); __pyx_t_9 = 0;
     __pyx_t_12 = NULL;
     if (__Pyx_IterFinish() == 0) __Pyx_RaiseNeedMoreValuesError(index);
-    __PYX_ERR(0, 245, __pyx_L1_error)
-    __pyx_L14_unpacking_done:;
+    __PYX_ERR(0, 249, __pyx_L1_error)
+    __pyx_L16_unpacking_done:;
   }
   __pyx_v_tree_level = __pyx_t_1;
   __pyx_t_1 = 0;
 
-  /* "dmrec/pages.py":246
+  /* "dmrec/pages.py":250
  *     n_rec, free_row_head = struct.unpack_from("<H H", pg, 0x2C)
  *     tree_level, = struct.unpack_from("<H", pg, 0x38)
  *     storage_id, = struct.unpack_from("<I", pg, 0x3A)             # <<<<<<<<<<<<<<
@@ -8393,9 +8401,9 @@ static PyObject *__pyx_pf_5dmrec_5pages_10parse_page(CYTHON_UNUSED PyObject *__p
  *         return None
 */
   __pyx_t_1 = NULL;
-  __Pyx_GetModuleGlobalName(__pyx_t_9, __pyx_mstate_global->__pyx_n_u_struct); if (unlikely(!__pyx_t_9)) __PYX_ERR(0, 246, __pyx_L1_error)
+  __Pyx_GetModuleGlobalName(__pyx_t_9, __pyx_mstate_global->__pyx_n_u_struct); if (unlikely(!__pyx_t_9)) __PYX_ERR(0, 250, __pyx_L1_error)
   __Pyx_GOTREF(__pyx_t_9);
-  __pyx_t_8 = __Pyx_PyObject_GetAttrStr(__pyx_t_9, __pyx_mstate_global->__pyx_n_u_unpack_from); if (unlikely(!__pyx_t_8)) __PYX_ERR(0, 246, __pyx_L1_error)
+  __pyx_t_8 = __Pyx_PyObject_GetAttrStr(__pyx_t_9, __pyx_mstate_global->__pyx_n_u_unpack_from); if (unlikely(!__pyx_t_8)) __PYX_ERR(0, 250, __pyx_L1_error)
   __Pyx_GOTREF(__pyx_t_8);
   __Pyx_DECREF(__pyx_t_9); __pyx_t_9 = 0;
   __pyx_t_10 = 1;
@@ -8415,7 +8423,7 @@ static PyObject *__pyx_pf_5dmrec_5pages_10parse_page(CYTHON_UNUSED PyObject *__p
     __pyx_t_3 = __Pyx_PyObject_FastCall((PyObject*)__pyx_t_8, __pyx_callargs+__pyx_t_10, (4-__pyx_t_10) | (__pyx_t_10*__Pyx_PY_VECTORCALL_ARGUMENTS_OFFSET));
     __Pyx_XDECREF(__pyx_t_1); __pyx_t_1 = 0;
     __Pyx_DECREF(__pyx_t_8); __pyx_t_8 = 0;
-    if (unlikely(!__pyx_t_3)) __PYX_ERR(0, 246, __pyx_L1_error)
+    if (unlikely(!__pyx_t_3)) __PYX_ERR(0, 250, __pyx_L1_error)
     __Pyx_GOTREF(__pyx_t_3);
   }
   if ((likely(PyTuple_CheckExact(__pyx_t_3))) || (PyList_CheckExact(__pyx_t_3))) {
@@ -8424,7 +8432,7 @@ static PyObject *__pyx_pf_5dmrec_5pages_10parse_page(CYTHON_UNUSED PyObject *__p
     if (unlikely(size != 1)) {
       if (size > 1) __Pyx_RaiseTooManyValuesError(1);
       else if (size >= 0) __Pyx_RaiseNeedMoreValuesError(size);
-      __PYX_ERR(0, 246, __pyx_L1_error)
+      __PYX_ERR(0, 250, __pyx_L1_error)
     }
     #if CYTHON_ASSUME_SAFE_MACROS && !CYTHON_AVOID_BORROWED_REFS
     if (likely(PyTuple_CheckExact(sequence))) {
@@ -8432,64 +8440,64 @@ static PyObject *__pyx_pf_5dmrec_5pages_10parse_page(CYTHON_UNUSED PyObject *__p
       __Pyx_INCREF(__pyx_t_8);
     } else {
       __pyx_t_8 = __Pyx_PyList_GET_ITEM_REF(sequence, 0, __Pyx_ReferenceSharing_SharedReference);
-      if (unlikely(!__pyx_t_8)) __PYX_ERR(0, 246, __pyx_L1_error)
+      if (unlikely(!__pyx_t_8)) __PYX_ERR(0, 250, __pyx_L1_error)
       __Pyx_XGOTREF(__pyx_t_8);
     }
     #else
-    __pyx_t_8 = __Pyx_PySequence_ITEM(sequence, 0); if (unlikely(!__pyx_t_8)) __PYX_ERR(0, 246, __pyx_L1_error)
+    __pyx_t_8 = __Pyx_PySequence_ITEM(sequence, 0); if (unlikely(!__pyx_t_8)) __PYX_ERR(0, 250, __pyx_L1_error)
     __Pyx_GOTREF(__pyx_t_8);
     #endif
     __Pyx_DECREF(__pyx_t_3); __pyx_t_3 = 0;
   } else {
     Py_ssize_t index = -1;
-    __pyx_t_1 = PyObject_GetIter(__pyx_t_3); if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 246, __pyx_L1_error)
+    __pyx_t_1 = PyObject_GetIter(__pyx_t_3); if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 250, __pyx_L1_error)
     __Pyx_GOTREF(__pyx_t_1);
     __Pyx_DECREF(__pyx_t_3); __pyx_t_3 = 0;
     __pyx_t_12 = (CYTHON_COMPILING_IN_LIMITED_API) ? PyIter_Next : __Pyx_PyObject_GetIterNextFunc(__pyx_t_1);
-    index = 0; __pyx_t_8 = __pyx_t_12(__pyx_t_1); if (unlikely(!__pyx_t_8)) goto __pyx_L15_unpacking_failed;
+    index = 0; __pyx_t_8 = __pyx_t_12(__pyx_t_1); if (unlikely(!__pyx_t_8)) goto __pyx_L17_unpacking_failed;
     __Pyx_GOTREF(__pyx_t_8);
-    if (__Pyx_IternextUnpackEndCheck(__pyx_t_12(__pyx_t_1), 1) < (0)) __PYX_ERR(0, 246, __pyx_L1_error)
+    if (__Pyx_IternextUnpackEndCheck(__pyx_t_12(__pyx_t_1), 1) < (0)) __PYX_ERR(0, 250, __pyx_L1_error)
     __pyx_t_12 = NULL;
     __Pyx_DECREF(__pyx_t_1); __pyx_t_1 = 0;
-    goto __pyx_L16_unpacking_done;
-    __pyx_L15_unpacking_failed:;
+    goto __pyx_L18_unpacking_done;
+    __pyx_L17_unpacking_failed:;
     __Pyx_DECREF(__pyx_t_1); __pyx_t_1 = 0;
     __pyx_t_12 = NULL;
     if (__Pyx_IterFinish() == 0) __Pyx_RaiseNeedMoreValuesError(index);
-    __PYX_ERR(0, 246, __pyx_L1_error)
-    __pyx_L16_unpacking_done:;
+    __PYX_ERR(0, 250, __pyx_L1_error)
+    __pyx_L18_unpacking_done:;
   }
   __pyx_v_storage_id = __pyx_t_8;
   __pyx_t_8 = 0;
 
-  /* "dmrec/pages.py":247
+  /* "dmrec/pages.py":251
  *     tree_level, = struct.unpack_from("<H", pg, 0x38)
  *     storage_id, = struct.unpack_from("<I", pg, 0x3A)
  *     if n_slot == 0 or n_slot > page_size // 4:             # <<<<<<<<<<<<<<
  *         return None
  *     tail = protection_tail_size(page_size) if protected else 8
 */
-  __pyx_t_13 = (__Pyx_PyLong_BoolEqObjC(__pyx_v_n_slot, __pyx_mstate_global->__pyx_int_0, 0, 0)); if (unlikely((__pyx_t_13 < 0))) __PYX_ERR(0, 247, __pyx_L1_error)
+  __pyx_t_13 = (__Pyx_PyLong_BoolEqObjC(__pyx_v_n_slot, __pyx_mstate_global->__pyx_int_0, 0, 0)); if (unlikely((__pyx_t_13 < 0))) __PYX_ERR(0, 251, __pyx_L1_error)
   if (!__pyx_t_13) {
 
   } else {
 
     __pyx_t_4 = __pyx_t_13;
 
-    goto __pyx_L18_bool_binop_done;
+    goto __pyx_L20_bool_binop_done;
   }
-  __pyx_t_3 = __Pyx_PyLong_FloorDivideObjC(__pyx_v_page_size, __pyx_mstate_global->__pyx_int_4, 4, 0, 0); if (unlikely(!__pyx_t_3)) __PYX_ERR(0, 247, __pyx_L1_error)
+  __pyx_t_3 = __Pyx_PyLong_FloorDivideObjC(__pyx_v_page_size, __pyx_mstate_global->__pyx_int_4, 4, 0, 0); if (unlikely(!__pyx_t_3)) __PYX_ERR(0, 251, __pyx_L1_error)
   __Pyx_GOTREF(__pyx_t_3);
-  __pyx_t_13 = __Pyx_PyObject_CompareBoolGt_object_int(__pyx_v_n_slot, __pyx_t_3, Py_GT); if (unlikely((__pyx_t_13 < 0))) __PYX_ERR(0, 247, __pyx_L1_error)
+  __pyx_t_13 = __Pyx_PyObject_CompareBoolGt_object_int(__pyx_v_n_slot, __pyx_t_3, Py_GT); if (unlikely((__pyx_t_13 < 0))) __PYX_ERR(0, 251, __pyx_L1_error)
   __Pyx_DECREF(__pyx_t_3); __pyx_t_3 = 0;
 
   __pyx_t_4 = __pyx_t_13;
 
-  __pyx_L18_bool_binop_done:;
+  __pyx_L20_bool_binop_done:;
   if (__pyx_t_4) {
 
 
-    /* "dmrec/pages.py":248
+    /* "dmrec/pages.py":252
  *     storage_id, = struct.unpack_from("<I", pg, 0x3A)
  *     if n_slot == 0 or n_slot > page_size // 4:
  *         return None             # <<<<<<<<<<<<<<
@@ -8506,7 +8514,7 @@ static PyObject *__pyx_pf_5dmrec_5pages_10parse_page(CYTHON_UNUSED PyObject *__p
     }
     goto __pyx_L0;
 
-    /* "dmrec/pages.py":247
+    /* "dmrec/pages.py":251
  *     tree_level, = struct.unpack_from("<H", pg, 0x38)
  *     storage_id, = struct.unpack_from("<I", pg, 0x3A)
  *     if n_slot == 0 or n_slot > page_size // 4:             # <<<<<<<<<<<<<<
@@ -8515,7 +8523,7 @@ static PyObject *__pyx_pf_5dmrec_5pages_10parse_page(CYTHON_UNUSED PyObject *__p
 */
   }
 
-  /* "dmrec/pages.py":249
+  /* "dmrec/pages.py":253
  *     if n_slot == 0 or n_slot > page_size // 4:
  *         return None
  *     tail = protection_tail_size(page_size) if protected else 8             # <<<<<<<<<<<<<<
@@ -8524,7 +8532,7 @@ static PyObject *__pyx_pf_5dmrec_5pages_10parse_page(CYTHON_UNUSED PyObject *__p
 */
   if (__pyx_v_protected) {
     __pyx_t_1 = NULL;
-    __Pyx_GetModuleGlobalName(__pyx_t_9, __pyx_mstate_global->__pyx_n_u_protection_tail_size); if (unlikely(!__pyx_t_9)) __PYX_ERR(0, 249, __pyx_L1_error)
+    __Pyx_GetModuleGlobalName(__pyx_t_9, __pyx_mstate_global->__pyx_n_u_protection_tail_size); if (unlikely(!__pyx_t_9)) __PYX_ERR(0, 253, __pyx_L1_error)
     __Pyx_GOTREF(__pyx_t_9);
     __pyx_t_10 = 1;
     #if CYTHON_UNPACK_METHODS
@@ -8543,7 +8551,7 @@ static PyObject *__pyx_pf_5dmrec_5pages_10parse_page(CYTHON_UNUSED PyObject *__p
       __pyx_t_8 = __Pyx_PyObject_FastCall((PyObject*)__pyx_t_9, __pyx_callargs+__pyx_t_10, (2-__pyx_t_10) | (__pyx_t_10*__Pyx_PY_VECTORCALL_ARGUMENTS_OFFSET));
       __Pyx_XDECREF(__pyx_t_1); __pyx_t_1 = 0;
       __Pyx_DECREF(__pyx_t_9); __pyx_t_9 = 0;
-      if (unlikely(!__pyx_t_8)) __PYX_ERR(0, 249, __pyx_L1_error)
+      if (unlikely(!__pyx_t_8)) __PYX_ERR(0, 253, __pyx_L1_error)
       __Pyx_GOTREF(__pyx_t_8);
     }
     __pyx_t_3 = __pyx_t_8;
@@ -8555,36 +8563,36 @@ static PyObject *__pyx_pf_5dmrec_5pages_10parse_page(CYTHON_UNUSED PyObject *__p
   __pyx_v_tail = __pyx_t_3;
   __pyx_t_3 = 0;
 
-  /* "dmrec/pages.py":250
+  /* "dmrec/pages.py":254
  *         return None
  *     tail = protection_tail_size(page_size) if protected else 8
  *     slot_start = page_size - tail - n_slot * 2             # <<<<<<<<<<<<<<
  *     if slot_start < 0:
  *         return None
 */
-  __pyx_t_3 = __Pyx_PyNumber_Subtract_int_object(__pyx_v_page_size, __pyx_v_tail); if (unlikely(!__pyx_t_3)) __PYX_ERR(0, 250, __pyx_L1_error)
+  __pyx_t_3 = __Pyx_PyNumber_Subtract_int_object(__pyx_v_page_size, __pyx_v_tail); if (unlikely(!__pyx_t_3)) __PYX_ERR(0, 254, __pyx_L1_error)
   __Pyx_GOTREF(__pyx_t_3);
-  __pyx_t_8 = __Pyx_PyLong_MultiplyObjC(__pyx_v_n_slot, __pyx_mstate_global->__pyx_int_2, 2, 0, 0); if (unlikely(!__pyx_t_8)) __PYX_ERR(0, 250, __pyx_L1_error)
+  __pyx_t_8 = __Pyx_PyLong_MultiplyObjC(__pyx_v_n_slot, __pyx_mstate_global->__pyx_int_2, 2, 0, 0); if (unlikely(!__pyx_t_8)) __PYX_ERR(0, 254, __pyx_L1_error)
   __Pyx_GOTREF(__pyx_t_8);
-  __pyx_t_9 = __Pyx_PyNumber_Subtract_object_object(__pyx_t_3, __pyx_t_8); if (unlikely(!__pyx_t_9)) __PYX_ERR(0, 250, __pyx_L1_error)
+  __pyx_t_9 = __Pyx_PyNumber_Subtract_object_object(__pyx_t_3, __pyx_t_8); if (unlikely(!__pyx_t_9)) __PYX_ERR(0, 254, __pyx_L1_error)
   __Pyx_GOTREF(__pyx_t_9);
   __Pyx_DECREF(__pyx_t_3); __pyx_t_3 = 0;
   __Pyx_DECREF(__pyx_t_8); __pyx_t_8 = 0;
   __pyx_v_slot_start = __pyx_t_9;
   __pyx_t_9 = 0;
 
-  /* "dmrec/pages.py":251
+  /* "dmrec/pages.py":255
  *     tail = protection_tail_size(page_size) if protected else 8
  *     slot_start = page_size - tail - n_slot * 2
  *     if slot_start < 0:             # <<<<<<<<<<<<<<
  *         return None
  *     p = DMPage(page_no=page_no, group_id=group_id, file_id=file_id,
 */
-  __pyx_t_4 = __Pyx_PyObject_CompareBoolLt_object_int(__pyx_v_slot_start, __pyx_mstate_global->__pyx_int_0, Py_LT); if (unlikely((__pyx_t_4 < 0))) __PYX_ERR(0, 251, __pyx_L1_error)
+  __pyx_t_4 = __Pyx_PyObject_CompareBoolLt_object_int(__pyx_v_slot_start, __pyx_mstate_global->__pyx_int_0, Py_LT); if (unlikely((__pyx_t_4 < 0))) __PYX_ERR(0, 255, __pyx_L1_error)
   if (__pyx_t_4) {
 
 
-    /* "dmrec/pages.py":252
+    /* "dmrec/pages.py":256
  *     slot_start = page_size - tail - n_slot * 2
  *     if slot_start < 0:
  *         return None             # <<<<<<<<<<<<<<
@@ -8601,7 +8609,7 @@ static PyObject *__pyx_pf_5dmrec_5pages_10parse_page(CYTHON_UNUSED PyObject *__p
     }
     goto __pyx_L0;
 
-    /* "dmrec/pages.py":251
+    /* "dmrec/pages.py":255
  *     tail = protection_tail_size(page_size) if protected else 8
  *     slot_start = page_size - tail - n_slot * 2
  *     if slot_start < 0:             # <<<<<<<<<<<<<<
@@ -8610,7 +8618,7 @@ static PyObject *__pyx_pf_5dmrec_5pages_10parse_page(CYTHON_UNUSED PyObject *__p
 */
   }
 
-  /* "dmrec/pages.py":253
+  /* "dmrec/pages.py":257
  *     if slot_start < 0:
  *         return None
  *     p = DMPage(page_no=page_no, group_id=group_id, file_id=file_id,             # <<<<<<<<<<<<<<
@@ -8618,10 +8626,10 @@ static PyObject *__pyx_pf_5dmrec_5pages_10parse_page(CYTHON_UNUSED PyObject *__p
  *                free_end=free_end, free_row_head=free_row_head,
 */
   __pyx_t_8 = NULL;
-  __Pyx_GetModuleGlobalName(__pyx_t_3, __pyx_mstate_global->__pyx_n_u_DMPage); if (unlikely(!__pyx_t_3)) __PYX_ERR(0, 253, __pyx_L1_error)
+  __Pyx_GetModuleGlobalName(__pyx_t_3, __pyx_mstate_global->__pyx_n_u_DMPage); if (unlikely(!__pyx_t_3)) __PYX_ERR(0, 257, __pyx_L1_error)
   __Pyx_GOTREF(__pyx_t_3);
 
-  /* "dmrec/pages.py":257
+  /* "dmrec/pages.py":261
  *                free_end=free_end, free_row_head=free_row_head,
  *                tree_level=tree_level, storage_id=storage_id,
  *                page_size=page_size, slot_start=slot_start)             # <<<<<<<<<<<<<<
@@ -8644,13 +8652,13 @@ static PyObject *__pyx_pf_5dmrec_5pages_10parse_page(CYTHON_UNUSED PyObject *__p
     PyObject *__pyx_callargs[13] = {__pyx_t_8, __pyx_v_page_no, __pyx_v_group_id, __pyx_v_file_id, __pyx_v_page_kind, __pyx_v_n_slot, __pyx_v_n_rec, __pyx_v_free_end, __pyx_v_free_row_head, __pyx_v_tree_level, __pyx_v_storage_id, __pyx_v_page_size, __pyx_v_slot_start};
     #if CYTHON_VECTORCALL
     __pyx_t_1 = __pyx_mstate_global->__pyx_tuple[1];
-    if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 253, __pyx_L1_error)
+    if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 257, __pyx_L1_error)
     __Pyx_INCREF(__pyx_t_1);
     #else
     {
       PyObject *__pyx_temp[12] = {__pyx_mstate_global->__pyx_n_u_page_no, __pyx_mstate_global->__pyx_n_u_group_id, __pyx_mstate_global->__pyx_n_u_file_id, __pyx_mstate_global->__pyx_n_u_page_kind, __pyx_mstate_global->__pyx_n_u_n_slot, __pyx_mstate_global->__pyx_n_u_n_rec, __pyx_mstate_global->__pyx_n_u_free_end, __pyx_mstate_global->__pyx_n_u_free_row_head, __pyx_mstate_global->__pyx_n_u_tree_level, __pyx_mstate_global->__pyx_n_u_storage_id, __pyx_mstate_global->__pyx_n_u_page_size, __pyx_mstate_global->__pyx_n_u_slot_start};
       __pyx_t_1 = __Pyx_MakeKwargDict(__pyx_temp, __pyx_callargs+1, 12);
-      if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 253, __pyx_L1_error)
+      if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 257, __pyx_L1_error)
       __Pyx_GOTREF(__pyx_t_1);
     }
     #endif
@@ -8658,13 +8666,13 @@ static PyObject *__pyx_pf_5dmrec_5pages_10parse_page(CYTHON_UNUSED PyObject *__p
     __Pyx_XDECREF(__pyx_t_8); __pyx_t_8 = 0;
     __Pyx_DECREF(__pyx_t_1); __pyx_t_1 = 0;
     __Pyx_DECREF(__pyx_t_3); __pyx_t_3 = 0;
-    if (unlikely(!__pyx_t_9)) __PYX_ERR(0, 253, __pyx_L1_error)
+    if (unlikely(!__pyx_t_9)) __PYX_ERR(0, 257, __pyx_L1_error)
     __Pyx_GOTREF(__pyx_t_9);
   }
   __pyx_v_p = __pyx_t_9;
   __pyx_t_9 = 0;
 
-  /* "dmrec/pages.py":258
+  /* "dmrec/pages.py":262
  *                tree_level=tree_level, storage_id=storage_id,
  *                page_size=page_size, slot_start=slot_start)
  *     if page_kind in (PAGE_KIND_DATA, PAGE_KIND_BTREE_INTERNAL):             # <<<<<<<<<<<<<<
@@ -8673,9 +8681,9 @@ static PyObject *__pyx_pf_5dmrec_5pages_10parse_page(CYTHON_UNUSED PyObject *__p
 */
   __Pyx_INCREF(__pyx_v_page_kind);
   __pyx_t_9 = __pyx_v_page_kind;
-  __Pyx_GetModuleGlobalName(__pyx_t_3, __pyx_mstate_global->__pyx_n_u_PAGE_KIND_DATA); if (unlikely(!__pyx_t_3)) __PYX_ERR(0, 258, __pyx_L1_error)
+  __Pyx_GetModuleGlobalName(__pyx_t_3, __pyx_mstate_global->__pyx_n_u_PAGE_KIND_DATA); if (unlikely(!__pyx_t_3)) __PYX_ERR(0, 262, __pyx_L1_error)
   __Pyx_GOTREF(__pyx_t_3);
-  __pyx_t_13 = __Pyx_PyObject_CompareBoolEq_object_object(__pyx_t_9, __pyx_t_3, Py_EQ); if (unlikely((__pyx_t_13 < 0))) __PYX_ERR(0, 258, __pyx_L1_error)
+  __pyx_t_13 = __Pyx_PyObject_CompareBoolEq_object_object(__pyx_t_9, __pyx_t_3, Py_EQ); if (unlikely((__pyx_t_13 < 0))) __PYX_ERR(0, 262, __pyx_L1_error)
   __Pyx_DECREF(__pyx_t_3); __pyx_t_3 = 0;
   if (!__pyx_t_13) {
 
@@ -8683,16 +8691,16 @@ static PyObject *__pyx_pf_5dmrec_5pages_10parse_page(CYTHON_UNUSED PyObject *__p
 
     __pyx_t_4 = __pyx_t_13;
 
-    goto __pyx_L22_bool_binop_done;
+    goto __pyx_L24_bool_binop_done;
   }
-  __Pyx_GetModuleGlobalName(__pyx_t_3, __pyx_mstate_global->__pyx_n_u_PAGE_KIND_BTREE_INTERNAL); if (unlikely(!__pyx_t_3)) __PYX_ERR(0, 258, __pyx_L1_error)
+  __Pyx_GetModuleGlobalName(__pyx_t_3, __pyx_mstate_global->__pyx_n_u_PAGE_KIND_BTREE_INTERNAL); if (unlikely(!__pyx_t_3)) __PYX_ERR(0, 262, __pyx_L1_error)
   __Pyx_GOTREF(__pyx_t_3);
-  __pyx_t_13 = __Pyx_PyObject_CompareBoolEq_object_object(__pyx_t_9, __pyx_t_3, Py_EQ); if (unlikely((__pyx_t_13 < 0))) __PYX_ERR(0, 258, __pyx_L1_error)
+  __pyx_t_13 = __Pyx_PyObject_CompareBoolEq_object_object(__pyx_t_9, __pyx_t_3, Py_EQ); if (unlikely((__pyx_t_13 < 0))) __PYX_ERR(0, 262, __pyx_L1_error)
   __Pyx_DECREF(__pyx_t_3); __pyx_t_3 = 0;
 
   __pyx_t_4 = __pyx_t_13;
 
-  __pyx_L22_bool_binop_done:;
+  __pyx_L24_bool_binop_done:;
   __Pyx_DECREF(__pyx_t_9); __pyx_t_9 = 0;
   __pyx_t_13 = __pyx_t_4;
 
@@ -8700,35 +8708,35 @@ static PyObject *__pyx_pf_5dmrec_5pages_10parse_page(CYTHON_UNUSED PyObject *__p
   if (__pyx_t_13) {
 
 
-    /* "dmrec/pages.py":259
+    /* "dmrec/pages.py":263
  *                page_size=page_size, slot_start=slot_start)
  *     if page_kind in (PAGE_KIND_DATA, PAGE_KIND_BTREE_INTERNAL):
  *         stale = page_kind == PAGE_KIND_BTREE_INTERNAL and tree_level >= 1             # <<<<<<<<<<<<<<
  *         rows = _merge_rows(_chain_rows(pg, free_end),
  *                            _slot_rows(pg, page_size, free_end))
 */
-    __Pyx_GetModuleGlobalName(__pyx_t_3, __pyx_mstate_global->__pyx_n_u_PAGE_KIND_BTREE_INTERNAL); if (unlikely(!__pyx_t_3)) __PYX_ERR(0, 259, __pyx_L1_error)
+    __Pyx_GetModuleGlobalName(__pyx_t_3, __pyx_mstate_global->__pyx_n_u_PAGE_KIND_BTREE_INTERNAL); if (unlikely(!__pyx_t_3)) __PYX_ERR(0, 263, __pyx_L1_error)
     __Pyx_GOTREF(__pyx_t_3);
-    __pyx_t_1 = __Pyx_PyObject_CompareEq_object_object(__pyx_v_page_kind, __pyx_t_3, Py_EQ); __Pyx_XGOTREF(__pyx_t_1); if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 259, __pyx_L1_error)
+    __pyx_t_1 = __Pyx_PyObject_CompareEq_object_object(__pyx_v_page_kind, __pyx_t_3, Py_EQ); __Pyx_XGOTREF(__pyx_t_1); if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 263, __pyx_L1_error)
     __Pyx_DECREF(__pyx_t_3); __pyx_t_3 = 0;
-    __pyx_t_13 = __Pyx_PyObject_IsTrue(__pyx_t_1); if (unlikely((__pyx_t_13 < 0))) __PYX_ERR(0, 259, __pyx_L1_error)
+    __pyx_t_13 = __Pyx_PyObject_IsTrue(__pyx_t_1); if (unlikely((__pyx_t_13 < 0))) __PYX_ERR(0, 263, __pyx_L1_error)
     if (__pyx_t_13) {
       __Pyx_DECREF(__pyx_t_1); __pyx_t_1 = 0;
     } else {
       __Pyx_INCREF(__pyx_t_1);
       __pyx_t_9 = __pyx_t_1;
       __Pyx_DECREF(__pyx_t_1); __pyx_t_1 = 0;
-      goto __pyx_L24_bool_binop_done;
+      goto __pyx_L26_bool_binop_done;
     }
-    __pyx_t_1 = __Pyx_PyObject_CompareGe_object_int(__pyx_v_tree_level, __pyx_mstate_global->__pyx_int_1, Py_GE); __Pyx_XGOTREF(__pyx_t_1); if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 259, __pyx_L1_error)
+    __pyx_t_1 = __Pyx_PyObject_CompareGe_object_int(__pyx_v_tree_level, __pyx_mstate_global->__pyx_int_1, Py_GE); __Pyx_XGOTREF(__pyx_t_1); if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 263, __pyx_L1_error)
     __Pyx_INCREF(__pyx_t_1);
     __pyx_t_9 = __pyx_t_1;
     __Pyx_DECREF(__pyx_t_1); __pyx_t_1 = 0;
-    __pyx_L24_bool_binop_done:;
+    __pyx_L26_bool_binop_done:;
     __pyx_v_stale = __pyx_t_9;
     __pyx_t_9 = 0;
 
-    /* "dmrec/pages.py":260
+    /* "dmrec/pages.py":264
  *     if page_kind in (PAGE_KIND_DATA, PAGE_KIND_BTREE_INTERNAL):
  *         stale = page_kind == PAGE_KIND_BTREE_INTERNAL and tree_level >= 1
  *         rows = _merge_rows(_chain_rows(pg, free_end),             # <<<<<<<<<<<<<<
@@ -8736,10 +8744,10 @@ static PyObject *__pyx_pf_5dmrec_5pages_10parse_page(CYTHON_UNUSED PyObject *__p
  *         for r in rows:
 */
     __pyx_t_1 = NULL;
-    __Pyx_GetModuleGlobalName(__pyx_t_3, __pyx_mstate_global->__pyx_n_u_merge_rows); if (unlikely(!__pyx_t_3)) __PYX_ERR(0, 260, __pyx_L1_error)
+    __Pyx_GetModuleGlobalName(__pyx_t_3, __pyx_mstate_global->__pyx_n_u_merge_rows); if (unlikely(!__pyx_t_3)) __PYX_ERR(0, 264, __pyx_L1_error)
     __Pyx_GOTREF(__pyx_t_3);
     __pyx_t_11 = NULL;
-    __Pyx_GetModuleGlobalName(__pyx_t_14, __pyx_mstate_global->__pyx_n_u_chain_rows); if (unlikely(!__pyx_t_14)) __PYX_ERR(0, 260, __pyx_L1_error)
+    __Pyx_GetModuleGlobalName(__pyx_t_14, __pyx_mstate_global->__pyx_n_u_chain_rows); if (unlikely(!__pyx_t_14)) __PYX_ERR(0, 264, __pyx_L1_error)
     __Pyx_GOTREF(__pyx_t_14);
     __pyx_t_10 = 1;
     #if CYTHON_UNPACK_METHODS
@@ -8758,11 +8766,11 @@ static PyObject *__pyx_pf_5dmrec_5pages_10parse_page(CYTHON_UNUSED PyObject *__p
       __pyx_t_8 = __Pyx_PyObject_FastCall((PyObject*)__pyx_t_14, __pyx_callargs+__pyx_t_10, (3-__pyx_t_10) | (__pyx_t_10*__Pyx_PY_VECTORCALL_ARGUMENTS_OFFSET));
       __Pyx_XDECREF(__pyx_t_11); __pyx_t_11 = 0;
       __Pyx_DECREF(__pyx_t_14); __pyx_t_14 = 0;
-      if (unlikely(!__pyx_t_8)) __PYX_ERR(0, 260, __pyx_L1_error)
+      if (unlikely(!__pyx_t_8)) __PYX_ERR(0, 264, __pyx_L1_error)
       __Pyx_GOTREF(__pyx_t_8);
     }
 
-    /* "dmrec/pages.py":261
+    /* "dmrec/pages.py":265
  *         stale = page_kind == PAGE_KIND_BTREE_INTERNAL and tree_level >= 1
  *         rows = _merge_rows(_chain_rows(pg, free_end),
  *                            _slot_rows(pg, page_size, free_end))             # <<<<<<<<<<<<<<
@@ -8770,7 +8778,7 @@ static PyObject *__pyx_pf_5dmrec_5pages_10parse_page(CYTHON_UNUSED PyObject *__p
  *             r["stale"] = stale
 */
     __pyx_t_11 = NULL;
-    __Pyx_GetModuleGlobalName(__pyx_t_15, __pyx_mstate_global->__pyx_n_u_slot_rows); if (unlikely(!__pyx_t_15)) __PYX_ERR(0, 261, __pyx_L1_error)
+    __Pyx_GetModuleGlobalName(__pyx_t_15, __pyx_mstate_global->__pyx_n_u_slot_rows); if (unlikely(!__pyx_t_15)) __PYX_ERR(0, 265, __pyx_L1_error)
     __Pyx_GOTREF(__pyx_t_15);
     __pyx_t_10 = 1;
     #if CYTHON_UNPACK_METHODS
@@ -8789,7 +8797,7 @@ static PyObject *__pyx_pf_5dmrec_5pages_10parse_page(CYTHON_UNUSED PyObject *__p
       __pyx_t_14 = __Pyx_PyObject_FastCall((PyObject*)__pyx_t_15, __pyx_callargs+__pyx_t_10, (4-__pyx_t_10) | (__pyx_t_10*__Pyx_PY_VECTORCALL_ARGUMENTS_OFFSET));
       __Pyx_XDECREF(__pyx_t_11); __pyx_t_11 = 0;
       __Pyx_DECREF(__pyx_t_15); __pyx_t_15 = 0;
-      if (unlikely(!__pyx_t_14)) __PYX_ERR(0, 261, __pyx_L1_error)
+      if (unlikely(!__pyx_t_14)) __PYX_ERR(0, 265, __pyx_L1_error)
       __Pyx_GOTREF(__pyx_t_14);
     }
     __pyx_t_10 = 1;
@@ -8811,13 +8819,13 @@ static PyObject *__pyx_pf_5dmrec_5pages_10parse_page(CYTHON_UNUSED PyObject *__p
       __Pyx_DECREF(__pyx_t_8); __pyx_t_8 = 0;
       __Pyx_DECREF(__pyx_t_14); __pyx_t_14 = 0;
       __Pyx_DECREF(__pyx_t_3); __pyx_t_3 = 0;
-      if (unlikely(!__pyx_t_9)) __PYX_ERR(0, 260, __pyx_L1_error)
+      if (unlikely(!__pyx_t_9)) __PYX_ERR(0, 264, __pyx_L1_error)
       __Pyx_GOTREF(__pyx_t_9);
     }
     __pyx_v_rows = __pyx_t_9;
     __pyx_t_9 = 0;
 
-    /* "dmrec/pages.py":262
+    /* "dmrec/pages.py":266
  *         rows = _merge_rows(_chain_rows(pg, free_end),
  *                            _slot_rows(pg, page_size, free_end))
  *         for r in rows:             # <<<<<<<<<<<<<<
@@ -8829,9 +8837,9 @@ static PyObject *__pyx_pf_5dmrec_5pages_10parse_page(CYTHON_UNUSED PyObject *__p
       __pyx_t_6 = 0;
       __pyx_t_16 = NULL;
     } else {
-      __pyx_t_6 = -1; __pyx_t_9 = PyObject_GetIter(__pyx_v_rows); if (unlikely(!__pyx_t_9)) __PYX_ERR(0, 262, __pyx_L1_error)
+      __pyx_t_6 = -1; __pyx_t_9 = PyObject_GetIter(__pyx_v_rows); if (unlikely(!__pyx_t_9)) __PYX_ERR(0, 266, __pyx_L1_error)
       __Pyx_GOTREF(__pyx_t_9);
-      __pyx_t_16 = (CYTHON_COMPILING_IN_LIMITED_API) ? PyIter_Next : __Pyx_PyObject_GetIterNextFunc(__pyx_t_9); if (unlikely(!__pyx_t_16)) __PYX_ERR(0, 262, __pyx_L1_error)
+      __pyx_t_16 = (CYTHON_COMPILING_IN_LIMITED_API) ? PyIter_Next : __Pyx_PyObject_GetIterNextFunc(__pyx_t_9); if (unlikely(!__pyx_t_16)) __PYX_ERR(0, 266, __pyx_L1_error)
     }
     for (;;) {
       if (likely(!__pyx_t_16)) {
@@ -8839,7 +8847,7 @@ static PyObject *__pyx_pf_5dmrec_5pages_10parse_page(CYTHON_UNUSED PyObject *__p
           {
             Py_ssize_t __pyx_temp = __Pyx_PyList_GET_SIZE(__pyx_t_9);
             #if !CYTHON_ASSUME_SAFE_SIZE
-            if (unlikely((__pyx_temp < 0))) __PYX_ERR(0, 262, __pyx_L1_error)
+            if (unlikely((__pyx_temp < 0))) __PYX_ERR(0, 266, __pyx_L1_error)
             #endif
             if (__pyx_t_6 >= __pyx_temp) break;
           }
@@ -8849,7 +8857,7 @@ static PyObject *__pyx_pf_5dmrec_5pages_10parse_page(CYTHON_UNUSED PyObject *__p
           {
             Py_ssize_t __pyx_temp = __Pyx_PyTuple_GET_SIZE(__pyx_t_9);
             #if !CYTHON_ASSUME_SAFE_SIZE
-            if (unlikely((__pyx_temp < 0))) __PYX_ERR(0, 262, __pyx_L1_error)
+            if (unlikely((__pyx_temp < 0))) __PYX_ERR(0, 266, __pyx_L1_error)
             #endif
             if (__pyx_t_6 >= __pyx_temp) break;
           }
@@ -8860,13 +8868,13 @@ static PyObject *__pyx_pf_5dmrec_5pages_10parse_page(CYTHON_UNUSED PyObject *__p
           #endif
           ++__pyx_t_6;
         }
-        if (unlikely(!__pyx_t_3)) __PYX_ERR(0, 262, __pyx_L1_error)
+        if (unlikely(!__pyx_t_3)) __PYX_ERR(0, 266, __pyx_L1_error)
       } else {
         __pyx_t_3 = __pyx_t_16(__pyx_t_9);
         if (unlikely(!__pyx_t_3)) {
           PyObject* exc_type = PyErr_Occurred();
           if (exc_type) {
-            if (unlikely(!__Pyx_PyErr_GivenExceptionMatches(exc_type, PyExc_StopIteration))) __PYX_ERR(0, 262, __pyx_L1_error)
+            if (unlikely(!__Pyx_PyErr_GivenExceptionMatches(exc_type, PyExc_StopIteration))) __PYX_ERR(0, 266, __pyx_L1_error)
             PyErr_Clear();
           }
           break;
@@ -8876,16 +8884,16 @@ static PyObject *__pyx_pf_5dmrec_5pages_10parse_page(CYTHON_UNUSED PyObject *__p
       __Pyx_XDECREF_SET(__pyx_v_r, __pyx_t_3);
       __pyx_t_3 = 0;
 
-      /* "dmrec/pages.py":263
+      /* "dmrec/pages.py":267
  *                            _slot_rows(pg, page_size, free_end))
  *         for r in rows:
  *             r["stale"] = stale             # <<<<<<<<<<<<<<
  *         p.rows = rows
  *         p.bad_slots = 0
 */
-      if (unlikely((PyObject_SetItem(__pyx_v_r, __pyx_mstate_global->__pyx_n_u_stale, __pyx_v_stale) < 0))) __PYX_ERR(0, 263, __pyx_L1_error)
+      if (unlikely((PyObject_SetItem(__pyx_v_r, __pyx_mstate_global->__pyx_n_u_stale, __pyx_v_stale) < 0))) __PYX_ERR(0, 267, __pyx_L1_error)
 
-      /* "dmrec/pages.py":262
+      /* "dmrec/pages.py":266
  *         rows = _merge_rows(_chain_rows(pg, free_end),
  *                            _slot_rows(pg, page_size, free_end))
  *         for r in rows:             # <<<<<<<<<<<<<<
@@ -8895,25 +8903,25 @@ static PyObject *__pyx_pf_5dmrec_5pages_10parse_page(CYTHON_UNUSED PyObject *__p
     }
     __Pyx_DECREF(__pyx_t_9); __pyx_t_9 = 0;
 
-    /* "dmrec/pages.py":264
+    /* "dmrec/pages.py":268
  *         for r in rows:
  *             r["stale"] = stale
  *         p.rows = rows             # <<<<<<<<<<<<<<
  *         p.bad_slots = 0
  *         return p
 */
-    if (__Pyx_PyObject_SetAttrStr(__pyx_v_p, __pyx_mstate_global->__pyx_n_u_rows, __pyx_v_rows) < (0)) __PYX_ERR(0, 264, __pyx_L1_error)
+    if (__Pyx_PyObject_SetAttrStr(__pyx_v_p, __pyx_mstate_global->__pyx_n_u_rows, __pyx_v_rows) < (0)) __PYX_ERR(0, 268, __pyx_L1_error)
 
-    /* "dmrec/pages.py":265
+    /* "dmrec/pages.py":269
  *             r["stale"] = stale
  *         p.rows = rows
  *         p.bad_slots = 0             # <<<<<<<<<<<<<<
  *         return p
  *     if free_row_head != 0xFFFF:
 */
-    if (__Pyx_PyObject_SetAttrStr(__pyx_v_p, __pyx_mstate_global->__pyx_n_u_bad_slots, __pyx_mstate_global->__pyx_int_0) < (0)) __PYX_ERR(0, 265, __pyx_L1_error)
+    if (__Pyx_PyObject_SetAttrStr(__pyx_v_p, __pyx_mstate_global->__pyx_n_u_bad_slots, __pyx_mstate_global->__pyx_int_0) < (0)) __PYX_ERR(0, 269, __pyx_L1_error)
 
-    /* "dmrec/pages.py":266
+    /* "dmrec/pages.py":270
  *         p.rows = rows
  *         p.bad_slots = 0
  *         return p             # <<<<<<<<<<<<<<
@@ -8931,7 +8939,7 @@ static PyObject *__pyx_pf_5dmrec_5pages_10parse_page(CYTHON_UNUSED PyObject *__p
     }
     goto __pyx_L0;
 
-    /* "dmrec/pages.py":258
+    /* "dmrec/pages.py":262
  *                tree_level=tree_level, storage_id=storage_id,
  *                page_size=page_size, slot_start=slot_start)
  *     if page_kind in (PAGE_KIND_DATA, PAGE_KIND_BTREE_INTERNAL):             # <<<<<<<<<<<<<<
@@ -8940,18 +8948,18 @@ static PyObject *__pyx_pf_5dmrec_5pages_10parse_page(CYTHON_UNUSED PyObject *__p
 */
   }
 
-  /* "dmrec/pages.py":267
+  /* "dmrec/pages.py":271
  *         p.bad_slots = 0
  *         return p
  *     if free_row_head != 0xFFFF:             # <<<<<<<<<<<<<<
  *         for i in range(n_slot):
  *             r_off = struct.unpack_from("<H", pg, slot_start + i * 2)[0]
 */
-  __pyx_t_13 = (__Pyx_PyLong_BoolNeObjC(__pyx_v_free_row_head, __pyx_mstate_global->__pyx_int_65535, 0xFFFF, 0)); if (unlikely((__pyx_t_13 < 0))) __PYX_ERR(0, 267, __pyx_L1_error)
+  __pyx_t_13 = (__Pyx_PyLong_BoolNeObjC(__pyx_v_free_row_head, __pyx_mstate_global->__pyx_int_65535, 0xFFFF, 0)); if (unlikely((__pyx_t_13 < 0))) __PYX_ERR(0, 271, __pyx_L1_error)
   if (__pyx_t_13) {
 
 
-    /* "dmrec/pages.py":268
+    /* "dmrec/pages.py":272
  *         return p
  *     if free_row_head != 0xFFFF:
  *         for i in range(n_slot):             # <<<<<<<<<<<<<<
@@ -8964,12 +8972,12 @@ static PyObject *__pyx_pf_5dmrec_5pages_10parse_page(CYTHON_UNUSED PyObject *__p
       PyObject *__pyx_callargs[2] = {__pyx_t_3, __pyx_v_n_slot};
       __pyx_t_9 = __Pyx_PyObject_FastCall((PyObject*)(&PyRange_Type), __pyx_callargs+__pyx_t_10, (2-__pyx_t_10) | (__pyx_t_10*__Pyx_PY_VECTORCALL_ARGUMENTS_OFFSET));
       __Pyx_XDECREF(__pyx_t_3); __pyx_t_3 = 0;
-      if (unlikely(!__pyx_t_9)) __PYX_ERR(0, 268, __pyx_L1_error)
+      if (unlikely(!__pyx_t_9)) __PYX_ERR(0, 272, __pyx_L1_error)
       __Pyx_GOTREF(__pyx_t_9);
     }
-    __pyx_t_3 = PyObject_GetIter(__pyx_t_9); if (unlikely(!__pyx_t_3)) __PYX_ERR(0, 268, __pyx_L1_error)
+    __pyx_t_3 = PyObject_GetIter(__pyx_t_9); if (unlikely(!__pyx_t_3)) __PYX_ERR(0, 272, __pyx_L1_error)
     __Pyx_GOTREF(__pyx_t_3);
-    __pyx_t_16 = (CYTHON_COMPILING_IN_LIMITED_API) ? PyIter_Next : __Pyx_PyObject_GetIterNextFunc(__pyx_t_3); if (unlikely(!__pyx_t_16)) __PYX_ERR(0, 268, __pyx_L1_error)
+    __pyx_t_16 = (CYTHON_COMPILING_IN_LIMITED_API) ? PyIter_Next : __Pyx_PyObject_GetIterNextFunc(__pyx_t_3); if (unlikely(!__pyx_t_16)) __PYX_ERR(0, 272, __pyx_L1_error)
     __Pyx_DECREF(__pyx_t_9); __pyx_t_9 = 0;
     for (;;) {
       {
@@ -8977,7 +8985,7 @@ static PyObject *__pyx_pf_5dmrec_5pages_10parse_page(CYTHON_UNUSED PyObject *__p
         if (unlikely(!__pyx_t_9)) {
           PyObject* exc_type = PyErr_Occurred();
           if (exc_type) {
-            if (unlikely(!__Pyx_PyErr_GivenExceptionMatches(exc_type, PyExc_StopIteration))) __PYX_ERR(0, 268, __pyx_L1_error)
+            if (unlikely(!__Pyx_PyErr_GivenExceptionMatches(exc_type, PyExc_StopIteration))) __PYX_ERR(0, 272, __pyx_L1_error)
             PyErr_Clear();
           }
           break;
@@ -8987,7 +8995,7 @@ static PyObject *__pyx_pf_5dmrec_5pages_10parse_page(CYTHON_UNUSED PyObject *__p
       __Pyx_XDECREF_SET(__pyx_v_i, __pyx_t_9);
       __pyx_t_9 = 0;
 
-      /* "dmrec/pages.py":269
+      /* "dmrec/pages.py":273
  *     if free_row_head != 0xFFFF:
  *         for i in range(n_slot):
  *             r_off = struct.unpack_from("<H", pg, slot_start + i * 2)[0]             # <<<<<<<<<<<<<<
@@ -8995,14 +9003,14 @@ static PyObject *__pyx_pf_5dmrec_5pages_10parse_page(CYTHON_UNUSED PyObject *__p
  *                 p.bad_slots += 1
 */
       __pyx_t_14 = NULL;
-      __Pyx_GetModuleGlobalName(__pyx_t_8, __pyx_mstate_global->__pyx_n_u_struct); if (unlikely(!__pyx_t_8)) __PYX_ERR(0, 269, __pyx_L1_error)
+      __Pyx_GetModuleGlobalName(__pyx_t_8, __pyx_mstate_global->__pyx_n_u_struct); if (unlikely(!__pyx_t_8)) __PYX_ERR(0, 273, __pyx_L1_error)
       __Pyx_GOTREF(__pyx_t_8);
-      __pyx_t_1 = __Pyx_PyObject_GetAttrStr(__pyx_t_8, __pyx_mstate_global->__pyx_n_u_unpack_from); if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 269, __pyx_L1_error)
+      __pyx_t_1 = __Pyx_PyObject_GetAttrStr(__pyx_t_8, __pyx_mstate_global->__pyx_n_u_unpack_from); if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 273, __pyx_L1_error)
       __Pyx_GOTREF(__pyx_t_1);
       __Pyx_DECREF(__pyx_t_8); __pyx_t_8 = 0;
-      __pyx_t_8 = __Pyx_PyLong_MultiplyObjC(__pyx_v_i, __pyx_mstate_global->__pyx_int_2, 2, 0, 0); if (unlikely(!__pyx_t_8)) __PYX_ERR(0, 269, __pyx_L1_error)
+      __pyx_t_8 = __Pyx_PyLong_MultiplyObjC(__pyx_v_i, __pyx_mstate_global->__pyx_int_2, 2, 0, 0); if (unlikely(!__pyx_t_8)) __PYX_ERR(0, 273, __pyx_L1_error)
       __Pyx_GOTREF(__pyx_t_8);
-      __pyx_t_15 = __Pyx_PyNumber_Add_object_object(__pyx_v_slot_start, __pyx_t_8); if (unlikely(!__pyx_t_15)) __PYX_ERR(0, 269, __pyx_L1_error)
+      __pyx_t_15 = __Pyx_PyNumber_Add_object_object(__pyx_v_slot_start, __pyx_t_8); if (unlikely(!__pyx_t_15)) __PYX_ERR(0, 273, __pyx_L1_error)
       __Pyx_GOTREF(__pyx_t_15);
       __Pyx_DECREF(__pyx_t_8); __pyx_t_8 = 0;
       __pyx_t_10 = 1;
@@ -9023,25 +9031,25 @@ static PyObject *__pyx_pf_5dmrec_5pages_10parse_page(CYTHON_UNUSED PyObject *__p
         __Pyx_XDECREF(__pyx_t_14); __pyx_t_14 = 0;
         __Pyx_DECREF(__pyx_t_15); __pyx_t_15 = 0;
         __Pyx_DECREF(__pyx_t_1); __pyx_t_1 = 0;
-        if (unlikely(!__pyx_t_9)) __PYX_ERR(0, 269, __pyx_L1_error)
+        if (unlikely(!__pyx_t_9)) __PYX_ERR(0, 273, __pyx_L1_error)
         __Pyx_GOTREF(__pyx_t_9);
       }
-      __pyx_t_1 = __Pyx_GetItemInt(__pyx_t_9, 0, long, 1, __Pyx_PyLong_From_long, 0, 1, 1, __Pyx_ReferenceSharing_OwnStrongReference); if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 269, __pyx_L1_error)
+      __pyx_t_1 = __Pyx_GetItemInt(__pyx_t_9, 0, long, 1, __Pyx_PyLong_From_long, 0, 1, 1, __Pyx_ReferenceSharing_OwnStrongReference); if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 273, __pyx_L1_error)
       __Pyx_GOTREF(__pyx_t_1);
       __Pyx_DECREF(__pyx_t_9); __pyx_t_9 = 0;
       __Pyx_XDECREF_SET(__pyx_v_r_off, __pyx_t_1);
       __pyx_t_1 = 0;
 
-      /* "dmrec/pages.py":270
+      /* "dmrec/pages.py":274
  *         for i in range(n_slot):
  *             r_off = struct.unpack_from("<H", pg, slot_start + i * 2)[0]
  *             if r_off < ROW_AREA_START or r_off >= slot_start:             # <<<<<<<<<<<<<<
  *                 p.bad_slots += 1
  *                 continue
 */
-      __Pyx_GetModuleGlobalName(__pyx_t_1, __pyx_mstate_global->__pyx_n_u_ROW_AREA_START); if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 270, __pyx_L1_error)
+      __Pyx_GetModuleGlobalName(__pyx_t_1, __pyx_mstate_global->__pyx_n_u_ROW_AREA_START); if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 274, __pyx_L1_error)
       __Pyx_GOTREF(__pyx_t_1);
-      __pyx_t_4 = __Pyx_PyObject_CompareBoolLt_object_object(__pyx_v_r_off, __pyx_t_1, Py_LT); if (unlikely((__pyx_t_4 < 0))) __PYX_ERR(0, 270, __pyx_L1_error)
+      __pyx_t_4 = __Pyx_PyObject_CompareBoolLt_object_object(__pyx_v_r_off, __pyx_t_1, Py_LT); if (unlikely((__pyx_t_4 < 0))) __PYX_ERR(0, 274, __pyx_L1_error)
       __Pyx_DECREF(__pyx_t_1); __pyx_t_1 = 0;
       if (!__pyx_t_4) {
 
@@ -9049,41 +9057,41 @@ static PyObject *__pyx_pf_5dmrec_5pages_10parse_page(CYTHON_UNUSED PyObject *__p
 
         __pyx_t_13 = __pyx_t_4;
 
-        goto __pyx_L33_bool_binop_done;
+        goto __pyx_L35_bool_binop_done;
       }
-      __pyx_t_4 = __Pyx_PyObject_CompareBoolGe_object_object(__pyx_v_r_off, __pyx_v_slot_start, Py_GE); if (unlikely((__pyx_t_4 < 0))) __PYX_ERR(0, 270, __pyx_L1_error)
+      __pyx_t_4 = __Pyx_PyObject_CompareBoolGe_object_object(__pyx_v_r_off, __pyx_v_slot_start, Py_GE); if (unlikely((__pyx_t_4 < 0))) __PYX_ERR(0, 274, __pyx_L1_error)
 
       __pyx_t_13 = __pyx_t_4;
 
-      __pyx_L33_bool_binop_done:;
+      __pyx_L35_bool_binop_done:;
       if (__pyx_t_13) {
 
 
-        /* "dmrec/pages.py":271
+        /* "dmrec/pages.py":275
  *             r_off = struct.unpack_from("<H", pg, slot_start + i * 2)[0]
  *             if r_off < ROW_AREA_START or r_off >= slot_start:
  *                 p.bad_slots += 1             # <<<<<<<<<<<<<<
  *                 continue
  *             length, deleted = _row_state_word(pg, r_off, page_size)
 */
-        __pyx_t_1 = __Pyx_PyObject_GetAttrStr(__pyx_v_p, __pyx_mstate_global->__pyx_n_u_bad_slots); if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 271, __pyx_L1_error)
+        __pyx_t_1 = __Pyx_PyObject_GetAttrStr(__pyx_v_p, __pyx_mstate_global->__pyx_n_u_bad_slots); if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 275, __pyx_L1_error)
         __Pyx_GOTREF(__pyx_t_1);
-        __pyx_t_9 = __Pyx_PyLong_AddObjC(__pyx_t_1, __pyx_mstate_global->__pyx_int_1, 1, 1, 0); if (unlikely(!__pyx_t_9)) __PYX_ERR(0, 271, __pyx_L1_error)
+        __pyx_t_9 = __Pyx_PyLong_AddObjC(__pyx_t_1, __pyx_mstate_global->__pyx_int_1, 1, 1, 0); if (unlikely(!__pyx_t_9)) __PYX_ERR(0, 275, __pyx_L1_error)
         __Pyx_GOTREF(__pyx_t_9);
         __Pyx_DECREF(__pyx_t_1); __pyx_t_1 = 0;
-        if (__Pyx_PyObject_SetAttrStr(__pyx_v_p, __pyx_mstate_global->__pyx_n_u_bad_slots, __pyx_t_9) < (0)) __PYX_ERR(0, 271, __pyx_L1_error)
+        if (__Pyx_PyObject_SetAttrStr(__pyx_v_p, __pyx_mstate_global->__pyx_n_u_bad_slots, __pyx_t_9) < (0)) __PYX_ERR(0, 275, __pyx_L1_error)
         __Pyx_DECREF(__pyx_t_9); __pyx_t_9 = 0;
 
-        /* "dmrec/pages.py":272
+        /* "dmrec/pages.py":276
  *             if r_off < ROW_AREA_START or r_off >= slot_start:
  *                 p.bad_slots += 1
  *                 continue             # <<<<<<<<<<<<<<
  *             length, deleted = _row_state_word(pg, r_off, page_size)
  *             if length < TRX_TAIL_SIZE + 1 or r_off + length > slot_start:
 */
-        goto __pyx_L30_continue;
+        goto __pyx_L32_continue;
 
-        /* "dmrec/pages.py":270
+        /* "dmrec/pages.py":274
  *         for i in range(n_slot):
  *             r_off = struct.unpack_from("<H", pg, slot_start + i * 2)[0]
  *             if r_off < ROW_AREA_START or r_off >= slot_start:             # <<<<<<<<<<<<<<
@@ -9092,7 +9100,7 @@ static PyObject *__pyx_pf_5dmrec_5pages_10parse_page(CYTHON_UNUSED PyObject *__p
 */
       }
 
-      /* "dmrec/pages.py":273
+      /* "dmrec/pages.py":277
  *                 p.bad_slots += 1
  *                 continue
  *             length, deleted = _row_state_word(pg, r_off, page_size)             # <<<<<<<<<<<<<<
@@ -9100,7 +9108,7 @@ static PyObject *__pyx_pf_5dmrec_5pages_10parse_page(CYTHON_UNUSED PyObject *__p
  *                 p.bad_slots += 1
 */
       __pyx_t_1 = NULL;
-      __Pyx_GetModuleGlobalName(__pyx_t_15, __pyx_mstate_global->__pyx_n_u_row_state_word); if (unlikely(!__pyx_t_15)) __PYX_ERR(0, 273, __pyx_L1_error)
+      __Pyx_GetModuleGlobalName(__pyx_t_15, __pyx_mstate_global->__pyx_n_u_row_state_word); if (unlikely(!__pyx_t_15)) __PYX_ERR(0, 277, __pyx_L1_error)
       __Pyx_GOTREF(__pyx_t_15);
       __pyx_t_10 = 1;
       #if CYTHON_UNPACK_METHODS
@@ -9119,7 +9127,7 @@ static PyObject *__pyx_pf_5dmrec_5pages_10parse_page(CYTHON_UNUSED PyObject *__p
         __pyx_t_9 = __Pyx_PyObject_FastCall((PyObject*)__pyx_t_15, __pyx_callargs+__pyx_t_10, (4-__pyx_t_10) | (__pyx_t_10*__Pyx_PY_VECTORCALL_ARGUMENTS_OFFSET));
         __Pyx_XDECREF(__pyx_t_1); __pyx_t_1 = 0;
         __Pyx_DECREF(__pyx_t_15); __pyx_t_15 = 0;
-        if (unlikely(!__pyx_t_9)) __PYX_ERR(0, 273, __pyx_L1_error)
+        if (unlikely(!__pyx_t_9)) __PYX_ERR(0, 277, __pyx_L1_error)
         __Pyx_GOTREF(__pyx_t_9);
       }
       if ((likely(PyTuple_CheckExact(__pyx_t_9))) || (PyList_CheckExact(__pyx_t_9))) {
@@ -9128,7 +9136,7 @@ static PyObject *__pyx_pf_5dmrec_5pages_10parse_page(CYTHON_UNUSED PyObject *__p
         if (unlikely(size != 2)) {
           if (size > 2) __Pyx_RaiseTooManyValuesError(2);
           else if (size >= 0) __Pyx_RaiseNeedMoreValuesError(size);
-          __PYX_ERR(0, 273, __pyx_L1_error)
+          __PYX_ERR(0, 277, __pyx_L1_error)
         }
         #if CYTHON_ASSUME_SAFE_MACROS && !CYTHON_AVOID_BORROWED_REFS
         if (likely(PyTuple_CheckExact(sequence))) {
@@ -9138,58 +9146,58 @@ static PyObject *__pyx_pf_5dmrec_5pages_10parse_page(CYTHON_UNUSED PyObject *__p
           __Pyx_INCREF(__pyx_t_1);
         } else {
           __pyx_t_15 = __Pyx_PyList_GET_ITEM_REF(sequence, 0, __Pyx_ReferenceSharing_SharedReference);
-          if (unlikely(!__pyx_t_15)) __PYX_ERR(0, 273, __pyx_L1_error)
+          if (unlikely(!__pyx_t_15)) __PYX_ERR(0, 277, __pyx_L1_error)
           __Pyx_XGOTREF(__pyx_t_15);
           __pyx_t_1 = __Pyx_PyList_GET_ITEM_REF(sequence, 1, __Pyx_ReferenceSharing_SharedReference);
-          if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 273, __pyx_L1_error)
+          if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 277, __pyx_L1_error)
           __Pyx_XGOTREF(__pyx_t_1);
         }
         #else
-        __pyx_t_15 = __Pyx_PySequence_ITEM(sequence, 0); if (unlikely(!__pyx_t_15)) __PYX_ERR(0, 273, __pyx_L1_error)
+        __pyx_t_15 = __Pyx_PySequence_ITEM(sequence, 0); if (unlikely(!__pyx_t_15)) __PYX_ERR(0, 277, __pyx_L1_error)
         __Pyx_GOTREF(__pyx_t_15);
-        __pyx_t_1 = __Pyx_PySequence_ITEM(sequence, 1); if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 273, __pyx_L1_error)
+        __pyx_t_1 = __Pyx_PySequence_ITEM(sequence, 1); if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 277, __pyx_L1_error)
         __Pyx_GOTREF(__pyx_t_1);
         #endif
         __Pyx_DECREF(__pyx_t_9); __pyx_t_9 = 0;
       } else {
         Py_ssize_t index = -1;
-        __pyx_t_14 = PyObject_GetIter(__pyx_t_9); if (unlikely(!__pyx_t_14)) __PYX_ERR(0, 273, __pyx_L1_error)
+        __pyx_t_14 = PyObject_GetIter(__pyx_t_9); if (unlikely(!__pyx_t_14)) __PYX_ERR(0, 277, __pyx_L1_error)
         __Pyx_GOTREF(__pyx_t_14);
         __Pyx_DECREF(__pyx_t_9); __pyx_t_9 = 0;
         __pyx_t_12 = (CYTHON_COMPILING_IN_LIMITED_API) ? PyIter_Next : __Pyx_PyObject_GetIterNextFunc(__pyx_t_14);
-        index = 0; __pyx_t_15 = __pyx_t_12(__pyx_t_14); if (unlikely(!__pyx_t_15)) goto __pyx_L35_unpacking_failed;
+        index = 0; __pyx_t_15 = __pyx_t_12(__pyx_t_14); if (unlikely(!__pyx_t_15)) goto __pyx_L37_unpacking_failed;
         __Pyx_GOTREF(__pyx_t_15);
-        index = 1; __pyx_t_1 = __pyx_t_12(__pyx_t_14); if (unlikely(!__pyx_t_1)) goto __pyx_L35_unpacking_failed;
+        index = 1; __pyx_t_1 = __pyx_t_12(__pyx_t_14); if (unlikely(!__pyx_t_1)) goto __pyx_L37_unpacking_failed;
         __Pyx_GOTREF(__pyx_t_1);
-        if (__Pyx_IternextUnpackEndCheck(__pyx_t_12(__pyx_t_14), 2) < (0)) __PYX_ERR(0, 273, __pyx_L1_error)
+        if (__Pyx_IternextUnpackEndCheck(__pyx_t_12(__pyx_t_14), 2) < (0)) __PYX_ERR(0, 277, __pyx_L1_error)
         __pyx_t_12 = NULL;
         __Pyx_DECREF(__pyx_t_14); __pyx_t_14 = 0;
-        goto __pyx_L36_unpacking_done;
-        __pyx_L35_unpacking_failed:;
+        goto __pyx_L38_unpacking_done;
+        __pyx_L37_unpacking_failed:;
         __Pyx_DECREF(__pyx_t_14); __pyx_t_14 = 0;
         __pyx_t_12 = NULL;
         if (__Pyx_IterFinish() == 0) __Pyx_RaiseNeedMoreValuesError(index);
-        __PYX_ERR(0, 273, __pyx_L1_error)
-        __pyx_L36_unpacking_done:;
+        __PYX_ERR(0, 277, __pyx_L1_error)
+        __pyx_L38_unpacking_done:;
       }
       __Pyx_XDECREF_SET(__pyx_v_length, __pyx_t_15);
       __pyx_t_15 = 0;
       __Pyx_XDECREF_SET(__pyx_v_deleted, __pyx_t_1);
       __pyx_t_1 = 0;
 
-      /* "dmrec/pages.py":274
+      /* "dmrec/pages.py":278
  *                 continue
  *             length, deleted = _row_state_word(pg, r_off, page_size)
  *             if length < TRX_TAIL_SIZE + 1 or r_off + length > slot_start:             # <<<<<<<<<<<<<<
  *                 p.bad_slots += 1
  *                 continue
 */
-      __Pyx_GetModuleGlobalName(__pyx_t_9, __pyx_mstate_global->__pyx_n_u_TRX_TAIL_SIZE); if (unlikely(!__pyx_t_9)) __PYX_ERR(0, 274, __pyx_L1_error)
+      __Pyx_GetModuleGlobalName(__pyx_t_9, __pyx_mstate_global->__pyx_n_u_TRX_TAIL_SIZE); if (unlikely(!__pyx_t_9)) __PYX_ERR(0, 278, __pyx_L1_error)
       __Pyx_GOTREF(__pyx_t_9);
-      __pyx_t_1 = __Pyx_PyLong_AddObjC(__pyx_t_9, __pyx_mstate_global->__pyx_int_1, 1, 0, 0); if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 274, __pyx_L1_error)
+      __pyx_t_1 = __Pyx_PyLong_AddObjC(__pyx_t_9, __pyx_mstate_global->__pyx_int_1, 1, 0, 0); if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 278, __pyx_L1_error)
       __Pyx_GOTREF(__pyx_t_1);
       __Pyx_DECREF(__pyx_t_9); __pyx_t_9 = 0;
-      __pyx_t_4 = __Pyx_PyObject_CompareBoolLt_object_object(__pyx_v_length, __pyx_t_1, Py_LT); if (unlikely((__pyx_t_4 < 0))) __PYX_ERR(0, 274, __pyx_L1_error)
+      __pyx_t_4 = __Pyx_PyObject_CompareBoolLt_object_object(__pyx_v_length, __pyx_t_1, Py_LT); if (unlikely((__pyx_t_4 < 0))) __PYX_ERR(0, 278, __pyx_L1_error)
       __Pyx_DECREF(__pyx_t_1); __pyx_t_1 = 0;
       if (!__pyx_t_4) {
 
@@ -9197,44 +9205,44 @@ static PyObject *__pyx_pf_5dmrec_5pages_10parse_page(CYTHON_UNUSED PyObject *__p
 
         __pyx_t_13 = __pyx_t_4;
 
-        goto __pyx_L38_bool_binop_done;
+        goto __pyx_L40_bool_binop_done;
       }
-      __pyx_t_1 = __Pyx_PyNumber_Add_object_object(__pyx_v_r_off, __pyx_v_length); if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 274, __pyx_L1_error)
+      __pyx_t_1 = __Pyx_PyNumber_Add_object_object(__pyx_v_r_off, __pyx_v_length); if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 278, __pyx_L1_error)
       __Pyx_GOTREF(__pyx_t_1);
-      __pyx_t_4 = __Pyx_PyObject_CompareBoolGt_object_object(__pyx_t_1, __pyx_v_slot_start, Py_GT); if (unlikely((__pyx_t_4 < 0))) __PYX_ERR(0, 274, __pyx_L1_error)
+      __pyx_t_4 = __Pyx_PyObject_CompareBoolGt_object_object(__pyx_t_1, __pyx_v_slot_start, Py_GT); if (unlikely((__pyx_t_4 < 0))) __PYX_ERR(0, 278, __pyx_L1_error)
       __Pyx_DECREF(__pyx_t_1); __pyx_t_1 = 0;
 
       __pyx_t_13 = __pyx_t_4;
 
-      __pyx_L38_bool_binop_done:;
+      __pyx_L40_bool_binop_done:;
       if (__pyx_t_13) {
 
 
-        /* "dmrec/pages.py":275
+        /* "dmrec/pages.py":279
  *             length, deleted = _row_state_word(pg, r_off, page_size)
  *             if length < TRX_TAIL_SIZE + 1 or r_off + length > slot_start:
  *                 p.bad_slots += 1             # <<<<<<<<<<<<<<
  *                 continue
  *             body = pg[r_off + ROW_HEADER_SIZE:r_off + length]
 */
-        __pyx_t_1 = __Pyx_PyObject_GetAttrStr(__pyx_v_p, __pyx_mstate_global->__pyx_n_u_bad_slots); if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 275, __pyx_L1_error)
+        __pyx_t_1 = __Pyx_PyObject_GetAttrStr(__pyx_v_p, __pyx_mstate_global->__pyx_n_u_bad_slots); if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 279, __pyx_L1_error)
         __Pyx_GOTREF(__pyx_t_1);
-        __pyx_t_9 = __Pyx_PyLong_AddObjC(__pyx_t_1, __pyx_mstate_global->__pyx_int_1, 1, 1, 0); if (unlikely(!__pyx_t_9)) __PYX_ERR(0, 275, __pyx_L1_error)
+        __pyx_t_9 = __Pyx_PyLong_AddObjC(__pyx_t_1, __pyx_mstate_global->__pyx_int_1, 1, 1, 0); if (unlikely(!__pyx_t_9)) __PYX_ERR(0, 279, __pyx_L1_error)
         __Pyx_GOTREF(__pyx_t_9);
         __Pyx_DECREF(__pyx_t_1); __pyx_t_1 = 0;
-        if (__Pyx_PyObject_SetAttrStr(__pyx_v_p, __pyx_mstate_global->__pyx_n_u_bad_slots, __pyx_t_9) < (0)) __PYX_ERR(0, 275, __pyx_L1_error)
+        if (__Pyx_PyObject_SetAttrStr(__pyx_v_p, __pyx_mstate_global->__pyx_n_u_bad_slots, __pyx_t_9) < (0)) __PYX_ERR(0, 279, __pyx_L1_error)
         __Pyx_DECREF(__pyx_t_9); __pyx_t_9 = 0;
 
-        /* "dmrec/pages.py":276
+        /* "dmrec/pages.py":280
  *             if length < TRX_TAIL_SIZE + 1 or r_off + length > slot_start:
  *                 p.bad_slots += 1
  *                 continue             # <<<<<<<<<<<<<<
  *             body = pg[r_off + ROW_HEADER_SIZE:r_off + length]
  *             p.rows.append({"offset": r_off, "length": length,
 */
-        goto __pyx_L30_continue;
+        goto __pyx_L32_continue;
 
-        /* "dmrec/pages.py":274
+        /* "dmrec/pages.py":278
  *                 continue
  *             length, deleted = _row_state_word(pg, r_off, page_size)
  *             if length < TRX_TAIL_SIZE + 1 or r_off + length > slot_start:             # <<<<<<<<<<<<<<
@@ -9243,16 +9251,16 @@ static PyObject *__pyx_pf_5dmrec_5pages_10parse_page(CYTHON_UNUSED PyObject *__p
 */
       }
 
-      /* "dmrec/pages.py":277
+      /* "dmrec/pages.py":281
  *                 p.bad_slots += 1
  *                 continue
  *             body = pg[r_off + ROW_HEADER_SIZE:r_off + length]             # <<<<<<<<<<<<<<
  *             p.rows.append({"offset": r_off, "length": length,
  *                            "deleted": deleted, "body": body, "slot": i})
 */
-      __Pyx_GetModuleGlobalName(__pyx_t_9, __pyx_mstate_global->__pyx_n_u_ROW_HEADER_SIZE); if (unlikely(!__pyx_t_9)) __PYX_ERR(0, 277, __pyx_L1_error)
+      __Pyx_GetModuleGlobalName(__pyx_t_9, __pyx_mstate_global->__pyx_n_u_ROW_HEADER_SIZE); if (unlikely(!__pyx_t_9)) __PYX_ERR(0, 281, __pyx_L1_error)
       __Pyx_GOTREF(__pyx_t_9);
-      __pyx_t_1 = __Pyx_PyNumber_Add_object_object(__pyx_v_r_off, __pyx_t_9); if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 277, __pyx_L1_error)
+      __pyx_t_1 = __Pyx_PyNumber_Add_object_object(__pyx_v_r_off, __pyx_t_9); if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 281, __pyx_L1_error)
       __Pyx_GOTREF(__pyx_t_1);
       __Pyx_DECREF(__pyx_t_9); __pyx_t_9 = 0;
       __pyx_t_13 = (__pyx_t_1 == Py_None);
@@ -9260,88 +9268,88 @@ static PyObject *__pyx_pf_5dmrec_5pages_10parse_page(CYTHON_UNUSED PyObject *__p
 
         __pyx_t_6 = 0;
       } else {
-        __pyx_t_2 = __Pyx_PyIndex_AsSsize_t(__pyx_t_1); if (unlikely((__pyx_t_2 == (Py_ssize_t)-1) && PyErr_Occurred())) __PYX_ERR(0, 277, __pyx_L1_error)
+        __pyx_t_2 = __Pyx_PyIndex_AsSsize_t(__pyx_t_1); if (unlikely((__pyx_t_2 == (Py_ssize_t)-1) && PyErr_Occurred())) __PYX_ERR(0, 281, __pyx_L1_error)
         __pyx_t_6 = __pyx_t_2;
       }
 
       __Pyx_DECREF(__pyx_t_1); __pyx_t_1 = 0;
-      __pyx_t_1 = __Pyx_PyNumber_Add_object_object(__pyx_v_r_off, __pyx_v_length); if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 277, __pyx_L1_error)
+      __pyx_t_1 = __Pyx_PyNumber_Add_object_object(__pyx_v_r_off, __pyx_v_length); if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 281, __pyx_L1_error)
       __Pyx_GOTREF(__pyx_t_1);
       __pyx_t_13 = (__pyx_t_1 == Py_None);
       if (__pyx_t_13) {
 
         __pyx_t_2 = PY_SSIZE_T_MAX;
       } else {
-        __pyx_t_7 = __Pyx_PyIndex_AsSsize_t(__pyx_t_1); if (unlikely((__pyx_t_7 == (Py_ssize_t)-1) && PyErr_Occurred())) __PYX_ERR(0, 277, __pyx_L1_error)
+        __pyx_t_7 = __Pyx_PyIndex_AsSsize_t(__pyx_t_1); if (unlikely((__pyx_t_7 == (Py_ssize_t)-1) && PyErr_Occurred())) __PYX_ERR(0, 281, __pyx_L1_error)
         __pyx_t_2 = __pyx_t_7;
       }
 
       __Pyx_DECREF(__pyx_t_1); __pyx_t_1 = 0;
-      __pyx_t_1 = PySequence_GetSlice(__pyx_v_pg, __pyx_t_6, __pyx_t_2); if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 277, __pyx_L1_error)
+      __pyx_t_1 = PySequence_GetSlice(__pyx_v_pg, __pyx_t_6, __pyx_t_2); if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 281, __pyx_L1_error)
       __Pyx_GOTREF(__pyx_t_1);
 
 
       __Pyx_XDECREF_SET(__pyx_v_body, ((PyObject*)__pyx_t_1));
       __pyx_t_1 = 0;
 
-      /* "dmrec/pages.py":278
+      /* "dmrec/pages.py":282
  *                 continue
  *             body = pg[r_off + ROW_HEADER_SIZE:r_off + length]
  *             p.rows.append({"offset": r_off, "length": length,             # <<<<<<<<<<<<<<
  *                            "deleted": deleted, "body": body, "slot": i})
  *         if p.bad_slots < n_slot and p.rows:
 */
-      __pyx_t_1 = __Pyx_PyObject_GetAttrStr(__pyx_v_p, __pyx_mstate_global->__pyx_n_u_rows); if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 278, __pyx_L1_error)
+      __pyx_t_1 = __Pyx_PyObject_GetAttrStr(__pyx_v_p, __pyx_mstate_global->__pyx_n_u_rows); if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 282, __pyx_L1_error)
       __Pyx_GOTREF(__pyx_t_1);
-      __pyx_t_9 = __Pyx_PyDict_NewPresized(5); if (unlikely(!__pyx_t_9)) __PYX_ERR(0, 278, __pyx_L1_error)
+      __pyx_t_9 = __Pyx_PyDict_NewPresized(5); if (unlikely(!__pyx_t_9)) __PYX_ERR(0, 282, __pyx_L1_error)
       __Pyx_GOTREF(__pyx_t_9);
-      if (PyDict_SetItem(__pyx_t_9, __pyx_mstate_global->__pyx_n_u_offset, __pyx_v_r_off) < (0)) __PYX_ERR(0, 278, __pyx_L1_error)
-      if (PyDict_SetItem(__pyx_t_9, __pyx_mstate_global->__pyx_n_u_length, __pyx_v_length) < (0)) __PYX_ERR(0, 278, __pyx_L1_error)
+      if (PyDict_SetItem(__pyx_t_9, __pyx_mstate_global->__pyx_n_u_offset, __pyx_v_r_off) < (0)) __PYX_ERR(0, 282, __pyx_L1_error)
+      if (PyDict_SetItem(__pyx_t_9, __pyx_mstate_global->__pyx_n_u_length, __pyx_v_length) < (0)) __PYX_ERR(0, 282, __pyx_L1_error)
 
-      /* "dmrec/pages.py":279
+      /* "dmrec/pages.py":283
  *             body = pg[r_off + ROW_HEADER_SIZE:r_off + length]
  *             p.rows.append({"offset": r_off, "length": length,
  *                            "deleted": deleted, "body": body, "slot": i})             # <<<<<<<<<<<<<<
  *         if p.bad_slots < n_slot and p.rows:
  *             return p
 */
-      if (PyDict_SetItem(__pyx_t_9, __pyx_mstate_global->__pyx_n_u_deleted, __pyx_v_deleted) < (0)) __PYX_ERR(0, 278, __pyx_L1_error)
-      if (PyDict_SetItem(__pyx_t_9, __pyx_mstate_global->__pyx_n_u_body, __pyx_v_body) < (0)) __PYX_ERR(0, 278, __pyx_L1_error)
-      if (PyDict_SetItem(__pyx_t_9, __pyx_mstate_global->__pyx_n_u_slot, __pyx_v_i) < (0)) __PYX_ERR(0, 278, __pyx_L1_error)
+      if (PyDict_SetItem(__pyx_t_9, __pyx_mstate_global->__pyx_n_u_deleted, __pyx_v_deleted) < (0)) __PYX_ERR(0, 282, __pyx_L1_error)
+      if (PyDict_SetItem(__pyx_t_9, __pyx_mstate_global->__pyx_n_u_body, __pyx_v_body) < (0)) __PYX_ERR(0, 282, __pyx_L1_error)
+      if (PyDict_SetItem(__pyx_t_9, __pyx_mstate_global->__pyx_n_u_slot, __pyx_v_i) < (0)) __PYX_ERR(0, 282, __pyx_L1_error)
 
-      /* "dmrec/pages.py":278
+      /* "dmrec/pages.py":282
  *                 continue
  *             body = pg[r_off + ROW_HEADER_SIZE:r_off + length]
  *             p.rows.append({"offset": r_off, "length": length,             # <<<<<<<<<<<<<<
  *                            "deleted": deleted, "body": body, "slot": i})
  *         if p.bad_slots < n_slot and p.rows:
 */
-      __pyx_t_17 = __Pyx_PyObject_Append(__pyx_t_1, __pyx_t_9); if (unlikely(__pyx_t_17 == ((int)-1))) __PYX_ERR(0, 278, __pyx_L1_error)
+      __pyx_t_17 = __Pyx_PyObject_Append(__pyx_t_1, __pyx_t_9); if (unlikely(__pyx_t_17 == ((int)-1))) __PYX_ERR(0, 282, __pyx_L1_error)
       __Pyx_DECREF(__pyx_t_1); __pyx_t_1 = 0;
       __Pyx_DECREF(__pyx_t_9); __pyx_t_9 = 0;
 
 
-      /* "dmrec/pages.py":268
+      /* "dmrec/pages.py":272
  *         return p
  *     if free_row_head != 0xFFFF:
  *         for i in range(n_slot):             # <<<<<<<<<<<<<<
  *             r_off = struct.unpack_from("<H", pg, slot_start + i * 2)[0]
  *             if r_off < ROW_AREA_START or r_off >= slot_start:
 */
-      __pyx_L30_continue:;
+      __pyx_L32_continue:;
     }
     __Pyx_DECREF(__pyx_t_3); __pyx_t_3 = 0;
 
-    /* "dmrec/pages.py":280
+    /* "dmrec/pages.py":284
  *             p.rows.append({"offset": r_off, "length": length,
  *                            "deleted": deleted, "body": body, "slot": i})
  *         if p.bad_slots < n_slot and p.rows:             # <<<<<<<<<<<<<<
  *             return p
  *     if n_rec:
 */
-    __pyx_t_3 = __Pyx_PyObject_GetAttrStr(__pyx_v_p, __pyx_mstate_global->__pyx_n_u_bad_slots); if (unlikely(!__pyx_t_3)) __PYX_ERR(0, 280, __pyx_L1_error)
+    __pyx_t_3 = __Pyx_PyObject_GetAttrStr(__pyx_v_p, __pyx_mstate_global->__pyx_n_u_bad_slots); if (unlikely(!__pyx_t_3)) __PYX_ERR(0, 284, __pyx_L1_error)
     __Pyx_GOTREF(__pyx_t_3);
-    __pyx_t_4 = __Pyx_PyObject_CompareBoolLt_object_object(__pyx_t_3, __pyx_v_n_slot, Py_LT); if (unlikely((__pyx_t_4 < 0))) __PYX_ERR(0, 280, __pyx_L1_error)
+    __pyx_t_4 = __Pyx_PyObject_CompareBoolLt_object_object(__pyx_t_3, __pyx_v_n_slot, Py_LT); if (unlikely((__pyx_t_4 < 0))) __PYX_ERR(0, 284, __pyx_L1_error)
     __Pyx_DECREF(__pyx_t_3); __pyx_t_3 = 0;
     if (__pyx_t_4) {
 
@@ -9349,20 +9357,20 @@ static PyObject *__pyx_pf_5dmrec_5pages_10parse_page(CYTHON_UNUSED PyObject *__p
 
       __pyx_t_13 = __pyx_t_4;
 
-      goto __pyx_L42_bool_binop_done;
+      goto __pyx_L44_bool_binop_done;
     }
-    __pyx_t_3 = __Pyx_PyObject_GetAttrStr(__pyx_v_p, __pyx_mstate_global->__pyx_n_u_rows); if (unlikely(!__pyx_t_3)) __PYX_ERR(0, 280, __pyx_L1_error)
+    __pyx_t_3 = __Pyx_PyObject_GetAttrStr(__pyx_v_p, __pyx_mstate_global->__pyx_n_u_rows); if (unlikely(!__pyx_t_3)) __PYX_ERR(0, 284, __pyx_L1_error)
     __Pyx_GOTREF(__pyx_t_3);
-    __pyx_t_4 = __Pyx_PyObject_IsTrue(__pyx_t_3); if (unlikely((__pyx_t_4 < 0))) __PYX_ERR(0, 280, __pyx_L1_error)
+    __pyx_t_4 = __Pyx_PyObject_IsTrue(__pyx_t_3); if (unlikely((__pyx_t_4 < 0))) __PYX_ERR(0, 284, __pyx_L1_error)
     __Pyx_DECREF(__pyx_t_3); __pyx_t_3 = 0;
 
     __pyx_t_13 = __pyx_t_4;
 
-    __pyx_L42_bool_binop_done:;
+    __pyx_L44_bool_binop_done:;
     if (__pyx_t_13) {
 
 
-      /* "dmrec/pages.py":281
+      /* "dmrec/pages.py":285
  *                            "deleted": deleted, "body": body, "slot": i})
  *         if p.bad_slots < n_slot and p.rows:
  *             return p             # <<<<<<<<<<<<<<
@@ -9380,7 +9388,7 @@ static PyObject *__pyx_pf_5dmrec_5pages_10parse_page(CYTHON_UNUSED PyObject *__p
       }
       goto __pyx_L0;
 
-      /* "dmrec/pages.py":280
+      /* "dmrec/pages.py":284
  *             p.rows.append({"offset": r_off, "length": length,
  *                            "deleted": deleted, "body": body, "slot": i})
  *         if p.bad_slots < n_slot and p.rows:             # <<<<<<<<<<<<<<
@@ -9389,7 +9397,7 @@ static PyObject *__pyx_pf_5dmrec_5pages_10parse_page(CYTHON_UNUSED PyObject *__p
 */
     }
 
-    /* "dmrec/pages.py":267
+    /* "dmrec/pages.py":271
  *         p.bad_slots = 0
  *         return p
  *     if free_row_head != 0xFFFF:             # <<<<<<<<<<<<<<
@@ -9398,18 +9406,18 @@ static PyObject *__pyx_pf_5dmrec_5pages_10parse_page(CYTHON_UNUSED PyObject *__p
 */
   }
 
-  /* "dmrec/pages.py":282
+  /* "dmrec/pages.py":286
  *         if p.bad_slots < n_slot and p.rows:
  *             return p
  *     if n_rec:             # <<<<<<<<<<<<<<
  *         p.rows = _chain_rows(pg, free_end)
  *     return p
 */
-  __pyx_t_13 = __Pyx_PyObject_IsTrue(__pyx_v_n_rec); if (unlikely((__pyx_t_13 < 0))) __PYX_ERR(0, 282, __pyx_L1_error)
+  __pyx_t_13 = __Pyx_PyObject_IsTrue(__pyx_v_n_rec); if (unlikely((__pyx_t_13 < 0))) __PYX_ERR(0, 286, __pyx_L1_error)
   if (__pyx_t_13) {
 
 
-    /* "dmrec/pages.py":283
+    /* "dmrec/pages.py":287
  *             return p
  *     if n_rec:
  *         p.rows = _chain_rows(pg, free_end)             # <<<<<<<<<<<<<<
@@ -9417,7 +9425,7 @@ static PyObject *__pyx_pf_5dmrec_5pages_10parse_page(CYTHON_UNUSED PyObject *__p
  * 
 */
     __pyx_t_9 = NULL;
-    __Pyx_GetModuleGlobalName(__pyx_t_1, __pyx_mstate_global->__pyx_n_u_chain_rows); if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 283, __pyx_L1_error)
+    __Pyx_GetModuleGlobalName(__pyx_t_1, __pyx_mstate_global->__pyx_n_u_chain_rows); if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 287, __pyx_L1_error)
     __Pyx_GOTREF(__pyx_t_1);
     __pyx_t_10 = 1;
     #if CYTHON_UNPACK_METHODS
@@ -9436,13 +9444,13 @@ static PyObject *__pyx_pf_5dmrec_5pages_10parse_page(CYTHON_UNUSED PyObject *__p
       __pyx_t_3 = __Pyx_PyObject_FastCall((PyObject*)__pyx_t_1, __pyx_callargs+__pyx_t_10, (3-__pyx_t_10) | (__pyx_t_10*__Pyx_PY_VECTORCALL_ARGUMENTS_OFFSET));
       __Pyx_XDECREF(__pyx_t_9); __pyx_t_9 = 0;
       __Pyx_DECREF(__pyx_t_1); __pyx_t_1 = 0;
-      if (unlikely(!__pyx_t_3)) __PYX_ERR(0, 283, __pyx_L1_error)
+      if (unlikely(!__pyx_t_3)) __PYX_ERR(0, 287, __pyx_L1_error)
       __Pyx_GOTREF(__pyx_t_3);
     }
-    if (__Pyx_PyObject_SetAttrStr(__pyx_v_p, __pyx_mstate_global->__pyx_n_u_rows, __pyx_t_3) < (0)) __PYX_ERR(0, 283, __pyx_L1_error)
+    if (__Pyx_PyObject_SetAttrStr(__pyx_v_p, __pyx_mstate_global->__pyx_n_u_rows, __pyx_t_3) < (0)) __PYX_ERR(0, 287, __pyx_L1_error)
     __Pyx_DECREF(__pyx_t_3); __pyx_t_3 = 0;
 
-    /* "dmrec/pages.py":282
+    /* "dmrec/pages.py":286
  *         if p.bad_slots < n_slot and p.rows:
  *             return p
  *     if n_rec:             # <<<<<<<<<<<<<<
@@ -9451,7 +9459,7 @@ static PyObject *__pyx_pf_5dmrec_5pages_10parse_page(CYTHON_UNUSED PyObject *__p
 */
   }
 
-  /* "dmrec/pages.py":284
+  /* "dmrec/pages.py":288
  *     if n_rec:
  *         p.rows = _chain_rows(pg, free_end)
  *     return p             # <<<<<<<<<<<<<<
@@ -9518,7 +9526,7 @@ static PyObject *__pyx_pf_5dmrec_5pages_10parse_page(CYTHON_UNUSED PyObject *__p
 }
 static PyObject *__pyx_gb_5dmrec_5pages_14generator(__pyx_CoroutineObject *__pyx_generator, CYTHON_UNUSED PyThreadState *__pyx_tstate, PyObject *__pyx_sent_value); /* proto */
 
-/* "dmrec/pages.py":287
+/* "dmrec/pages.py":291
  * 
  * 
  * def iter_pages(data: bytes, page_size: int, protected: bool = False):             # <<<<<<<<<<<<<<
@@ -9568,56 +9576,56 @@ PyObject *__pyx_args, PyObject *__pyx_kwds
   {
     PyObject ** const __pyx_pyargnames[] = {&__pyx_mstate_global->__pyx_n_u_data,&__pyx_mstate_global->__pyx_n_u_page_size,&__pyx_mstate_global->__pyx_n_u_protected,0};
     const Py_ssize_t __pyx_kwds_len = (__pyx_kwds) ? __Pyx_NumKwargs_FASTCALL(__pyx_kwds) : 0;
-    if (unlikely(__pyx_kwds_len < 0)) __PYX_ERR(0, 287, __pyx_L3_error)
+    if (unlikely(__pyx_kwds_len < 0)) __PYX_ERR(0, 291, __pyx_L3_error)
     if (__pyx_kwds_len > 0) {
       switch (__pyx_nargs) {
         case  3:
         values[2] = __Pyx_ArgRef_FASTCALL(__pyx_args, 2);
-        if (!CYTHON_ASSUME_SAFE_MACROS && unlikely(!values[2])) __PYX_ERR(0, 287, __pyx_L3_error)
+        if (!CYTHON_ASSUME_SAFE_MACROS && unlikely(!values[2])) __PYX_ERR(0, 291, __pyx_L3_error)
         CYTHON_FALLTHROUGH;
         case  2:
         values[1] = __Pyx_ArgRef_FASTCALL(__pyx_args, 1);
-        if (!CYTHON_ASSUME_SAFE_MACROS && unlikely(!values[1])) __PYX_ERR(0, 287, __pyx_L3_error)
+        if (!CYTHON_ASSUME_SAFE_MACROS && unlikely(!values[1])) __PYX_ERR(0, 291, __pyx_L3_error)
         CYTHON_FALLTHROUGH;
         case  1:
         values[0] = __Pyx_ArgRef_FASTCALL(__pyx_args, 0);
-        if (!CYTHON_ASSUME_SAFE_MACROS && unlikely(!values[0])) __PYX_ERR(0, 287, __pyx_L3_error)
+        if (!CYTHON_ASSUME_SAFE_MACROS && unlikely(!values[0])) __PYX_ERR(0, 291, __pyx_L3_error)
         CYTHON_FALLTHROUGH;
         case  0: break;
         default: goto __pyx_L5_argtuple_error;
       }
       const Py_ssize_t kwd_pos_args = __pyx_nargs;
-      if (__Pyx_ParseKeywords(__pyx_kwds, __pyx_kwvalues, __pyx_pyargnames, 0, values, kwd_pos_args, __pyx_kwds_len, "iter_pages", 0) < (0)) __PYX_ERR(0, 287, __pyx_L3_error)
+      if (__Pyx_ParseKeywords(__pyx_kwds, __pyx_kwvalues, __pyx_pyargnames, 0, values, kwd_pos_args, __pyx_kwds_len, "iter_pages", 0) < (0)) __PYX_ERR(0, 291, __pyx_L3_error)
       for (Py_ssize_t i = __pyx_nargs; i < 2; i++) {
-        if (unlikely(!values[i])) { __Pyx_RaiseArgtupleInvalid("iter_pages", 0, 2, 3, i); __PYX_ERR(0, 287, __pyx_L3_error) }
+        if (unlikely(!values[i])) { __Pyx_RaiseArgtupleInvalid("iter_pages", 0, 2, 3, i); __PYX_ERR(0, 291, __pyx_L3_error) }
       }
     } else {
       switch (__pyx_nargs) {
         case  3:
         values[2] = __Pyx_ArgRef_FASTCALL(__pyx_args, 2);
-        if (!CYTHON_ASSUME_SAFE_MACROS && unlikely(!values[2])) __PYX_ERR(0, 287, __pyx_L3_error)
+        if (!CYTHON_ASSUME_SAFE_MACROS && unlikely(!values[2])) __PYX_ERR(0, 291, __pyx_L3_error)
         CYTHON_FALLTHROUGH;
         case  2:
         values[1] = __Pyx_ArgRef_FASTCALL(__pyx_args, 1);
-        if (!CYTHON_ASSUME_SAFE_MACROS && unlikely(!values[1])) __PYX_ERR(0, 287, __pyx_L3_error)
+        if (!CYTHON_ASSUME_SAFE_MACROS && unlikely(!values[1])) __PYX_ERR(0, 291, __pyx_L3_error)
         values[0] = __Pyx_ArgRef_FASTCALL(__pyx_args, 0);
-        if (!CYTHON_ASSUME_SAFE_MACROS && unlikely(!values[0])) __PYX_ERR(0, 287, __pyx_L3_error)
+        if (!CYTHON_ASSUME_SAFE_MACROS && unlikely(!values[0])) __PYX_ERR(0, 291, __pyx_L3_error)
         break;
         default: goto __pyx_L5_argtuple_error;
       }
     }
     __pyx_v_data = ((PyObject*)values[0]);
-    if (__Pyx_PyInt_FromNumber(&values[1], "page_size", 0) < (0)) __PYX_ERR(0, 287, __pyx_L3_error)
+    if (__Pyx_PyInt_FromNumber(&values[1], "page_size", 0) < (0)) __PYX_ERR(0, 291, __pyx_L3_error)
     __pyx_v_page_size = ((PyObject*)values[1]);
     if (values[2]) {
-      __pyx_v_protected = __Pyx_PyObject_IsTrue(values[2]); if (unlikely((__pyx_v_protected == (int)-1) && PyErr_Occurred())) __PYX_ERR(0, 287, __pyx_L3_error)
+      __pyx_v_protected = __Pyx_PyObject_IsTrue(values[2]); if (unlikely((__pyx_v_protected == (int)-1) && PyErr_Occurred())) __PYX_ERR(0, 291, __pyx_L3_error)
     } else {
       __pyx_v_protected = ((int)((int)0));
     }
   }
   goto __pyx_L6_skip;
   __pyx_L5_argtuple_error:;
-  __Pyx_RaiseArgtupleInvalid("iter_pages", 0, 2, 3, __pyx_nargs); __PYX_ERR(0, 287, __pyx_L3_error)
+  __Pyx_RaiseArgtupleInvalid("iter_pages", 0, 2, 3, __pyx_nargs); __PYX_ERR(0, 291, __pyx_L3_error)
   __pyx_L6_skip:;
   goto __pyx_L4_argument_unpacking_done;
   __pyx_L3_error:;
@@ -9628,8 +9636,8 @@ PyObject *__pyx_args, PyObject *__pyx_kwds
   __Pyx_RefNannyFinishContext();
   return NULL;
   __pyx_L4_argument_unpacking_done:;
-  if (unlikely(!__Pyx_ArgTypeTest(((PyObject *)__pyx_v_data), (&PyBytes_Type), 0, "data", 2))) __PYX_ERR(0, 287, __pyx_L1_error)
-  if (unlikely(!__Pyx_ArgTypeTest(((PyObject *)__pyx_v_page_size), (&PyLong_Type), 0, "page_size", 2))) __PYX_ERR(0, 287, __pyx_L1_error)
+  if (unlikely(!__Pyx_ArgTypeTest(((PyObject *)__pyx_v_data), (&PyBytes_Type), 0, "data", 2))) __PYX_ERR(0, 291, __pyx_L1_error)
+  if (unlikely(!__Pyx_ArgTypeTest(((PyObject *)__pyx_v_page_size), (&PyLong_Type), 0, "page_size", 2))) __PYX_ERR(0, 291, __pyx_L1_error)
   __pyx_r = __pyx_pf_5dmrec_5pages_12iter_pages(__pyx_self, __pyx_v_data, __pyx_v_page_size, __pyx_v_protected);
 
   /* function exit code */
@@ -9662,7 +9670,7 @@ static PyObject *__pyx_pf_5dmrec_5pages_12iter_pages(CYTHON_UNUSED PyObject *__p
   if (unlikely(!__pyx_cur_scope)) {
     __pyx_cur_scope = ((struct __pyx_obj_5dmrec_5pages___pyx_scope_struct_3_iter_pages *)Py_None);
     __Pyx_INCREF(Py_None);
-    __PYX_ERR(0, 287, __pyx_L1_error)
+    __PYX_ERR(0, 291, __pyx_L1_error)
   } else {
     __Pyx_GOTREF((PyObject *)__pyx_cur_scope);
   }
@@ -9676,7 +9684,7 @@ static PyObject *__pyx_pf_5dmrec_5pages_12iter_pages(CYTHON_UNUSED PyObject *__p
 
 
   {
-    __pyx_CoroutineObject *gen = __Pyx_Generator_New((__pyx_coroutine_body_t) __pyx_gb_5dmrec_5pages_14generator, ((PyObject *)__pyx_mstate_global->__pyx_codeobj_tab[4]), (PyObject *) __pyx_cur_scope, __pyx_mstate_global->__pyx_n_u_iter_pages, __pyx_mstate_global->__pyx_n_u_iter_pages, __pyx_mstate_global->__pyx_n_u_dmrec_pages); if (unlikely(!gen)) __PYX_ERR(0, 287, __pyx_L1_error)
+    __pyx_CoroutineObject *gen = __Pyx_Generator_New((__pyx_coroutine_body_t) __pyx_gb_5dmrec_5pages_14generator, ((PyObject *)__pyx_mstate_global->__pyx_codeobj_tab[4]), (PyObject *) __pyx_cur_scope, __pyx_mstate_global->__pyx_n_u_iter_pages, __pyx_mstate_global->__pyx_n_u_iter_pages, __pyx_mstate_global->__pyx_n_u_dmrec_pages); if (unlikely(!gen)) __PYX_ERR(0, 291, __pyx_L1_error)
     __Pyx_DECREF(__pyx_cur_scope);
     __Pyx_RefNannyFinishContext();
     return (PyObject *) gen;
@@ -9721,10 +9729,10 @@ static PyObject *__pyx_gb_5dmrec_5pages_14generator(__pyx_CoroutineObject *__pyx
   __pyx_L3_first_run:;
   if (unlikely(__pyx_sent_value != Py_None)) {
     if (unlikely(__pyx_sent_value)) PyErr_SetString(PyExc_TypeError, "can't send non-None value to a just-started generator");
-    __PYX_ERR(0, 287, __pyx_L1_error)
+    __PYX_ERR(0, 291, __pyx_L1_error)
   }
 
-  /* "dmrec/pages.py":289
+  /* "dmrec/pages.py":293
  * def iter_pages(data: bytes, page_size: int, protected: bool = False):
  *     """Yield (page_no_in_file, DMPage) for every plausible DM page."""
  *     for i in range(len(data) // page_size):             # <<<<<<<<<<<<<<
@@ -9732,11 +9740,11 @@ static PyObject *__pyx_gb_5dmrec_5pages_14generator(__pyx_CoroutineObject *__pyx
  *         if p is not None:
 */
   __pyx_t_2 = NULL;
-  __pyx_t_3 = __Pyx_PyBytes_GET_SIZE(__pyx_cur_scope->__pyx_v_data); if (unlikely(__pyx_t_3 == ((Py_ssize_t)-1))) __PYX_ERR(0, 289, __pyx_L1_error)
-  __pyx_t_4 = PyLong_FromSsize_t(__pyx_t_3); if (unlikely(!__pyx_t_4)) __PYX_ERR(0, 289, __pyx_L1_error)
+  __pyx_t_3 = __Pyx_PyBytes_GET_SIZE(__pyx_cur_scope->__pyx_v_data); if (unlikely(__pyx_t_3 == ((Py_ssize_t)-1))) __PYX_ERR(0, 293, __pyx_L1_error)
+  __pyx_t_4 = PyLong_FromSsize_t(__pyx_t_3); if (unlikely(!__pyx_t_4)) __PYX_ERR(0, 293, __pyx_L1_error)
   __Pyx_GOTREF(__pyx_t_4);
 
-  __pyx_t_5 = PyNumber_FloorDivide(__pyx_t_4, __pyx_cur_scope->__pyx_v_page_size); if (unlikely(!__pyx_t_5)) __PYX_ERR(0, 289, __pyx_L1_error)
+  __pyx_t_5 = PyNumber_FloorDivide(__pyx_t_4, __pyx_cur_scope->__pyx_v_page_size); if (unlikely(!__pyx_t_5)) __PYX_ERR(0, 293, __pyx_L1_error)
   __Pyx_GOTREF(__pyx_t_5);
   __Pyx_DECREF(__pyx_t_4); __pyx_t_4 = 0;
   __pyx_t_6 = 1;
@@ -9745,12 +9753,12 @@ static PyObject *__pyx_gb_5dmrec_5pages_14generator(__pyx_CoroutineObject *__pyx
     __pyx_t_1 = __Pyx_PyObject_FastCall((PyObject*)(&PyRange_Type), __pyx_callargs+__pyx_t_6, (2-__pyx_t_6) | (__pyx_t_6*__Pyx_PY_VECTORCALL_ARGUMENTS_OFFSET));
     __Pyx_XDECREF(__pyx_t_2); __pyx_t_2 = 0;
     __Pyx_DECREF(__pyx_t_5); __pyx_t_5 = 0;
-    if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 289, __pyx_L1_error)
+    if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 293, __pyx_L1_error)
     __Pyx_GOTREF(__pyx_t_1);
   }
-  __pyx_t_5 = PyObject_GetIter(__pyx_t_1); if (unlikely(!__pyx_t_5)) __PYX_ERR(0, 289, __pyx_L1_error)
+  __pyx_t_5 = PyObject_GetIter(__pyx_t_1); if (unlikely(!__pyx_t_5)) __PYX_ERR(0, 293, __pyx_L1_error)
   __Pyx_GOTREF(__pyx_t_5);
-  __pyx_t_7 = (CYTHON_COMPILING_IN_LIMITED_API) ? PyIter_Next : __Pyx_PyObject_GetIterNextFunc(__pyx_t_5); if (unlikely(!__pyx_t_7)) __PYX_ERR(0, 289, __pyx_L1_error)
+  __pyx_t_7 = (CYTHON_COMPILING_IN_LIMITED_API) ? PyIter_Next : __Pyx_PyObject_GetIterNextFunc(__pyx_t_5); if (unlikely(!__pyx_t_7)) __PYX_ERR(0, 293, __pyx_L1_error)
   __Pyx_DECREF(__pyx_t_1); __pyx_t_1 = 0;
   for (;;) {
     {
@@ -9758,20 +9766,20 @@ static PyObject *__pyx_gb_5dmrec_5pages_14generator(__pyx_CoroutineObject *__pyx
       if (unlikely(!__pyx_t_1)) {
         PyObject* exc_type = PyErr_Occurred();
         if (exc_type) {
-          if (unlikely(!__Pyx_PyErr_GivenExceptionMatches(exc_type, PyExc_StopIteration))) __PYX_ERR(0, 289, __pyx_L1_error)
+          if (unlikely(!__Pyx_PyErr_GivenExceptionMatches(exc_type, PyExc_StopIteration))) __PYX_ERR(0, 293, __pyx_L1_error)
           PyErr_Clear();
         }
         break;
       }
     }
     __Pyx_GOTREF(__pyx_t_1);
-    if (__Pyx_PyInt_FromNumber(&__pyx_t_1, NULL, 1) < (0)) __PYX_ERR(0, 289, __pyx_L1_error)
+    if (__Pyx_PyInt_FromNumber(&__pyx_t_1, NULL, 1) < (0)) __PYX_ERR(0, 293, __pyx_L1_error)
     __Pyx_XGOTREF(__pyx_cur_scope->__pyx_v_i);
     __Pyx_XDECREF_SET(__pyx_cur_scope->__pyx_v_i, ((PyObject*)__pyx_t_1));
     __Pyx_GIVEREF(__pyx_t_1);
     __pyx_t_1 = 0;
 
-    /* "dmrec/pages.py":290
+    /* "dmrec/pages.py":294
  *     """Yield (page_no_in_file, DMPage) for every plausible DM page."""
  *     for i in range(len(data) // page_size):
  *         p = parse_page(data, i * page_size, page_size, protected)             # <<<<<<<<<<<<<<
@@ -9779,11 +9787,11 @@ static PyObject *__pyx_gb_5dmrec_5pages_14generator(__pyx_CoroutineObject *__pyx
  *             yield i, p
 */
     __pyx_t_2 = NULL;
-    __Pyx_GetModuleGlobalName(__pyx_t_4, __pyx_mstate_global->__pyx_n_u_parse_page); if (unlikely(!__pyx_t_4)) __PYX_ERR(0, 290, __pyx_L1_error)
+    __Pyx_GetModuleGlobalName(__pyx_t_4, __pyx_mstate_global->__pyx_n_u_parse_page); if (unlikely(!__pyx_t_4)) __PYX_ERR(0, 294, __pyx_L1_error)
     __Pyx_GOTREF(__pyx_t_4);
-    __pyx_t_8 = __Pyx_PyNumber_Multiply_int_int(__pyx_cur_scope->__pyx_v_i, __pyx_cur_scope->__pyx_v_page_size); if (unlikely(!__pyx_t_8)) __PYX_ERR(0, 290, __pyx_L1_error)
+    __pyx_t_8 = __Pyx_PyNumber_Multiply_int_int(__pyx_cur_scope->__pyx_v_i, __pyx_cur_scope->__pyx_v_page_size); if (unlikely(!__pyx_t_8)) __PYX_ERR(0, 294, __pyx_L1_error)
     __Pyx_GOTREF(__pyx_t_8);
-    __pyx_t_9 = __Pyx_PyBool_FromLong(__pyx_cur_scope->__pyx_v_protected); if (unlikely(!__pyx_t_9)) __PYX_ERR(0, 290, __pyx_L1_error)
+    __pyx_t_9 = __Pyx_PyBool_FromLong(__pyx_cur_scope->__pyx_v_protected); if (unlikely(!__pyx_t_9)) __PYX_ERR(0, 294, __pyx_L1_error)
     __Pyx_GOTREF(__pyx_t_9);
     __pyx_t_6 = 1;
     #if CYTHON_UNPACK_METHODS
@@ -9804,7 +9812,7 @@ static PyObject *__pyx_gb_5dmrec_5pages_14generator(__pyx_CoroutineObject *__pyx
       __Pyx_DECREF(__pyx_t_8); __pyx_t_8 = 0;
       __Pyx_DECREF(__pyx_t_9); __pyx_t_9 = 0;
       __Pyx_DECREF(__pyx_t_4); __pyx_t_4 = 0;
-      if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 290, __pyx_L1_error)
+      if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 294, __pyx_L1_error)
       __Pyx_GOTREF(__pyx_t_1);
     }
     __Pyx_XGOTREF(__pyx_cur_scope->__pyx_v_p);
@@ -9812,7 +9820,7 @@ static PyObject *__pyx_gb_5dmrec_5pages_14generator(__pyx_CoroutineObject *__pyx
     __Pyx_GIVEREF(__pyx_t_1);
     __pyx_t_1 = 0;
 
-    /* "dmrec/pages.py":291
+    /* "dmrec/pages.py":295
  *     for i in range(len(data) // page_size):
  *         p = parse_page(data, i * page_size, page_size, protected)
  *         if p is not None:             # <<<<<<<<<<<<<<
@@ -9822,19 +9830,19 @@ static PyObject *__pyx_gb_5dmrec_5pages_14generator(__pyx_CoroutineObject *__pyx
     if (__pyx_t_10) {
 
 
-      /* "dmrec/pages.py":292
+      /* "dmrec/pages.py":296
  *         p = parse_page(data, i * page_size, page_size, protected)
  *         if p is not None:
  *             yield i, p             # <<<<<<<<<<<<<<
 */
-      __pyx_t_1 = PyTuple_New(2); if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 292, __pyx_L1_error)
+      __pyx_t_1 = PyTuple_New(2); if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 296, __pyx_L1_error)
       __Pyx_GOTREF(__pyx_t_1);
       __Pyx_INCREF(__pyx_cur_scope->__pyx_v_i);
       __Pyx_GIVEREF(__pyx_cur_scope->__pyx_v_i);
-      if (__Pyx_PyTuple_SET_ITEM(__pyx_t_1, 0, __pyx_cur_scope->__pyx_v_i) != (0)) __PYX_ERR(0, 292, __pyx_L1_error);
+      if (__Pyx_PyTuple_SET_ITEM(__pyx_t_1, 0, __pyx_cur_scope->__pyx_v_i) != (0)) __PYX_ERR(0, 296, __pyx_L1_error);
       __Pyx_INCREF(__pyx_cur_scope->__pyx_v_p);
       __Pyx_GIVEREF(__pyx_cur_scope->__pyx_v_p);
-      if (__Pyx_PyTuple_SET_ITEM(__pyx_t_1, 1, __pyx_cur_scope->__pyx_v_p) != (0)) __PYX_ERR(0, 292, __pyx_L1_error);
+      if (__Pyx_PyTuple_SET_ITEM(__pyx_t_1, 1, __pyx_cur_scope->__pyx_v_p) != (0)) __PYX_ERR(0, 296, __pyx_L1_error);
       __pyx_r = __pyx_t_1;
       __pyx_t_1 = 0;
       __Pyx_XGIVEREF(__pyx_t_5);
@@ -9852,9 +9860,9 @@ static PyObject *__pyx_gb_5dmrec_5pages_14generator(__pyx_CoroutineObject *__pyx
       __pyx_cur_scope->__pyx_t_0 = 0;
       __Pyx_XGOTREF(__pyx_t_5);
       __pyx_t_7 = __pyx_cur_scope->__pyx_t_1;
-      if (unlikely(!__pyx_sent_value)) __PYX_ERR(0, 292, __pyx_L1_error)
+      if (unlikely(!__pyx_sent_value)) __PYX_ERR(0, 296, __pyx_L1_error)
 
-      /* "dmrec/pages.py":291
+      /* "dmrec/pages.py":295
  *     for i in range(len(data) // page_size):
  *         p = parse_page(data, i * page_size, page_size, protected)
  *         if p is not None:             # <<<<<<<<<<<<<<
@@ -9862,7 +9870,7 @@ static PyObject *__pyx_gb_5dmrec_5pages_14generator(__pyx_CoroutineObject *__pyx
 */
     }
 
-    /* "dmrec/pages.py":289
+    /* "dmrec/pages.py":293
  * def iter_pages(data: bytes, page_size: int, protected: bool = False):
  *     """Yield (page_no_in_file, DMPage) for every plausible DM page."""
  *     for i in range(len(data) // page_size):             # <<<<<<<<<<<<<<
@@ -9873,7 +9881,7 @@ static PyObject *__pyx_gb_5dmrec_5pages_14generator(__pyx_CoroutineObject *__pyx
   __Pyx_DECREF(__pyx_t_5); __pyx_t_5 = 0;
   CYTHON_MAYBE_UNUSED_VAR(__pyx_cur_scope);
 
-  /* "dmrec/pages.py":287
+  /* "dmrec/pages.py":291
  * 
  * 
  * def iter_pages(data: bytes, page_size: int, protected: bool = False):             # <<<<<<<<<<<<<<
@@ -10938,14 +10946,14 @@ static int __Pyx_modinit_Exttype___pyx_obj_5dmrec_5pages___pyx_scope_struct_3_it
   __Pyx_RefNannySetupContext("__Pyx_modinit_Exttype___pyx_obj_5dmrec_5pages___pyx_scope_struct_3_iter_pages", 0);
   /*--- Exttype __pyx_obj_5dmrec_5pages___pyx_scope_struct_3_iter_pages ---*/
   #if CYTHON_USE_TYPE_SPECS
-  __pyx_mstate->__pyx_ptype_5dmrec_5pages___pyx_scope_struct_3_iter_pages = (PyTypeObject *) __Pyx_PyType_FromModuleAndSpec(__pyx_m, &__pyx_type_5dmrec_5pages___pyx_scope_struct_3_iter_pages_spec, NULL); if (unlikely(!__pyx_mstate->__pyx_ptype_5dmrec_5pages___pyx_scope_struct_3_iter_pages)) __PYX_ERR(0, 287, __pyx_L1_error)
+  __pyx_mstate->__pyx_ptype_5dmrec_5pages___pyx_scope_struct_3_iter_pages = (PyTypeObject *) __Pyx_PyType_FromModuleAndSpec(__pyx_m, &__pyx_type_5dmrec_5pages___pyx_scope_struct_3_iter_pages_spec, NULL); if (unlikely(!__pyx_mstate->__pyx_ptype_5dmrec_5pages___pyx_scope_struct_3_iter_pages)) __PYX_ERR(0, 291, __pyx_L1_error)
   #else
   __pyx_mstate->__pyx_ptype_5dmrec_5pages___pyx_scope_struct_3_iter_pages = &__pyx_type_5dmrec_5pages___pyx_scope_struct_3_iter_pages;
   #endif
   #if !CYTHON_COMPILING_IN_LIMITED_API
   #endif
   #if !CYTHON_USE_TYPE_SPECS
-  if (__Pyx_PyType_Ready(__pyx_mstate->__pyx_ptype_5dmrec_5pages___pyx_scope_struct_3_iter_pages) < (0)) __PYX_ERR(0, 287, __pyx_L1_error)
+  if (__Pyx_PyType_Ready(__pyx_mstate->__pyx_ptype_5dmrec_5pages___pyx_scope_struct_3_iter_pages) < (0)) __PYX_ERR(0, 291, __pyx_L1_error)
   #endif
   #if CYTHON_COMPILING_IN_CPYTHON && PY_VERSION_HEX >= 0x030E0000
   PyUnstable_Object_EnableDeferredRefcount((PyObject*)__pyx_mstate->__pyx_ptype_5dmrec_5pages___pyx_scope_struct_3_iter_pages);
@@ -11803,27 +11811,27 @@ __Pyx_RefNannySetupContext("PyInit_pages", 0);
   if (PyDict_SetItem(__pyx_mstate_global->__pyx_d, __pyx_mstate_global->__pyx_n_u_parse_page, __pyx_t_2) < (0)) __PYX_ERR(0, 232, __pyx_L1_error)
   __Pyx_DECREF(__pyx_t_2); __pyx_t_2 = 0;
 
-  /* "dmrec/pages.py":287
+  /* "dmrec/pages.py":291
  * 
  * 
  * def iter_pages(data: bytes, page_size: int, protected: bool = False):             # <<<<<<<<<<<<<<
  *     """Yield (page_no_in_file, DMPage) for every plausible DM page."""
  *     for i in range(len(data) // page_size):
 */
-  __pyx_t_2 = __Pyx_PyBool_FromLong(((int)0)); if (unlikely(!__pyx_t_2)) __PYX_ERR(0, 287, __pyx_L1_error)
+  __pyx_t_2 = __Pyx_PyBool_FromLong(((int)0)); if (unlikely(!__pyx_t_2)) __PYX_ERR(0, 291, __pyx_L1_error)
   __Pyx_GOTREF(__pyx_t_2);
   {
     PyObject* __pyx_temp[1] = {__pyx_t_2};
-    __pyx_t_4 = __Pyx_PyTuple_FromArray(__pyx_temp, 1); if (unlikely(!__pyx_t_4)) __PYX_ERR(0, 287, __pyx_L1_error)
+    __pyx_t_4 = __Pyx_PyTuple_FromArray(__pyx_temp, 1); if (unlikely(!__pyx_t_4)) __PYX_ERR(0, 291, __pyx_L1_error)
     __Pyx_GOTREF(__pyx_t_4);
   }
   __Pyx_DECREF(__pyx_t_2); __pyx_t_2 = 0;
-  __pyx_t_2 = __Pyx_PyDict_NewPresized(3); if (unlikely(!__pyx_t_2)) __PYX_ERR(0, 287, __pyx_L1_error)
+  __pyx_t_2 = __Pyx_PyDict_NewPresized(3); if (unlikely(!__pyx_t_2)) __PYX_ERR(0, 291, __pyx_L1_error)
   __Pyx_GOTREF(__pyx_t_2);
-  if (PyDict_SetItem(__pyx_t_2, __pyx_mstate_global->__pyx_n_u_data, __pyx_mstate_global->__pyx_n_u_bytes) < (0)) __PYX_ERR(0, 287, __pyx_L1_error)
-  if (PyDict_SetItem(__pyx_t_2, __pyx_mstate_global->__pyx_n_u_page_size, __pyx_mstate_global->__pyx_n_u_int) < (0)) __PYX_ERR(0, 287, __pyx_L1_error)
-  if (PyDict_SetItem(__pyx_t_2, __pyx_mstate_global->__pyx_n_u_protected, __pyx_mstate_global->__pyx_n_u_bool) < (0)) __PYX_ERR(0, 287, __pyx_L1_error)
-  __pyx_t_5 = __Pyx_CyFunction_New(&__pyx_mdef_5dmrec_5pages_13iter_pages, 0, __pyx_mstate_global->__pyx_n_u_iter_pages, NULL, __pyx_mstate_global->__pyx_n_u_dmrec_pages, __pyx_mstate_global->__pyx_d, ((PyObject *)__pyx_mstate_global->__pyx_codeobj_tab[4])); if (unlikely(!__pyx_t_5)) __PYX_ERR(0, 287, __pyx_L1_error)
+  if (PyDict_SetItem(__pyx_t_2, __pyx_mstate_global->__pyx_n_u_data, __pyx_mstate_global->__pyx_n_u_bytes) < (0)) __PYX_ERR(0, 291, __pyx_L1_error)
+  if (PyDict_SetItem(__pyx_t_2, __pyx_mstate_global->__pyx_n_u_page_size, __pyx_mstate_global->__pyx_n_u_int) < (0)) __PYX_ERR(0, 291, __pyx_L1_error)
+  if (PyDict_SetItem(__pyx_t_2, __pyx_mstate_global->__pyx_n_u_protected, __pyx_mstate_global->__pyx_n_u_bool) < (0)) __PYX_ERR(0, 291, __pyx_L1_error)
+  __pyx_t_5 = __Pyx_CyFunction_New(&__pyx_mdef_5dmrec_5pages_13iter_pages, 0, __pyx_mstate_global->__pyx_n_u_iter_pages, NULL, __pyx_mstate_global->__pyx_n_u_dmrec_pages, __pyx_mstate_global->__pyx_d, ((PyObject *)__pyx_mstate_global->__pyx_codeobj_tab[4])); if (unlikely(!__pyx_t_5)) __PYX_ERR(0, 291, __pyx_L1_error)
   __Pyx_GOTREF(__pyx_t_5);
   #if CYTHON_COMPILING_IN_CPYTHON && PY_VERSION_HEX >= 0x030E0000
   PyUnstable_Object_EnableDeferredRefcount(__pyx_t_5);
@@ -11832,7 +11840,7 @@ __Pyx_RefNannySetupContext("PyInit_pages", 0);
   __Pyx_CyFunction_SetAnnotationsDict(__pyx_t_5, __pyx_t_2);
   __Pyx_DECREF(__pyx_t_4); __pyx_t_4 = 0;
   __Pyx_DECREF(__pyx_t_2); __pyx_t_2 = 0;
-  if (PyDict_SetItem(__pyx_mstate_global->__pyx_d, __pyx_mstate_global->__pyx_n_u_iter_pages, __pyx_t_5) < (0)) __PYX_ERR(0, 287, __pyx_L1_error)
+  if (PyDict_SetItem(__pyx_mstate_global->__pyx_d, __pyx_mstate_global->__pyx_n_u_iter_pages, __pyx_t_5) < (0)) __PYX_ERR(0, 291, __pyx_L1_error)
   __Pyx_DECREF(__pyx_t_5); __pyx_t_5 = 0;
 
   /* "dmrec/pages.py":1
@@ -11929,7 +11937,7 @@ static int __Pyx_InitCachedConstants(__pyx_mstatetype *__pyx_mstate) {
   }
   __Pyx_GIVEREF(__pyx_mstate_global->__pyx_tuple[0]);
 
-  /* "dmrec/pages.py":253
+  /* "dmrec/pages.py":257
  *     if slot_start < 0:
  *         return None
  *     p = DMPage(page_no=page_no, group_id=group_id, file_id=file_id,             # <<<<<<<<<<<<<<
@@ -11938,7 +11946,7 @@ static int __Pyx_InitCachedConstants(__pyx_mstatetype *__pyx_mstate) {
 */
   {
     PyObject* __pyx_temp[12] = {__pyx_mstate_global->__pyx_n_u_page_no, __pyx_mstate_global->__pyx_n_u_group_id, __pyx_mstate_global->__pyx_n_u_file_id, __pyx_mstate_global->__pyx_n_u_page_kind, __pyx_mstate_global->__pyx_n_u_n_slot, __pyx_mstate_global->__pyx_n_u_n_rec, __pyx_mstate_global->__pyx_n_u_free_end, __pyx_mstate_global->__pyx_n_u_free_row_head, __pyx_mstate_global->__pyx_n_u_tree_level, __pyx_mstate_global->__pyx_n_u_storage_id, __pyx_mstate_global->__pyx_n_u_page_size, __pyx_mstate_global->__pyx_n_u_slot_start};
-    __pyx_mstate_global->__pyx_tuple[1] = __Pyx_PyTuple_FromArray(__pyx_temp, 12); if (unlikely(!__pyx_mstate_global->__pyx_tuple[1])) __PYX_ERR(0, 253, __pyx_L1_error)
+    __pyx_mstate_global->__pyx_tuple[1] = __Pyx_PyTuple_FromArray(__pyx_temp, 12); if (unlikely(!__pyx_mstate_global->__pyx_tuple[1])) __PYX_ERR(0, 257, __pyx_L1_error)
     __Pyx_GOTREF(__pyx_mstate_global->__pyx_tuple[1]);
   }
   __Pyx_GIVEREF(__pyx_mstate_global->__pyx_tuple[1]);
@@ -12036,13 +12044,22 @@ static int __Pyx_InitConstants(__pyx_mstatetype *__pyx_mstate) {
   CYTHON_UNUSED_VAR(__pyx_mstate);
   {
     const struct { const unsigned int length: 8; } str_length_index[] = {{1},{2},{4},{6},{2},{4},{2},{1},{10},{179},{16},{20},{8},{14},{7},{14},{6},{2},{9},{8},{8},{6},{19},{4},{12},{8},{24},{14},{13},{17},{15},{18},{14},{15},{14},{13},{13},{5},{16},{20},{12},{15},{7},{8},{8},{13},{10},{8},{11},{12},{8},{11},{29},{13},{11},{29},{28},{15},{10},{28},{6},{6},{18},{9},{4},{2},{4},{4},{4},{2},{5},{1},{5},{6},{18},{5},{4},{9},{11},{15},{7},{11},{1},{4},{9},{5},{5},{7},{8},{13},{7},{3},{8},{1},{3},{12},{5},{10},{3},{6},{2},{3},{3},{1},{5},{6},{6},{4},{1},{3},{6},{4},{3},{8},{1},{9},{7},{9},{6},{10},{2},{3},{8},{9},{20},{1},{1},{5},{3},{6},{4},{1},{5},{4},{4},{4},{10},{4},{10},{5},{4},{3},{5},{10},{6},{4},{5},{2},{5},{10},{2},{6},{11},{5},{6},{1},{3},{3},{5}};
-    const struct { const unsigned int length: 10; } bytes_length_index[] = {{16},{8},{2},{10},{306},{533},{610},{12},{128},{115},{44}};
+    const struct { const unsigned int length: 10; } bytes_length_index[] = {{16},{8},{2},{10},{306},{533},{620},{12},{128},{115},{44}};
     #ifndef CYTHON_COMPRESS_STRINGS
       #define CYTHON_COMPRESS_STRINGS 90
     #endif
-    #if (CYTHON_COMPRESS_STRINGS) == 1 /* compression: zlib (2022 bytes) */
-static const char cstring[] = "x\332mU\313S\023\331\036\006E\215\002b\010\370\000\037\315C\275u\0353\025d\034\357Hy\253#Q\242\010\344!N\251S]\247\273OB\017Mw\322}B\210N\335\353\262\227gy\226gy\226\275\314\222\345]f\231?\303?\341\376\316i\002La\025\235\363\376\275\276\357\373\221]Y[Y\323\324\247\025W\212/\356\333k/\326\376\275\356\204\344\223\355X\344\217\r\237`\215\354 \242\275\354\220\035\337\323\234P\263\261\353\2308@\004\273\035-$\001\334\303\201\274\344i[\205\255\307\313\317\2265\344\331Z\200\377\304\026\t\265\260eZ.\nC\034j~M3[\216K\034O#\235\006\016\263Z\261\246u\374\226\346alk\304\327\032p\357\364\003\262\203=-\304DN\264\207\310\363|\202\210\343{\006<w\274\372C\315v\002p\342\354c\371\372\025rC\234\335l\310\033\310\375\264\372n\013\325\361\037[(\010\301\372\352;m\007\243\006\270\250\343,\262m\003la\223\004\030?v<H\000^\330N\210L\027\333{`\363gy/\3146:\330\223{u\313\t\223\231\355\372^\375q\340\267W\\\264g\332\350E\342&\371\315:\241a#\202\014\371ZV\361]q\303(o~0*\305\217\205A`[\372\353\202\361\266\270\261j\344\253\345B\301(nT\013\345\r}\375d\177U\257\352\047\253\365\315\374\351\305\306k0x\262\261\241\277+TN\226\233\333\205\362\253\365\315\017\322\251^.\350F\245\252\227\253r\265V\320W\013e\025Ie}\263jT\n\033\325\342Fa\275\242VU\275\270n\274\326\267\252\345\337\223\271\274Wm5\\\274\255\257\027W\r\345A\2755\214\255\316\001|\253\200\273\261\201\017H\031\327\014\343\010\033l\030\307sH6\224K\333\267\344Pkyj\334C\216\247FL\220\302Y-|\273\345\252\307\036\332Sc#\300\r\024\250i\263\205\334\3016\301!\201\301\332\221V\000\205\360\3244\273\342\372\026p\340Ev\200\215\001xX~\340\267\200r\030<\006u\234<:\231\376\340\321\217\016\353\330\303\007\215@\356\032\241J\264\355\007\266\021\272>I,\036\317\316\032D\236\265\343\007\250\321\300\236\215\302\216g9~\3668\252\320D\211\031\230\204\330\264LH\320\364\355\216\351\373\256\3314;\220\260\245R\004\033\216\205-Wf\002\t\223\000Y\330D\326\256\345\372\300o \235\374TA\217\0478\264q\r\265\\b\324\220E\374\240\003\322\305\004\333\212\341Y\305p\0141\001\263[{J\3208\010\374""\240\346`\327\2569\000\207c\327@\037\006\\Q\243\314\0354d\037\325\242\216I\035\222h\3005\007$t\232\372\016\301{!\374\004j\025\356\342\216\213\275:\331q=\3277\367\320\201\007\200a\313Sy{*G\260H|\277V\203?\320\273\337 !\224\307\337\307A\315\365\333\ri\305\330u<[M<_\r\241\363ER\304\201^ %\256\\5\352\r\277\321\010\374\006\016`;\000\211Cs\262\217&\252q \307U/\233A`\200\263\000\265\003LZ\201\047\241\013C\013y\241\254I\210]\210C\226\206\034\225PA$1\006\364\203d\025\3720\t,\330p\0014@\270.K\006\035\261e\021\351\207\240]\014\255\205\354\200m\331h\014\027\357c\260\2244\257\226\327\000\364\214Z\340\357\355#\267\205\325O\330n\233\270\355bI\256\360\233\336\277{\257\237\232\210\010}\316,\236\2463,\307tV\242\210}\025\213\002\t\022\347zC\231^\346>7b\375\373\265\241\013W\243m\272\302\232\374\"\267\305}\321\214\207\373#\227\276\265#\223\016K3\315\376\310h\364\033-\323\200M\262_\371<\327\345q+\312G\350\350\370:E\375\221\253\260\034IE\027\242\367t\216\346\372\251\261\350\025\375\211!\266\317\253bZ\230\361\271x>\316\307(n\366S\243\321RT\241\027h\205\235c\363lS<\201\343\363q\256?6\236\234\225{\023\367X\3003\\\347%\2659\026\255\322a\232\376\273\321I\221\023z?5\036\225\243@\236\215FO \344qV\341\347 \310\227<\020\351#\213\277\322y\372\006J1#\226\305\327\356b\027u\203\303\311\303\\\177\3526\313\203\261\200O\366\026\236\304Kq\031\202\203\275\227\254\315Q\222\243\036U\3014\344\017\025\233\352M\335\347\245\357\327\207.LBI\237\300\303\026\317\047\027O\327*\025]\212B:\367\375\342\320\205\213\375T\232^\247\177\361\034\177-\226D%\036\211\365~\372\306\33766\017\227\016K\375\321\264\314@\275\22730\222\242\227\331->\307U%_F-Zd%\206\372ci:I\227(\224\345\032\235\220\221\363%^NR\235\000\267\363\364\035\224-\317Mq\036\354\227\372\327\322\362\342(\020 \317L>\002Ui\003\001\006^2\200\323\000\262^f\201\377K\344\005J\230\263L\233lX\326n\031bJ (\320\014\325\223\211\262:BW\3310\3130=q\275@\337\263\005VV\270\255\212sbA\245\227\217\315\356p\377\332\024-\250\233\n\244z\022\3760\235\246\026P\np\237\004\312\374\002""\376F\306\243\317\220\365\002\377(c\224u\265\022dU\0242\\((DA\267\3312\033\020/\025\301\303+\321<T\251\2310\344\014\377\316R\345\204\022@\203{\214\000\"\262j\303?\346\304\035 \325%\256\254+\362\037$\242\000RL\323\317\275\271\\\234\356O\314\364f\036\211\234\204=\365\215\000\211?\202^2RwG\270^\216\246\242Rd\323Ej\312L\257F\016\375\302\257\363\277\342\\\374\246k\037\316IL\022\256\274\222*\225n\276\320\033l@\253\261\350-\335g\237EZ\374#^\214\341x\2647:\313\236\362\333\242$vb\273\013\357\047\351\0036\006\232\331\006\2327\317,\223jN\322\047\264\016(}\021\031Y\221D\335\275\321{\240\376\253\302\357\226d\0243l\211\275\007\t\275V\024\202\207_\241X\3721\275/F(:\240\035~Y\314\304\317\272\271\376\304-6\013w\237\305O\273P\206\233\354\n\317B\007\231\230a?\361]Y\030y\3746\211\340\013\235\352M\203\210\372\251k\364\n[\350\335y\n\221?:\254\374Oe\371\225\315\261\347\034q\002\230\314\302-\350F\217\342\3221\343\306\241|\273\014\320\273\034\335\244j\270C\007\035\350\322\267\377@7\031N\356NSD\201.S\364\025\204\200\370\276\250\306\263\335|\327<<w8\177\250\203\332\200\257\373\320\317\376\313-q]\204\361\034\310\204\336\005>I\265L\001-|\250\251\035?\354*Q\265\001\257\253@\r\311\350m \304\0070\205N\277\310H=\322\032\313\367\356fEM\3668\031\353{\372\020\270\375\033\377 \336\300\306\354\003\356\210\203x\277\373;\270\007\372\345\000\315\200\335\000E\252\026\247\204x\351[3\311m\026XS\345\203\2663\335\233~\310[\342m\334\354\r\335\350\335\370\247\370\271\233\226,\033\215\026\001\010\305\214\274\234(\225\353\354\243l\006bN<\207\312\336\3576\023}\227\2164\004\232\223\306K\354OHg.\021\205\324\320\240M*\341\214G\037h\036\224\231>\333\002o\261\333\374\275\004\345{J\006\360\200\216\201\265m\376\213\030\021\272\244\312\225\263[\312}\204\245a\331\332\253\252}}\342\303I\335\312\364\340\224\366Fd\220\001\275\311\246 D[\376\247\351\r-\3625\241Kw)`O\346\230\206c\321\033\010q\032\232\332\371A\007\374?l\253\343\313";
-    PyObject *data = __Pyx_DecompressString(cstring, 2022, 1);
+    #if (CYTHON_COMPRESS_STRINGS) == 2 /* compression: bz2 (2016 bytes) */
+static const char cstring[] = "BZh91AY&SY\264\235\204I\000\001&\377\376\377\377\377\377\377\337\277\375\277\377\377\336\277\377\377\375\300@@@@@@@@@@@@\000`\007\037`\345y\201A@\0009\274\001\003T\364$\2102\r\r\r2\r\001\247\244\361=\201MS\322\001\2155=<R\r=OQ\372\241\352\003j2\017$bm\023b\202Q\000 \021\2114\362\022cI\252\036\221\352h\3654442\000\000\000\000\320\006\324\032\003M=@\rJ\233\306I\244\215\003CCM\000\000\000\000\320h\000\003@\000\000\00044\000\003S\3111I&M=\047\2504h\000\r\000\000\323 \032\000\r\000\003C@\320h\000\r\000\203LLLL\004\300L\000\000\000\002`\000\t\200\000L\000\000\000\004\3204&\242\232\001\240\000\000\036\240\000\031\r\000\320\000\000h\000\036\240\000\0004z\203a\364r#\371\227\210\242\002\036\345\361\027\346+\000P\367\333\177\215\266\250J\363\030\317\320DA\362\205\034\230\001@\177\376FCv\340F\265\304\304D\036\217\001\353\261#\030\270mr\274\231(\002\200\252\213\001G\242 \326(\202\215 h\341U\316j\020h\371\305\tHB\"\212,\246\361\0349FY3G=\2536b@\252\203\324b\2424\301\217F^-\264\231\004\222Nf\014.#\025H\204Q\351\034.BX[2P\234\0060l\233\205E\360+\204\271Nu\234\244\243\\A\256F\310\223\2556\300\201\267\255\031\047\035S\022a\216.\253\232?<h\250\207\033\013\252=\356\312\375\025\346\327W\360\261\352\371\362^\021=~\374\010\020\047\002h\251 \246\014\200\006`(\230\026\273\"p%\213\204\240\343b\334\332\302zd\320\320~\020\322\343\254\270\370\014)\004\270\365wU\321\337\261\030\01685\236\273\273\2676\314kG \324\370\273\007\205\310\365\006\224\234\333\020`\020\0130\240\r\004@\210\212 \321\3120\014\311\017\014&#I\t\2505\023\274\227\301\0308\377\205JC\\\003\337\006\207\037\002\224\364\017W\230/\036\"\310\233b\362\335)|\005\360\277A\352\356\t%\\\3772\311\273\221\"i`\0234\300\025\326\310P,\310}>\243\335pSA\271\252\352\267\372\304|\277\307]t\321\336\212\232\360D\264-\257\026\203n\3174K\332\037\240\210\276\367t^\367\371dyD\331\0342\tYj\247\0361\021\305\216\251\304\217Y\270\350p\375\233\337\360X\226\364U$N\265\242\267\371f\014\203\025\037\337\331\213}\210[\345\365\361\253\241\373\322\327\033\322\315""\212\233\367\241\341\366\220\331\0109V#\"\366U\256\323\257\006\330\366?\246\302\244\260\241P\351\241\035\213\213X\351\022-K\240Y>\263.\216z\026X\225\336\2265-s\270\305\357x\362\017A\355\302\231\352\017\2244\312\247\275\215\257h\206\356\006\346`\210\324\202\236he\2768J}\017\376r\020\336\242\026y\336C\323cB\377N\005I\245k\367\3336)\030$BCa\213\270\014\256\322J\350\242\216\005\222\345\356\232\221\242px\350,\252\376\317K\230\317mG\363\025b\300\036{>\3022\210\277/ \361\371\215\241\0029x\372>o\314\246\027\336\230_\265\266\241\235\252\203\310\212d3\036\364\360\367\210\275\047\234x\274M\035\0070k^\347B\rv\034\005\324\240{9r\352OSg\243\2358y\272\261LLL\203i\216T-\232\206Z.\030\3622\212|\207\204E\2375\217=(9T\202\351\211\210b\230\276\325\375\\j\245\301\013F\354\223\025\232i\323\246\311\313\322k\337;\027\262LR\026\3571\333\264\327T\327\301\267\272\314\270\005\361u\246\2750\317l\262R\310\t\2644\216\326\203\024\016]d\326\320.\005\252\206\331\347HU\034\235\025\266E\216\351\347\255\256\250\255\275n\263\375Aj6\362\265\210\331\3271e\261\356h\302U\365\276j\330A\265\301\361Y\036z\333\257\017%\333\024jU\222\367\214\037Sz\271\362\260\247h\024E;\252`7vQ/\247$r]\332\301\252\253e\370Y\344\262i\261\3271wQ\210\365\312\2160>7U\316B\253\351\213\234\377tg\246\020a\237s\37426B\270\305\305\276\220E\r\324~\314\243\305;\037\n\374L(\356|l\014\237\202&\221B\333E\243E\345sDu\250\342\2040\202\262E\212V\346+\2053\226\233\253\2156\254\306\250\247J\260\301\2255\223\364\"\227\334\213U\263\234&\305[\006R\365\016\335\227N\275\2716\306P&\265N\350nq\035\303\2631}\002I\330\260\032\031\261!\006#\225\003O\006{\247\2167\347\213O\341\311\233\314%(\265\312S\236VCMVr\267\337\020\267\246\311\365\034\3622\361*;\304\242\014\034\317Q\375\255H\274q>\225\303[\206\235|Zg\330k\331(\252\360\246\223\250\033\n7\204\237b\234$wX\201\325\333\343\252\264\213,fi\232f\206\340\351\312R\334\303 ^\300\271\316\202(\257\203\230\253\014m[\\\371\313.\247\047C\033\277\"JX\242\214\213\n\306-\025\033mD9\310a]q`\331;\024\340\327W\330\264\027f""\t\002\n\225\326\370\020U\026\014\200\250\310\264\261\213wa\324\310^\032\275\265q\047N\"\315\265\320\276v\276w\3702x\371\226tZ\255k\251\262\312\247/\006f\246\275\026q\221+L:s3\327}=\rX\230&\030a\227\014\331\030r\212G\255\351\244z\025\270*\006v\005T\247\030\310!\n\367\356\363\367o\341;u\315\r\017\361:\367\027#6\262\366^\344\332\366W\371~\312\200\242\242\201\352\206\376\271\231\000\374\301\nq\264\017\245\010\207\201\304\336t\314x\210`\330\031\314l<~\307Zc\203\310\307\320EMW8@\2670\206\0052\210`\347\224\0050\321\340\273r\340L\2724S\357\r&\356\354\034\255\256\374\372k\214\014:ne\013\260\2022\232\306\030\331\177h[/\335B\030N\036)\2220\276O\030>D(\034\254 O*\345\257<@\3701N\317-\322\324\274\235U\277\254\047\332\026I\253d\315\363`5P.\315\220gha\217\272\033\272\2468OhB\375\244\257\2111\230/\243:\351\366\236v\313)\266\320\321\0160e\263\2125\016\342\250\016q\266\r\3523\240\372B`\270t\230\206\223\320\250\047y\345\265\027\\\020\013V\344;\"*A\014\204\307\0024\033]\213\204\234\177a\250F\2406\nD\r\365\305#\030\206D/<\235\345\265\242r\343hP\215\301\363\276c\234\205\032\245h$\022\202\236\205\002L9\220.%\264\205b\277^\217\217\006\272|\2132\352\221\344X\267\246a\246\022*\220`Y/I>\222\021D\344\023n\300\024\226^\333i\013n\023\017\200\300\240\302\271~Xu\230\346\202\014\047\031p\250\243j\277d\350U\024\2522M)\351\360R*=.>e\212\027\347he\315\305\035\237\364\334\257\3159O\305*\003\252\366NIV/\346\214\235.\216p\324\347\347\314\332\306\356\020\305LI\314\304\343\214L\2767\023\303\303\351\322\245\221s\031\230\363z\000v\211\026\006Fno\270:\266Wo\233O\220//\370\327\253\305l1\3045IB\020a\331\210d\344\004\212\031\247I\320$\266;Mlyh&!<(x\200\340\330\236J\014\344w*\361\323\226\231r\232\304\354\211\006\256\236\262\220\251b\367Q\001\346S\004\"\260\322\322\351\177\305\334\221N\024$-\047a\022@";
+    PyObject *data = __Pyx_DecompressString(cstring, 2016, 2);
+    #define __Pyx_DecompressString_LZSS_UNUSED
+    if (unlikely(!data)) __PYX_ERR(0, 1, __pyx_L1_error)
+    const char* const bytes = __Pyx_PyBytes_AsString(data);
+    #if !CYTHON_ASSUME_SAFE_MACROS
+    if (likely(bytes)); else { Py_DECREF(data); __PYX_ERR(0, 1, __pyx_L1_error) }
+    #endif
+    #elif (CYTHON_COMPRESS_STRINGS) == 1 /* compression: zlib (2028 bytes) */
+static const char cstring[] = "x\332mUKS\333\310\026\206\204\004\047@\210y\344\001y\210G\222[7\023O\031\230L\356\204\312-98\301\t\001\374\010\231J2\245jIm\243AH\266\324\3068\231\2727K-{\331\313^\366RK/Y\336\245\227\376\031\371\t\367t\013\003S\244\nY\335\255\356\323\347|\217Cfu}u]S\217VX-\274x`\257\277X\377\367\206\023\222O\266c\221?6}\2025\262\213\210\366\262Mv}OsB\315\306\256c\342\000\021\354\266\265\220\004\260\017\007r\223\247m\347\267\237\254<[\321\220gk\001\376\023[$\324\302\246i\271(\014q\250\371U\315l:.q<\215\264\3538\314h\205\252\326\366\233\232\207\261\255\021_\253\303\276\263\007\310.\366\264\020\0239\320\036!\317\363\t\"\216\357\031p\334\361j\2174\333\t\340\022\347\000\313\323\257\220\033\342\314V]\356@\356\247\265w\333\250\206\377\330FA\010\321\327\336i\273\030\325\341\212\032\316 \3336 \0266I\200\361\023\307\203\002\340\204\355\204\310t\261\275\0171\177\226\373\302L\275\215=\271V\263\2340\031\331\256\357\325\236\004~k\325E\373\246\215^$\327$\277\031\0474lD\220!OK\024\337\0256\215\322\326\007\243\\\370\230\357\047\266\255\277\316\033o\013\233kF\256R\312\347\215\302f%_\332\3247N\327\327\364\212~:\333\330\312\235\235l\276\206\200\247\013\233\372\273|\371t\272\265\223/\275\332\330\372 /\325Ky\335(W\364RE\316\326\363\372Z\276\2442)olU\214r~\263R\330\314o\224\325\254\242\0276\214\327\372v\245\364{2\226\373*\315\272\213w\364\215\302\232\241nPg\rc\273}\010\317\032\360nl\342CR\302U\3038\346\006\033\306\311\030\212\r\345\324\366-\371\2526=\365\336G\216\247\336\230 \305\263\232\370v\323U\207=\264\257\336\365\000\327Q\240\206\215&r\373\313\004\207\004^\326\256\214\002,\204g\206\231U\327\267@\003/2}n\014\340\303\362\003\277\t\222\303pcP\303\311\241\323\341\017\016\375\350c\r{\370\260\036\310U#T\205\266\374\3006B\327\047I\304\223\321\371\200\310\263v\375\000\325\353\330\263Q\330\366,\307\317\234d\025\232(\t\003\203\020\233\226\t\005\232\276\3356}\3375\033f\033\n\266T\211\020\303\261\260\345\312J\240`\022 \013\233\310\332\263\\\037\364\r\242\223\217\002\364d\200C\033WQ\323%F\025Y\304\017\332`]L""\260\255\024\236Q\n\307\220\023(\273\271\257\014\215\203\300\017\252\016v\355\252\003t8v\025\374a\300\026\365\226\265\203\207\354c,j\230\324\240\210:ls\300Bg\245\357\020\274\037\302O\240f\341\036n\273\330\253\221]\327s}s\037\035z@\030\266<U\267\247j\204\210\304\367\253U\370\003\277\373u\022\002<\376\001\016\252\256\337\252\313(\306\236\343\331j\340\371\352\025:_\244D\034\350\005\322\342\352\252z\255\356\327\353\201_\307\001,\007`qhN\366\361@5\016\344\270\352d#\010\014\270,@\255\000\223f\340I\352\302\320B^(1\t\261\013yHh\3101\204\212\"\3111\260\037$\263\320\207A`\301\202\013\244\001\3035\t\031t\304\246E\344=\004\355ah-d\027b\313Fc\270\370\000C\244\244y5\275:\260gT\003\177\377\000\271M\254~\302V\313\304-\027Kq\205\337\364\336\275\373\275\324xD\350sf\3614\235aY\246\263\"E\354\253X\024H\2208\333\035\230\354N>\340F\254\177\277>p\351Z\264CWY\203_\346\266x \032\361`oh\370[+2\351\240\014\323\350\r\215D\277\321\022\r\330\004\373\225\317s]~nF\271\010\035\177\276AQo\350\032L\207R\321\245\350=\235\243\331^j4zE\177b\210\035\360\212\230\026f|!\236\217s1\212\033\275\324H\264\024\225\351%Zf\027\330<\333\022\313\360\371b\234\355\215\216%\337J\335\361\373,\340\223\\\347E\2658\032\255\321A\232\376{\320\t\221\025z/5\026\225\242@~\033\211\226!\3451V\346\027 \311\227<\020\351\343\210\277\322y\372\006\240\230\021+\342kg\261\203:\301\321\304Q\2667u\207\345 X\300\047\272\013\313\361R\\\202\344`\355%kq\224\324\250G\025\010\r\365\003bS\335\251\007\274\370\375\306\300\245\t\200t\031\0166y.\331x\026\253T4\034\205t\356\373\345\201K\227{\2514\275A\377\342Y\376Z,\211r<\024\353\275\364\315\277-l\035-\035\025{#iY\201:/G\020$E\257\260\333|\216+$_FMZ`E\206z\243i:A\227(\300r\235\216\313\314\371\022/%\245\216\303\265\363\364\035\300\226\343\246\270\010\361\213\275\353i\271q\004\004\220c&\037\002TZ \200\376-\223\300S\237\262\356\344\002\377\227\310\t\224(g\2056\330\240\304n\005rJ(\310\323I\252\047\003\025u\210\256\261A6\311\364\344\352\005\372\236-\260\222\342mM\\\020\013\252\274\\lv\006{\327\247h^\355T$""\325\222\364\007\3514\265@R\300\373\004H\346\027\270oh,\372\014U/\360\2172G\211\253\2250\253\262\220\351\002\240\220\005\335a+\254/\274T\004\007\257F\363\200R#Q\3109\375\235\227\312\251$@\006\367\031\001F$j\203?\326\304]\020\3250W\321\225\370\017\023S\200(\246\351\347\356\\6N\367\306g\2723\217EV\322\236\372F@\304\037\301/\223\322w\307\274^\211\246\242bd\323Ej\312J\257E\016\375\302o\360\277\342l\374\246c\037\315IN\022\255\274\222.\375~U\006\372\002\325\346\000\245\031\276\314\373n\033\215\336\322\003\366Y\244\305?\342\305\030\000\030\351\216\314\262\247\374\216(\212\335\330\356@\244\t\372\220\215\202{v@\360\215s\323\004\327\t\272Lk\300\327\0271)\261I|\336\035\271\017}\340\232\360;E\231\317\014[b\357\301L\257\225\230\340\340W\200M?\021\372\345\010E\207\264\315\257\210\231\370Y\047\333\033\277\315fa\357\263\370i\007\000\271\305\256\362\014\364\222\361\031\366\023\337\223\020\311\317o\223\014\276\320\251\3564\330\251\227\272N\257\262\205\356\335\247\220\371\343\243\362\377\224\215\276\2629\366\234#N\200\235Y\330\005}\351q\\<\321\336\030\000\271\307\200\307+\321-\252^wi\037\235\341o\377\201\2762\230\354\235\246\210\202p\246\350+H\001\361\003Q\211g;\271\216yt\341h\376H\007\337\201r\017\240\263\375\227[\342\206\010\34390\014\275\007\312\222\276\231\002\201\370\200\251\035?\352({\265\200\271k \022\251\355\035\220\306\007\010\205\316\236\230\224\316\244U\226\353\336\313\210\252\354v2\327\367\364\021\250\3747\376A\274\201\205\331\207\334\021\207\361A\347w\270\036\204\230\0056\003v\023\274\251\232\235\262\344\360\267FR\333,\350\247\302\373\rh\272;\375\2107\305\333\270\321\035\270\331\275\371O\361s\047-\3656\022-\002\021J\03199P~\327\331G\331\026\304\234x\016\310>\3504\022\247\027\217\335\004\356\223\301\213\354O(g.\261\207tS\277a*\013\215E\037\224\372\322\347\233\341mv\207\277\227\244|O\311\004\036\322Q\210\266\303\177\021CB\227R\271z~I]\037a\031X6\371\212jd\237\370`\202[\211\036\236q\341\220L2\240\267\330\024\244h\313\3779\335\201E\276.ty]b\013\375\304\016o \305iho\027\373""\275\360\377\355r\347\235";
+    PyObject *data = __Pyx_DecompressString(cstring, 2028, 1);
     #define __Pyx_DecompressString_LZSS_UNUSED
     if (unlikely(!data)) __PYX_ERR(0, 1, __pyx_L1_error)
     const char* const bytes = __Pyx_PyBytes_AsString(data);
@@ -12050,16 +12067,16 @@ static const char cstring[] = "x\332mU\313S\023\331\036\006E\215\002b\010\370\00
     if (likely(bytes)); else { Py_DECREF(data); __PYX_ERR(0, 1, __pyx_L1_error) }
     #endif
     #elif (CYTHON_COMPRESS_STRINGS) > 0 && (CYTHON_COMPRESS_STRINGS) <= 90 /* compression: lzss (2650 bytes) */
-static const char cstring[] = "\277.<H<H \000\001H\377 I<I>%dH\377>H?List[\377dict]Not\377e that C\377ython is\377 deliber\377ately st\355r%\000er!\001n P\377EP-484 a\377nd rejec\377ts subcl\377asses of\377 builtin\377 types. \377If you n\377eed to p\374%\000%\tthen s\373et\200\000e \047an\377notation\375_<\000ing\047 d\333irb\000iv\242\000o \377False.Op\376\036\001al[DMPa\177ge]Pars[\000\177DM heap`\000\177ge.add_I\000\377ebtree-i\377nternald\377isabledm\366Q\000/p9\000s.py{en\020\001gcis\004\003\377dlong-ro\377w<lambda\371>a\003g\003.is_d\317ata_:\001\302!MI\377N_ROW_SI\373ZE\221\005PAGE_\377KIND_BTR\377EE_INTER\367NAL\016\007DATAn\034\007LOB\001\tNGN\000\276:\007NAMESI\007O\177VERFLOWq\001\377AREA_STA\373RT\177\001HEADE\375R\205\002SLOT_S\377ENTINELS\376\t\002TAIL_GA\237PTRX_\007\002\256\001T\377upleVALI\363D_\260\002\302\001S__P\353yx\001\000D\235`_Ne\177xtRef__\225D\247e__\003\006\245@s\013\001d\273oc\022\001fun\003\002m\367ain\"\001meta\274\224b\010\002odul8\002n\373am@\002prepa\275rK\002qual\017\005t7esta\000chB\001\203@\373s_\001\007.<loc\326\201`>.\224E_\215@co\367rou\360`e_me\017rge_0\002\001\007\"\020\t\021\177genexpr:\001\377_state_w\377ord_slot\370L\003\001\006t\017ancho\377rappenda\177syncio.\215\006\347sbaA\003\006\000seb\373cb\336\000bodyb\177oolbqby\356\000\371c\351\002A\000icecl\357ine_\277 tra\377cebackcl\207ose\361a\365a\345\205\002\000\006e\377sdefault\377_factory\177deleted\335\204\002\365.\335\204\002e\221\000senu\375m\314\206\002errorf\277ieldfi\214@i?dfree_\264\000\003\002\377row_head\336\205$getg\330 p_\277idiint\357\204\ti\257tems\002\000r\204\205\002s\377keylengt\377hlnlobma\377xnn_recn\362\272\"n\337\002\333 toof\375f\000\000setopt\375s\262@overfl\367owp\211\206\001_kin\355d\004\002no\013\002sizn\237aity\246`se\357\205\002\377pgpoppro\337perty\005\000te\361c\355\000\002\004\264\207\002ail_\3366\001qrr_m\000ra\177wreturn\310a\177sscanss\221 _selfs\226\"t\274$\330\346A\351B\373@rt\t\002sov\006\000rc\214`les\334 \375a\333`idstru\367ctte\000take\377ntethrow\376\345\207""\001_levelt\335s\267\210\003unp\273@_f\377romvalue\376\000\002swwbewl\375e\331as\200A\330\036\037\377\330\010\017\210t\220;\230\377c\240\021\220\032\2301\230\377A\230Q\220a\230{\250\377$\250a\250t\2601\320\377\000\023\320\023%\240_\260\377A\360\020\000\005\016\210V\377\220<\230q\240\006\240d\377\250%\250q\260\001\330\004\177\007\200w\210b\220\001C\001\377q\330\004\013\210:\220R\377\220r\230\022\2307\240\"\373\240A\033\001u\210B\210a~\030\004\026\220a\330\004\016\014\000\377\004\010\210\005\210U\220!\377\2201\330\010\014\210F\220\377,\230a\230v\240T\250\377\025\250b\260\002\260\"\260\377B\260a\260q\330\010\013\377\2102\210S\220\005\220S\377\230\002\230\"\230O\2503~\034\000\003\2601\330\014\r\026\003\377R\320\017\037\230r\240\023\357\240A\240Q\020\002\014\210D\357\220\001\220\021G\013\022\2501\377\250A\330\010\r\210R\210\335r\030\001\013\2103\260\000\r\230\367S\240\002\242\000C\240r\250}\021K\0047\220\"\220J\210 \377\032\2504\250{\270$\270\377a\270r\300\022\3001\330\357\024\034\230B\237\000r\240\022\177\320#3\2602\260R\232\000\276\021\000C\230w\240a\336\003A\343\210Tt\000\375\000\257 \024\320\024\377%\240Q\360\026\000\005\022:\320 3\330\000u\240B#\003\240)\377\010\210\007\210s\220!\360\377\006\000\005\006\330\010\021\220\377\026\220|\2401\240G\250\3772\250S\260\004\260A\330\373\021\027\004\nO\3002\300Q7\330\013\021\332\001\017\210\351 \006\001\376\305 \010\220\t\230\031\240!\375\240\305\"C\210u\220I\230\377Q\230a\330\014\021\220\022w\2202\220\224 \020\220\017\241 _\022\2402\240R\345\003\017t\000\367\"\220M\264 B\240b\250\335\003n\000Q\330\020\200 \020\220\375\013\376@B\230b\240\004\240\047C\240w\376@^\005\023\245@\253E\377\320\023#\2409\250B\250~\317Bt\2204\220q\230\373@\347\013\2104\221\000\224A\014\210E\307\220\023\220\355 \005\001Q\002\004\220\377D\230\001\230\023\230A\330\375\014w\001#\220U\230#\230}R\263BD\250\002\250#\353\002\377B\260b\270\001\330\020\024s\220E%\002\370@3\210g\271\003\237\001\220\025\220c\320`\365@\022z\260`5m\000\004\r\210\\\363\000_#\240Z\250q""\376cc\324C\360\201\002\253\001\316 \203\000\220V\2304\357\230q\330\004\364b\010\210\001\177\330\004\n\210\"\210C\274 \340\362b\357n\231o\211g\204`\037\230t\324\240@\262!\001\376S\035\322`\007\240\351q\321\204\001\370\204\002x\245A\013\2101\377\320\000\025\220\\\320!1\377\260\021\330\017\032\320\032+\373\2501\363A\010\200t\2102o\210Z\220r\231!\230Q\275\205\004\377\t\210\024\210Q\210d\220\367$\220b\346\001\016\210i\220\377z\240\026\240|\2601\260\177J\270d\300!\330\004\244eyF\242\206\001\377\205\001z\220\027\230\373\205\005\377\014\210K\220v\230\\\250\377\021\250(\260$\260a\330\377\004\013\320\013\033\2306\240\377\034\250Q\250h\260d\270\376=\000\022\220&\230\014\240A\217\240V\2504\273!\000\014\316\206\001c\356\272`3\220g\243@z\250\023\370\271\205\001\355bG\000\037\230q\240\016\357\250o\270Q\202\001\032\2302\317\230U\240\"\257\204\002\016\000\007\200\347{\220\"\366A\232\204\002\010\210\006\377\210a\210x\220y\240\t\377\250\032\2608\2701\330\017\377\031\230\033\240G\2508\260\3736\270\204 \030\230\n\240.{\260\001\215 \230,\240k\225!\372\033\001K\312Cz\220\024\320\025\373%\240\220 \020\220\n\230#\367\320\0356\267\000+\300S\310\376\344\207\002{\230!\230;\240a\377\240t\2501\330\033%\240?Q\240d\250+\260\274 \353d\375\r\274 k\230\021\330\010\t{\210\030\210\207\001\t\210\035\220\372\207\005\237\007\200~\220S\255\204\001\243\204\001\025\377\220a\220q\330\014\024\220\375F\200\000a\240v\250T\260\377\033\270B\270b\300\002\300\337\"\300A\300Q\254\204\001v\220\377R\220\177\240c\250\026\250\377s\260!\330\020\021\220\036|\315`\252\205\001\024\220J\230o\321 \367d\260\047\314\000\014\017\210w\356\255@\016\240b\315\204\002V\2602\253\260WH\000a&\t\023\214\206\001\220\377f\230B\320\036.\250f\376\340\210\001\330\014\r\210U\220\047\377\230\022\230:\240W\250J\376\253@\033&\240i\250x\260\217v\270X\300\215`\267`\313@r\317\230\027\240\004\335\210\003\204\206\002\007\200\375q\326\003\033\230A\230T\240\373\021\330\361\207\003\025\320\025\047\240\377u\250K\260q\320\000\027\177\320\027*\250/\270\021""\331\207\001\367\013\210$\206@q\330\004\014v\206\212\001\210q\341\206\002A\230Z\364\210\001\357\250!\250;\221`%\270qi\330\216\212\002o\0024!\000\001\220Y\001\037Q\230j\250\002!\000\273\211\002\271\212\001\372\363\211\0037\263\212\003\r\210W\220B\373\220c\347 \004\007\200u\210\276\367\210\t\031\230\034\240U\221A\360\377\010\000\005\013\210&\220\014\377\230A\230V\2405\250\004\227\250A\250\271`\n\001\017\216\213\001Q\323\210e\216\213\001\363\212\001T\272\210\002[\240w\001\330\014\264!R\220x\361\205\010\375\004\353\207\001r\220\030\230\024\230\367Q\230d\346\213\001\320\000$\240wH\250Ak\001\010\200z\373\207\003\376\241\211\002\014\210J\220c\230\025\017\230b\240\003\372\210\005";
-    PyObject *data = __Pyx_DecompressString_LZSS(cstring, 2650, 3221);
+static const char cstring[] = "\277.<H<H \000\001H\377 I<I>%dH\377>H?List[\377dict]Not\377e that C\377ython is\377 deliber\377ately st\355r%\000er!\001n P\377EP-484 a\377nd rejec\377ts subcl\377asses of\377 builtin\377 types. \377If you n\377eed to p\374%\000%\tthen s\373et\200\000e \047an\377notation\375_<\000ing\047 d\333irb\000iv\242\000o \377False.Op\376\036\001al[DMPa\177ge]Pars[\000\177DM heap`\000\177ge.add_I\000\377ebtree-i\377nternald\377isabledm\366Q\000/p9\000s.py{en\020\001gcis\004\003\377dlong-ro\377w<lambda\371>a\003g\003.is_d\317ata_:\001\302!MI\377N_ROW_SI\373ZE\221\005PAGE_\377KIND_BTR\377EE_INTER\367NAL\016\007DATAn\034\007LOB\001\tNGN\000\276:\007NAMESI\007O\177VERFLOWq\001\377AREA_STA\373RT\177\001HEADE\375R\205\002SLOT_S\377ENTINELS\376\t\002TAIL_GA\237PTRX_\007\002\256\001T\377upleVALI\363D_\260\002\302\001S__P\353yx\001\000D\235`_Ne\177xtRef__\225D\247e__\003\006\245@s\013\001d\273oc\022\001fun\003\002m\367ain\"\001meta\274\224b\010\002odul8\002n\373am@\002prepa\275rK\002qual\017\005t7esta\000chB\001\203@\373s_\001\007.<loc\326\201`>.\224E_\215@co\367rou\360`e_me\017rge_0\002\001\007\"\020\t\021\177genexpr:\001\377_state_w\377ord_slot\370L\003\001\006t\017ancho\377rappenda\177syncio.\215\006\347sbaA\003\006\000seb\373cb\336\000bodyb\177oolbqby\356\000\371c\351\002A\000icecl\357ine_\277 tra\377cebackcl\207ose\361a\365a\345\205\002\000\006e\377sdefault\377_factory\177deleted\335\204\002\365.\335\204\002e\221\000senu\375m\314\206\002errorf\277ieldfi\214@i?dfree_\264\000\003\002\377row_head\336\205$getg\330 p_\277idiint\357\204\ti\257tems\002\000r\204\205\002s\377keylengt\377hlnlobma\377xnn_recn\362\272\"n\337\002\333 toof\375f\000\000setopt\375s\262@overfl\367owp\211\206\001_kin\355d\004\002no\013\002sizn\237aity\246`se\357\205\002\377pgpoppro\337perty\005\000te\361c\355\000\002\004\264\207\002ail_\3366\001qrr_m\000ra\177wreturn\310a\177sscanss\221 _selfs\226\"t\274$\330\346A\351B\373@rt\t\002sov\006\000rc\214`les\334 \375a\333`idstru\367ctte\000take\377ntethrow\376\345\207""\001_levelt\335s\267\210\003unp\273@_f\377romvalue\376\000\002swwbewl\375e\331as\200A\330\036\037\377\330\010\017\210t\220;\230\377c\240\021\220\032\2301\230\377A\230Q\220a\230{\250\377$\250a\250t\2601\320\377\000\023\320\023%\240_\260\377A\360\020\000\005\016\210V\377\220<\230q\240\006\240d\377\250%\250q\260\001\330\004\177\007\200w\210b\220\001C\001\377q\330\004\013\210:\220R\377\220r\230\022\2307\240\"\373\240A\033\001u\210B\210a~\030\004\026\220a\330\004\016\014\000\377\004\010\210\005\210U\220!\377\2201\330\010\014\210F\220\377,\230a\230v\240T\250\377\025\250b\260\002\260\"\260\377B\260a\260q\330\010\013\377\2102\210S\220\005\220S\377\230\002\230\"\230O\2503~\034\000\003\2601\330\014\r\026\003\377R\320\017\037\230r\240\023\357\240A\240Q\020\002\014\210D\357\220\001\220\021G\013\022\2501\377\250A\330\010\r\210R\210\335r\030\001\013\2103\260\000\r\230\367S\240\002\242\000C\240r\250}\021K\0047\220\"\220J\210 \377\032\2504\250{\270$\270\377a\270r\300\022\3001\330\357\024\034\230B\237\000r\240\022\177\320#3\2602\260R\232\000\276\021\000C\230w\240a\336\003A\343\210Tt\000\375\000\257 \024\320\024\377%\240Q\360\026\000\005\022:\320 3\330\000u\240B#\003\240)\377\010\210\007\210s\220!\360\377\006\000\005\006\330\010\021\220\377\026\220|\2401\240G\250\3772\250S\260\004\260A\330\373\021\027\004\nO\3002\300Q7\330\013\021\332\001\017\210\351 \006\001\376\305 \010\220\t\230\031\240!\375\240\305\"C\210u\220I\230\377Q\230a\330\014\021\220\022w\2202\220\224 \020\220\017\241 _\022\2402\240R\345\003\017t\000\367\"\220M\264 B\240b\250\335\003n\000Q\330\020\200 \020\220\375\013\376@B\230b\240\004\240\047C\240w\376@^\005\023\245@\253E\377\320\023#\2409\250B\250~\317Bt\2204\220q\230\373@\347\013\2104\221\000\224A\014\210E\307\220\023\220\355 \005\001Q\002\004\220\377D\230\001\230\023\230A\330\375\014w\001#\220U\230#\230}R\263BD\250\002\250#\353\002\377B\260b\270\001\330\020\024s\220E%\002\370@3\210g\271\003\237\001\220\025\220c\320`\365@\022z\260`5m\000\004\r\210\\\363\000_#\240Z\250q""\376cc\324C\360\201\002\253\001\316 \203\000\220V\2304\357\230q\330\004\364b\010\210\001\177\330\004\n\210\"\210C\274 \340\362b\357n\231o\211g\204`\037\230t\324\240@\262!\001\376S\035\322`\007\240\351q\321\204\001\370\204\002x\245A\013\2101\377\320\000\025\220\\\320!1\377\260\021\330\017\032\320\032+\373\2501\363A\010\200t\2102o\210Z\220r\231!\230Q\275\205\004\377\t\210\024\210Q\210d\220\367$\220b\346\001\016\210i\220\377z\240\026\240|\2601\260\177J\270d\300!\330\004\244e\375F\242\206\001\360\n\000\005\010\200\365z\361 B\243 \032\2403\240\376\346\205\005\014\210K\220v\230\\\377\250\021\250(\260$\260a\377\330\004\013\320\013\033\2306\377\240\034\250Q\250h\260d\375\270G\000\022\220&\230\014\240\037A\240V\2504\305!\000\014\330\206\001\335c\304`3\220g\255@z\250\361\023\303\205\001\367bG\000\037\230q\240\337\016\250o\270Q\214\001\032\230\2372\230U\240\"\271\204\002\016\000\007\317\200{\220\"\200a\244\204\002\010\210\377\006\210a\210x\220y\240\377\t\250\032\2608\2701\330\377\017\031\230\033\240G\2508\367\2606\270\216 \030\230\n\240\367.\260\001\227 \230,\240k\364\237!\033\001K\324Cz\220\024\320\367\025%\240\232 \020\220\n\230\357#\320\0356\267\000+\300S\375\310\356\207\002{\230!\230;\240\377a\240t\2501\330\033%\177\240Q\240d\250+\260\306 \372\365d\r\306 k\230\021\330\010\367\t\210\030\222\207\001\t\210\035\220>\204\210\005\007\200~\220S\267\204\001\255\204\001\377\025\220a\220q\330\014\024\373\220F\200\000a\240v\250T\377\260\033\270B\270b\300\002\277\300\"\300A\300Q\266\204\001v\377\220R\220\177\240c\250\026\377\250s\260!\330\020\021\220\371\036\327`\264\205\001\024\220J\230o\356\321 d\260\047\314\000\014\017\210\335w\267@\016\240b\327\204\002V\260W2\260WH\000a&\t\023\226\206\001\377\220f\230B\320\036.\250\375f\352\210\001\330\014\r\210U\220\377\047\230\022\230:\240W\250\375J\253@\033&\240i\250x\037\260v\270X\300\227`\301`\313@\237r\230\027\240\004\347\210\003\216\206\002\007\373\200q\326\003\033\230A\230T\367\240\021\330\373\207\003\025\320\025\047\377\240u\250K\260q""\320\000\377\027\320\027*\250/\270\021\356\343\207\001\013\210$\206@q\330\004\355\014\220\212\001\210q\353\206\002A\230Z\336\376\210\001\250!\250;\221`%\270\323q\330\230\212\002o\0024!\000\001\220>Y\001Q\230j\250\002!\000\305\211\002\364\303\212\001\375\211\0037\275\212\003\r\210W\220\372\372a\021\373\210\017\031\230\034\240U\376\221A\360\010\000\005\013\210&\377\220\014\230A\230V\2405_\250\004\250A\250\271`\n\001\017N\230\213\001Q\210e\230\213\001\375\212\001T\304\210\002\337[\240\001\330\014\264!R\220\365x\373\205\010\004\365\207\001r\220\030\230\337\024\230Q\230d\360\213\001\320\000\237$\240H\250Ak\001\221\205\003A\376\225\214\004\014\210J\220c\230\025\017\230b\240\003\204\211\005";
+    PyObject *data = __Pyx_DecompressString_LZSS(cstring, 2650, 3231);
     #define __Pyx_DecompressString_UNUSED
     if (unlikely(!data)) __PYX_ERR(0, 1, __pyx_L1_error)
     const char* const bytes = __Pyx_PyBytes_AsString(data);
     #if !CYTHON_ASSUME_SAFE_MACROS
     if (likely(bytes)); else { Py_DECREF(data); __PYX_ERR(0, 1, __pyx_L1_error) }
     #endif
-    #else /* compression: none (3221 bytes) */
-static const char bytes[] = ".<H<H H<H H I<I>%dH>H?List[dict]Note that Cython is deliberately stricter than PEP-484 and rejects subclasses of builtin types. If you need to pass subclasses then set the \047annotation_typing\047 directive to False.Optional[DMPage]Parsed DM heap page.add_notebtree-internaldisabledmrec/pages.pyenablegcisenabledlong-row<lambda>DMPageDMPage.is_data_pageListMIN_ROW_SIZEOptionalPAGE_KIND_BTREE_INTERNALPAGE_KIND_DATAPAGE_KIND_LOBPAGE_KIND_LONGROWPAGE_KIND_NAMESPAGE_KIND_OVERFLOWROW_AREA_STARTROW_HEADER_SIZESLOT_SENTINELSSLOT_TAIL_GAPTRX_TAIL_SIZETupleVALID_PAGE_SIZES__Pyx_PyDict_NextRef__annotate____annotations____doc____func____main____metaclass____module____name____prepare____qualname____test___chain_rows_chain_rows.<locals>.<lambda>_is_coroutine_merge_rows_merge_rows.<locals>.<lambda>_merge_rows.<locals>.genexpr_row_state_word_slot_rows_slot_rows.<locals>.<lambda>anchorappendasyncio.coroutinesbad_slotsbasebcbestbodyboolbqbytescchainchoicecline_in_tracebackclosedatadataclassdataclassesdefault_factorydeleteddmrec.pageseendsenumerateerrorfieldfile_idfree_endfree_row_headgenexprgetgroup_idiintis_data_pageitemsiter_pageskeylengthlnlobmaxnn_recn_slotnbytesnextooffoffsetoptsoutoverflowppage_kindpage_nopage_sizeparityparse_pagepgpoppropertyprotectedprotection_tail_sizeqrr_offrawreturnrowssscansseenselfsendsetdefaultslotslot_startslotssortsrcstalestorage_idstructtailtakentethrowtree_leveltstypingunpack_fromvaluevalueswwbewlewords\200A\330\036\037\330\010\017\210t\220;\230c\240\021\220\032\2301\230A\230Q\220a\230{\250$\250a\250t\2601\320\000\023\320\023%\240_\260A\360\020\000\005\016\210V\220<\230q\240\006\240d\250%\250q\260\001\330\004\007\200w\210b\220\001\330\010\017\210q\330\004\013\210:\220R\220r\230\022\2307\240\"\240A\330\004\007\200u\210B\210a\330\010\017\210q\330\004\026\220a\330\004\016\210a\330\004\010\210\005\210U\220!\2201\330\010\014\210F\220,\230a\230v\240T\250\025\250b\260\002\260\"\260B\260a\260q\330\010\013\2102\210S\220\005\220S\230\002\230\"\230O\2503\250b""\260\003\2601\330\014\r\330\010\013\2102\210R\320\017\037\230r\240\023\240A\240Q\330\014\r\330\010\014\210D\220\001\220\021\330\010\014\210F\220,\230a\230v\240T\250\022\2501\250A\330\010\r\210R\210r\220\021\330\010\013\2103\210b\220\r\230S\240\002\240\"\240C\240r\250\021\330\014\r\330\010\013\2107\220\"\220J\230c\240\032\2504\250{\270$\270a\270r\300\022\3001\330\024\034\230B\230a\230r\240\022\320#3\2602\260R\260q\330\024\034\230C\230w\240a\330\004\007\200u\210A\210T\220\021\330\004\013\2101\320\000\024\320\024%\240Q\360\026\000\005\022\220\032\2303\230a\230u\240B\240a\330\004\007\200w\210b\220\001\330\010\017\210q\330\004\010\210\007\210s\220!\360\006\000\005\006\330\010\021\220\026\220|\2401\240G\2502\250S\260\004\260A\330\021\027\220|\2401\240G\2502\250S\260\004\260O\3002\300Q\330\013\021\220\021\330\010\017\210q\330\004\021\220\021\330\004\010\210\010\220\t\230\031\240!\2401\330\010\014\210C\210u\220I\230Q\230a\330\014\021\220\022\2202\220Q\330\014\020\220\017\230r\240\022\2402\240R\240r\250\021\330\014\017\210s\220\"\220M\240\023\240B\240b\250\003\2502\250Q\330\020\021\330\014\020\220\013\2301\230B\230b\240\004\240C\240w\250a\250q\330\004\021\220\021\330\004\023\2201\330\004\010\210\005\210U\220!\320\023#\2409\250B\250a\330\010\017\210t\2204\220q\230\001\330\010\013\2104\210q\330\014\r\330\010\014\210E\220\023\220A\330\010\014\210E\220\021\330\014\020\220\004\220D\230\001\230\023\230A\330\014\017\210s\220#\220U\230#\230R\230r\240\023\240D\250\002\250#\250S\260\004\260B\260b\270\001\330\020\024\220E\230\023\230A\330\010\013\2103\210g\220Q\330\014\020\220\001\220\025\220c\230\022\2301\330\014\022\220!\2205\230\001\330\004\r\210\\\230\031\240#\240Z\250q\330\004\007\200w\210c\220\021\330\010\013\2104\210q\330\014\023\2201\330\010\021\220\023\220A\220V\2304\230q\330\004\026\220a\330\004\010\210\001\330\004\n\210\"\210C\210q\330\010\014\210F\220!\2201\330\010\014\210F\220,\230a\230v\240T\250\022\2501\250A\330\010\r\210R\210r\220\021\330\010\013\2107\220\"\220J\230c""\240\032\2501\330\024\037\230t\2401\240B\240b\250\001\330\024\034\230B\230a\230r\240\022\320#3\2602\260R\260q\330\024\035\230S\240\007\240q\330\010\014\210A\330\004\007\200x\210q\330\004\013\2101\320\000\025\220\\\320!1\260\021\330\017\032\320\032+\2501\360\006\000\005\010\200t\2102\210Z\220r\230\023\230A\230Q\330\010\017\210q\330\004\t\210\024\210Q\210d\220$\220b\230\001\330\004\016\210i\220z\240\026\240|\2601\260J\270d\300!\330\004\021\220\026\220|\2401\240F\250$\250a\330\004\007\200z\220\027\230\001\330\010\017\210q\330\004\014\210K\220v\230\\\250\021\250(\260$\260a\330\004\013\320\013\033\2306\240\034\250Q\250h\260d\270!\330\004\022\220&\230\014\240A\240V\2504\250q\330\004\022\220&\230\014\240A\240V\2504\250q\330\004\007\200w\210c\220\022\2203\220g\230R\230z\250\023\250A\330\010\017\210q\330\004\013\320\013\037\230q\240\016\250o\270Q\330\004\021\220\032\2302\230U\240\"\240G\2502\250Q\330\004\007\200{\220\"\220A\330\010\017\210q\330\004\010\210\006\210a\210x\220y\240\t\250\032\2608\2701\330\017\031\230\033\240G\2508\2606\270\021\330\017\030\230\n\240.\260\001\330\017\032\230,\240k\260\021\330\017\031\230\033\240K\250q\330\004\007\200z\220\024\320\025%\240Q\330\010\020\220\n\230#\320\0356\260d\270+\300S\310\001\330\010\017\210{\230!\230;\240a\240t\2501\330\033%\240Q\240d\250+\260Q\330\010\014\210E\220\021\330\014\r\210Q\210k\230\021\330\010\t\210\030\220\021\330\010\t\210\035\220a\330\010\017\210q\330\004\007\200~\220S\230\001\330\010\014\210E\220\025\220a\220q\330\014\024\220F\230,\240a\240v\250T\260\033\270B\270b\300\002\300\"\300A\300Q\330\014\017\210v\220R\220\177\240c\250\026\250s\260!\330\020\021\220\036\230q\330\020\021\330\014\024\220J\230o\250Q\250d\260\047\270\021\330\014\017\210w\220b\230\016\240b\250\002\250#\250V\2602\260W\270B\270a\330\020\021\220\036\230q\330\020\021\330\014\023\2202\220Q\220f\230B\320\036.\250f\260B\260a\330\014\r\210U\220\047\230\022\230:\240W\250J\260a\330\033&\240i\250x\260v\270X\300Q\330\010\013\2101\210K\220r\230\027\240\004""\240A\240Q\330\014\023\2201\330\004\007\200q\330\010\t\210\030\220\033\230A\230T\240\021\330\004\013\2101\320\000\025\320\025\047\240u\250K\260q\320\000\027\320\027*\250/\270\021\360\006\000\005\013\210$\210a\210q\330\004\014\210B\210a\210q\220\013\2301\230A\230Z\240r\250\021\250!\250;\260d\270%\270q\330\004\010\210\005\210Q\330\010\013\2104\210q\220\001\220\033\230A\230Q\230j\250\002\250!\2501\250A\330\010\026\220a\330\014\r\330\010\013\2107\220!\2201\330\010\r\210W\220B\220c\230\021\330\004\007\200u\210A\210T\220\021\330\004\013\2101\320\000\031\230\034\240U\250+\260Q\360\010\000\005\013\210&\220\014\230A\230V\2405\250\004\250A\250Q\330\004\n\210&\220\014\230A\230V\2405\250\004\250A\250Q\330\004\010\210\005\210Q\210e\2201\330\010\013\2102\210T\220\022\2202\220[\240\001\330\014\023\2202\220R\220x\230t\2401\240B\240b\250\001\330\004\013\2104\210r\220\030\230\024\230Q\230d\240\"\240A\320\000$\240H\250A\360\010\000\005\010\200z\220\023\220A\330\010\017\210q\330\004\014\210J\220c\230\025\230b\240\003\2402\240R\240r\250\021";
+    #else /* compression: none (3231 bytes) */
+static const char bytes[] = ".<H<H H<H H I<I>%dH>H?List[dict]Note that Cython is deliberately stricter than PEP-484 and rejects subclasses of builtin types. If you need to pass subclasses then set the \047annotation_typing\047 directive to False.Optional[DMPage]Parsed DM heap page.add_notebtree-internaldisabledmrec/pages.pyenablegcisenabledlong-row<lambda>DMPageDMPage.is_data_pageListMIN_ROW_SIZEOptionalPAGE_KIND_BTREE_INTERNALPAGE_KIND_DATAPAGE_KIND_LOBPAGE_KIND_LONGROWPAGE_KIND_NAMESPAGE_KIND_OVERFLOWROW_AREA_STARTROW_HEADER_SIZESLOT_SENTINELSSLOT_TAIL_GAPTRX_TAIL_SIZETupleVALID_PAGE_SIZES__Pyx_PyDict_NextRef__annotate____annotations____doc____func____main____metaclass____module____name____prepare____qualname____test___chain_rows_chain_rows.<locals>.<lambda>_is_coroutine_merge_rows_merge_rows.<locals>.<lambda>_merge_rows.<locals>.genexpr_row_state_word_slot_rows_slot_rows.<locals>.<lambda>anchorappendasyncio.coroutinesbad_slotsbasebcbestbodyboolbqbytescchainchoicecline_in_tracebackclosedatadataclassdataclassesdefault_factorydeleteddmrec.pageseendsenumerateerrorfieldfile_idfree_endfree_row_headgenexprgetgroup_idiintis_data_pageitemsiter_pageskeylengthlnlobmaxnn_recn_slotnbytesnextooffoffsetoptsoutoverflowppage_kindpage_nopage_sizeparityparse_pagepgpoppropertyprotectedprotection_tail_sizeqrr_offrawreturnrowssscansseenselfsendsetdefaultslotslot_startslotssortsrcstalestorage_idstructtailtakentethrowtree_leveltstypingunpack_fromvaluevalueswwbewlewords\200A\330\036\037\330\010\017\210t\220;\230c\240\021\220\032\2301\230A\230Q\220a\230{\250$\250a\250t\2601\320\000\023\320\023%\240_\260A\360\020\000\005\016\210V\220<\230q\240\006\240d\250%\250q\260\001\330\004\007\200w\210b\220\001\330\010\017\210q\330\004\013\210:\220R\220r\230\022\2307\240\"\240A\330\004\007\200u\210B\210a\330\010\017\210q\330\004\026\220a\330\004\016\210a\330\004\010\210\005\210U\220!\2201\330\010\014\210F\220,\230a\230v\240T\250\025\250b\260\002\260\"\260B\260a\260q\330\010\013\2102\210S\220\005\220S\230\002\230\"\230O\2503\250b""\260\003\2601\330\014\r\330\010\013\2102\210R\320\017\037\230r\240\023\240A\240Q\330\014\r\330\010\014\210D\220\001\220\021\330\010\014\210F\220,\230a\230v\240T\250\022\2501\250A\330\010\r\210R\210r\220\021\330\010\013\2103\210b\220\r\230S\240\002\240\"\240C\240r\250\021\330\014\r\330\010\013\2107\220\"\220J\230c\240\032\2504\250{\270$\270a\270r\300\022\3001\330\024\034\230B\230a\230r\240\022\320#3\2602\260R\260q\330\024\034\230C\230w\240a\330\004\007\200u\210A\210T\220\021\330\004\013\2101\320\000\024\320\024%\240Q\360\026\000\005\022\220\032\2303\230a\230u\240B\240a\330\004\007\200w\210b\220\001\330\010\017\210q\330\004\010\210\007\210s\220!\360\006\000\005\006\330\010\021\220\026\220|\2401\240G\2502\250S\260\004\260A\330\021\027\220|\2401\240G\2502\250S\260\004\260O\3002\300Q\330\013\021\220\021\330\010\017\210q\330\004\021\220\021\330\004\010\210\010\220\t\230\031\240!\2401\330\010\014\210C\210u\220I\230Q\230a\330\014\021\220\022\2202\220Q\330\014\020\220\017\230r\240\022\2402\240R\240r\250\021\330\014\017\210s\220\"\220M\240\023\240B\240b\250\003\2502\250Q\330\020\021\330\014\020\220\013\2301\230B\230b\240\004\240C\240w\250a\250q\330\004\021\220\021\330\004\023\2201\330\004\010\210\005\210U\220!\320\023#\2409\250B\250a\330\010\017\210t\2204\220q\230\001\330\010\013\2104\210q\330\014\r\330\010\014\210E\220\023\220A\330\010\014\210E\220\021\330\014\020\220\004\220D\230\001\230\023\230A\330\014\017\210s\220#\220U\230#\230R\230r\240\023\240D\250\002\250#\250S\260\004\260B\260b\270\001\330\020\024\220E\230\023\230A\330\010\013\2103\210g\220Q\330\014\020\220\001\220\025\220c\230\022\2301\330\014\022\220!\2205\230\001\330\004\r\210\\\230\031\240#\240Z\250q\330\004\007\200w\210c\220\021\330\010\013\2104\210q\330\014\023\2201\330\010\021\220\023\220A\220V\2304\230q\330\004\026\220a\330\004\010\210\001\330\004\n\210\"\210C\210q\330\010\014\210F\220!\2201\330\010\014\210F\220,\230a\230v\240T\250\022\2501\250A\330\010\r\210R\210r\220\021\330\010\013\2107\220\"\220J\230c""\240\032\2501\330\024\037\230t\2401\240B\240b\250\001\330\024\034\230B\230a\230r\240\022\320#3\2602\260R\260q\330\024\035\230S\240\007\240q\330\010\014\210A\330\004\007\200x\210q\330\004\013\2101\320\000\025\220\\\320!1\260\021\330\017\032\320\032+\2501\360\006\000\005\010\200t\2102\210Z\220r\230\023\230A\230Q\330\010\017\210q\330\004\t\210\024\210Q\210d\220$\220b\230\001\330\004\016\210i\220z\240\026\240|\2601\260J\270d\300!\330\004\021\220\026\220|\2401\240F\250$\250a\360\n\000\005\010\200z\220\023\220B\220c\230\032\2403\240a\330\010\017\210q\330\004\014\210K\220v\230\\\250\021\250(\260$\260a\330\004\013\320\013\033\2306\240\034\250Q\250h\260d\270!\330\004\022\220&\230\014\240A\240V\2504\250q\330\004\022\220&\230\014\240A\240V\2504\250q\330\004\007\200w\210c\220\022\2203\220g\230R\230z\250\023\250A\330\010\017\210q\330\004\013\320\013\037\230q\240\016\250o\270Q\330\004\021\220\032\2302\230U\240\"\240G\2502\250Q\330\004\007\200{\220\"\220A\330\010\017\210q\330\004\010\210\006\210a\210x\220y\240\t\250\032\2608\2701\330\017\031\230\033\240G\2508\2606\270\021\330\017\030\230\n\240.\260\001\330\017\032\230,\240k\260\021\330\017\031\230\033\240K\250q\330\004\007\200z\220\024\320\025%\240Q\330\010\020\220\n\230#\320\0356\260d\270+\300S\310\001\330\010\017\210{\230!\230;\240a\240t\2501\330\033%\240Q\240d\250+\260Q\330\010\014\210E\220\021\330\014\r\210Q\210k\230\021\330\010\t\210\030\220\021\330\010\t\210\035\220a\330\010\017\210q\330\004\007\200~\220S\230\001\330\010\014\210E\220\025\220a\220q\330\014\024\220F\230,\240a\240v\250T\260\033\270B\270b\300\002\300\"\300A\300Q\330\014\017\210v\220R\220\177\240c\250\026\250s\260!\330\020\021\220\036\230q\330\020\021\330\014\024\220J\230o\250Q\250d\260\047\270\021\330\014\017\210w\220b\230\016\240b\250\002\250#\250V\2602\260W\270B\270a\330\020\021\220\036\230q\330\020\021\330\014\023\2202\220Q\220f\230B\320\036.\250f\260B\260a\330\014\r\210U\220\047\230\022\230:\240W\250J\260a\330\033&\240i\250x\260v\270X\300Q\330\010\013\2101""\210K\220r\230\027\240\004\240A\240Q\330\014\023\2201\330\004\007\200q\330\010\t\210\030\220\033\230A\230T\240\021\330\004\013\2101\320\000\025\320\025\047\240u\250K\260q\320\000\027\320\027*\250/\270\021\360\006\000\005\013\210$\210a\210q\330\004\014\210B\210a\210q\220\013\2301\230A\230Z\240r\250\021\250!\250;\260d\270%\270q\330\004\010\210\005\210Q\330\010\013\2104\210q\220\001\220\033\230A\230Q\230j\250\002\250!\2501\250A\330\010\026\220a\330\014\r\330\010\013\2107\220!\2201\330\010\r\210W\220B\220c\230\021\330\004\007\200u\210A\210T\220\021\330\004\013\2101\320\000\031\230\034\240U\250+\260Q\360\010\000\005\013\210&\220\014\230A\230V\2405\250\004\250A\250Q\330\004\n\210&\220\014\230A\230V\2405\250\004\250A\250Q\330\004\010\210\005\210Q\210e\2201\330\010\013\2102\210T\220\022\2202\220[\240\001\330\014\023\2202\220R\220x\230t\2401\240B\240b\250\001\330\004\013\2104\210r\220\030\230\024\230Q\230d\240\"\240A\320\000$\240H\250A\360\010\000\005\010\200z\220\023\220A\330\010\017\210q\330\004\014\210J\220c\230\025\230b\240\003\2402\240R\240r\250\021";
     PyObject *data = NULL;
     #define __Pyx_DecompressString_UNUSED
     #define __Pyx_DecompressString_LZSS_UNUSED
@@ -12122,15 +12139,16 @@ static const char bytes[] = ".<H<H H<H H I<I>%dH>H?List[dict]Note that Cython is
     int8_t const cint_constants_1[] = {0,-1,1,2,4,8,10,12,19,20,21,22,32,34,36,44,56,58,64,82,90};
     int16_t const cint_constants_2[] = {4096,8192,16384,32767};
     int32_t const cint_constants_4[] = {32768L,65535L};
-    for (int i = 0; i < 27; i++) {
-      numbertab[i] = PyLong_FromLong((i < 21 ? cint_constants_1[i - 0] : (i < 25 ? cint_constants_2[i - 21] : cint_constants_4[i - 25])));
+    int64_t const cint_constants_8[] = {4294967295LL};
+    for (int i = 0; i < 28; i++) {
+      numbertab[i] = PyLong_FromLongLong((i < 21 ? cint_constants_1[i - 0] : (i < 25 ? cint_constants_2[i - 21] : (i < 27 ? cint_constants_4[i - 25] : cint_constants_8[i - 27]))));
       if (unlikely(!numbertab[i])) __PYX_ERR(0, 1, __pyx_L1_error)
     }
   }
   #if CYTHON_IMMORTAL_CONSTANTS
   {
     PyObject **table = __pyx_mstate->__pyx_number_tab;
-    for (Py_ssize_t i=0; i<27; ++i) {
+    for (Py_ssize_t i=0; i<28; ++i) {
       #if PY_VERSION_HEX >= 0x030F0000
       PyUnstable_SetImmortal(table[i]);
       #elif CYTHON_COMPILING_IN_CPYTHON_FREETHREADING
@@ -12204,7 +12222,7 @@ static int __Pyx_CreateCodeObjects(__pyx_mstatetype *__pyx_mstate) {
     __pyx_mstate_global->__pyx_codeobj_tab[3] = __Pyx_PyCode_New(descr, varnames, __pyx_mstate->__pyx_kp_u_dmrec_pages_py, __pyx_mstate->__pyx_n_u_lambda, __pyx_mstate->__pyx_kp_b_iso88591_1AQ, tuple_dedup_map); if (unlikely(!__pyx_mstate_global->__pyx_codeobj_tab[3])) goto bad;
   }
   {
-    const __Pyx_PyCode_New_function_description descr = {3, 0, 0, 5, (unsigned int)(CO_OPTIMIZED|CO_NEWLOCALS|CO_GENERATOR), 287};
+    const __Pyx_PyCode_New_function_description descr = {3, 0, 0, 5, (unsigned int)(CO_OPTIMIZED|CO_NEWLOCALS|CO_GENERATOR), 291};
     PyObject* const varnames[] = {__pyx_mstate->__pyx_n_u_data, __pyx_mstate->__pyx_n_u_page_size, __pyx_mstate->__pyx_n_u_protected, __pyx_mstate->__pyx_n_u_i, __pyx_mstate->__pyx_n_u_p};
     __pyx_mstate_global->__pyx_codeobj_tab[4] = __Pyx_PyCode_New(descr, varnames, __pyx_mstate->__pyx_kp_u_dmrec_pages_py, __pyx_mstate->__pyx_n_u_iter_pages, __pyx_mstate->__pyx_kp_b_iso88591_uKq, tuple_dedup_map); if (unlikely(!__pyx_mstate_global->__pyx_codeobj_tab[4])) goto bad;
   }
@@ -19325,6 +19343,132 @@ static CYTHON_INLINE int __Pyx_PyLong_BoolEqObjC(PyObject *op1, PyObject *op2, l
         return ((double)a == (double)b);
     }
     return __Pyx_PyObject_RichCompareBool(op1, op2, Py_EQ);
+}
+
+/* PyObjectCompare */
+#ifndef __Pyx_DEFINED_PyObject_CompareFloatIntBoolEq
+#define __Pyx_DEFINED_PyObject_CompareFloatIntBoolEq
+static int __Pyx_PyObject_CompareFloatIntBoolEq(PyObject *op1, PyObject *op2) {
+    double float_op1 = __Pyx_PyFloat_AS_DOUBLE(op1);
+    #if !CYTHON_ASSUME_SAFE_MACROS
+    if (unlikely(float_op1 == -1. && PyErr_Occurred())) return -1;
+    #endif
+    #if CYTHON_USE_PYLONG_INTERNALS
+    if (__Pyx_PyLong_IsCompact(op2)) {
+        Py_ssize_t iop2 = __Pyx_PyLong_CompactValue(op2);
+        if (float_op1 == ((double)iop2)) goto __pyx_return_true; else goto __pyx_return_false;
+    }
+    if (unlikely(!isfinite(float_op1))) {
+        if (float_op1 == 0.0) goto __pyx_return_true; else goto __pyx_return_false;
+    } else {
+        int sign2 = __Pyx_PyLong_Sign(op2);
+        if (float_op1 >= 0.) {
+            if (sign2 < 0) goto __pyx_return_false;
+            if (float_op1 < (double) (1L << PyLong_SHIFT)) goto __pyx_return_false;
+        } else {
+            if (sign2 > 0) goto __pyx_return_false;
+            if (float_op1 > -(double) (1L << PyLong_SHIFT)) goto __pyx_return_false;
+        }
+    }
+    #else
+    if (unlikely(!isfinite(float_op1))) {
+        if (float_op1 == 0.0) goto __pyx_return_true; else goto __pyx_return_false;
+    } else {
+        int overflow2;
+        long iop2 = PyLong_AsLongAndOverflow(op2, &overflow2);
+        if (likely(!overflow2)) {
+            if ((long long) iop2 >= (1LL << 53)) {
+                overflow2 = 1;
+            } else if ((long long) iop2 <= - (1LL << 53)) {
+                overflow2 = -1;
+            } else {
+                if (float_op1 == ((double) iop2)) goto __pyx_return_true; else goto __pyx_return_false;
+            }
+        }
+        if (overflow2 > 0) {
+            if (float_op1 < ((double) (1LL << 53))) goto __pyx_return_false;
+        } else {
+            if (float_op1 > - ((double) (1LL << 53))) goto __pyx_return_false;
+        }
+    }
+    #endif
+    return __Pyx_PyObject_RichCompareBool(op1, op2, Py_EQ);
+__pyx_return_true:
+    return 1;
+__pyx_return_false:
+    return 0;
+}
+#endif
+#ifndef __Pyx_DEFINED_PyObject_CompareIntIntBoolEq
+#define __Pyx_DEFINED_PyObject_CompareIntIntBoolEq
+static int __Pyx_PyObject_CompareIntIntBoolEq(PyObject *op1, PyObject *op2) {
+#if CYTHON_USE_PYLONG_INTERNALS
+    Py_ssize_t cmp = __Pyx_PyLong_CompareSignAndSize(op1, op2);
+    if (cmp == 0) {
+        Py_ssize_t size = __Pyx_PyLong_DigitCount(op1);
+        if (size > 0) {
+            const digit* digits1 = __Pyx_PyLong_Digits(op1);
+            const digit* digits2 = __Pyx_PyLong_Digits(op2);
+            if (size == 1) {
+                cmp = (Py_ssize_t) digits1[0] - (Py_ssize_t) digits2[0];
+            } else if ((size == 2) && (8 * sizeof(Py_ssize_t) >= 2 * PyLong_SHIFT)) {
+                cmp = (Py_ssize_t) (((((size_t)digits1[1]) << PyLong_SHIFT) | (size_t)digits1[0])) - (Py_ssize_t) (((((size_t)digits2[1]) << PyLong_SHIFT) | (size_t)digits2[0]));
+            } else {
+                for (Py_ssize_t i=size-1; i >= 0 && !cmp; --i) {
+                    cmp = (Py_ssize_t) digits1[i] - (Py_ssize_t) digits2[i];
+                }
+            }
+        }
+        if (cmp == 0) goto __pyx_return_true;
+        if (__Pyx_PyLong_IsNeg(op1)) cmp = -cmp;
+    }
+    goto __pyx_return_false;
+#else
+    int overflow1, overflow2;
+    long long iop1 = PyLong_AsLongLongAndOverflow(op1, &overflow1);
+    long long iop2 = PyLong_AsLongLongAndOverflow(op2, &overflow2);
+    if (likely(!(overflow1 | overflow2))) {
+        if (iop1 == iop2) goto __pyx_return_true; else goto __pyx_return_false;
+    } else if (overflow1 != overflow2) {
+        if (overflow1 == overflow2) goto __pyx_return_true; else goto __pyx_return_false;
+    } else {
+        return __Pyx_PyObject_RichCompareBool(op1, op2, Py_EQ);
+    }
+#endif
+__pyx_return_true:
+    return 1;
+__pyx_return_false:
+    return 0;
+}
+#endif
+static CYTHON_INLINE int __Pyx_PyObject_CompareBoolEq_object_int(PyObject *op1, PyObject *op2, int pyop) {
+    CYTHON_UNUSED_VAR(pyop);
+    if (unlikely(op2 == Py_None)) {
+        if (op1 == Py_None) goto __pyx_return_true; else goto __pyx_richcmp;
+    }
+    if (op1 == op2) goto __pyx_return_true;
+    if (PyFloat_CheckExact(op1)) {
+        if (likely(op2 != Py_None)) {
+            return __Pyx_PyObject_CompareFloatIntBoolEq(op1, op2);
+        }
+        goto __pyx_richcmp;
+    }
+    if (likely(PyLong_CheckExact(op1))) {
+        if (op1 == op2) goto __pyx_return_true;
+        if (likely(op2 != Py_None)) {
+            return __Pyx_PyObject_CompareIntIntBoolEq(op1, op2);
+        }
+        goto __pyx_richcmp;
+    }
+    if ((0)) goto __pyx_richcmp;
+    if ((0)) goto __pyx_return_true;
+    if ((0)) goto __pyx_return_false;
+__pyx_richcmp:
+    return __Pyx_PyObject_RichCompareBool(op1, op2, Py_EQ);
+__pyx_return_true:
+    return 1;
+__pyx_return_false:
+    return 0;
 }
 
 /* PyNumberBinop */

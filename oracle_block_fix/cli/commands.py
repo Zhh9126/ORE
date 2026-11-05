@@ -23,6 +23,7 @@ class CliRunner:
     HANDLERS: Dict[str, object] = {
         # info
         "version": H.cmd_version,
+        "capabilities": H.cmd_capabilities,
         "info": H.cmd_info,
         "hexdump": H.cmd_hexdump,
         "rdba": H.cmd_rdba,
@@ -177,6 +178,8 @@ class CliRunner:
 
         # ---- info group
         sub.add_parser("version", help="show version")
+        sub.add_parser("capabilities",
+                       help="standardized capability matrix (self-check)")
         sub.add_parser("help", help="show help")
         sp = sub.add_parser("info", help="show file/block information")
         sp.add_argument("file")

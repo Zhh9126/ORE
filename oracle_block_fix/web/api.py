@@ -85,6 +85,7 @@ class ApiHandler:
         "/api/online/oracle/files": "handle_online_oracle_files",
         "/api/online/oracle/unload": "handle_online_oracle_unload",
         # licensing (activation needs a session, not a license)
+        "/api/capabilities": "handle_capabilities",
         "/api/license/activate": "handle_license_activate",
         "/api/license/deactivate": "handle_license_deactivate",
         # operation audit trail
@@ -1078,6 +1079,11 @@ class ApiHandler:
         return res
 
     # ------------------------------------------------------------- licensing
+    def handle_capabilities(self, form) -> Dict[str, Any]:
+        """Standardized capability matrix for the portal."""
+        from core.capabilities import capability_matrix
+        return {"ok": True, "data": capability_matrix()}
+
     def handle_license_activate(self, form) -> Dict[str, Any]:
         from licensing.guard import activate
         from licensing.license import LicenseError

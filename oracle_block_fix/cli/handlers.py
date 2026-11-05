@@ -92,6 +92,26 @@ def _vote_endian(path: str, blksize: int) -> str:
 # ---------------------------------------------------------------------------
 # info group
 # ---------------------------------------------------------------------------
+def cmd_capabilities(args) -> int:
+    """Standardized capability matrix - the product self-check entry.
+
+    每项能力：固定命令、固定参数名、固定输出契约、离线/无日志行为、回归状态。"""
+    from core.capabilities import capability_matrix
+    m = capability_matrix()
+    print("AIDBM standardized capabilities: %d (engines: %s)"
+          % (m["count"], ", ".join(m["engines"])))
+    print("standard row header: %s" % ",".join(m["std_header"]))
+    for eng, caps in m["engines"].items():
+        print("\n[%s]" % eng)
+        for c in caps:
+            flag = "offline" if c["offline"] else "online "
+            log = "" if not c["needs_log"] else "  (needs log)"
+            print("  %-16s %-7s%s %s" % (c["id"], flag, log, c["desc"]))
+            print("  %-26s %s" % ("", c["cmd"]))
+    print("\nall capabilities are regression-guarded by tests/test_capabilities.py")
+    return C.EXIT_OK
+
+
 def cmd_version(args) -> int:
     print("%s v%s" % (C.PROG, C.VERSION))
     print(C.COPYRIGHT)
