@@ -238,7 +238,11 @@ def parse_page(data: bytes, off: int, page_size: int,
     pg = data[off:off + page_size]
     group_id, file_id, page_no = struct.unpack_from("<H H I", pg, 0)
     page_kind, = struct.unpack_from("<I", pg, 0x14)
-    if page_kind not in PAGE_KIND_NAMES:
+    # NOTE: page-kind codes differ across DM builds (0x13/0x11 observed on a
+    # DM8 build where 0x14 was the data-page code).  Do not hard-reject
+    # unknown kinds - the row/slot validators below are the real gate, and a
+    # strict whitelist silently skipped whole data pages on that build.
+    if page_kind == 0 or page_kind == 0xFFFFFFFF:
         return None
     n_slot, free_end = struct.unpack_from("<H H", pg, 0x24)
     n_rec, free_row_head = struct.unpack_from("<H H", pg, 0x2C)
