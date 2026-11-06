@@ -38,7 +38,8 @@ class CapabilityCliWiringTest(unittest.TestCase):
         for needed in ("unload", "scantab", "recover-any", "myscan",
                        "myflash", "pgrecover", "pgwal", "dmscan",
                        "dmrecover", "linux-recover", "capabilities",
-                       "version", "machineid", "licverify"):
+                       "version", "machineid", "licverify", "ctl",
+                       "dict"):
             self.assertIn('"%s"' % needed, src,
                           "CLI dispatch missing %r" % needed)
 
@@ -66,6 +67,12 @@ class CapabilityRealEnvVerificationTest(unittest.TestCase):
         ("dm.recover", "137 DM8 DELETE", "5/5 incl deleted rows"),
         ("dm.recover", "170 DM8 A DELETE", "5/5 incl deleted rows"),
         ("oracle.unload", "158 Oracle 19.3 offline", "39/39"),
+        ("oracle.unload", "本机 orcl11g SYSTEM 字典分离卸载", "4/4 行逐字段一致 + 列名字典还原"),
+        ("oracle.unload", "本机 orcl11g SCN 区间过滤", "含 4 行 / 低 0 / 高 0"),
+        ("oracle.dicttables", "本机 orcl11g system01.dbf 自举",
+         "obj$ 86306/86306, tab$ 2914/2914, ZHS16GBK, BIN$=2"),
+        ("oracle.ctlparse", "本机 orcl11g control01.ctl",
+         "DBID 1350307766/v$database 一致, 9 files/3 logs/8 tbs"),
         ("oracle.scantab", "158 块 177 清零", "47 rows from other blocks"),
         ("oracle.online", "129 Flashback Versions Query", "6 rows + undo SQL"),
         ("fs.carve", "本机 XFS carve", "zip recovered"),

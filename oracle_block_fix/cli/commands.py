@@ -406,6 +406,16 @@ class CliRunner:
         dlb = dc_sub.add_parser("bootstrap", help="dump bootstrap$ rows")
         dlb.add_argument("file")
         dlb.add_argument("kwargs", nargs="*")
+        dtt = dc_sub.add_parser("tables", help="user-table listing from a "
+                                "standalone SYSTEM datafile")
+        dtt.add_argument("file")
+        dtt.add_argument("kwargs", nargs="*")
+        ct = sub.add_parser("ctl", help="control file helpers")
+        ct_sub = ct.add_subparsers(dest="cmode", metavar="MODE")
+        ctp = ct_sub.add_parser("parse", help="parse a control file copy "
+                                "(data files / log files / tablespaces)")
+        ctp.add_argument("file")
+        ctp.add_argument("kwargs", nargs="*")
         ex = sub.add_parser("extent", help="segment extent map helpers "
                             "(truncate recovery)")
         ex_sub = ex.add_subparsers(dest="emode", metavar="MODE")
@@ -600,7 +610,12 @@ class CliRunner:
             return self._dispatch_mode(args, args.dmode, {
                 "scan": H.cmd_dict_scan,
                 "bootstrap": H.cmd_dict_bootstrap,
+                "tables": H.cmd_dict_tables,
             }, "dict")
+        if cmd == "ctl":
+            return self._dispatch_mode(args, args.cmode, {
+                "parse": H.cmd_ctl_parse,
+            }, "ctl")
         if cmd == "extent":
             return self._dispatch_mode(args, args.emode, {
                 "scan": H.cmd_extent_scan,

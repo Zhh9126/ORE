@@ -37,6 +37,8 @@ ROW_FLAG_DELETED = 0x10          # KDRHFD - deleted row
 ROW_FLAG_FIRST = 0x08            # KDRHFF - first data piece
 ROW_FLAG_LAST = 0x04             # KDRHFL - last data piece
 ROW_FLAG_CONT_PREV = 0x02        # KDRHFP - first column continues from previous piece
+ROW_FLAG_KEY = 0x80              # KDRHFK - cluster key row (tab 0)
+ROW_FLAG_CLUSTERED = 0x40        # KDRHFC - clustered-table data row (cki follows)
 ROW_FLAG_CONT_NEXT = 0x01        # KDRHFN - last column continues in next piece
 
 # column length markers (DSI402e row format):
@@ -288,7 +290,7 @@ class RowPiece:
     """One row piece (a full single-piece row is one piece)."""
 
     __slots__ = ("slot", "offset", "length", "fb", "lb", "cc", "cols",
-                 "corrupt", "trailing_nulls", "nrid")
+                 "corrupt", "trailing_nulls", "nrid", "cki", "is_key")
 
     def __init__(self) -> None:
         self.slot = 0
@@ -301,6 +303,8 @@ class RowPiece:
         self.corrupt = False
         self.trailing_nulls = False
         self.nrid = None          # (block, slot) of the next row piece
+        self.cki = None           # cluster key instance (cluster data rows)
+        self.is_key = False       # cluster key row (tab 0, K bit)
 
     @property
     def deleted(self) -> bool:
@@ -360,6 +364,7 @@ class TableDataBlock:
         self.ntab = 0
         self.tables: List[dict] = []  # per table: {nrow, frre, offsets: [int]}
         self.rows: List[RowPiece] = []
+        self.key_map: Dict[int, List[Optional[bytes]]] = {}
         if len(data) >= C.KCBH_SIZE and block_size > 0:
             self.parse()
 
@@ -372,6 +377,14 @@ class TableDataBlock:
 
     def _u32(self, off: int) -> int:
         return struct.unpack_from(self.endian + "I", self.data, off)[0]
+
+    @property
+    def scn(self) -> int:
+        """Block SCN from the kcbh header (bas @8, wrap @12)."""
+        try:
+            return (self._u16(12) << 32) | self._u32(8)
+        except struct.error:
+            return 0
 
     def parse(self) -> None:
         try:
@@ -448,7 +461,10 @@ class TableDataBlock:
         limit = min(len(self.data) - 14, self.block_size // 2, 1024)
         for c in range(24, limit):
             ntab = self._u8(c + 1)
-            if not (1 <= ntab <= 16):
+            # cluster blocks keep one kdbt entry per cluster key present in
+            # the block - a dense C_OBJ# block easily holds 50+ keys, so the
+            # old ntab<=16 cap rejected every such block wholesale
+            if not (1 <= ntab <= 255):
                 continue
             nrow = self._u16(c + 2)
             if nrow == 0 or nrow > self.block_size // 4:
@@ -589,50 +605,53 @@ class TableDataBlock:
 
     def _parse_rows(self) -> None:
         self.rows = []
-        for ti, t in enumerate(self.tables):
+        # NOTE: legacy row directories store nrow+1 entries (a trailing
+        # sentinel); only the first nrow entries are real rows.  The real
+        # Oracle layout stores exactly nrow entries.  Iterating over nrow
+        # keeps both layouts correct and ignores the sentinel.
+        # Row boundaries: a real kdrh carries no length prefix, so a row ends
+        # at the next directory entry in *physical* order.  Plain blocks run
+        # ascending or descending, but CLUSTER blocks (ntab > 1) keep one row
+        # directory per cluster key and those directories are NOT monotonic -
+        # so the neighbour is computed over the merged, sorted offsets of the
+        # whole block.  Rows never overlap physically, which makes the sorted
+        # neighbour exact for both layouts.  Freed slots carry None (real
+        # layout) - they have no row bytes addressable via the directory.
+        all_offs = sorted(o for t in self.tables
+                          for o in t["offsets"][:t["nrow"]] if o is not None)
+        index = {o: i for i, o in enumerate(all_offs)}
+        for t in self.tables:
             offs = t["offsets"]
-            # NOTE: legacy row directories store nrow+1 entries (a trailing
-            # sentinel); only the first nrow entries are real rows.  The real
-            # Oracle layout stores exactly nrow entries.  Iterating over nrow
-            # keeps both layouts correct and ignores the sentinel.
             n = t["nrow"]
-            # Oracle row directories are stored in slot order, but the physical
-            # row offsets can run either ascending (block 174 of a freshly
-            # INSERTed table) or descending (block 151 of SCOTT.EMP).  A row
-            # therefore ends at the *next* directory entry in physical order:
-            #   ascending  -> offs[i+1] (last row ends at the tailchk)
-            #   descending -> offs[i-1] (first row ends at the tailchk)
-            # A real kdrh carries no length prefix, so this neighbour gives the
-            # exact row boundary.  Legacy/synthetic fixtures keep the length byte.
-            # freed slots carry None (real layout) - they have no row bytes
-            # addressable through the directory any more.
-            def _next_valid(k: int) -> int:
-                for j in range(k + 1, n):
-                    if offs[j] is not None:
-                        return offs[j]
-                return self.block_size - 4
-
-            def _prev_valid(k: int) -> int:
-                for j in range(k - 1, -1, -1):
-                    if offs[j] is not None:
-                        return offs[j]
-                return self.block_size - 4
-
-            first = [_o for _o in offs[:n] if _o is not None]
-            ascending = len(first) > 1 and first[0] < first[1]
             for slot in range(n):
                 off = offs[slot]
                 if off is None:
                     continue
                 end = 0
                 if self.kdbh_off:
-                    if ascending:
-                        end = _next_valid(slot)
-                    else:
-                        end = _prev_valid(slot)
+                    # real kdrh rows carry no length prefix - the sorted
+                    # neighbour gives the exact boundary
+                    i = index.get(off)
+                    end = (all_offs[i + 1] if i is not None
+                           and i + 1 < len(all_offs)
+                           else self.block_size - 4)
                 piece = self._parse_row_piece(off, slot, end)
                 piece.slot = slot
                 self.rows.append(piece)
+        # cluster key values: key rows (tab 0, K bit) are indexed by their
+        # slot, which is exactly the cki that clustered data rows reference
+        self.key_map = {p.slot: p.cols for p in self.rows if p.is_key}
+
+    @property
+    def is_cluster(self) -> bool:
+        return any(p.cki is not None or p.is_key for p in self.rows)
+
+    def full_cols(self, row: RowPiece) -> List[Optional[bytes]]:
+        """Row columns with the cluster key columns prepended (plain blocks
+        return row.cols unchanged)."""
+        if row.cki is not None and row.cki in self.key_map:
+            return list(self.key_map[row.cki]) + list(row.cols)
+        return row.cols
 
     def _parse_row_piece(self, off: int, slot: int, row_end_hint: int = 0) -> RowPiece:
         p = RowPiece()
@@ -661,6 +680,20 @@ class TableDataBlock:
             # own 1-byte cc)
             p.cc = self._u8(fb_off + 2)
             col_off = fb_off + 3
+            # Cluster blocks (byte-calibrated against an 11.2.0.4 dump of a
+            # C_USER# block): a key row (fb & 0x80, lives in kdbt table 0)
+            # carries "curc(2) comc(2) pk(6) nk(6)" = 16 extra bytes between
+            # cc and the key columns; a clustered data row (fb & 0x40) stores
+            # a 1-byte cluster-key-instance (cki) after cc and OMITS the
+            # leading cluster-key columns (they come from the key row).
+            if p.fb & ROW_FLAG_KEY:
+                p.is_key = True
+                if col_off + 16 <= off + p.length:
+                    col_off += 16
+            elif p.fb & ROW_FLAG_CLUSTERED:
+                if col_off < off + p.length:
+                    p.cki = self._u8(col_off)
+                    col_off += 1
             # Chained / multi-piece row: EVERY piece that is not the last data
             # piece carries a 6-byte "nrid" (next piece: BE dba(4) + BE
             # slot(2)) right after the row header and BEFORE the column list.

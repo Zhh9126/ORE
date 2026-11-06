@@ -75,7 +75,8 @@ class Unloader:
     # ---------------------------------------------------------------- unload
     def _collect_rows(self, blocks_iter, objd: Optional[int], types,
                       include_deleted: bool, limit: int,
-                      extra_objd: bool = False
+                      extra_objd: bool = False,
+                      scn_min: int = 0, scn_max: int = 0
                       ) -> Tuple[List[List[str]], int, int, int, int]:
         """Shared row collection: returns (rows, scanned, hit, del_skip, ncols).
 
@@ -97,6 +98,10 @@ class Unloader:
         pieces = []
         for bno, odb in blocks_iter:
             blocks_scanned += 1
+            if scn_min > 0 and odb.scn < scn_min:
+                continue
+            if scn_max > 0 and odb.scn > scn_max:
+                continue
             if objd is not None and odb.sid != objd:
                 continue
             blocks_hit += 1
@@ -245,19 +250,22 @@ class Unloader:
                       colnames: Optional[List[str]] = None,
                       include_deleted: bool = False,
                       limit: int = 0,
-                      table_label: str = "TABLE") -> Dict[str, object]:
+                      table_label: str = "TABLE",
+                      scn_min: int = 0, scn_max: int = 0) -> Dict[str, object]:
         """Unload rows from blocks [start, end] (0 = to EOF).
 
         When objd is given, only blocks whose seg/obj == objd are unloaded.
-        Returns stats: {rows, blocks_scanned, blocks_hit, deleted_skipped,
-        output, ctl}.
+        scn_min/scn_max filter blocks by their kcbh block SCN (either bound
+        0 = unbounded).  Returns stats: {rows, blocks_scanned, blocks_hit,
+        deleted_skipped, output, ctl}.
         """
         fmt = fmt.lower()
         if fmt not in FORMATS:
             raise C.ArgError("Error: unknown format: %s (use csv|sqlldr)" % fmt)
         rows_out, scanned, hit, dskip, ncols = self._collect_rows(
             self.iter_table_blocks(start, end), objd, types,
-            include_deleted, limit, extra_objd=with_objd)
+            include_deleted, limit, extra_objd=with_objd,
+            scn_min=scn_min, scn_max=scn_max)
         header = self._header_for(colnames, ncols)
         if with_objd:
             header = header + ["_OBJD"]
@@ -284,7 +292,9 @@ class Unloader:
                           colnames: Optional[List[str]] = None,
                           include_deleted: bool = False,
                           limit: int = 0,
-                          table_label: str = "SEGMENT") -> Dict[str, object]:
+                          table_label: str = "SEGMENT",
+                          scn_min: int = 0, scn_max: int = 0
+                          ) -> Dict[str, object]:
         """Unload rows from an explicit block list (used by unload segment:
         the block list comes from the segment header's extent map)."""
         fmt = fmt.lower()
@@ -305,7 +315,8 @@ class Unloader:
                     yield bno, odb
 
         rows_out, scanned, hit, dskip, ncols = self._collect_rows(
-            gen(), objd, types, include_deleted, limit)
+            gen(), objd, types, include_deleted, limit,
+            scn_min=scn_min, scn_max=scn_max)
         header = self._header_for(colnames, ncols)
         out_path, ctl_path = self._write_rows(
             rows_out, header, output, fmt,

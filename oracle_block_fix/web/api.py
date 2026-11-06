@@ -47,6 +47,7 @@ class ApiHandler:
         "/api/fixblock0": "handle_fixblock0",
         "/api/unload": "handle_unload",
         "/api/dict": "handle_dict",
+        "/api/ctl": "handle_ctl",
         "/api/extent": "handle_extent",
         "/api/asm": "handle_asm",
         "/api/rebuildhdr": "handle_rebuildhdr",
@@ -646,6 +647,24 @@ class ApiHandler:
     def handle_dict(self, form) -> Dict[str, Any]:
         file = self._one(form, "file")
         action = self._one(form, "action", "scan")
+        if action == "tables":
+            # offline SYSTEM-dictionary table listing (oracle.dicttables)
+            from recovery.oradict import OracleDict
+            od = OracleDict(file)
+            try:
+                od.load()
+                info = od.info()
+                include_system = self._one(form, "ALL", "") in ("1", "yes", "true")
+                tables = od.table_list(include_system=include_system,
+                                       include_recyclebin=True)
+                return {
+                    "action": "tables",
+                    "charset": info["charset"],
+                    "info": info,
+                    "tables": tables[:500],
+                }
+            finally:
+                od.close()
         io = self._open(file)
         try:
             u = Unloader(io)
@@ -665,6 +684,17 @@ class ApiHandler:
             io.close()
 
     # ------------------------------------------------------- mysql / innodb
+    def handle_ctl(self, form) -> Dict[str, Any]:
+        """Control file parse (oracle.ctlparse)."""
+        from recovery.ctlfile import ControlFile
+        cf = ControlFile(self._one(form, "file"))
+        info = cf.info()
+        info["datafiles"] = info["datafiles"][:200]
+        info["logfiles"] = info["logfiles"][:100]
+        info["tempfiles"] = info["tempfiles"][:50]
+        info["tablespaces"] = info["tablespaces"][:200]
+        return info
+
     def _kwlist(self, form: Dict[str, List[str]], keys) -> List[str]:
         """Collect non-empty KEY=VALUE pairs the cli handlers understand."""
         out = []

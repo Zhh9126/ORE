@@ -10,6 +10,7 @@ import struct
 import sys
 import time
 from pathlib import Path
+from typing import Tuple
 
 from core import constants as C
 from core.blockio import BlockIO
@@ -829,7 +830,27 @@ def cmd_undeldict(args) -> int:
 # unload / dict group (row-level recovery)
 # ---------------------------------------------------------------------------
 _UNLOAD_KW = {"TYPES", "COLS", "OUTPUT", "FORMAT", "DELETED", "OBJ", "NAME",
-              "OWNER", "LIMIT", "DIR", "BLOCKS", "SEGHD"}
+              "OWNER", "LIMIT", "DIR", "BLOCKS", "SEGHD", "SYSTEM", "SCN"}
+
+
+def _parse_scn(text: str) -> Tuple[int, int]:
+    """SCN=min-max / SCN=min -> (min, max); either bound 0 = unbounded."""
+    text = str(text).strip().replace(",", "-")
+    try:
+        if "-" in text:
+            lo, hi = text.split("-", 1)
+            return int(lo or 0), int(hi or 0)
+        return int(text or 0), 0
+    except ValueError:
+        raise C.ArgError("Error: invalid SCN range: %r (use MIN-MAX)" % (text,))
+
+
+def _dict_from_system(path: str):
+    """Offline dictionary from a standalone SYSTEM datafile."""
+    from recovery.oradict import OracleDict
+    od = OracleDict(path)
+    od.load()
+    return od
 
 
 def _parse_types(text: str) -> List[int]:
@@ -869,6 +890,7 @@ def _print_unload_result(res: dict) -> None:
 def cmd_unload_block(args) -> int:
     kw = parse_kwargs(args.kwargs, _UNLOAD_KW)
     types = _parse_types(kw["TYPES"]) if kw.get("TYPES") else None
+    scn_min, scn_max = _parse_scn(kw["SCN"]) if kw.get("SCN") else (0, 0)
     io = open_io(args.file)
     try:
         u = Unloader(io)
@@ -881,6 +903,7 @@ def cmd_unload_block(args) -> int:
             fmt=kw.get("FORMAT", "csv"),
             types=types,
             include_deleted=kw.get("DELETED", "").lower() in ("1", "yes", "true"),
+            scn_min=scn_min, scn_max=scn_max,
         )
         _print_unload_result(res)
         from core.audit import record as _ar
@@ -900,13 +923,29 @@ def cmd_unload_block(args) -> int:
 def cmd_unload_table(args) -> int:
     kw = parse_kwargs(args.kwargs, _UNLOAD_KW)
     types = _parse_types(kw["TYPES"]) if kw.get("TYPES") else None
+    scn_min, scn_max = _parse_scn(kw["SCN"]) if kw.get("SCN") else (0, 0)
     io = open_io(args.file)
     try:
         u = Unloader(io)
         objd: int
         colnames = None
+        label = kw.get("NAME", "")
         if kw.get("OBJ"):
             objd = _parse_int_arg(kw["OBJ"], "OBJ")
+        elif kw.get("NAME") and kw.get("SYSTEM"):
+            # dictionary from a standalone SYSTEM datafile (offline join)
+            with _dict_from_system(kw["SYSTEM"]) as od:
+                rec, colnames = od.find_table(kw["NAME"])
+                objd = int(rec["dataobj"])
+                label = "%s.%s" % (rec["owner"], rec["name"])
+                print("offline dictionary: %s" % kw["SYSTEM"])
+                if od.charset:
+                    print("database charset: %s" % od.charset)
+                print("table: %s (obj#=%d dataobj#=%d rows=%s ts=%s file#=%d)"
+                      % (label, rec["obj"], objd,
+                         rec["rowcnt"] or "?", rec["ts"] or "?",
+                         rec["file#"] or "?"))
+                print("columns: %s" % ", ".join(colnames))
         elif kw.get("NAME"):
             _, objd, colnames = u.find_object(kw["NAME"])
             if colnames:
@@ -914,7 +953,7 @@ def cmd_unload_table(args) -> int:
         else:
             raise C.ArgError("Error: unload table requires OBJ=<dataobj> "
                              "or NAME=<table>")
-        label = kw.get("NAME", "TABLE_%d" % objd)
+        label = label or "TABLE_%d" % objd
         res = u.unload_blocks(
             2, 0, objd=objd,
             output=kw.get("OUTPUT", ""),
@@ -924,6 +963,7 @@ def cmd_unload_table(args) -> int:
             include_deleted=kw.get("DELETED", "").lower() in ("1", "yes", "true"),
             limit=_parse_int_arg(kw["LIMIT"], "LIMIT") if kw.get("LIMIT") else 0,
             table_label=label.upper(),
+            scn_min=scn_min, scn_max=scn_max,
         )
         print("data object id: %d" % objd)
         _print_unload_result(res)
@@ -1026,6 +1066,70 @@ def cmd_dict_bootstrap(args) -> int:
     return C.EXIT_OK
 
 
+def cmd_dict_tables(args) -> int:
+    """dict tables: user-table listing from a standalone SYSTEM datafile
+    (system schemas filtered, BIN$ recyclebin tables marked, row counts
+    from tab$ statistics)."""
+    kw = parse_kwargs(args.kwargs, {"ALL", "RECYCLEBIN", "LIMIT"})
+    include_system = kw.get("ALL", "").lower() in ("1", "yes", "true")
+    include_recycle = kw.get("RECYCLEBIN", "").lower() in ("1", "yes", "true")
+    with _dict_from_system(args.file) as od:
+        info = od.info()
+        print("offline dictionary: %s" % args.file)
+        if od.charset:
+            print("database charset: %s (from PROPS$)" % od.charset)
+        print("users: %d | tablespaces: %d | data files: %d | tables: %d "
+              "(recyclebin: %d)"
+              % (info["users_total"], info["tablespaces"], info["files"],
+                 info["tables_total"], info["recyclebin_total"]))
+        tables = od.table_list(include_system=include_system,
+                               include_recyclebin=True)
+        shown = 0
+        for r in tables:
+            if r["recyclebin"] and not include_recycle:
+                continue
+            if kw.get("LIMIT") and shown >= _parse_int_arg(kw["LIMIT"],
+                                                           "LIMIT"):
+                print("... (%d more, use LIMIT=)" % (len(tables) - shown))
+                break
+            mark = " [BIN$ recyclebin]" if r["recyclebin"] else ""
+            print("  %-24s %-30s obj#=%-8d dataobj#=%-8d rows=%-10s "
+                  "ts=%s file#=%s%s%s"
+                  % (r["owner"], r["name"], r["obj"], r["dataobj"],
+                     r["rowcnt"] if r["rowcnt"] else "-",
+                     r["ts"] or "-", r["file#"] or "-", mark,
+                     " DELETED" if r["deleted"] else ""))
+            shown += 1
+        print("dict tables: %d table(s) listed" % shown)
+    return C.EXIT_OK
+
+
+def cmd_ctl_parse(args) -> int:
+    """ctl parse: read a control file copy offline - list data files /
+    log files / temp files / tablespaces + DBID + db name."""
+    from recovery.ctlfile import ControlFile
+    cf = ControlFile(args.file)
+    print("control file: %s (block size %d)"
+          % (args.file, cf.block_size))
+    if cf.dbname:
+        print("database name: %s | DBID: %d" % (cf.dbname, cf.dbid))
+    elif cf.dbid:
+        print("database DBID: %d" % cf.dbid)
+    print("data files (%d):" % len(cf.datafiles))
+    for fno, name in cf.datafiles:
+        print("  #%d %s" % (fno, name))
+    print("temp files (%d):" % len(cf.tempfiles))
+    for fno, name in cf.tempfiles:
+        print("  #%d %s" % (fno, name))
+    print("log files (%d):" % len(cf.logfiles))
+    for grp, name in cf.logfiles:
+        print("  group#%d %s" % (grp, name))
+    print("tablespaces (%d):" % len(cf.tablespaces))
+    for ts_no, name in cf.tablespaces:
+        print("  ts#%d %s" % (ts_no, name))
+    return C.EXIT_OK
+
+
 # ---------------------------------------------------------------------------
 # extent group (v1.2: truncate recovery via segment header extent maps)
 # ---------------------------------------------------------------------------
@@ -1091,6 +1195,7 @@ def cmd_unload_segment(args) -> int:
         print(sh.summary())
         blocks = sh.extent_blocks()
         u = Unloader(io)
+        scn_min, scn_max = _parse_scn(kw["SCN"]) if kw.get("SCN") else (0, 0)
         res = u.unload_block_list(
             blocks,
             objd=_parse_int_arg(kw["OBJ"], "OBJ") if kw.get("OBJ") else None,
@@ -1100,6 +1205,7 @@ def cmd_unload_segment(args) -> int:
             include_deleted=kw.get("DELETED", "").lower() in ("1", "yes", "true"),
             limit=_parse_int_arg(kw["LIMIT"], "LIMIT") if kw.get("LIMIT") else 0,
             table_label="SEGMENT_%d" % seghd,
+            scn_min=scn_min, scn_max=scn_max,
         )
         print("extent blocks: %d -> table blocks parsed: %d"
               % (res["blocks_requested"], res["blocks_hit"]))
