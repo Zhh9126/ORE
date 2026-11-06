@@ -397,13 +397,16 @@ def write_json(path: str, columns: List, rows: List[Dict[str, Any]]) -> None:
 def stream_export(path: str, columns: List, out_path: str, fmt: str = "csv",
                   include_deleted: bool = True, include_residual: bool = True,
                   toast_path: Optional[str] = None, table_qname: str = "table",
-                  progress=None) -> Dict[str, Any]:
+                  progress=None, stop=None) -> Dict[str, Any]:
     """pgder-style real-time export: rows are appended to ``out_path`` while
     the heap file is scanned, so a multi-GB table never materialises in
     memory.  Returns the same stats dict as decode_file (minus "rows"),
     plus the output path.
 
     ``progress(pages, rows)`` is called every ~512 pages for progress display.
+    ``stop()`` is polled before every page; when it returns True the scan
+    stops early, everything already written is kept (file is closed cleanly)
+    and the stats dict carries ``interrupted: True``.
     fmt: csv | sql | jsonl.
     """
     segs = [path]
@@ -414,19 +417,26 @@ def stream_export(path: str, columns: List, out_path: str, fmt: str = "csv",
     toast = ToastStore(toast_path)
     dec = RowDecoder(columns, toast_loader=toast)
     stats = {"pages": 0, "bad_pages": 0, "live": 0, "dead": 0, "residual": 0,
-             "written": 0, "file": out_path}
+             "written": 0, "file": out_path, "interrupted": False}
     names = [c.name for c in columns]
+    stopped = False
     with open(out_path, "w", newline="", encoding="utf-8") as fh:
         w = csv.writer(fh) if fmt == "csv" else None
         if fmt == "csv":
             w.writerow(names + ["_page", "_state"])
         for seg in segs:
+            if stopped:
+                break
             try:
                 with open(seg, "rb") as fhseg:
                     data = fhseg.read()
             except OSError as e:
                 return {"error": str(e), **stats}
             for i in range(len(data) // BLOCKSZ):
+                if stop is not None and stop():
+                    stats["interrupted"] = True
+                    stopped = True
+                    break
                 blk = data[i * BLOCKSZ:(i + 1) * BLOCKSZ]
                 pno = i
                 try:

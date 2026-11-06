@@ -8,7 +8,7 @@ import unittest
 from pgrec import types as T
 from pgrec.catalog import Catalog
 from pgrec.pages import Page, HeapTuple
-from pgrec.recover import decode_file, RowDecoder
+from pgrec.recover import decode_file, RowDecoder, stream_export
 from pgrec.carve import carve
 
 
@@ -306,6 +306,65 @@ class WalLayoutTest(unittest.TestCase):
         clipped = good[:-2]
         self.assertEqual("100.50", decode_numeric(good))
         self.assertEqual("100.00", decode_numeric(clipped))   # the symptom
+
+
+class StreamStopTest(unittest.TestCase):
+    """stream_export stop callback: cancel mid-scan, keep the partial file."""
+
+    @classmethod
+    def setUpClass(cls):
+        from pgrec.catalog import Column
+        cls.COLS = [Column("id", 23, 4, 1), Column("name", 1043, -1, 2)]
+
+    @staticmethod
+    def _page(xmin: int, ident: int) -> bytes:
+        """One 8K heap page (PG16) holding a single 2-col live row."""
+        page = bytearray(8192)
+        struct.pack_into("<I I H H H H H H I", page, 0,
+                         0, 1, 0, 0, 24, 8192, 8192, 0x2004, 0)
+        body = struct.pack("<i", ident) + _mk_varlena(b"row%d" % ident)
+        thdr = struct.pack("<I I I H H H H H B",
+                           xmin, 0, 0, 0, 0, 0, 2, 0x0002, 24)
+        raw = thdr + b"\x00" + body                     # 23B header padded
+        upper = 8192 - len(raw)
+        page[upper:8192] = raw
+        struct.pack_into("<I", page, 24, (upper & 0x7FFF)
+                         | (1 << 15) | ((len(raw) & 0x7FFF) << 17))
+        struct.pack_into("<H H", page, 12, 28, upper)
+        return bytes(page)
+
+    def test_stop_keeps_partial_file(self):
+        import tempfile
+        d = tempfile.mkdtemp(prefix="pgstream_")
+        path = os.path.join(d, "heap")
+        with open(path, "wb") as fh:
+            for i in range(10):
+                fh.write(self._page(100 + i, i))
+        n = [0]
+
+        def stop():
+            n[0] += 1
+            return n[0] >= 4               # stop once 4 pages are reached
+
+        out = os.path.join(d, "out.csv")
+        res = stream_export(path, self.COLS, out, fmt="csv", stop=stop)
+        self.assertTrue(res["interrupted"])
+        self.assertEqual(3, res["pages"])
+        self.assertEqual(3, res["written"])
+        with open(out) as fh:
+            lines = fh.read().strip().split("\n")
+        self.assertEqual(res["written"] + 1, len(lines))   # + csv header
+
+    def test_full_run_without_stop(self):
+        import tempfile
+        d = tempfile.mkdtemp(prefix="pgstream_")
+        path = os.path.join(d, "heap")
+        with open(path, "wb") as fh:
+            for i in range(10):
+                fh.write(self._page(100 + i, i))
+        res = stream_export(path, self.COLS, os.path.join(d, "full.csv"))
+        self.assertFalse(res["interrupted"])
+        self.assertEqual(10, res["written"])
 
 
 if __name__ == "__main__":                             # pragma: no cover

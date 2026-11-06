@@ -791,16 +791,18 @@ class ApiHandler:
                              for c in t.columns]})
         return {"databases": dbs, "db": dboid, "tables": tables}
 
-    def handle_pg_recover(self, form) -> Dict[str, Any]:
+    def _pg_recover_ctx(self, get) -> Dict[str, Any]:
+        """Shared resolution for /api/pg/recover and the pg.stream job.
+
+        ``get(key, default)`` reads params (form values or a job dict).
+        """
         from pgrec.catalog import Catalog, toast_file
-        from pgrec.recover import decode_file
         from cli.handlers import _pg_columns_from_spec, _pg_match_table
-        pgdata = self._one(form, "pgdata")
-        dbspec = self._one(form, "db", "0")
-        table = self._one(form, "table")
-        spec = self._one(form, "cols")
-        deleted = self._one(form, "deleted", "1") in ("1", "yes", "true")
-        columns = _pg_columns_from_spec(spec)
+        pgdata = get("pgdata", "")
+        dbspec = get("db", "0")
+        table = get("table", "")
+        deleted = str(get("deleted", "1")).lower() in ("1", "yes", "true")
+        columns = _pg_columns_from_spec(get("cols", ""))
         tab = None
         cat = None
         dboid = 0
@@ -823,13 +825,29 @@ class ApiHandler:
             columns = tab.columns
         if not columns:
             raise C.ObfError("Error: need COLS= or pgdata+table")
-        path = self._one(form, "file")
+        path = get("file", "")
         if not path and tab is not None and pgdata:
             path = tab.file(pgdata, dboid) or ""
         if not path or not os.path.exists(path):
             raise C.ObfError("Error: heap file not found: %s" % path)
         tf = toast_file(cat, pgdata, dboid, tab) if (tab is not None
                                                      and pgdata) else None
+        return {"path": path, "columns": columns, "tab": tab, "cat": cat,
+                "pgdata": pgdata, "dboid": dboid, "toast": tf,
+                "deleted": deleted}
+
+    def handle_pg_recover(self, form) -> Dict[str, Any]:
+        from pgrec.recover import decode_file
+        ctx = self._pg_recover_ctx(lambda k, d="": self._one(form, k, d))
+        path = ctx["path"]
+        columns = ctx["columns"]
+        tab = ctx["tab"]
+        cat = ctx["cat"]
+        pgdata = ctx["pgdata"]
+        dboid = ctx["dboid"]
+        tf = ctx["toast"]
+        deleted = ctx["deleted"]
+        table = self._one(form, "table")
         stream = self._one(form, "STREAM")
         if stream:
             # large-table path: rows stream to a server-side file, the
@@ -1334,6 +1352,78 @@ class ApiHandler:
                         fmt=params.get("FORMAT", "csv"), include_deleted=inc)
                 finally:
                     io_.close()
+            return run
+
+        if task == "oracle.unload":
+            # pgder-style "挖掘数据": NAME=/OBJ=/SYSTEM=/SCN= via cmd_unload_table
+            def run(job):
+                from cli.handlers import cmd_unload_table
+                keys = ("SYSTEM", "SCN", "NAME", "OBJ", "LIMIT", "FORMAT",
+                        "OUTPUT", "DELETED", "TYPES")
+                kwlist = ["%s=%s" % (k, str(params.get(k)).strip())
+                          for k in keys if str(params.get(k, "") or "").strip()]
+                label = str(params.get("NAME") or params.get("OBJ") or pfile)
+                job.set_progress(-1.0, "unloading %s" % label)
+                job.note("oracle.unload %s %s" % (pfile, " ".join(kwlist)))
+                ns = SimpleNamespace(file=pfile, kwargs=kwlist, force=False,
+                                     mode="", debug=False)
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    code = cmd_unload_table(ns)
+                return {"code": code, "output": buf.getvalue()}
+            return run
+
+        if task == "pg.stream":
+            # large-table stream export as a cancellable background job
+            def run(job):
+                from pgrec.recover import stream_export, BLOCKSZ
+                get = lambda k, d="": str(params.get(k, d) or d)
+                ctx = self._pg_recover_ctx(get)
+                stream = get("STREAM", "") or get("OUTPUT", "")
+                if not stream:
+                    raise C.ObfError("Error: need STREAM=<output file>")
+                sfmt = {"csv": "csv", ".csv": "csv", ".sql": "sql",
+                        ".jsonl": "jsonl", ".ndjson": "jsonl"}.get(
+                    os.path.splitext(stream)[1].lower(), "csv")
+                total, seg, si = 0, ctx["path"], 0
+                while si < 10000:
+                    p = seg if not si else "%s.%d" % (seg, si)
+                    try:
+                        total += os.path.getsize(p) // BLOCKSZ
+                    except OSError:
+                        break
+                    si += 1
+
+                def _prog(pages, rows):
+                    if total:
+                        job.set_progress(min(1.0, pages / total),
+                                         "pages=%d rows=%d" % (pages, rows))
+                    else:
+                        job.note("pages=%d rows=%d" % (pages, rows))
+
+                job.set_progress(0.0 if total else -1.0,
+                                 "streaming %s" % ctx["path"])
+                job.note("stream export %s -> %s" % (ctx["path"], stream))
+                res = stream_export(
+                    ctx["path"], ctx["columns"], stream, fmt=sfmt,
+                    include_deleted=ctx["deleted"], toast_path=ctx["toast"],
+                    table_qname=(ctx["tab"].qname if ctx["tab"]
+                                 else "recovered_table"),
+                    progress=_prog, stop=job.should_stop)
+                if "error" in res:
+                    raise C.ObfError("Error: %s" % res["error"])
+                if res.get("interrupted"):
+                    job.note("stopped by user after %d page(s); %d row(s) "
+                             "already written to %s"
+                             % (res["pages"], res["written"], stream))
+                    from web.jobs import StopRequested
+                    raise StopRequested()
+                return {"streamed": True, "file": stream,
+                        "written": res["written"], "pages": res["pages"],
+                        "live": res["live"], "deleted": res["dead"],
+                        "residual": res["residual"],
+                        "interrupted": bool(res.get("interrupted")),
+                        "format": sfmt}
             return run
 
         if task == "extent.scan":

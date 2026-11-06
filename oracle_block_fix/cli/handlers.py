@@ -2677,9 +2677,22 @@ def cmd_pgrecover(args) -> int:
                 print("[stream] pages=%d rows=%d" % (pages, rows))
                 _sys.stdout.flush()
 
-        res = stream_export(path, columns, stream, fmt=sfmt,
-                            include_deleted=deleted, toast_path=tf,
-                            table_qname=qname, progress=_prog)
+        try:
+            res = stream_export(path, columns, stream, fmt=sfmt,
+                                include_deleted=deleted, toast_path=tf,
+                                table_qname=qname, progress=_prog)
+        except KeyboardInterrupt:
+            # mid-scan Ctrl+C: whatever rows already reached the file stay
+            print("[STOP] interrupted; partial output kept: %s" % stream)
+            from core.audit import record as _ar
+            _ar(action="pgrecover", source="cli", user=_cli_user(), target=path,
+                ok=True, detail={"db": dboid or None, "table": table or None,
+                                 "pgdata": pgdata or None, "stream": stream,
+                                 "interrupted": True})
+            return C.EXIT_OK
+        if res.get("interrupted"):
+            print("[STOP] stopped after %d page(s); partial output kept: %s"
+                  % (res["pages"], stream))
         print("pages=%(pages)d live=%(live)d deleted=%(dead)d "
               "residual=%(residual)d" % res)
         print("[OK] streamed %d row(s) -> %s" % (res["written"], stream))
