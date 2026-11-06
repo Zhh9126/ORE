@@ -440,7 +440,11 @@ def extract_rows(rec: WalRecord, columns: List,
             if blk and ntuples:
                 data = blk["data"]
                 from pgrec.pages import HeapTuple
-                ptr = 0
+                # PG14+/KES: the block payload opens with a 2-byte prefix
+                # [0xff][ntuples u8] before the first per-tuple unit
+                # (byte-verified on PG16 COPY: ff 04 + 4x{datalen...}).
+                # Older layouts start directly at the first datalen.
+                ptr = 2 if len(data) > 2 and data[0] == 0xFF else 0
                 for i in range(ntuples):
                     ptr = (ptr + 1) & ~1
                     if ptr + 7 > len(data):
