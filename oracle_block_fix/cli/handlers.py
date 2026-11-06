@@ -2658,6 +2658,39 @@ def cmd_pgrecover(args) -> int:
         return C.EXIT_IO
     tf = toast_file(cat, pgdata, dboid, tab) if (tab is not None and pgdata) \
         else None
+    stream = str(getattr(args, "stream", "") or "")
+    if stream:
+        # pgder-style real-time export: flat memory, rows land on disk
+        # while the scan progresses (multi-GB tables never materialise)
+        from pgrec.recover import stream_export
+        sfmt = {"csv": "csv", ".csv": "csv", ".sql": "sql", ".jsonl": "jsonl",
+                ".ndjson": "jsonl"}.get(
+            os.path.splitext(stream)[1].lower(),
+            "sql" if fmt == "sql" else "csv")
+        qname = tab.qname if tab else "recovered_table"
+        import sys as _sys
+        last = [0]
+
+        def _prog(pages, rows):
+            if pages - last[0] >= 4096 or rows - last[1] >= 100000:
+                last[0], last[1] = pages, rows
+                print("[stream] pages=%d rows=%d" % (pages, rows))
+                _sys.stdout.flush()
+
+        res = stream_export(path, columns, stream, fmt=sfmt,
+                            include_deleted=deleted, toast_path=tf,
+                            table_qname=qname, progress=_prog)
+        print("pages=%(pages)d live=%(live)d deleted=%(dead)d "
+              "residual=%(residual)d" % res)
+        print("[OK] streamed %d row(s) -> %s" % (res["written"], stream))
+        from core.audit import record as _ar
+        _ar(action="pgrecover", source="cli", user=_cli_user(), target=path,
+            ok=True, detail={"db": dboid or None, "table": table or None,
+                             "pgdata": pgdata or None, "stream": stream,
+                             "live": res["live"], "dead": res["dead"],
+                             "residual": res["residual"],
+                             "rows_total": res["written"]})
+        return C.EXIT_OK
     res = decode_file(path, columns, include_deleted=deleted, toast_path=tf)
     print("pages=%(pages)d live=%(live)d deleted=%(dead)d residual=%(residual)d"
           % res)

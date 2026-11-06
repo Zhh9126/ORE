@@ -473,6 +473,10 @@ class CliRunner:
         pr.add_argument("--cols", default="", help="COLS=id:int4,name:varchar(50)")
         pr.add_argument("--format", default="csv", help="csv|sql|json")
         pr.add_argument("--out", default="pgrecovered")
+        pr.add_argument("--stream", default="",
+                        help="stream rows to this file while scanning "
+                             "(csv|sql|jsonl by suffix) - flat memory for "
+                             "multi-GB tables")
         pr.add_argument("--deleted", default="1", help="include deleted rows")
         pr.add_argument("--force", action="store_true",
                         help="attempt recovery even on TDE-encrypted KES "

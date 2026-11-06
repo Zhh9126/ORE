@@ -392,3 +392,121 @@ def write_json(path: str, columns: List, rows: List[Dict[str, Any]]) -> None:
                         **{"_page": r["page"], "_state": r["state"]})
                    for r in rows], fh, ensure_ascii=False, indent=1,
                   default=str)
+
+
+def stream_export(path: str, columns: List, out_path: str, fmt: str = "csv",
+                  include_deleted: bool = True, include_residual: bool = True,
+                  toast_path: Optional[str] = None, table_qname: str = "table",
+                  progress=None) -> Dict[str, Any]:
+    """pgder-style real-time export: rows are appended to ``out_path`` while
+    the heap file is scanned, so a multi-GB table never materialises in
+    memory.  Returns the same stats dict as decode_file (minus "rows"),
+    plus the output path.
+
+    ``progress(pages, rows)`` is called every ~512 pages for progress display.
+    fmt: csv | sql | jsonl.
+    """
+    segs = [path]
+    i = 1
+    while os.path.exists("%s.%d" % (path, i)):
+        segs.append("%s.%d" % (path, i))
+        i += 1
+    toast = ToastStore(toast_path)
+    dec = RowDecoder(columns, toast_loader=toast)
+    stats = {"pages": 0, "bad_pages": 0, "live": 0, "dead": 0, "residual": 0,
+             "written": 0, "file": out_path}
+    names = [c.name for c in columns]
+    with open(out_path, "w", newline="", encoding="utf-8") as fh:
+        w = csv.writer(fh) if fmt == "csv" else None
+        if fmt == "csv":
+            w.writerow(names + ["_page", "_state"])
+        for seg in segs:
+            try:
+                with open(seg, "rb") as fhseg:
+                    data = fhseg.read()
+            except OSError as e:
+                return {"error": str(e), **stats}
+            for i in range(len(data) // BLOCKSZ):
+                blk = data[i * BLOCKSZ:(i + 1) * BLOCKSZ]
+                pno = i
+                try:
+                    pg = Page(blk)
+                except PageError:
+                    stats["pages"] += 1
+                    if not any(blk):
+                        continue
+                    for item in _carve_page(blk, columns):
+                        tup = item["tuple"]
+                        try:
+                            vals = dec.decode(tup)
+                        except Exception:
+                            continue
+                        if not any(v is not None and v != '' for v in vals):
+                            continue
+                        stats["residual"] += 1
+                        _stream_write(fh, w, fmt, table_qname, names,
+                                      pno, "carved", vals)
+                        stats["written"] += 1
+                    continue
+                stats["pages"] += 1
+                n_before = stats["written"]
+                for item in pg.tuples(include_deleted=True):
+                    tup = item["tuple"]
+                    try:
+                        vals = dec.decode(tup)
+                    except Exception:
+                        continue
+                    dead = tup.deleted
+                    if dead and not include_deleted:
+                        continue
+                    stats["dead" if dead else "live"] += 1
+                    _stream_write(fh, w, fmt, table_qname, names, pno,
+                                  "deleted" if dead else "live", vals)
+                    stats["written"] += 1
+                if include_residual:
+                    for item in pg.brute_scan():
+                        tup = item["tuple"]
+                        if not tup.deleted:
+                            continue
+                        try:
+                            vals = dec.decode(tup)
+                        except Exception:
+                            continue
+                        stats["residual"] += 1
+                        _stream_write(fh, w, fmt, table_qname, names, pno,
+                                      "residual", vals)
+                        stats["written"] += 1
+                if stats["written"] == n_before and any(blk):
+                    for item in _carve_page(blk, columns):
+                        tup = item["tuple"]
+                        try:
+                            vals = dec.decode(tup)
+                        except Exception:
+                            continue
+                        if not any(v is not None and v != '' for v in vals):
+                            continue
+                        stats["residual"] += 1
+                        _stream_write(fh, w, fmt, table_qname, names,
+                                      pno, "carved", vals)
+                        stats["written"] += 1
+                if progress and stats["pages"] % 512 == 0:
+                    progress(stats["pages"], stats["written"])
+    return stats
+
+
+def _stream_write(fh, w, fmt: str, table_qname: str, names: List, page: int,
+                  state: str, vals: List) -> None:
+    if fmt == "csv":
+        w.writerow(["" if v is None else
+                    (v if not isinstance(v, (dict, list)) else
+                     json.dumps(v, ensure_ascii=False))
+                    for v in vals] + [page, state])
+        return
+    if fmt == "sql":
+        literals = ", ".join(_sql_literal(v) for v in vals)
+        fh.write("INSERT INTO %s VALUES (%s);\n" % (table_qname, literals))
+        return
+    rec = dict(zip(names, vals))
+    rec["_page"] = page
+    rec["_state"] = state
+    fh.write(json.dumps(rec, ensure_ascii=False, default=str) + "\n")

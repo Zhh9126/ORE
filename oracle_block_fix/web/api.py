@@ -766,8 +766,16 @@ class ApiHandler:
         from pgrec.catalog import Catalog
         pgdata = self._one(form, "pgdata")
         dbs = Catalog.list_databases(pgdata) if pgdata else []
-        dboid = int(self._one(form, "db", str(dbs[0]["oid"] if dbs else 0))
-                    or 0)
+        dbspec = self._one(form, "db", str(dbs[0]["oid"] if dbs else "")) \
+            if dbs else self._one(form, "db", "0")
+        # db accepts a name or an oid (pgder-style target pick)
+        if str(dbspec).isdigit():
+            dboid = int(dbspec)
+        else:
+            match = [d for d in dbs if d["name"] == dbspec]
+            if not match:
+                raise C.ObfError("Error: database not found: %s" % dbspec)
+            dboid = match[0]["oid"]
         tables = []
         if dboid:
             cat = Catalog(pgdata, dboid)
@@ -786,22 +794,30 @@ class ApiHandler:
     def handle_pg_recover(self, form) -> Dict[str, Any]:
         from pgrec.catalog import Catalog, toast_file
         from pgrec.recover import decode_file
-        from cli.handlers import _pg_columns_from_spec
+        from cli.handlers import _pg_columns_from_spec, _pg_match_table
         pgdata = self._one(form, "pgdata")
-        dboid = int(self._one(form, "db", "0") or 0)
+        dbspec = self._one(form, "db", "0")
         table = self._one(form, "table")
         spec = self._one(form, "cols")
         deleted = self._one(form, "deleted", "1") in ("1", "yes", "true")
         columns = _pg_columns_from_spec(spec)
         tab = None
+        cat = None
+        dboid = 0
         if pgdata and table and not columns:
             dbs = Catalog.list_databases(pgdata)
+            if str(dbspec).isdigit():
+                dboid = int(dbspec)
+            elif dbspec:
+                match = [d for d in dbs if d["name"] == dbspec]
+                if not match:
+                    raise C.ObfError("Error: database not found: %s" % dbspec)
+                dboid = match[0]["oid"]
             if not dboid and dbs:
                 dboid = dbs[0]["oid"]
             cat = Catalog(pgdata, dboid)
             cat.bootstrap()
-            tab = next((t for t in cat.tables.values() if t.name == table),
-                       None)
+            tab = _pg_match_table(cat, table)
             if tab is None:
                 raise C.ObfError("Error: table not found: %s" % table)
             columns = tab.columns
@@ -814,6 +830,24 @@ class ApiHandler:
             raise C.ObfError("Error: heap file not found: %s" % path)
         tf = toast_file(cat, pgdata, dboid, tab) if (tab is not None
                                                      and pgdata) else None
+        stream = self._one(form, "STREAM")
+        if stream:
+            # large-table path: rows stream to a server-side file, the
+            # browser only gets the summary (flat memory both sides)
+            from pgrec.recover import stream_export
+            sfmt = {"csv": "csv", ".csv": "csv", ".sql": "sql",
+                    ".jsonl": "jsonl", ".ndjson": "jsonl"}.get(
+                os.path.splitext(stream)[1].lower(), "csv")
+            qname = tab.qname if tab else "recovered_table"
+            res = stream_export(path, columns, stream, fmt=sfmt,
+                                include_deleted=deleted, toast_path=tf,
+                                table_qname=qname)
+            if "error" in res:
+                raise C.ObfError("Error: %s" % res["error"])
+            return {"streamed": True, "file": stream, "written": res["written"],
+                    "pages": res["pages"], "live": res["live"],
+                    "deleted": res["dead"], "residual": res["residual"],
+                    "table": table, "format": sfmt}
         res = decode_file(path, columns, include_deleted=deleted, toast_path=tf)
         names = [c.name for c in columns]
         res["rows"] = [dict(zip(names, r["values"]),
