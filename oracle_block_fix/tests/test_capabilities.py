@@ -55,6 +55,8 @@ class CapabilityRealEnvVerificationTest(unittest.TestCase):
         ("mysql.myscan", "158 MySQL 8.0.46 corrupt ibd", "9/9"),
         ("mysql.flashback", "137 MySQL 8.0.40 binlog 闪回 100 万行", "SUM/MD5 字节级一致"),
         ("oracle.online", "129 Oracle 19.3 flashback query", "6 rows + undo SQL"),
+        ("pg.pgtables", "本机 PG16 /tmp/pgnw 目录自举",
+         "4 库+OID; t3 列 int4 NOT NULL/varchar(20)/numeric(6,2); 按 OID 挖 2/2 行含 NULL"),
         ("pg.pgrecover", "170 PG 16.9 DROP+offline", "50/50 SUM 1275/7076.25"),
         ("pg.pgrecover", "139 PG 14.24 DROP+offline", "40/40 incl 8 deleted"),
         ("pg.pgrecover", "本机 PG16 页头毁+2KB 清零", "72/80 carved, 0 wrong rows"),

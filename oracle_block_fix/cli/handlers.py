@@ -2574,6 +2574,19 @@ def _pg_columns_from_spec(spec: str):
     return cols
 
 
+def _pg_match_table(cat, table: str):
+    """Find a table by name, schema.name or oid (pgder-style target pick)."""
+    spec = str(table or "").strip()
+    if not spec:
+        return None
+    if spec.isdigit():
+        return cat.tables.get(int(spec))
+    hit = next((t for t in cat.tables.values() if t.qname == spec), None)
+    if hit is None:
+        hit = next((t for t in cat.tables.values() if t.name == spec), None)
+    return hit
+
+
 def cmd_pgrecover(args) -> int:
     """Offline recovery of one PG heap file (dictionary or COLS driven)."""
     from pgrec.catalog import Catalog, toast_file
@@ -2626,8 +2639,7 @@ def cmd_pgrecover(args) -> int:
         for d in candidates:
             c = Catalog(pgdata, d["oid"])
             c.bootstrap()
-            hit = next((t for t in c.tables.values() if t.name == table),
-                       None)
+            hit = _pg_match_table(c, table)
             if hit is not None:
                 cat, dboid, tab = c, d["oid"], hit
                 break

@@ -55,6 +55,10 @@ CAPABILITIES: List[Dict[str, Any]] = [
      "cmd": "aidbm myflash --binlog <binlog> --table t",
      "std_out": "undo SQL"},
     # --- PostgreSQL / Kingbase / GaussDB 系 --------------------------------
+    {"id": "pg.pgtables", "engine": "pg", "offline": True, "needs_log": False,
+     "desc": "离线目录自举（借鉴 pgder）：库列表+OID → 表列表+OID/filenode → 列名/类型/NOT NULL，免手写 COLS",
+     "cmd": "aidbm pgtables --pgdata <数据目录> [--db 库名|oid]",
+     "std_out": "databases(oid,name) + tables(oid,schema.name,filenode,kind,cols) + 每列 sql_type"},
     {"id": "pg.pgrecover", "engine": "pg", "offline": True, "needs_log": False,
      "desc": "数据文件离线恢复（页头毁自动页雕刻兜底，删除行/死元组保留）",
      "cmd": "aidbm pgrecover <base/oid/rel> --cols 'id:int4,...' [--pgdata D]",

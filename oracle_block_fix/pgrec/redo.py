@@ -55,9 +55,13 @@ def table_map_from_catalog(pgdata: str, dboid: int, dbname: str = "",
             continue
         if t.schema in ("pg_catalog", "information_schema", "sys_catalog"):
             continue
-        if table and "%s.%s" % (t.schema, t.name) != table and \
-                t.name != table:
-            continue
+        if table:
+            spec = table.strip()
+            if spec.isdigit():
+                if t.oid != int(spec):
+                    continue
+            elif "%s.%s" % (t.schema, t.name) != spec and t.name != spec:
+                continue
         rnode = (0, dboid, t.relfilenode)
         out[rnode] = TableSpec(rnode, t.qname, t.columns, dbname)
     return out
@@ -118,6 +122,37 @@ def _tuple_body(img: bytes) -> bytes:
     if len(img) < 23:
         return b""
     return img[img[22]:]
+
+
+def _values_from_fpi(fpi: bytes, columns, offnum: int) -> Optional[List]:
+    """Decode the row at 1-based ``offnum`` from a restored full-page image.
+
+    The FPI of an UPDATE record is taken AFTER the page modification
+    (XLogRecordBuffer runs once the page is changed), so the new tuple
+    version is IN the image - this recovers UPDATE rows for records that
+    logged no block data because the FPI made it redundant (PG15+ drops
+    the redundant tuple bytes)."""
+    from pgrec.pages import Page, HeapTuple, LP_NORMAL
+    from pgrec.recover import RowDecoder
+    try:
+        pg = Page(fpi)
+    except Exception:
+        return None
+    dec = RowDecoder(columns)
+    n = len(pg.items)
+    idxs = [offnum - 1] if offnum and 1 <= offnum <= n else range(n)
+    for i in idxs:
+        lp_off, lp_len, lp_flags = pg.items[i]
+        if lp_flags != LP_NORMAL or lp_len == 0:
+            continue
+        raw = fpi[lp_off:lp_off + lp_len]
+        if len(raw) < 23:
+            continue
+        try:
+            return dec.decode(HeapTuple(raw, lp_off))
+        except Exception:
+            continue
+    return None
 
 
 def _decode_update_new(blk_data: bytes, main: bytes, old_payload: bytes,
@@ -251,6 +286,13 @@ def collect_ops(records: List, tables: Dict[tuple, TableSpec],
                             img = _decode_img(merged, 18)
                             if img is not None:
                                 values = _decode_vals(img, spec.columns)
+                    new_off = offnum_hint(main)
+                    if values is None and blk.get("fpi"):
+                        # PG15+: with a full-page image the new tuple bytes
+                        # are omitted as redundant - the FPI (taken after
+                        # the modification) still carries the new row
+                        values = _values_from_fpi(blk["fpi"], spec.columns,
+                                                  new_off)
                     if values is not None and not isinstance(values, dict):
                         values = dict(zip(spec.col_names, values))
                     # the WHERE clause must locate the OLD row - the new
@@ -262,7 +304,6 @@ def collect_ops(records: List, tables: Dict[tuple, TableSpec],
                           "qname": spec.qname, "op": "UPDATE",
                           "values": values, "where": where}
                     ops.append(op)
-                    new_off = offnum_hint(main)
                     if values is not None and new_off:
                         slot_row[(rnode, blkno, new_off)] = (values, merged)
             elif base_op == 0x10:                  # delete: no tuple bytes
@@ -361,12 +402,19 @@ def write_sql_redo(path: str, ops: List[Dict[str, Any]],
                     fh.write("-- UPDATE at lsn 0x%x skipped (new tuple "
                              "not reconstructable)\n" % op["lsn"])
                     continue
+                if not op.get("where"):
+                    # new row recovered (e.g. from the FPI) but the OLD row
+                    # is outside the slot-tracking window - no safe WHERE,
+                    # never fabricate one from the new values
+                    fh.write("-- UPDATE at lsn 0x%x skipped (old row "
+                             "unknown; new row: %s)\n"
+                             % (op["lsn"], op["values"]))
+                    continue
                 sets = ", ".join("%s = %s" % (c, sql_literal(v))
                                  for c, v in op["values"].items())
-                wrow = op.get("where") or op["values"]
                 conds = " AND ".join(
                     "%s IS NOT DISTINCT FROM %s" % (c, sql_literal(v))
-                    for c, v in wrow.items())
+                    for c, v in op["where"].items())
                 fh.write("UPDATE %s SET %s WHERE %s;\n"
                          % (qname, sets, conds))
             else:

@@ -218,10 +218,18 @@ class HeapTuple:
         return self.raw[start:self.hoff]
 
     def is_null(self, idx: int) -> bool:
+        """True when attribute ``idx`` (0-based) is NULL.
+
+        PostgreSQL t_bits semantics: a SET bit means the value is PRESENT
+        (not null).  Byte-verified on live PG16: a 4-col tuple with only
+        the last column NULL carries bitmap 0x07 (attrs 1-3 set).  The
+        old inverted reading made every row containing a NULL decode
+        wrong (present columns -> None, NULL columns -> garbage).
+        """
         bmp = self.null_bitmap()
         if bmp is None:
             return False
-        return bool((bmp[idx // 8] >> (idx % 8)) & 1)
+        return not bool((bmp[idx // 8] >> (idx % 8)) & 1)
 
     def total_len(self) -> int:
         """Length including header (t_len as stored at the allocation)."""

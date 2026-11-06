@@ -107,10 +107,11 @@ def load_tuples(path: str) -> List:
 
 class Column:
     __slots__ = ("name", "typid", "typlen", "attnum", "typmod", "align",
-                 "dropped")
+                 "dropped", "notnull")
 
     def __init__(self, name: str, typid: int, typlen: int, attnum: int,
-                 typmod: int = 0, align: str = "i", dropped: bool = False):
+                 typmod: int = 0, align: str = "i", dropped: bool = False,
+                 notnull: bool = False):
         self.name = name
         self.typid = typid
         self.typlen = typlen
@@ -118,14 +119,21 @@ class Column:
         self.typmod = typmod
         self.align = align
         self.dropped = dropped
+        self.notnull = notnull
 
     def sql_type(self) -> str:
         base = TYPE_NAMES.get(self.typid, "bytea")
         if self.typid == 1043 and self.typmod > 4:
-            return "varchar(%d)" % (self.typmod - 4)
-        if self.typid == 1700 and self.typmod > 4:
+            base = "varchar(%d)" % (self.typmod - 4)
+        elif self.typid == 1042 and self.typmod > 4:
+            base = "bpchar(%d)" % (self.typmod - 4)
+        elif self.typid == 1700 and self.typmod > 4:
             num = self.typmod - 4
-            return "numeric(%d,%d)" % (num >> 16, num & 0xFFFF)
+            base = "numeric(%d,%d)" % (num >> 16, num & 0xFFFF)
+        elif self.typid in (1114, 1184) and self.typmod >= 0:
+            base = "%s(%d)" % (base, self.typmod) if self.typmod else base
+        if self.notnull:
+            base += " NOT NULL"
         return base
 
 
@@ -291,12 +299,18 @@ class Catalog:
     def _parse_pg_attribute(self, tup) -> Optional[tuple]:
         h = tup.hoff
         attrelid = struct.unpack_from("<I", tup.raw, h)[0]
-        # (name_off, typid_off, len_off, num_off, mod_off, align_off, drop_off)
-        # pg16 verified on disk (PG16 moved attstattarget behind attnum):
-        #   len@72 num@74 [ndims/cacheoff/stattarget] mod@80 byval@86
-        #   align@87 storage@88 identity@89 generated@90 drop@91
+        # (name_off, typid_off, len_off, num_off, mod_off, align_off,
+        #  notnull_off)
+        # pg16 byte-verified on disk (PG16 moved attstattarget behind
+        # attnum, so the bool block sits at 86..):
+        #   mod@80 byval@86 align@87 storage@88 identity@89 NOTNULL@90
+        # (a NOT NULL column reads 0x01 at 90, a nullable one 0x00 -
+        # live-PG16 diff of "id int4 NOT NULL" vs "name varchar(20)").
+        # pg12-13/14-15 follow the generated->attnotnull order one byte
+        # after identity.  attisdropped is not stored on disk since PG11
+        # (dropped columns carry a negative attnum instead).
         cands = {
-            "pg16+": (h + 4, h + 68, h + 72, h + 74, h + 80, h + 87, h + 91),
+            "pg16+": (h + 4, h + 68, h + 72, h + 74, h + 80, h + 87, h + 90),
             "pg12-13": (h + 4, h + 68, h + 76, h + 78, h + 84, h + 89, h + 93),
             "pg14-15": (h + 4, h + 68, h + 74, h + 76, h + 82, h + 87, h + 91),
         }
@@ -312,8 +326,8 @@ class Catalog:
             1014, 1015, 1016, 1021, 1022, 1028, 1040, 1041, 1182, 1183,
             1185, 1187, 1231, 1270, 1560, 1561, 1562, 2951}
         for layout, (name_off, typid_off, len_off, num_off, mod_off,
-                     align_off, drop_off) in cands.items():
-            if drop_off + 1 > len(tup.raw):
+                     align_off, notnull_off) in cands.items():
+            if notnull_off + 1 > len(tup.raw):
                 continue
             blob = tup.raw[name_off:name_off + _NAME_LEN]
             if not _valid_name(blob):
@@ -339,6 +353,8 @@ class Catalog:
                 align = {1: "c", 2: "s", 4: "i", 8: "d"}.get(
                     abs(attlen) if attlen else 4, "i")
             dropped = False   # attnum<=0 rows (dropped/system) were skipped
+            notnull = bool(tup.raw[notnull_off] & 0x01)
             return layout, attrelid, Column(
-                _name(blob), atttypid, attlen, attnum, typmod, align, dropped)
+                _name(blob), atttypid, attlen, attnum, typmod, align,
+                dropped, notnull)
         return None
