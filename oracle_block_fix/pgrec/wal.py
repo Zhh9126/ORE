@@ -120,15 +120,25 @@ class WalReader:
                     if rec:
                         self.records.append(rec)
                 pending = bytearray()                  # torn record: drop
-            while pos + SIZEOF_XLOG_RECORD <= page_start + BLOCKSZ:
-                tot_len, xid, prev, info_b, rmid = struct.unpack_from(
-                    "<I I Q B B", data, pos)
+            # NOTE (PG16.2 byte-verified): a record may START with fewer
+            # than SizeOfXLogRecord bytes left in the page - its fixed
+            # header then continues on the next page (real case: a 64B
+            # Btree INSERT_LEAF with 16B left: tot_len+xid+prev in-page,
+            # info/rmid/crc+body across the boundary).  The loop must
+            # therefore run while the 4-byte tot_len still fits, and let
+            # the continuation logic handle the split header - the old
+            # "pos + SizeOfXLogRecord <= page end" condition silently
+            # orphaned such records and dropped EVERYTHING after them in
+            # the segment (numeric rows included).
+            while pos + 4 <= page_start + BLOCKSZ:
+                tot_len = struct.unpack_from("<I", data, pos)[0]
                 if tot_len < SIZEOF_XLOG_RECORD or \
                         tot_len > BLOCKSZ * 32:
                     break                              # junk: next page
                 end = pos + tot_len
-                if end > page_start + BLOCKSZ:
-                    pending = bytearray(data[pos:page_start + BLOCKSZ])
+                if end > page_start + BLOCKSZ or end > len(data):
+                    pending = bytearray(
+                        data[pos:min(page_start + BLOCKSZ, len(data))])
                     pending_lsn = pageaddr + (pos - page_start)
                     break                              # continuation
                 rec = self._finish_record(data[pos:end],
@@ -179,7 +189,22 @@ class WalReader:
         the record tail in block-id order.  The previous single-pass
         "data inline after each ref" model only worked for single-block
         records by alignment luck and silently corrupted multi-block
-        records and prefix-compressed UPDATEs."""
+        records and prefix-compressed UPDATEs.
+
+        FPI hole-length model (任务2 root cause, PG16.2 byte-verified):
+        PG15+ DERIVES the hole length at restore time and no longer
+        stores the 2-byte field behind ``bimg_info``; PG14- engines still
+        store it.  Guessing wrong desyncs the block-ref parse by exactly
+        2 bytes: rnode/blkno come out garbage, the FPI and main data are
+        lost, and - when the ref carries block data - the packed-tail
+        split clips the tuple's LAST 2 bytes, so the trailing varlena
+        datum keeps its header (dscale intact) but loses its trailing
+        digit bytes: numeric 100.50 -> 100.00, 200.75 -> 200.00.  Offline
+        page decode of the same value is unaffected, which makes it look
+        like a "RowDecoder typmod/scale" bug while it is pure record
+        layout drift.  Both models are therefore tried and the one whose
+        header walk + packed tail accounts for EVERY byte of the record
+        (exact-fit check) wins."""
         if len(raw) < SIZEOF_XLOG_RECORD:
             self.warnings.append("short record at lsn %d" % lsn)
             return None
@@ -196,25 +221,53 @@ class WalReader:
             rec = WalRecord(lsn, xid, rmid, info_b)
             rec.main_data = raw[SIZEOF_XLOG_RECORD:]
             return rec
+        err = ""
+        # modern (PG15+/PG16) layout first; legacy (PG<=14 / PG12-based)
+        # first for KES, whose V9 records were verified live against the
+        # older field set - the exact-fit + page validation arbitrates
+        models = (True, False) if self.kes else (False, True)
+        for legacy in models:
+            rec, fpis, exact, e = self._parse_heap_body(raw, lsn, legacy)
+            if exact:
+                self.fpis.extend(fpis)
+                return rec
+            if e:
+                err = e
+        # neither model accounts for the record exactly - keep the modern
+        # parse (clamped to what the record carries) and flag it honestly
+        self.warnings.append("record at lsn %d: %s" % (lsn, err or
+                                                       "FPI layout ambiguous"))
+        rec, fpis, _, _ = self._parse_heap_body(raw, lsn, False)
+        self.fpis.extend(fpis)
+        return rec
+
+    def _parse_heap_body(self, raw: bytes, lsn: int,
+                         hole_len_stored: bool):
+        """Parse one heap/heap2 record body under one FPI hole-length
+        model.  Returns (WalRecord, fpis, exact_fit, error).  ``exact_fit``
+        is True only when the header walk reached the main-data marker and
+        the packed tail (FPIs + block data + main) accounts for every byte
+        of the record."""
         tot_len, xid, prev, info_b, rmid = struct.unpack_from(
             "<I I Q B B", raw, 0)
         rec = WalRecord(lsn, xid, rmid, info_b)
+        fpis: List[Dict[str, Any]] = []
         pos = SIZEOF_XLOG_RECORD
         last_rnode: Optional[tuple] = None
         refs: List[dict] = []                # header metadata, in order
         main_len = 0
-        main_long = False
+        marker_seen = False
         try:
             while pos < len(raw):
                 block_id = raw[pos]
                 if block_id == XLR_BLOCK_ID_DATA_SHORT:
                     main_len = raw[pos + 1]
-                    main_long = False
+                    marker_seen = True
                     pos += 2
                     break
                 elif block_id == XLR_BLOCK_ID_DATA_LONG:
                     main_len = struct.unpack_from("<I", raw, pos + 1)[0]
-                    main_long = True
+                    marker_seen = True
                     pos += 5
                     break
                 elif block_id == XLR_BLOCK_ID_ORIGIN:
@@ -243,7 +296,8 @@ class WalReader:
                         p += 4
                         bimg_info = raw[p]
                         p += 1
-                        if bimg_info & BKPIMAGE_IS_COMPRESSED and \
+                        if hole_len_stored and \
+                                bimg_info & BKPIMAGE_IS_COMPRESSED and \
                                 bimg_info & BKPIMAGE_HAS_HOLE:
                             p += 2                    # hole_length stored
                     if not flags & BKPBLOCK_SAME_REL:
@@ -275,6 +329,7 @@ class WalReader:
             datatotal = sum((r["data_len"] if r["has_data"] else 0) +
                             (r["bimg_len"] if r["has_image"] else 0)
                             for r in refs) + main_len
+            exact = marker_seen and pos + datatotal == len(raw)
             if pos + datatotal > len(raw):
                 # be tolerant: clamp to what the record actually carries
                 datatotal = len(raw) - pos
@@ -298,58 +353,120 @@ class WalReader:
                          "data": r.get("data_raw", b"")}
                 if r["has_image"]:
                     img = r.get("fpi_raw", b"")
-                    block["fpi"] = self._restore_fpi(img, r["bimg_info"],
-                                                     r["hole_off"],
-                                                     r["blkno"])
-                    self.fpis.append({"rnode": r["rnode"],
-                                      "blkno": r["blkno"],
-                                      "fork": r["fork"]})
+                    restored = self._restore_fpi(img, r["bimg_info"],
+                                                 r["hole_off"], r["blkno"],
+                                                 legacy=hole_len_stored)
+                    block["fpi"] = restored
+                    if restored is None:
+                        exact = False      # wrong-model parse ruins the FPI
+                    fpis.append({"rnode": r["rnode"],
+                                 "blkno": r["blkno"],
+                                 "fork": r["fork"]})
                 data_by_id[r["id"]] = block
             rec.blocks = [data_by_id[k] for k in sorted(data_by_id)]
         except (WalError, struct.error) as e:
-            self.warnings.append("record at lsn %d: %s" % (lsn, e))
-            return rec
-        return rec
+            return rec, fpis, False, str(e)
+        return rec, fpis, exact, ""
 
     def _restore_fpi(self, img: bytes, bimg_info: int, hole_off: int,
-                     blkno: int) -> Optional[bytes]:
+                     blkno: int, legacy: bool = False) -> Optional[bytes]:
+        """Splice a full-page image back into a whole block.
+
+        ``legacy`` selects the engine-generation layout, decided per record
+        by the exact-fit check (see _finish_record):
+
+        * legacy (PG <= 14 / vanilla PG12-based): BKPIMAGE_HAS_HOLE=0x01,
+          BKPIMAGE_IS_COMPRESSED=0x02, BKPIMAGE_APPLY=0x04, and a
+          compressed+hole image stores the 2-byte hole_length behind
+          bimg_info (the caller already skipped it in that model).
+        * modern (PG15+/PG16, byte-verified on 16.2): 0x02 became
+          BKPIMAGE_APPLY, 0x04 became BKPIMAGE_IS_COMPRESSED, the
+          hole_length field is GONE (length = BLCKSZ - stored size for
+          plain images) and a compressed image is a bare pglz stream (no
+          rawsize prefix).
+
+        The restored page is validated (pd_special == BLCKSZ and layout
+        version 4) so a wrong model can never leak a corrupt page into
+        row recovery - it falls through to the other model instead.
+        """
+        if not img:
+            return None
+        if legacy:
+            is_comp = bool(bimg_info & BKPIMAGE_IS_COMPRESSED)
+        else:
+            is_comp = bool(bimg_info & 0x04)      # BKPIMAGE_IS_COMPRESSED
+            if bimg_info & 0x10:
+                self.warnings.append("lz4 FPI on blk %d: not supported"
+                                     % blkno)
+                return None
+            if bimg_info & 0x20:
+                self.warnings.append("zstd FPI on blk %d: not supported"
+                                     % blkno)
+                return None
         try:
-            if bimg_info & BKPIMAGE_IS_COMPRESSED:
-                method = bimg_info & (BKPIMAGE_PGLZ | BKPIMAGE_LZ4 |
-                                      BKPIMAGE_ZSTD)
-                if method & BKPIMAGE_LZ4:
-                    self.warnings.append("lz4 FPI on blk %d: not supported"
-                                         % blkno)
-                    return None
-                if method & BKPIMAGE_ZSTD:
-                    self.warnings.append("zstd FPI on blk %d: not supported"
-                                         % blkno)
-                    return None
-                # NOTE: per PG RestoreBlockImage semantics the hole length
-                # is BLCKSZ minus the STORED (decompressed) size - the hole
-                # may sit anywhere, it is NOT always the page tail.  The
-                # previous "BLOCKSZ - hole_off" only matched tail holes and
-                # silently corrupted mid-page-hole FPI restores.
-                if img and len(img) >= 4:
-                    rawsize = struct.unpack_from("<I", img, 0)[0]
-                    plain = T.pglz_decompress(img[4:], rawsize)
+            if is_comp:
+                # try the rawsize-prefixed form first, then a bare pglz
+                # stream (PG15+ stores no prefix); the page validation
+                # decides which one is real
+                candidates = []
+                if legacy:
+                    rawsize = struct.unpack_from("<I", img, 0)[0] \
+                        if len(img) >= 4 else 0
+                    candidates.append(img[4:] if 0 < rawsize <= BLOCKSZ
+                                      else img)
                 else:
-                    return None
-                hole_length = BLOCKSZ - rawsize if hole_off else 0
-                return plain[:hole_off] + b"\x00" * hole_length + \
-                    plain[hole_off:]
-            hole_length = BLOCKSZ - len(img) if hole_off else 0
-            return img[:hole_off] + b"\x00" * hole_length + \
-                img[hole_off:]
+                    if len(img) >= 4:
+                        rawsize = struct.unpack_from("<I", img, 0)[0]
+                        if 0 < rawsize <= BLOCKSZ:
+                            candidates.append(img[4:])
+                    candidates.append(img)
+                for stream in candidates:
+                    plain = T.pglz_decompress(stream, BLOCKSZ)
+                    page = self._splice_hole(plain, hole_off, by_header=True)
+                    if page is not None:
+                        return page
+                return None
+            # plain (uncompressed) image: the stored bytes are the page
+            # with the hole removed, so hole length = BLCKSZ - stored size
+            # (the hole may sit anywhere, NOT always the page tail)
+            page = self._splice_hole(img, hole_off, by_header=False)
+            return page
         except Exception as e:
             self.warnings.append("FPI restore blk %d: %s" % (blkno, e))
             return None
+
+    @staticmethod
+    def _splice_hole(frag: bytes, hole_off: int, by_header: bool
+                     ) -> Optional[bytes]:
+        """Insert the hole back into a hole-less page fragment."""
+        if not frag or hole_off < 0 or hole_off > len(frag):
+            return None
+        if hole_off == 0:
+            hole_length = 0
+        elif by_header and len(frag) >= 16:
+            # hole length from the fragment's own page header
+            # (pd_upper - pd_lower), robust across engine generations
+            lower = struct.unpack_from("<H", frag, 12)[0]
+            upper = struct.unpack_from("<H", frag, 14)[0]
+            hole_length = upper - lower
+        else:
+            hole_length = BLOCKSZ - len(frag)
+        if hole_length < 0 or hole_off + hole_length > BLOCKSZ or \
+                len(frag) + hole_length != BLOCKSZ:
+            return None
+        page = frag[:hole_off] + b"\x00" * hole_length + frag[hole_off:]
+        # validate: pd_special == BLCKSZ and layout version 4
+        if len(page) == BLOCKSZ and len(page) >= 24:
+            special, pv = struct.unpack_from("<H H", page, 16)
+            if special == BLOCKSZ and (pv & 0xFF) == 4:
+                return page
+        return None
 
     def _summary(self) -> Dict[str, int]:
         for r in self.records:
             if r.rmid == RM_HEAP_ID:
                 key = {0x00: "insert", 0x10: "delete", 0x20: "update",
-                       0x30: "hot_update", 0x40: "truncate"}.get(r.op, "heap")
+                       0x40: "hot_update", 0x50: "truncate"}.get(r.op, "heap")
             elif r.rmid == RM_HEAP2_ID:
                 key = {0x00: "multi_insert"}.get(r.op, "heap2")
             elif r.rmid == RM_XACT_ID:
@@ -413,6 +530,26 @@ def extract_rows(rec: WalRecord, columns: List,
             # comes from the WAL context).
             payload = blk["data"] if blk else b""
             img = _rebuild_tuple(18, payload) if payload else None
+            if img is None:
+                # PG15+ omits the new tuple bytes when the record carries a
+                # full-page image (taken AFTER the modification) - decode
+                # the row straight from the restored image instead
+                fpi = next((b.get("fpi") for b in rec.blocks
+                            if b.get("fpi")), None)
+                if fpi:
+                    from pgrec.redo import _values_from_fpi
+                    if base_op == 0x00:
+                        offnum = struct.unpack_from("<H", rec.main_data, 0)[0] \
+                            if rec.main_data and len(rec.main_data) >= 2 else 0
+                    else:
+                        from pgrec.redo import offnum_hint
+                        offnum = offnum_hint(rec.main_data or b"") or 0
+                    vals = _values_from_fpi(fpi, columns, offnum)
+                    if vals is not None:
+                        out.append({"op": "INSERT" if base_op == 0x00
+                                    else "UPDATE",
+                                    "xid": rec.xid, "lsn": rec.lsn,
+                                    "values": vals})
             if img:
                 from pgrec.pages import HeapTuple
                 try:

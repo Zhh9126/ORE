@@ -105,3 +105,68 @@ aidbm pgwal <段文件|目录> --pgdata <data目录> --db <库名> [--table t] \
 - KES 在线 WAL：auto-catalog 登记 + kb_t1 60 行 / s5_emp 12 行 +
   UPDATE/DELETE redo 挖出；KES 离线页面：kb_del live=3/deleted=2、
   numeric 逐分精确（前轮已验）。
+
+## 第三轮：金仓 numeric 小数丢失定位（任务2，2026-11-06）
+
+### 现象与假设
+金仓 V9 WAL 挖掘 numeric `100.50→100.00`（同值离线页解码正确），
+现场疑点指向 WAL 路径 RowDecoder 的 typmod/scale。
+
+### PG16 本地对照实验（定位手段）
+本地 PG16.2 同场景造数（`numeric(10,2)` 100.50/400.00/200.75/500.50/600.60
++ plain numeric + COPY multi_insert），三条提取路径真值逐行比对：
+
+| 路径 | 结果 |
+|---|---|
+| `pgwal --cols`（单条 INSERT） | 5/5 全对 |
+| `pgwal --cols`（COPY multi_insert） | 8/8 全对 |
+| catalog 模式 redo SQL | 5/5 全对 |
+
+**结论：RowDecoder typmod/scale 假设被证伪**——numeric 解码从不读 typmod
+（dscale 来自 datum 自身短头），共享解码路径在 PG16 字节上完全正确；
+丢失只能来自**记录布局代际漂移**。
+
+### 根因（三条，全部 PG16.2 字节级钉死）
+1. **FPI hole_length 字段**：PG15+ 删除了 compressed+hole 块引用中
+   bimg_info 之后的 2 字节 hole_length（恢复时推导）。旧代码按 PG14-
+   布局多跳 2 字节 → 解析恰好错位 2 字节：rnode/blkno 变垃圾、FPI 与
+   main 丢失；**当块引用携带块数据时，packed-tail 切片被削掉末尾 2 字节
+   ——元组尾部 numeric 保留 dscale 但丢失尾数字节，100.50→100.00、
+   200.75→200.00**，而行仍能解码，表象即"typmod/scale bug"。
+2. **bimg_info 位重定义**：PG15+ 改为 0x02=APPLY、0x04=IS_COMPRESSED
+   （实测带孔未压缩 FPI bimg_info=0x03、bimg_len=BLCKSZ-hole 精确闭合）；
+   旧常量把普通带孔 FPI 送进 pglz → 恢复页全零（version 0）。
+3. **记录定长头可跨页**：PG16.2 实测 64B Btree 记录在页内仅剩 16 字节时
+   照常起始（tot_len+xid+prev 在页内，info/rmid/crc+体跨页）。旧循环
+   `pos+24<=页尾` 条件漏判续接 → 整段后续记录静默丢弃（numeric 行在内）。
+
+### 修复（pgrec/wal.py、pgrec/redo.py）
+- `_finish_record` 重构为**双模型自适应**：modern（PG15+，无 hole_length、
+  新位定义）与 legacy（PG≤14/PG12 系，存 hole_length、旧位定义）各解析
+  一次，以"header walk 到达 main 标记 + packed tail 逐字节闭合（exact-fit）
+  + FPI 恢复页通过校验（pd_special==BLCKSZ、version 4）"择优；KES 优先
+  legacy 顺序。两代布局都能正确解析，无需按版本硬编码。
+- `_restore_fpi` 重写：位定义按模型选择；压缩图自适应 rawsize 前缀/裸
+  pglz 流；孔长优先由碎片页头 pd_upper-pd_lower 推导（跨代际稳健），
+  恢复页强校验后才交付。
+- `parse()` 循环条件放宽为 tot_len 4 字节可读即可，跨页头交给续接逻辑。
+- `_summary` op 映射修正（PG14+ HOT_UPDATE=0x40、TRUNCATE=0x50）。
+- **FPI 行恢复**：PG15+ 带全页镜像的 INSERT/UPDATE 记录会省略新元组字节
+  （FPI 在页面修改后拍摄，新行就在镜像里）——`extract_rows` 与
+  `collect_ops` 的 UPDATE 分支增加 FPI 兜底（按 offnum 取元组解码）；
+  旧行未知时 redo SQL 输出注释并附恢复的新行，**绝不拿新值伪造 WHERE**。
+
+### 端到端验收（第三轮，PG16.2 真机段）
+`e2_num(id,name varchar,score numeric(10,2))` 单段全链：
+4 INSERT（100.50/400.00/200.75/500.50，中文）+ checkpoint 后 UPDATE
+91.10（记录仅 FPI 无块数据 → FPI 恢复新行）+ DELETE + INSERT 600.60 →
+redo 回放全新库 → **终态与源库逐行 ALL_MATCH（md5 摘要一致）**，
+warnings=0。seg6/seg7/seg8 复验：INSERT 5/5、multi_insert 8/8、跨段
+UPDATE 如实注释带 FPI 新行。回归：test_pgrec 等 442 用例，pgrec 全绿
+（15 项失败均为另一任务 Oracle 侧未完成改动，与本轮无关，stash 已证）。
+
+### 对金仓的意义
+修复后不再依赖"KES 属于哪一代布局"的猜测：逐记录 exact-fit + 页校验
+自动仲裁 PG12 系（legacy）与 PG15+ 系（modern）字段布局。金仓真机复验
+（137/170 可达时）只需重跑既有 kb_* 场景即可确认。
+

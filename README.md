@@ -18,7 +18,7 @@
 | **Oracle** | 9i–23ai 数据文件（4K/8K/16K/32K，大小端） | 坏块修复 / SCN 修正 / 行级卸载（含已删行）/ TRUNCATE 段恢复 / DROP 回收站 / 字典重建 / 勒索头重构（含 ENDIAN 自动投票）/ ASM 解析 / BBED 交互 | ✅ 11.2.0.4 与 19c 离线全场景比对一致；19c 崩溃现场（shutdown abort、文件头被毁）25 行零丢失 |
 | **Oracle 在线** | 9i–23ai 活动实例 | `recover-any` 逻辑路径：Flashback Versions Query 精确取删除行（含 10g 前 diff 回退） | ✅ 19c 在线端到端验证：4/4 删除行精确、0 误报、undo SQL 正确、audit 完整 |
 | **MySQL** | 5.6–8.0 InnoDB .ibd | 表空间直读抢救 / 误删行恢复 / binlog 闪回 / PITR / 坏页修复 / SDI 字典 / REDUNDANT+COMPACT+Instant DDL / 40+ 字符集 | ✅ 8.0.46/5.7.44/8.4 实测；⚠️ **8.4 起 .ibd 不再内嵌 SDI**（官方 ibd2sdi 同样失败），需 `COLS=` 手工列描述 |
-| **PostgreSQL** | 9.5–17 数据目录 / 堆文件 / WAL | 死元组恢复 / TOAST 重组+pglz 解压 / 目录运行时版本探测 / WAL 解析与统计 / 裸设备页雕刻 | ✅ PG15.7/16 实测（死元组+TOAST+中文）；⚠️ **`pgwal --cols` 行提取当前不可用**（heap INSERT 载荷布局缺陷待修，修复方案已实验钉死） |
+| **PostgreSQL** | 9.5–17 数据目录 / 堆文件 / WAL | 死元组恢复 / TOAST 重组+pglz 解压 / 目录运行时版本探测 / WAL 解析与统计 / 裸设备页雕刻 | ✅ PG15.7/16 实测（死元组+TOAST+中文）；✅ WAL 行提取/redo 回放全链（INSERT/UPDATE/DELETE/多批、FPI 行恢复、numeric 逐分精确，PG16.2 字节级钉死，见 docs/pg_wal_redo_capability.md） |
 | **达梦 DM** | DM8/DM9 数据文件（4/8/16/32K 页） | 页大小自动探测 / 数据页·LOB 页识别 / 行级恢复 / CSV·SQL 导出 | ✅ 合成页 10 用例 + Cython 编译产物行为一致 |
 | **金仓 KingBase** | V6–V9 数据目录（PG 内核衍生） | 目录诊断与版本识别；恢复复用 PostgreSQL 引擎 | ⚠️ **设计目标，未在真实 KingBase 实例上验证**（列为预览能力） |
 | **Linux** | ext4 + XFS 文件系统 / 裸设备 | inode 扫描 / JBD2 journal 回放（ext4）+ **删除文件原名/父目录重建** / **备份超级块+备份 GDT 回退（文件系统损坏场景）** / XFS 日志挖矿（尽力而为）/ 内容雕刻（30 种签名，**Oracle rdba 与 InnoDB 页号分片重装**）/ lsof / 只读冻结 | ✅ ext4 真实镜像 21/21；**v2.2 e2e**：超级块毁/GDT 毁注入恢复、真 rm 恢复原文件名、真 MySQL .ibd 删除→雕刻重装→行级卸载==真值；**XFS 真实镜像实测**：live 字节精确、freed inode 如实、雕刻兼容 |
@@ -129,7 +129,7 @@ python oracle_block_fix.py recover-any <target> --probe-only   # 只看路径规
   （现代内核 checkpoint 后常无删除前镜像），任何产出均经字节校验后才输出
 - XFS live 文件（数据写入后、FS 损坏但 inode 完好）恢复字节精确，`linux-recover scan` 按 magic 自动路由 ext4/XFS
 - 加密表空间需 keyring（提供 `is_encrypted` 检测但无 keyring 时明确报错而非虚报）
-- **PostgreSQL `pgwal --cols`**：单行 INSERT/DELETE 提取已修复可用（真实 PG15/16 WAL 验证，支持 `--rnode` 目标表过滤）；multi_insert（COPY 批量）仍在收尾
+- **PostgreSQL `pgwal --cols`**：行提取/redo 回放全链可用（真实 PG15/16 WAL 验证：INSERT/UPDATE/DELETE/multi_insert、目录与 auto-catalog 模式、FPI 行恢复）；PG15+ 记录布局（FPI hole_length、bimg_info 位、跨页记录头）已按代际自适应仲裁，金仓 V9 逐记录自动择优
 - **达梦 DM8**：真机校准完成（麒麟实测：行区游走提取 + GBK + 删除标志 + **DECIMAL 精确解码**，活/删行与真值逐字段一致，受控 8 样本全对；负数暂 hex 兜底）
 - **MySQL 8.4+ 无内嵌 SDI**（官方 ibd2sdi 同样失败）：需 `COLS=` 手工列描述或从建表 DDL 提取
 - **金仓 KingBase**：引擎路由与目录识别已实现并在 PG 内核衍生目录全链路验证；真实商业版实例实测待安装后补

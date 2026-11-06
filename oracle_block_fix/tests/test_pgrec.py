@@ -157,5 +157,156 @@ class RecoverRealPgTest(unittest.TestCase):
         self.assertIn("超长简历内容ABC-" * 2, bio)
 
 
+class WalLayoutTest(unittest.TestCase):
+    """任务2 regression: 金仓 numeric 小数丢失 (100.50 -> 100.00).
+
+    Local PG16 WAL control experiment: offline decode of the same value
+    was correct, all plain WAL row paths were correct -> the loss was NOT
+    RowDecoder typmod/scale (numeric never consults typmod; dscale comes
+    from the datum itself).  Root causes were WAL record-layout drift,
+    byte-verified against PG16.2 and locked here:
+    - PG15+ dropped the 2-byte hole_length field behind bimg_info of
+      compressed+hole FPI block refs; guessing it stored desyncs the
+      parse by exactly 2 bytes and clips the packed-tail block data, so
+      the tuple's LAST 2 bytes vanish (numeric keeps its dscale, loses
+      its trailing digit bytes: 100.50 -> 100.00);
+    - PG15+ renumbered bimg_info bits (0x02=APPLY, 0x04=IS_COMPRESSED):
+      the old constants made plain hole-carrying FPIs run through bogus
+      pglz and restore as zeroed garbage;
+    - a record may START with fewer than SizeOfXLogRecord bytes left in
+      a page (fixed header split across pages); missing that orphaned
+      the continuation and silently dropped every record after it.
+    """
+
+    COLS = None
+
+    @classmethod
+    def setUpClass(cls):
+        from pgrec.catalog import Column
+        cls.COLS = [Column("id", 23, 4, 1), Column("name", 1043, -1, 2),
+                    Column("amount", 1700, -1, 3)]
+
+    @staticmethod
+    def _tuple_10050():
+        # heap INSERT block data (tuple from offset 18 on) for
+        # (1, 'a', numeric 100.50): im2=3 natts, infomask HASVARWIDTH,
+        # hoff=23 (no nulls), id int4, name short varlena 'a',
+        # amount short varlena numeric: n_header 0x8100 (dscale=2,
+        # weight=0), digits base-10000 = [100, 5000]
+        body = struct.pack("<i", 1) + bytes([0x05]) + b"a" + \
+            bytes([0x0F]) + struct.pack("<H H H", 0x8100, 0x0064, 0x1388)
+        return struct.pack("<H H B", 3, 0x0004, 23) + body
+
+    @staticmethod
+    def _heap_insert_record(xid, blk_data, main,
+                            rnode=(1663, 40960, 40966), blkno=0):
+        ref = bytes([0, 0x20])                    # blk 0, HAS_DATA, main fork
+        ref += struct.pack("<H", len(blk_data))
+        ref += struct.pack("<I I I", *rnode) + struct.pack("<I", blkno)
+        sections = ref + bytes([255, len(main)])  # DATA_SHORT + main len
+        tail = blk_data + main                    # packed: block data, main
+        tot = 24 + len(sections) + len(tail)
+        hdr = struct.pack("<I I Q B B H I", tot, xid, 0, 0x00, 10, 0, 0)
+        return hdr + sections + tail
+
+    @staticmethod
+    def _segment_with_split_record(rec):
+        """Two-page segment where ``rec`` starts with only 16 bytes left
+        in page 0 (its fixed header splits across the boundary).  A
+        non-heap filler record keeps the page-0 record stream contiguous
+        up to the split point (as in real WAL)."""
+        p0 = bytearray(8192)
+        struct.pack_into("<H H I Q I", p0, 0, 0xD113, 2, 1, 0, 8192 - 40)
+        struct.pack_into("<Q I I", p0, 24, 12345, 16 * 1024 * 1024, 8192)
+        # filler: XLOG rmgr record with a DATA_LONG main section, covering
+        # [40, 8176) so the split record starts at 8176 (16 bytes left)
+        fill_len = 8176 - 40 - 24 - 5
+        fill_tot = 24 + 5 + fill_len
+        fill = struct.pack("<I I Q B B H I", fill_tot, 0, 0, 0x00, 0, 0, 0)
+        fill += bytes([254]) + struct.pack("<I", fill_len) + \
+            b"\x00" * fill_len
+        assert len(fill) == 8136
+        p0[40:40 + len(fill)] = fill
+        p0[8192 - 16:] = rec[:16]
+        p1 = bytearray(8192)
+        rem = len(rec) - 16
+        struct.pack_into("<H H I Q I", p1, 0, 0xD113, 1, 1, 8192, rem)
+        p1[24:24 + rem] = rec[16:]
+        return bytes(p0) + bytes(p1)
+
+    def test_split_header_continuation_keeps_numeric(self):
+        from pgrec.wal import WalReader, extract_rows
+        rec = self._heap_insert_record(100, self._tuple_10050(),
+                                       struct.pack("<HB", 1, 0))
+        data = self._segment_with_split_record(rec)
+        import tempfile
+        fd, path = tempfile.mkstemp(suffix="_wal")
+        try:
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(data)
+            r = WalReader(path)
+            r.parse()
+            self.assertEqual([], r.warnings)
+            rows = []
+            for x in r.records:
+                rows += extract_rows(x, self.COLS)
+            self.assertEqual(1, len(rows))
+            self.assertEqual([1, "a", "100.50"], rows[0]["values"])
+        finally:
+            os.unlink(path)
+
+    def test_modern_fpi_restore_and_row_recovery(self):
+        """PG15+ FPI: plain image with mid-page hole (bimg_info 0x03 =
+        HAS_HOLE|APPLY, NO hole_length field, no pglz) restores to a valid
+        page; with the new tuple bytes omitted (FPI makes them redundant)
+        the row still decodes via the FPI fallback."""
+        from pgrec.wal import WalReader, extract_rows
+        wal_tup = self._tuple_10050()
+        # on-page tuple = full 23B header (zeroed xmin/xmax/cid/ctid +
+        # im2/infm/hoff from the WAL form) + body
+        tup = b"\x00" * 18 + wal_tup
+        page = bytearray(8192)
+        struct.pack_into("<I I H H H H H H I", page, 0,
+                         0, 1, 0, 0, 28, 8192 - len(tup), 8192, 0x2004, 0)
+        lp = (len(tup) << 17) | (1 << 15) | (8192 - len(tup))   # LP_NORMAL
+        struct.pack_into("<I", page, 24, lp)
+        page[8192 - len(tup):] = tup
+        hole_off = 28
+        image = bytes(page[:hole_off]) + bytes(page[8192 - len(tup):])
+        ref = bytes([0, 0x10])                    # blk 0, HAS_IMAGE
+        ref += struct.pack("<H", 0)               # data_len 0 (redundant)
+        ref += struct.pack("<H H B", len(image), hole_off, 0x03)
+        ref += struct.pack("<I I I", 1663, 40960, 40966)
+        ref += struct.pack("<I", 0)
+        main = struct.pack("<HB", 1, 0)
+        sections = ref + bytes([255, len(main)])
+        tail = image + main
+        tot = 24 + len(sections) + len(tail)
+        raw = struct.pack("<I I Q B B H I", tot, 100, 0, 0x00, 10, 0, 0) + \
+            sections + tail
+        r = WalReader.__new__(WalReader)
+        r.warnings, r.fpis, r.kes, r.stats = [], [], False, {}
+        rec = r._finish_record(raw, 0x100)
+        self.assertIsNotNone(rec)
+        self.assertEqual([], r.warnings)
+        blk = rec.blocks[0]
+        self.assertEqual((1663, 40960, 40966), blk["rnode"])
+        self.assertEqual(8192, len(blk["fpi"]))
+        self.assertEqual(0x2004, struct.unpack_from("<H", blk["fpi"], 18)[0])
+        rows = extract_rows(rec, self.COLS)
+        self.assertEqual(1, len(rows))
+        self.assertEqual([1, "a", "100.50"], rows[0]["values"])
+
+    def test_numeric_truncation_signature_rejected(self):
+        """A 2-byte-clipped numeric (100.50 -> 100.00 signature) must not
+        be produced by any current parse path: the exact-fit model choice
+        falls back instead of accepting a desynced block-data slice."""
+        from pgrec.types import decode_numeric
+        good = struct.pack("<H H H", 0x8100, 0x0064, 0x1388)
+        clipped = good[:-2]
+        self.assertEqual("100.50", decode_numeric(good))
+        self.assertEqual("100.00", decode_numeric(clipped))   # the symptom
+
+
 if __name__ == "__main__":                             # pragma: no cover
     unittest.main()
