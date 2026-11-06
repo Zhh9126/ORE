@@ -270,7 +270,8 @@ class TestWebPhase3(unittest.TestCase):
         """
         from web.static_index import HTML_INDEX
         self.assertIn("PANELS", HTML_INDEX)
-        for pid in ("unload", "extent", "asm", "dict", "mrecover",
+        for pid in ("unload", "extent", "asm", "dict", "mdig", "mtables",
+                    "octl", "odig", "pgstream", "dmtables", "kbstream",
                     "lcarve"):
             self.assertIn("id:'%s'" % pid, HTML_INDEX,
                           "missing panel %r in UI config" % pid)

@@ -171,5 +171,94 @@ class CarveTest(unittest.TestCase):
         self.assertIsNone(probe_page_size(b"\x00" * 65536))
 
 
+def _cat_row(body: bytes) -> bytes:
+    """Wrap a catalogue row body into a DM row (BE length word + trx tail)."""
+    full = body + _trx_tail()
+    return struct.pack(">H", len(full) + 2) + full
+
+
+def _objs_row(name: str, objid: int, subtype: str = "UTAB") -> bytes:
+    """SYSOBJECTS row: cluster key + objid + 03 00 marker + var strings."""
+    key = bytes([0x00, 0x00, 0x0C, objid & 0xFF])
+    vs = bytes([0x80 | len(name)]) + name.encode()
+    vs += bytes([0x80 | 6]) + b"SCHOBJ"
+    vs += bytes([0x80 | len(subtype)]) + subtype.encode()
+    return _cat_row(key + struct.pack(">H", objid & 0xFFFF) +
+                    b"\x03\x00" + vs)
+
+
+def _cols_row(name: str, ctype: str, colid: int, length: int,
+              objid: int, scale: int = 0) -> bytes:
+    """SYSCOLUMNS row: cluster key + 03 00 + colid/length/scale + var strings."""
+    key = bytes([0x00, 0x00, 0x0C, objid & 0xFF])
+    vs = bytes([0x80 | len(name)]) + name.encode()
+    vs += bytes([0x80 | len(ctype)]) + ctype.encode()
+    body = key + b"\x03\x00" + struct.pack(">HH", colid, length) + \
+        b"\x00\x00" + struct.pack(">H", scale) + vs
+    return _cat_row(body)
+
+
+def _user_row(ident: int, name: bytes) -> bytes:
+    """User table row per spec [ID int4 (fixed), NAME varchar (var)]."""
+    meta = b"\x00"
+    fixed = struct.pack("<i", ident)
+    var = bytes([0x80 | len(name)]) + name
+    body = meta + fixed + var + _trx_tail()
+    return struct.pack(">H", len(body) + 2) + body
+
+
+class DmDictTest(unittest.TestCase):
+    """Offline dictionary join: SYSTEM file -> table list -> spec -> rows."""
+
+    def _mk_dict_file(self):
+        import tempfile
+        import os
+        pages = _mk_page([_objs_row("EMP", 0x0C05)], page_no=0) + \
+            _mk_page([_cols_row("ID", "INT", 1, 4, 0x0C05),
+                      _cols_row("NAME", "VARCHAR", 2, 50, 0x0C05)],
+                     page_no=1)
+        fd, path = tempfile.mkstemp(suffix="_SYSTEM.DBF")
+        os.write(fd, pages)
+        os.close(fd)
+        return path
+
+    def test_dictionary_join_recovery(self):
+        import tempfile
+        import os
+        dic_path = self._mk_dict_file()
+        fd, data_path = tempfile.mkstemp(suffix=".dbf")
+        os.write(fd, _mk_page([_user_row(1, b"zhang"),
+                               _user_row(2, b"wang", )], page_no=0) +
+                 _mk_page([_user_row(3, b"zhao", )], page_no=1))
+        os.close(fd)
+        try:
+            from dmrec.dict import load_dictionary, spec_columns
+            dic = load_dictionary(dic_path)
+            self.assertIn("EMP", dic.table_names())
+            rec = dic.find_table("emp")
+            self.assertIsNotNone(rec)
+            cols = spec_columns(rec)
+            self.assertEqual(["ID", "NAME"], [c["name"] for c in cols])
+            res = scan_file(data_path, cols)
+            vals = [r["values"] for r in res["rows"] if not r["deleted"]]
+            self.assertEqual([1, "zhang"], vals[0])
+
+            # web layer: table browse + dictionary-join mining
+            from web.api import ApiHandler
+            h = ApiHandler()
+            j = h.handle_dm_tables({"file": [dic_path]})
+            self.assertEqual("EMP", j["tables"][0]["name"])
+            self.assertEqual(["ID", "NAME"], j["tables"][0]["columns"])
+            r = h.handle_dm_recover({"file": [data_path],
+                                     "dict_file": [dic_path],
+                                     "table": ["EMP"],
+                                     "format": ["csv"]})
+            self.assertEqual(3, r["rows"])
+            self.assertEqual("zhang", r["preview"][0]["NAME"])
+        finally:
+            os.unlink(dic_path)
+            os.unlink(data_path)
+
+
 if __name__ == "__main__":                             # pragma: no cover
     unittest.main()

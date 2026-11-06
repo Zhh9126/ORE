@@ -59,6 +59,7 @@ class ApiHandler:
         "/api/linux/image": "handle_linux_image",
         "/api/linux/ro": "handle_linux_ro",
         # mysql / innodb recovery
+        "/api/mysql/tables": "handle_mysql_tables",
         "/api/mysql/binlog": "handle_mysql_binlog",
         "/api/mysql/flash": "handle_mysql_flash",
         "/api/mysql/pitr": "handle_mysql_pitr",
@@ -98,6 +99,7 @@ class ApiHandler:
         "/api/pg/carve": "handle_pg_carve",
         # dameng (dmrec) + kingbase
         "/api/dm/scan": "handle_dm_scan",
+        "/api/dm/tables": "handle_dm_tables",
         "/api/dm/recover": "handle_dm_recover",
         "/api/kb/diagnose": "handle_kb_diagnose",
         # kingbase recovery = PG-compatible engine (sys_ naming adapted)
@@ -739,10 +741,34 @@ class ApiHandler:
     def handle_mysql_check(self, form) -> Dict[str, Any]:
         return self._mysql(form, "mycheck", ("PAGESIZE", "OUT", "VERBOSE"))
 
+    def handle_mysql_tables(self, form) -> Dict[str, Any]:
+        """SDI dictionary browse: tables embedded in an .ibd (MySQL 8.0+)."""
+        from mysqlrec.sdi import SdiExtractor, _schema_name
+        path = self._one(form, "file")
+        ps = int(self._one(form, "PAGESIZE", "16384") or 16384)
+        ex = SdiExtractor(path, page_size=ps)
+        out = []
+        for t in ex.tables():
+            cols = []
+            for c in t.get("columns", []):
+                hidden = c.get("hidden") or 0
+                if hidden >= 2:                 # DB_* system columns
+                    continue
+                cols.append({"name": c.get("name", ""),
+                             "type": (c.get("column_type_utf8")
+                                      or c.get("column_type") or "")})
+            out.append({"schema": _schema_name(t), "name": t.get("name", ""),
+                        "engine": t.get("engine", "InnoDB"),
+                        "cols": cols, "ddl": ex.ddl(t)})
+        return {"tables": out, "count": len(out), "sdi": bool(out),
+                "note": ("" if out else
+                         "本文件未发现内嵌 SDI（5.6/5.7 无字典），"
+                         "请改用「列定义」手工描述后挖掘")}
+
     def handle_mysql_scan(self, form) -> Dict[str, Any]:
         return self._mysql(form, "myscan",
                            ("COLS", "PK", "INDEX", "ALL", "PAGESIZE", "OFFSET",
-                            "END", "LIMIT", "OUT", "CSV"))
+                            "END", "LIMIT", "OUT", "CSV", "DICT"))
 
     def handle_mysql_carve(self, form) -> Dict[str, Any]:
         return self._mysql(form, "mycarve",
@@ -928,14 +954,39 @@ class ApiHandler:
         return {"path": path, "page_size": ps, "pages": len(data) // ps,
                 "kinds": kinds, "rows": total_rows, "deleted": deleted}
 
+    def handle_dm_tables(self, form) -> Dict[str, Any]:
+        """Offline DM dictionary browse from the SYSTEM tablespace file."""
+        from dmrec.dict import load_dictionary
+        path = self._one(form, "file")
+        try:
+            dic = load_dictionary(path)
+        except ValueError as e:
+            raise C.ObfError("Error: %s" % e)
+        j = dic.to_json()
+        j["tables"] = j["tables"][:500]
+        return j
+
     def handle_dm_recover(self, form) -> Dict[str, Any]:
         from dmrec.carve import scan_file, write_csv, write_sql
         from cli.handlers import _dm_cols
         path = self._one(form, "file")
+        table = self._one(form, "table")
         cols = _dm_cols(self._one(form, "cols"))
+        dict_file = self._one(form, "dict_file")
+        if not cols and dict_file and table:
+            # offline dictionary join: SYSTEM.DBF gives the column layout
+            from dmrec.dict import load_dictionary, spec_columns
+            try:
+                dic = load_dictionary(dict_file)
+            except ValueError as e:
+                raise C.ObfError("Error: %s" % e)
+            rec = dic.find_table(table)
+            if rec is None:
+                raise C.ObfError("Error: table not found in dictionary: %s"
+                                 % table)
+            cols = spec_columns(rec)
         if not cols:
-            raise C.ObfError("Error: COLS= required "
-                             "(id:int4,name:varchar,salary:float8)")
+            raise C.ObfError("Error: need COLS= or 字典(SYSTEM.DBF)+表名")
         try:
             res = scan_file(path, cols)
         except ValueError as e:

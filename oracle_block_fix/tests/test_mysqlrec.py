@@ -445,5 +445,63 @@ class TestColumnSpec(unittest.TestCase):
         self.assertEqual(cols[0].kind, "datetime")
 
 
+class SdiTablesEndpointTest(unittest.TestCase):
+    """/api/mysql/tables: list tables embedded in an .ibd (SDI browse)."""
+
+    @staticmethod
+    def _mk_sdi_ibd() -> str:
+        import json
+        import tempfile
+        import zlib
+        dd = {"dd_object_type": "Table",
+              "dd_object": {"name": "dept", "engine": "InnoDB",
+                            "schema_ref": "scott",
+                            "columns": [
+                                {"name": "id", "hidden": 0,
+                                 "column_type_utf8": "int"},
+                                {"name": "dname", "hidden": 0,
+                                 "column_type_utf8": "varchar(50)"},
+                                {"name": "DB_TRX_ID", "hidden": 2,
+                                 "column_type_utf8": ""}]}}
+        ps = 16384
+        data = bytearray(ps * 2)
+        sdi = bytearray(ps)
+        struct.pack_into(">H", sdi, 24, 0x45BD)      # FIL_PAGE_SDI
+        blob = zlib.compress(json.dumps(dd).encode()) + b"\x00\x00"
+        sdi[100:100 + len(blob)] = blob
+        data[ps:2 * ps] = sdi
+        fd, path = tempfile.mkstemp(suffix=".ibd")
+        os.write(fd, bytes(data))
+        os.close(fd)
+        return path
+
+    def test_tables_listed_and_system_cols_filtered(self):
+        path = self._mk_sdi_ibd()
+        try:
+            from web.api import ApiHandler
+            res = ApiHandler().handle_mysql_tables({"file": [path]})
+            self.assertEqual(1, res["count"])
+            t = res["tables"][0]
+            self.assertEqual("scott", t["schema"])
+            self.assertEqual("dept", t["name"])
+            self.assertEqual(["id", "dname"], [c["name"] for c in t["cols"]])
+            self.assertIn("dept", t["ddl"])
+        finally:
+            os.unlink(path)
+
+    def test_no_sdi_reports_hint(self):
+        import tempfile
+        fd, path = tempfile.mkstemp(suffix=".ibd")
+        os.write(fd, b"\x00" * 16384 * 2)
+        os.close(fd)
+        try:
+            from web.api import ApiHandler
+            res = ApiHandler().handle_mysql_tables({"file": [path]})
+            self.assertFalse(res["sdi"])
+            self.assertIn("SDI", res["note"])
+        finally:
+            os.unlink(path)
+
+
 if __name__ == "__main__":                                   # pragma: no cover
     unittest.main()
