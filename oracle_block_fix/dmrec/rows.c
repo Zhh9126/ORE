@@ -1779,7 +1779,7 @@ struct __pyx_obj_5dmrec_4rows___pyx_scope_struct_5__layout_candidates {
 };
 
 
-/* "dmrec/rows.py":498
+/* "dmrec/rows.py":506
  *         {"int": 4, "int4": 4, "int8": 8, "bigint": 8, "int2": 2,
  *          "float4": 4, "float": 4, "float8": 8, "double": 8, "byte": 1}.get(
  *              c["type"], 0) + (c.get("size", 0) if c["type"] == "char" else 0)             # <<<<<<<<<<<<<<
@@ -3324,7 +3324,7 @@ static PyObject *__pyx_pf_5dmrec_4rows_29_score_layout(CYTHON_UNUSED PyObject *_
 static PyObject *__pyx_pf_5dmrec_4rows_31calibrate_layout(CYTHON_UNUSED PyObject *__pyx_self, PyObject *__pyx_v_bodies, PyObject *__pyx_v_cols, PyObject *__pyx_v_charset, PyObject *__pyx_v_max_off); /* proto */
 static PyObject *__pyx_pf_5dmrec_4rows_33decode_row_real(CYTHON_UNUSED PyObject *__pyx_self, PyObject *__pyx_v_body, PyObject *__pyx_v_cols, PyObject *__pyx_v_charset); /* proto */
 static PyObject *__pyx_pf_5dmrec_4rows_10decode_row_genexpr(CYTHON_UNUSED PyObject *__pyx_self, PyObject *__pyx_genexpr_arg_0); /* proto */
-static PyObject *__pyx_pf_5dmrec_4rows_35decode_row(CYTHON_UNUSED PyObject *__pyx_self, PyObject *__pyx_v_body, PyObject *__pyx_v_cols); /* proto */
+static PyObject *__pyx_pf_5dmrec_4rows_35decode_row(CYTHON_UNUSED PyObject *__pyx_self, PyObject *__pyx_v_body, PyObject *__pyx_v_cols, PyObject *__pyx_v_charset); /* proto */
 static PyObject *__pyx_tp_new__initialisation_5dmrec_4rows___pyx_scope_struct__genexpr(PyObject *o, 
 #if CYTHON_VECTORCALL_TPNEW
     PyObject *const *args, Py_ssize_t nargs, PyObject *kwnames
@@ -16259,9 +16259,9 @@ static PyObject *__pyx_pf_5dmrec_4rows_33decode_row_real(CYTHON_UNUSED PyObject 
 /* "dmrec/rows.py":481
  * 
  * 
- * def decode_row(body: bytes, cols: List[dict]) -> dict:             # <<<<<<<<<<<<<<
- *     """Decode one row body against a column spec (legacy interface).
- * 
+ * def decode_row(body: bytes, cols: List[dict],             # <<<<<<<<<<<<<<
+ *                charset: str = "utf-8") -> dict:
+ *     """Decode one row body against a column spec (legacy dmdul interface).
 */
 
 /* Python wrapper */
@@ -16272,7 +16272,7 @@ PyObject *const *__pyx_args, Py_ssize_t __pyx_nargs, PyObject *__pyx_kwds
 PyObject *__pyx_args, PyObject *__pyx_kwds
 #endif
 ); /*proto*/
-PyDoc_STRVAR(__pyx_doc_5dmrec_4rows_35decode_row, "Decode one row body against a column spec (legacy interface).\n\n    Each column spec: {\"name\": str, \"type\": \"int|int2|int8|bigint|float4|\"\n    \"float|float8|double|byte|char|varchar|text|raw\"}.  ``char`` columns\n    carry ``size`` (storage bytes, blank-padded); everything else fixed is\n    machine-width.  The first n_fixed columns are the fixed block (storage\n    order), the rest the variable block.\n    ");
+PyDoc_STRVAR(__pyx_doc_5dmrec_4rows_35decode_row, "Decode one row body against a column spec (legacy dmdul interface).\n\n    Each column spec: {\"name\": str, \"type\": \"int|int2|int8|bigint|float4|\"\n    \"float|float8|double|byte|char|varchar|text|raw\"}.  ``char`` columns\n    carry ``size`` (storage bytes, blank-padded); everything else fixed is\n    machine-width.  The first n_fixed columns are the fixed block (storage\n    order), the rest the variable block.\n\n    ``charset`` used to be hard-coded to utf-8 here while ``decode_row_v2``\n    honoured CHARSET= (default gbk), so ``LAYOUT=dmdul`` silently mojibake\047d\n    real DM8 GBK rows.  The caller now passes the same codec to both paths;\n    the legacy default stays utf-8 so direct callers keep their contract.\n    Character columns are decoded to ``str`` on both paths (dmdul used to\n    return raw bytes for fixed ``char(n)``).\n    ");
 static PyMethodDef __pyx_mdef_5dmrec_4rows_36decode_row = {"decode_row", (PyCFunction)(void(*)(void))(__Pyx_PyCFunction_FastCallWithKeywords)__pyx_pw_5dmrec_4rows_36decode_row, __Pyx_METH_FASTCALL|METH_KEYWORDS, __pyx_doc_5dmrec_4rows_35decode_row};
 static PyObject *__pyx_pw_5dmrec_4rows_36decode_row(PyObject *__pyx_self, 
 #if CYTHON_VECTORCALL
@@ -16283,11 +16283,12 @@ PyObject *__pyx_args, PyObject *__pyx_kwds
 ) {
   PyObject *__pyx_v_body = 0;
   PyObject *__pyx_v_cols = 0;
+  PyObject *__pyx_v_charset = 0;
   #if !CYTHON_VECTORCALL
   CYTHON_UNUSED Py_ssize_t __pyx_nargs;
   #endif
   CYTHON_UNUSED PyObject *const *__pyx_kwvalues;
-  PyObject* values[2] = {0,0};
+  PyObject* values[3] = {0,0,0};
   int __pyx_lineno = 0;
   const char *__pyx_filename = NULL;
   int __pyx_clineno = 0;
@@ -16303,11 +16304,15 @@ PyObject *__pyx_args, PyObject *__pyx_kwds
   #endif
   __pyx_kwvalues = __Pyx_KwValues_FASTCALL(__pyx_args, __pyx_nargs);
   {
-    PyObject ** const __pyx_pyargnames[] = {&__pyx_mstate_global->__pyx_n_u_body,&__pyx_mstate_global->__pyx_n_u_cols,0};
+    PyObject ** const __pyx_pyargnames[] = {&__pyx_mstate_global->__pyx_n_u_body,&__pyx_mstate_global->__pyx_n_u_cols,&__pyx_mstate_global->__pyx_n_u_charset,0};
     const Py_ssize_t __pyx_kwds_len = (__pyx_kwds) ? __Pyx_NumKwargs_FASTCALL(__pyx_kwds) : 0;
     if (unlikely(__pyx_kwds_len < 0)) __PYX_ERR(0, 481, __pyx_L3_error)
     if (__pyx_kwds_len > 0) {
       switch (__pyx_nargs) {
+        case  3:
+        values[2] = __Pyx_ArgRef_FASTCALL(__pyx_args, 2);
+        if (!CYTHON_ASSUME_SAFE_MACROS && unlikely(!values[2])) __PYX_ERR(0, 481, __pyx_L3_error)
+        CYTHON_FALLTHROUGH;
         case  2:
         values[1] = __Pyx_ArgRef_FASTCALL(__pyx_args, 1);
         if (!CYTHON_ASSUME_SAFE_MACROS && unlikely(!values[1])) __PYX_ERR(0, 481, __pyx_L3_error)
@@ -16321,23 +16326,33 @@ PyObject *__pyx_args, PyObject *__pyx_kwds
       }
       const Py_ssize_t kwd_pos_args = __pyx_nargs;
       if (__Pyx_ParseKeywords(__pyx_kwds, __pyx_kwvalues, __pyx_pyargnames, 0, values, kwd_pos_args, __pyx_kwds_len, "decode_row", 0) < (0)) __PYX_ERR(0, 481, __pyx_L3_error)
+      if (!values[2]) values[2] = __Pyx_NewRef(((PyObject*)((PyObject*)__pyx_mstate_global->__pyx_kp_u_utf_8)));
       for (Py_ssize_t i = __pyx_nargs; i < 2; i++) {
-        if (unlikely(!values[i])) { __Pyx_RaiseArgtupleInvalid("decode_row", 1, 2, 2, i); __PYX_ERR(0, 481, __pyx_L3_error) }
+        if (unlikely(!values[i])) { __Pyx_RaiseArgtupleInvalid("decode_row", 0, 2, 3, i); __PYX_ERR(0, 481, __pyx_L3_error) }
       }
-    } else if (unlikely(__pyx_nargs != 2)) {
-      goto __pyx_L5_argtuple_error;
     } else {
-      values[0] = __Pyx_ArgRef_FASTCALL(__pyx_args, 0);
-      if (!CYTHON_ASSUME_SAFE_MACROS && unlikely(!values[0])) __PYX_ERR(0, 481, __pyx_L3_error)
-      values[1] = __Pyx_ArgRef_FASTCALL(__pyx_args, 1);
-      if (!CYTHON_ASSUME_SAFE_MACROS && unlikely(!values[1])) __PYX_ERR(0, 481, __pyx_L3_error)
+      switch (__pyx_nargs) {
+        case  3:
+        values[2] = __Pyx_ArgRef_FASTCALL(__pyx_args, 2);
+        if (!CYTHON_ASSUME_SAFE_MACROS && unlikely(!values[2])) __PYX_ERR(0, 481, __pyx_L3_error)
+        CYTHON_FALLTHROUGH;
+        case  2:
+        values[1] = __Pyx_ArgRef_FASTCALL(__pyx_args, 1);
+        if (!CYTHON_ASSUME_SAFE_MACROS && unlikely(!values[1])) __PYX_ERR(0, 481, __pyx_L3_error)
+        values[0] = __Pyx_ArgRef_FASTCALL(__pyx_args, 0);
+        if (!CYTHON_ASSUME_SAFE_MACROS && unlikely(!values[0])) __PYX_ERR(0, 481, __pyx_L3_error)
+        break;
+        default: goto __pyx_L5_argtuple_error;
+      }
+      if (!values[2]) values[2] = __Pyx_NewRef(((PyObject*)((PyObject*)__pyx_mstate_global->__pyx_kp_u_utf_8)));
     }
     __pyx_v_body = ((PyObject*)values[0]);
     __pyx_v_cols = ((PyObject*)values[1]);
+    __pyx_v_charset = ((PyObject*)values[2]);
   }
   goto __pyx_L6_skip;
   __pyx_L5_argtuple_error:;
-  __Pyx_RaiseArgtupleInvalid("decode_row", 1, 2, 2, __pyx_nargs); __PYX_ERR(0, 481, __pyx_L3_error)
+  __Pyx_RaiseArgtupleInvalid("decode_row", 0, 2, 3, __pyx_nargs); __PYX_ERR(0, 481, __pyx_L3_error)
   __pyx_L6_skip:;
   goto __pyx_L4_argument_unpacking_done;
   __pyx_L3_error:;
@@ -16350,7 +16365,8 @@ PyObject *__pyx_args, PyObject *__pyx_kwds
   __pyx_L4_argument_unpacking_done:;
   if (unlikely(!__Pyx_ArgTypeTest(((PyObject *)__pyx_v_body), (&PyBytes_Type), 0, "body", 2))) __PYX_ERR(0, 481, __pyx_L1_error)
   if (unlikely(!__Pyx_ArgTypeTest(((PyObject *)__pyx_v_cols), (&PyList_Type), 0, "cols", 2))) __PYX_ERR(0, 481, __pyx_L1_error)
-  __pyx_r = __pyx_pf_5dmrec_4rows_35decode_row(__pyx_self, __pyx_v_body, __pyx_v_cols);
+  if (unlikely(!__Pyx_ArgTypeTest(((PyObject *)__pyx_v_charset), (&PyUnicode_Type), 0, "charset", 2))) __PYX_ERR(0, 482, __pyx_L1_error)
+  __pyx_r = __pyx_pf_5dmrec_4rows_35decode_row(__pyx_self, __pyx_v_body, __pyx_v_cols, __pyx_v_charset);
 
   /* function exit code */
   goto __pyx_L0;
@@ -16370,7 +16386,7 @@ PyObject *__pyx_args, PyObject *__pyx_kwds
 }
 static PyObject *__pyx_gb_5dmrec_4rows_10decode_row_2generator6(__pyx_CoroutineObject *__pyx_generator, CYTHON_UNUSED PyThreadState *__pyx_tstate, PyObject *__pyx_sent_value); /* proto */
 
-/* "dmrec/rows.py":498
+/* "dmrec/rows.py":506
  *         {"int": 4, "int4": 4, "int8": 8, "bigint": 8, "int2": 2,
  *          "float4": 4, "float": 4, "float8": 8, "double": 8, "byte": 1}.get(
  *              c["type"], 0) + (c.get("size", 0) if c["type"] == "char" else 0)             # <<<<<<<<<<<<<<
@@ -16390,7 +16406,7 @@ static PyObject *__pyx_pf_5dmrec_4rows_10decode_row_genexpr(CYTHON_UNUSED PyObje
   if (unlikely(!__pyx_cur_scope)) {
     __pyx_cur_scope = ((struct __pyx_obj_5dmrec_4rows___pyx_scope_struct_6_genexpr *)Py_None);
     __Pyx_INCREF(Py_None);
-    __PYX_ERR(0, 498, __pyx_L1_error)
+    __PYX_ERR(0, 506, __pyx_L1_error)
   } else {
     __Pyx_GOTREF((PyObject *)__pyx_cur_scope);
   }
@@ -16398,7 +16414,7 @@ static PyObject *__pyx_pf_5dmrec_4rows_10decode_row_genexpr(CYTHON_UNUSED PyObje
   __Pyx_INCREF(__pyx_cur_scope->__pyx_genexpr_arg_0);
   __Pyx_GIVEREF(__pyx_cur_scope->__pyx_genexpr_arg_0);
   {
-    __pyx_CoroutineObject *gen = __Pyx_Generator_New((__pyx_coroutine_body_t) __pyx_gb_5dmrec_4rows_10decode_row_2generator6, ((PyObject *)__pyx_mstate_global->__pyx_codeobj_tab[6]), (PyObject *) __pyx_cur_scope, __pyx_mstate_global->__pyx_n_u_genexpr, __pyx_mstate_global->__pyx_n_u_decode_row_locals_genexpr, __pyx_mstate_global->__pyx_n_u_dmrec_rows); if (unlikely(!gen)) __PYX_ERR(0, 498, __pyx_L1_error)
+    __pyx_CoroutineObject *gen = __Pyx_Generator_New((__pyx_coroutine_body_t) __pyx_gb_5dmrec_4rows_10decode_row_2generator6, ((PyObject *)__pyx_mstate_global->__pyx_codeobj_tab[6]), (PyObject *) __pyx_cur_scope, __pyx_mstate_global->__pyx_n_u_genexpr, __pyx_mstate_global->__pyx_n_u_decode_row_locals_genexpr, __pyx_mstate_global->__pyx_n_u_dmrec_rows); if (unlikely(!gen)) __PYX_ERR(0, 506, __pyx_L1_error)
     __Pyx_DECREF(__pyx_cur_scope);
     __Pyx_RefNannyFinishContext();
     return (PyObject *) gen;
@@ -16439,58 +16455,58 @@ static PyObject *__pyx_gb_5dmrec_4rows_10decode_row_2generator6(__pyx_CoroutineO
   __pyx_L3_first_run:;
   if (unlikely(__pyx_sent_value != Py_None)) {
     if (unlikely(__pyx_sent_value)) PyErr_SetString(PyExc_TypeError, "can't send non-None value to a just-started generator");
-    __PYX_ERR(0, 498, __pyx_L1_error)
+    __PYX_ERR(0, 506, __pyx_L1_error)
   }
 
-  /* "dmrec/rows.py":499
+  /* "dmrec/rows.py":507
  *          "float4": 4, "float": 4, "float8": 8, "double": 8, "byte": 1}.get(
  *              c["type"], 0) + (c.get("size", 0) if c["type"] == "char" else 0)
  *         for c in cols)             # <<<<<<<<<<<<<<
  *     fixed_off = 0
  *     var_off = fixed_total
 */
-  if (unlikely(!__pyx_cur_scope->__pyx_genexpr_arg_0)) { __Pyx_RaiseUnboundLocalError(".0"); __PYX_ERR(0, 499, __pyx_L1_error) }
+  if (unlikely(!__pyx_cur_scope->__pyx_genexpr_arg_0)) { __Pyx_RaiseUnboundLocalError(".0"); __PYX_ERR(0, 507, __pyx_L1_error) }
   __pyx_t_1 = __pyx_cur_scope->__pyx_genexpr_arg_0; __Pyx_INCREF(__pyx_t_1);
   __pyx_t_2 = 0;
   for (;;) {
     {
       Py_ssize_t __pyx_temp = __Pyx_PyList_GET_SIZE(__pyx_t_1);
       #if !CYTHON_ASSUME_SAFE_SIZE
-      if (unlikely((__pyx_temp < 0))) __PYX_ERR(0, 499, __pyx_L1_error)
+      if (unlikely((__pyx_temp < 0))) __PYX_ERR(0, 507, __pyx_L1_error)
       #endif
       if (__pyx_t_2 >= __pyx_temp) break;
     }
     __pyx_t_3 = __Pyx_PyList_GET_ITEM_REF(__pyx_t_1, __pyx_t_2, __Pyx_ReferenceSharing_OwnStrongReference);
     ++__pyx_t_2;
-    if (unlikely(!__pyx_t_3)) __PYX_ERR(0, 499, __pyx_L1_error)
+    if (unlikely(!__pyx_t_3)) __PYX_ERR(0, 507, __pyx_L1_error)
     __Pyx_GOTREF(__pyx_t_3);
-    if (!(likely(PyDict_CheckExact(__pyx_t_3))||((__pyx_t_3) == Py_None) || __Pyx_RaiseUnexpectedTypeError("dict", __pyx_t_3))) __PYX_ERR(0, 499, __pyx_L1_error)
+    if (!(likely(PyDict_CheckExact(__pyx_t_3))||((__pyx_t_3) == Py_None) || __Pyx_RaiseUnexpectedTypeError("dict", __pyx_t_3))) __PYX_ERR(0, 507, __pyx_L1_error)
     __Pyx_XGOTREF(__pyx_cur_scope->__pyx_v_c);
     __Pyx_XDECREF_SET(__pyx_cur_scope->__pyx_v_c, ((PyObject*)__pyx_t_3));
     __Pyx_GIVEREF(__pyx_t_3);
     __pyx_t_3 = 0;
 
-    /* "dmrec/rows.py":496
+    /* "dmrec/rows.py":504
  *     out: List[Any] = []
  *     fixed_total = sum(
  *         {"int": 4, "int4": 4, "int8": 8, "bigint": 8, "int2": 2,             # <<<<<<<<<<<<<<
  *          "float4": 4, "float": 4, "float8": 8, "double": 8, "byte": 1}.get(
  *              c["type"], 0) + (c.get("size", 0) if c["type"] == "char" else 0)
 */
-    __pyx_t_3 = __Pyx_PyDict_NewPresized(10); if (unlikely(!__pyx_t_3)) __PYX_ERR(0, 496, __pyx_L1_error)
+    __pyx_t_3 = __Pyx_PyDict_NewPresized(10); if (unlikely(!__pyx_t_3)) __PYX_ERR(0, 504, __pyx_L1_error)
     __Pyx_GOTREF(__pyx_t_3);
-    if (PyDict_SetItem(__pyx_t_3, __pyx_mstate_global->__pyx_n_u_int, __pyx_mstate_global->__pyx_int_4) < (0)) __PYX_ERR(0, 496, __pyx_L1_error)
-    if (PyDict_SetItem(__pyx_t_3, __pyx_mstate_global->__pyx_n_u_int4, __pyx_mstate_global->__pyx_int_4) < (0)) __PYX_ERR(0, 496, __pyx_L1_error)
-    if (PyDict_SetItem(__pyx_t_3, __pyx_mstate_global->__pyx_n_u_int8, __pyx_mstate_global->__pyx_int_8) < (0)) __PYX_ERR(0, 496, __pyx_L1_error)
-    if (PyDict_SetItem(__pyx_t_3, __pyx_mstate_global->__pyx_n_u_bigint, __pyx_mstate_global->__pyx_int_8) < (0)) __PYX_ERR(0, 496, __pyx_L1_error)
-    if (PyDict_SetItem(__pyx_t_3, __pyx_mstate_global->__pyx_n_u_int2, __pyx_mstate_global->__pyx_int_2) < (0)) __PYX_ERR(0, 496, __pyx_L1_error)
-    if (PyDict_SetItem(__pyx_t_3, __pyx_mstate_global->__pyx_n_u_float4, __pyx_mstate_global->__pyx_int_4) < (0)) __PYX_ERR(0, 496, __pyx_L1_error)
-    if (PyDict_SetItem(__pyx_t_3, __pyx_mstate_global->__pyx_n_u_float, __pyx_mstate_global->__pyx_int_4) < (0)) __PYX_ERR(0, 496, __pyx_L1_error)
-    if (PyDict_SetItem(__pyx_t_3, __pyx_mstate_global->__pyx_n_u_float8, __pyx_mstate_global->__pyx_int_8) < (0)) __PYX_ERR(0, 496, __pyx_L1_error)
-    if (PyDict_SetItem(__pyx_t_3, __pyx_mstate_global->__pyx_n_u_double, __pyx_mstate_global->__pyx_int_8) < (0)) __PYX_ERR(0, 496, __pyx_L1_error)
-    if (PyDict_SetItem(__pyx_t_3, __pyx_mstate_global->__pyx_n_u_byte, __pyx_mstate_global->__pyx_int_1) < (0)) __PYX_ERR(0, 496, __pyx_L1_error)
+    if (PyDict_SetItem(__pyx_t_3, __pyx_mstate_global->__pyx_n_u_int, __pyx_mstate_global->__pyx_int_4) < (0)) __PYX_ERR(0, 504, __pyx_L1_error)
+    if (PyDict_SetItem(__pyx_t_3, __pyx_mstate_global->__pyx_n_u_int4, __pyx_mstate_global->__pyx_int_4) < (0)) __PYX_ERR(0, 504, __pyx_L1_error)
+    if (PyDict_SetItem(__pyx_t_3, __pyx_mstate_global->__pyx_n_u_int8, __pyx_mstate_global->__pyx_int_8) < (0)) __PYX_ERR(0, 504, __pyx_L1_error)
+    if (PyDict_SetItem(__pyx_t_3, __pyx_mstate_global->__pyx_n_u_bigint, __pyx_mstate_global->__pyx_int_8) < (0)) __PYX_ERR(0, 504, __pyx_L1_error)
+    if (PyDict_SetItem(__pyx_t_3, __pyx_mstate_global->__pyx_n_u_int2, __pyx_mstate_global->__pyx_int_2) < (0)) __PYX_ERR(0, 504, __pyx_L1_error)
+    if (PyDict_SetItem(__pyx_t_3, __pyx_mstate_global->__pyx_n_u_float4, __pyx_mstate_global->__pyx_int_4) < (0)) __PYX_ERR(0, 504, __pyx_L1_error)
+    if (PyDict_SetItem(__pyx_t_3, __pyx_mstate_global->__pyx_n_u_float, __pyx_mstate_global->__pyx_int_4) < (0)) __PYX_ERR(0, 504, __pyx_L1_error)
+    if (PyDict_SetItem(__pyx_t_3, __pyx_mstate_global->__pyx_n_u_float8, __pyx_mstate_global->__pyx_int_8) < (0)) __PYX_ERR(0, 504, __pyx_L1_error)
+    if (PyDict_SetItem(__pyx_t_3, __pyx_mstate_global->__pyx_n_u_double, __pyx_mstate_global->__pyx_int_8) < (0)) __PYX_ERR(0, 504, __pyx_L1_error)
+    if (PyDict_SetItem(__pyx_t_3, __pyx_mstate_global->__pyx_n_u_byte, __pyx_mstate_global->__pyx_int_1) < (0)) __PYX_ERR(0, 504, __pyx_L1_error)
 
-    /* "dmrec/rows.py":498
+    /* "dmrec/rows.py":506
  *         {"int": 4, "int4": 4, "int8": 8, "bigint": 8, "int2": 2,
  *          "float4": 4, "float": 4, "float8": 8, "double": 8, "byte": 1}.get(
  *              c["type"], 0) + (c.get("size", 0) if c["type"] == "char" else 0)             # <<<<<<<<<<<<<<
@@ -16499,24 +16515,24 @@ static PyObject *__pyx_gb_5dmrec_4rows_10decode_row_2generator6(__pyx_CoroutineO
 */
     if (unlikely(__pyx_cur_scope->__pyx_v_c == Py_None)) {
       PyErr_SetString(PyExc_TypeError, "\047NoneType\047 object is not subscriptable");
-      __PYX_ERR(0, 498, __pyx_L1_error)
+      __PYX_ERR(0, 506, __pyx_L1_error)
     }
-    __pyx_t_4 = __Pyx_PyDict_GetItem(__pyx_cur_scope->__pyx_v_c, __pyx_mstate_global->__pyx_n_u_type); if (unlikely(!__pyx_t_4)) __PYX_ERR(0, 498, __pyx_L1_error)
+    __pyx_t_4 = __Pyx_PyDict_GetItem(__pyx_cur_scope->__pyx_v_c, __pyx_mstate_global->__pyx_n_u_type); if (unlikely(!__pyx_t_4)) __PYX_ERR(0, 506, __pyx_L1_error)
     __Pyx_GOTREF(__pyx_t_4);
 
-    /* "dmrec/rows.py":497
+    /* "dmrec/rows.py":505
  *     fixed_total = sum(
  *         {"int": 4, "int4": 4, "int8": 8, "bigint": 8, "int2": 2,
  *          "float4": 4, "float": 4, "float8": 8, "double": 8, "byte": 1}.get(             # <<<<<<<<<<<<<<
  *              c["type"], 0) + (c.get("size", 0) if c["type"] == "char" else 0)
  *         for c in cols)
 */
-    __pyx_t_5 = __Pyx_PyDict_GetItemDefault(__pyx_t_3, __pyx_t_4, __pyx_mstate_global->__pyx_int_0); if (unlikely(!__pyx_t_5)) __PYX_ERR(0, 497, __pyx_L1_error)
+    __pyx_t_5 = __Pyx_PyDict_GetItemDefault(__pyx_t_3, __pyx_t_4, __pyx_mstate_global->__pyx_int_0); if (unlikely(!__pyx_t_5)) __PYX_ERR(0, 505, __pyx_L1_error)
     __Pyx_GOTREF(__pyx_t_5);
     __Pyx_DECREF(__pyx_t_3); __pyx_t_3 = 0;
     __Pyx_DECREF(__pyx_t_4); __pyx_t_4 = 0;
 
-    /* "dmrec/rows.py":498
+    /* "dmrec/rows.py":506
  *         {"int": 4, "int4": 4, "int8": 8, "bigint": 8, "int2": 2,
  *          "float4": 4, "float": 4, "float8": 8, "double": 8, "byte": 1}.get(
  *              c["type"], 0) + (c.get("size", 0) if c["type"] == "char" else 0)             # <<<<<<<<<<<<<<
@@ -16525,18 +16541,18 @@ static PyObject *__pyx_gb_5dmrec_4rows_10decode_row_2generator6(__pyx_CoroutineO
 */
     if (unlikely(__pyx_cur_scope->__pyx_v_c == Py_None)) {
       PyErr_SetString(PyExc_TypeError, "\047NoneType\047 object is not subscriptable");
-      __PYX_ERR(0, 498, __pyx_L1_error)
+      __PYX_ERR(0, 506, __pyx_L1_error)
     }
-    __pyx_t_3 = __Pyx_PyDict_GetItem(__pyx_cur_scope->__pyx_v_c, __pyx_mstate_global->__pyx_n_u_type); if (unlikely(!__pyx_t_3)) __PYX_ERR(0, 498, __pyx_L1_error)
+    __pyx_t_3 = __Pyx_PyDict_GetItem(__pyx_cur_scope->__pyx_v_c, __pyx_mstate_global->__pyx_n_u_type); if (unlikely(!__pyx_t_3)) __PYX_ERR(0, 506, __pyx_L1_error)
     __Pyx_GOTREF(__pyx_t_3);
-    __pyx_t_6 = __Pyx_PyObject_CompareBoolEq_object_str(__pyx_t_3, __pyx_mstate_global->__pyx_n_u_char, Py_EQ); if (unlikely((__pyx_t_6 < 0))) __PYX_ERR(0, 498, __pyx_L1_error)
+    __pyx_t_6 = __Pyx_PyObject_CompareBoolEq_object_str(__pyx_t_3, __pyx_mstate_global->__pyx_n_u_char, Py_EQ); if (unlikely((__pyx_t_6 < 0))) __PYX_ERR(0, 506, __pyx_L1_error)
     __Pyx_DECREF(__pyx_t_3); __pyx_t_3 = 0;
     if (__pyx_t_6) {
       if (unlikely(__pyx_cur_scope->__pyx_v_c == Py_None)) {
         PyErr_Format(PyExc_AttributeError, "\047NoneType\047 object has no attribute \047%.30s\047", "get");
-        __PYX_ERR(0, 498, __pyx_L1_error)
+        __PYX_ERR(0, 506, __pyx_L1_error)
       }
-      __pyx_t_3 = __Pyx_PyDict_GetItemDefault(__pyx_cur_scope->__pyx_v_c, __pyx_mstate_global->__pyx_n_u_size, __pyx_mstate_global->__pyx_int_0); if (unlikely(!__pyx_t_3)) __PYX_ERR(0, 498, __pyx_L1_error)
+      __pyx_t_3 = __Pyx_PyDict_GetItemDefault(__pyx_cur_scope->__pyx_v_c, __pyx_mstate_global->__pyx_n_u_size, __pyx_mstate_global->__pyx_int_0); if (unlikely(!__pyx_t_3)) __PYX_ERR(0, 506, __pyx_L1_error)
       __Pyx_GOTREF(__pyx_t_3);
       __pyx_t_4 = __pyx_t_3;
       __pyx_t_3 = 0;
@@ -16545,7 +16561,7 @@ static PyObject *__pyx_gb_5dmrec_4rows_10decode_row_2generator6(__pyx_CoroutineO
       __pyx_t_4 = __pyx_mstate_global->__pyx_int_0;
     }
 
-    __pyx_t_3 = __Pyx_PyNumber_Add_object_object(__pyx_t_5, __pyx_t_4); if (unlikely(!__pyx_t_3)) __PYX_ERR(0, 498, __pyx_L1_error)
+    __pyx_t_3 = __Pyx_PyNumber_Add_object_object(__pyx_t_5, __pyx_t_4); if (unlikely(!__pyx_t_3)) __PYX_ERR(0, 506, __pyx_L1_error)
     __Pyx_GOTREF(__pyx_t_3);
     __Pyx_DECREF(__pyx_t_5); __pyx_t_5 = 0;
     __Pyx_DECREF(__pyx_t_4); __pyx_t_4 = 0;
@@ -16566,9 +16582,9 @@ static PyObject *__pyx_gb_5dmrec_4rows_10decode_row_2generator6(__pyx_CoroutineO
     __pyx_cur_scope->__pyx_t_0 = 0;
     __Pyx_XGOTREF(__pyx_t_1);
     __pyx_t_2 = __pyx_cur_scope->__pyx_t_1;
-    if (unlikely(!__pyx_sent_value)) __PYX_ERR(0, 498, __pyx_L1_error)
+    if (unlikely(!__pyx_sent_value)) __PYX_ERR(0, 506, __pyx_L1_error)
 
-    /* "dmrec/rows.py":499
+    /* "dmrec/rows.py":507
  *          "float4": 4, "float": 4, "float8": 8, "double": 8, "byte": 1}.get(
  *              c["type"], 0) + (c.get("size", 0) if c["type"] == "char" else 0)
  *         for c in cols)             # <<<<<<<<<<<<<<
@@ -16579,7 +16595,7 @@ static PyObject *__pyx_gb_5dmrec_4rows_10decode_row_2generator6(__pyx_CoroutineO
   __Pyx_DECREF(__pyx_t_1); __pyx_t_1 = 0;
   CYTHON_MAYBE_UNUSED_VAR(__pyx_cur_scope);
 
-  /* "dmrec/rows.py":498
+  /* "dmrec/rows.py":506
  *         {"int": 4, "int4": 4, "int8": 8, "bigint": 8, "int2": 2,
  *          "float4": 4, "float": 4, "float8": 8, "double": 8, "byte": 1}.get(
  *              c["type"], 0) + (c.get("size", 0) if c["type"] == "char" else 0)             # <<<<<<<<<<<<<<
@@ -16613,12 +16629,12 @@ static PyObject *__pyx_gb_5dmrec_4rows_10decode_row_2generator6(__pyx_CoroutineO
 /* "dmrec/rows.py":481
  * 
  * 
- * def decode_row(body: bytes, cols: List[dict]) -> dict:             # <<<<<<<<<<<<<<
- *     """Decode one row body against a column spec (legacy interface).
- * 
+ * def decode_row(body: bytes, cols: List[dict],             # <<<<<<<<<<<<<<
+ *                charset: str = "utf-8") -> dict:
+ *     """Decode one row body against a column spec (legacy dmdul interface).
 */
 
-static PyObject *__pyx_pf_5dmrec_4rows_35decode_row(CYTHON_UNUSED PyObject *__pyx_self, PyObject *__pyx_v_body, PyObject *__pyx_v_cols) {
+static PyObject *__pyx_pf_5dmrec_4rows_35decode_row(CYTHON_UNUSED PyObject *__pyx_self, PyObject *__pyx_v_body, PyObject *__pyx_v_cols, PyObject *__pyx_v_charset) {
   PyObject *__pyx_v_meta = NULL;
   PyObject *__pyx_v_meta_len = NULL;
   PyObject *__pyx_v_value_area = NULL;
@@ -16659,18 +16675,18 @@ static PyObject *__pyx_pf_5dmrec_4rows_35decode_row(CYTHON_UNUSED PyObject *__py
   int __pyx_clineno = 0;
   __Pyx_RefNannySetupContext("decode_row", 0);
 
-  /* "dmrec/rows.py":490
- *     order), the rest the variable block.
+  /* "dmrec/rows.py":498
+ *     return raw bytes for fixed ``char(n)``).
  *     """
  *     meta, meta_len = split_metadata(body, len(cols))             # <<<<<<<<<<<<<<
  *     if META_REJECT in meta:
  *         raise DmRowError("unsupported row metadata state 10")
 */
   __pyx_t_2 = NULL;
-  __Pyx_GetModuleGlobalName(__pyx_t_3, __pyx_mstate_global->__pyx_n_u_split_metadata); if (unlikely(!__pyx_t_3)) __PYX_ERR(0, 490, __pyx_L1_error)
+  __Pyx_GetModuleGlobalName(__pyx_t_3, __pyx_mstate_global->__pyx_n_u_split_metadata); if (unlikely(!__pyx_t_3)) __PYX_ERR(0, 498, __pyx_L1_error)
   __Pyx_GOTREF(__pyx_t_3);
-  __pyx_t_4 = __Pyx_PyList_GET_SIZE(__pyx_v_cols); if (unlikely(__pyx_t_4 == ((Py_ssize_t)-1))) __PYX_ERR(0, 490, __pyx_L1_error)
-  __pyx_t_5 = PyLong_FromSsize_t(__pyx_t_4); if (unlikely(!__pyx_t_5)) __PYX_ERR(0, 490, __pyx_L1_error)
+  __pyx_t_4 = __Pyx_PyList_GET_SIZE(__pyx_v_cols); if (unlikely(__pyx_t_4 == ((Py_ssize_t)-1))) __PYX_ERR(0, 498, __pyx_L1_error)
+  __pyx_t_5 = PyLong_FromSsize_t(__pyx_t_4); if (unlikely(!__pyx_t_5)) __PYX_ERR(0, 498, __pyx_L1_error)
   __Pyx_GOTREF(__pyx_t_5);
 
   __pyx_t_6 = 1;
@@ -16691,7 +16707,7 @@ static PyObject *__pyx_pf_5dmrec_4rows_35decode_row(CYTHON_UNUSED PyObject *__py
     __Pyx_XDECREF(__pyx_t_2); __pyx_t_2 = 0;
     __Pyx_DECREF(__pyx_t_5); __pyx_t_5 = 0;
     __Pyx_DECREF(__pyx_t_3); __pyx_t_3 = 0;
-    if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 490, __pyx_L1_error)
+    if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 498, __pyx_L1_error)
     __Pyx_GOTREF(__pyx_t_1);
   }
   if ((likely(PyTuple_CheckExact(__pyx_t_1))) || (PyList_CheckExact(__pyx_t_1))) {
@@ -16700,7 +16716,7 @@ static PyObject *__pyx_pf_5dmrec_4rows_35decode_row(CYTHON_UNUSED PyObject *__py
     if (unlikely(size != 2)) {
       if (size > 2) __Pyx_RaiseTooManyValuesError(2);
       else if (size >= 0) __Pyx_RaiseNeedMoreValuesError(size);
-      __PYX_ERR(0, 490, __pyx_L1_error)
+      __PYX_ERR(0, 498, __pyx_L1_error)
     }
     #if CYTHON_ASSUME_SAFE_MACROS && !CYTHON_AVOID_BORROWED_REFS
     if (likely(PyTuple_CheckExact(sequence))) {
@@ -16710,22 +16726,22 @@ static PyObject *__pyx_pf_5dmrec_4rows_35decode_row(CYTHON_UNUSED PyObject *__py
       __Pyx_INCREF(__pyx_t_5);
     } else {
       __pyx_t_3 = __Pyx_PyList_GET_ITEM_REF(sequence, 0, __Pyx_ReferenceSharing_SharedReference);
-      if (unlikely(!__pyx_t_3)) __PYX_ERR(0, 490, __pyx_L1_error)
+      if (unlikely(!__pyx_t_3)) __PYX_ERR(0, 498, __pyx_L1_error)
       __Pyx_XGOTREF(__pyx_t_3);
       __pyx_t_5 = __Pyx_PyList_GET_ITEM_REF(sequence, 1, __Pyx_ReferenceSharing_SharedReference);
-      if (unlikely(!__pyx_t_5)) __PYX_ERR(0, 490, __pyx_L1_error)
+      if (unlikely(!__pyx_t_5)) __PYX_ERR(0, 498, __pyx_L1_error)
       __Pyx_XGOTREF(__pyx_t_5);
     }
     #else
-    __pyx_t_3 = __Pyx_PySequence_ITEM(sequence, 0); if (unlikely(!__pyx_t_3)) __PYX_ERR(0, 490, __pyx_L1_error)
+    __pyx_t_3 = __Pyx_PySequence_ITEM(sequence, 0); if (unlikely(!__pyx_t_3)) __PYX_ERR(0, 498, __pyx_L1_error)
     __Pyx_GOTREF(__pyx_t_3);
-    __pyx_t_5 = __Pyx_PySequence_ITEM(sequence, 1); if (unlikely(!__pyx_t_5)) __PYX_ERR(0, 490, __pyx_L1_error)
+    __pyx_t_5 = __Pyx_PySequence_ITEM(sequence, 1); if (unlikely(!__pyx_t_5)) __PYX_ERR(0, 498, __pyx_L1_error)
     __Pyx_GOTREF(__pyx_t_5);
     #endif
     __Pyx_DECREF(__pyx_t_1); __pyx_t_1 = 0;
   } else {
     Py_ssize_t index = -1;
-    __pyx_t_2 = PyObject_GetIter(__pyx_t_1); if (unlikely(!__pyx_t_2)) __PYX_ERR(0, 490, __pyx_L1_error)
+    __pyx_t_2 = PyObject_GetIter(__pyx_t_1); if (unlikely(!__pyx_t_2)) __PYX_ERR(0, 498, __pyx_L1_error)
     __Pyx_GOTREF(__pyx_t_2);
     __Pyx_DECREF(__pyx_t_1); __pyx_t_1 = 0;
     __pyx_t_7 = (CYTHON_COMPILING_IN_LIMITED_API) ? PyIter_Next : __Pyx_PyObject_GetIterNextFunc(__pyx_t_2);
@@ -16733,7 +16749,7 @@ static PyObject *__pyx_pf_5dmrec_4rows_35decode_row(CYTHON_UNUSED PyObject *__py
     __Pyx_GOTREF(__pyx_t_3);
     index = 1; __pyx_t_5 = __pyx_t_7(__pyx_t_2); if (unlikely(!__pyx_t_5)) goto __pyx_L3_unpacking_failed;
     __Pyx_GOTREF(__pyx_t_5);
-    if (__Pyx_IternextUnpackEndCheck(__pyx_t_7(__pyx_t_2), 2) < (0)) __PYX_ERR(0, 490, __pyx_L1_error)
+    if (__Pyx_IternextUnpackEndCheck(__pyx_t_7(__pyx_t_2), 2) < (0)) __PYX_ERR(0, 498, __pyx_L1_error)
     __pyx_t_7 = NULL;
     __Pyx_DECREF(__pyx_t_2); __pyx_t_2 = 0;
     goto __pyx_L4_unpacking_done;
@@ -16741,7 +16757,7 @@ static PyObject *__pyx_pf_5dmrec_4rows_35decode_row(CYTHON_UNUSED PyObject *__py
     __Pyx_DECREF(__pyx_t_2); __pyx_t_2 = 0;
     __pyx_t_7 = NULL;
     if (__Pyx_IterFinish() == 0) __Pyx_RaiseNeedMoreValuesError(index);
-    __PYX_ERR(0, 490, __pyx_L1_error)
+    __PYX_ERR(0, 498, __pyx_L1_error)
     __pyx_L4_unpacking_done:;
   }
   __pyx_v_meta = __pyx_t_3;
@@ -16749,21 +16765,21 @@ static PyObject *__pyx_pf_5dmrec_4rows_35decode_row(CYTHON_UNUSED PyObject *__py
   __pyx_v_meta_len = __pyx_t_5;
   __pyx_t_5 = 0;
 
-  /* "dmrec/rows.py":491
+  /* "dmrec/rows.py":499
  *     """
  *     meta, meta_len = split_metadata(body, len(cols))
  *     if META_REJECT in meta:             # <<<<<<<<<<<<<<
  *         raise DmRowError("unsupported row metadata state 10")
  *     value_area, trx = strip_trx_tail(body[meta_len:])
 */
-  __Pyx_GetModuleGlobalName(__pyx_t_1, __pyx_mstate_global->__pyx_n_u_META_REJECT); if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 491, __pyx_L1_error)
+  __Pyx_GetModuleGlobalName(__pyx_t_1, __pyx_mstate_global->__pyx_n_u_META_REJECT); if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 499, __pyx_L1_error)
   __Pyx_GOTREF(__pyx_t_1);
-  __pyx_t_8 = (__Pyx_PySequence_ContainsTF(__pyx_t_1, __pyx_v_meta, Py_EQ)); if (unlikely((__pyx_t_8 < 0))) __PYX_ERR(0, 491, __pyx_L1_error)
+  __pyx_t_8 = (__Pyx_PySequence_ContainsTF(__pyx_t_1, __pyx_v_meta, Py_EQ)); if (unlikely((__pyx_t_8 < 0))) __PYX_ERR(0, 499, __pyx_L1_error)
   __Pyx_DECREF(__pyx_t_1); __pyx_t_1 = 0;
   if (unlikely(__pyx_t_8)) {
 
 
-    /* "dmrec/rows.py":492
+    /* "dmrec/rows.py":500
  *     meta, meta_len = split_metadata(body, len(cols))
  *     if META_REJECT in meta:
  *         raise DmRowError("unsupported row metadata state 10")             # <<<<<<<<<<<<<<
@@ -16771,7 +16787,7 @@ static PyObject *__pyx_pf_5dmrec_4rows_35decode_row(CYTHON_UNUSED PyObject *__py
  *     out: List[Any] = []
 */
     __pyx_t_5 = NULL;
-    __Pyx_GetModuleGlobalName(__pyx_t_3, __pyx_mstate_global->__pyx_n_u_DmRowError); if (unlikely(!__pyx_t_3)) __PYX_ERR(0, 492, __pyx_L1_error)
+    __Pyx_GetModuleGlobalName(__pyx_t_3, __pyx_mstate_global->__pyx_n_u_DmRowError); if (unlikely(!__pyx_t_3)) __PYX_ERR(0, 500, __pyx_L1_error)
     __Pyx_GOTREF(__pyx_t_3);
     __pyx_t_6 = 1;
     #if CYTHON_UNPACK_METHODS
@@ -16790,14 +16806,14 @@ static PyObject *__pyx_pf_5dmrec_4rows_35decode_row(CYTHON_UNUSED PyObject *__py
       __pyx_t_1 = __Pyx_PyObject_FastCall((PyObject*)__pyx_t_3, __pyx_callargs+__pyx_t_6, (2-__pyx_t_6) | (__pyx_t_6*__Pyx_PY_VECTORCALL_ARGUMENTS_OFFSET));
       __Pyx_XDECREF(__pyx_t_5); __pyx_t_5 = 0;
       __Pyx_DECREF(__pyx_t_3); __pyx_t_3 = 0;
-      if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 492, __pyx_L1_error)
+      if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 500, __pyx_L1_error)
       __Pyx_GOTREF(__pyx_t_1);
     }
     __Pyx_Raise(__pyx_t_1, 0, 0, 0);
     __Pyx_DECREF(__pyx_t_1); __pyx_t_1 = 0;
-    __PYX_ERR(0, 492, __pyx_L1_error)
+    __PYX_ERR(0, 500, __pyx_L1_error)
 
-    /* "dmrec/rows.py":491
+    /* "dmrec/rows.py":499
  *     """
  *     meta, meta_len = split_metadata(body, len(cols))
  *     if META_REJECT in meta:             # <<<<<<<<<<<<<<
@@ -16806,7 +16822,7 @@ static PyObject *__pyx_pf_5dmrec_4rows_35decode_row(CYTHON_UNUSED PyObject *__py
 */
   }
 
-  /* "dmrec/rows.py":493
+  /* "dmrec/rows.py":501
  *     if META_REJECT in meta:
  *         raise DmRowError("unsupported row metadata state 10")
  *     value_area, trx = strip_trx_tail(body[meta_len:])             # <<<<<<<<<<<<<<
@@ -16814,7 +16830,7 @@ static PyObject *__pyx_pf_5dmrec_4rows_35decode_row(CYTHON_UNUSED PyObject *__py
  *     fixed_total = sum(
 */
   __pyx_t_3 = NULL;
-  __Pyx_GetModuleGlobalName(__pyx_t_5, __pyx_mstate_global->__pyx_n_u_strip_trx_tail); if (unlikely(!__pyx_t_5)) __PYX_ERR(0, 493, __pyx_L1_error)
+  __Pyx_GetModuleGlobalName(__pyx_t_5, __pyx_mstate_global->__pyx_n_u_strip_trx_tail); if (unlikely(!__pyx_t_5)) __PYX_ERR(0, 501, __pyx_L1_error)
   __Pyx_GOTREF(__pyx_t_5);
   __Pyx_INCREF(__pyx_v_meta_len);
   __pyx_t_2 = __pyx_v_meta_len;
@@ -16823,12 +16839,12 @@ static PyObject *__pyx_pf_5dmrec_4rows_35decode_row(CYTHON_UNUSED PyObject *__py
 
     __pyx_t_4 = 0;
   } else {
-    __pyx_t_9 = __Pyx_PyIndex_AsSsize_t(__pyx_t_2); if (unlikely((__pyx_t_9 == (Py_ssize_t)-1) && PyErr_Occurred())) __PYX_ERR(0, 493, __pyx_L1_error)
+    __pyx_t_9 = __Pyx_PyIndex_AsSsize_t(__pyx_t_2); if (unlikely((__pyx_t_9 == (Py_ssize_t)-1) && PyErr_Occurred())) __PYX_ERR(0, 501, __pyx_L1_error)
     __pyx_t_4 = __pyx_t_9;
   }
 
   __Pyx_DECREF(__pyx_t_2); __pyx_t_2 = 0;
-  __pyx_t_2 = PySequence_GetSlice(__pyx_v_body, __pyx_t_4, PY_SSIZE_T_MAX); if (unlikely(!__pyx_t_2)) __PYX_ERR(0, 493, __pyx_L1_error)
+  __pyx_t_2 = PySequence_GetSlice(__pyx_v_body, __pyx_t_4, PY_SSIZE_T_MAX); if (unlikely(!__pyx_t_2)) __PYX_ERR(0, 501, __pyx_L1_error)
   __Pyx_GOTREF(__pyx_t_2);
 
   __pyx_t_6 = 1;
@@ -16849,7 +16865,7 @@ static PyObject *__pyx_pf_5dmrec_4rows_35decode_row(CYTHON_UNUSED PyObject *__py
     __Pyx_XDECREF(__pyx_t_3); __pyx_t_3 = 0;
     __Pyx_DECREF(__pyx_t_2); __pyx_t_2 = 0;
     __Pyx_DECREF(__pyx_t_5); __pyx_t_5 = 0;
-    if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 493, __pyx_L1_error)
+    if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 501, __pyx_L1_error)
     __Pyx_GOTREF(__pyx_t_1);
   }
   if ((likely(PyTuple_CheckExact(__pyx_t_1))) || (PyList_CheckExact(__pyx_t_1))) {
@@ -16858,7 +16874,7 @@ static PyObject *__pyx_pf_5dmrec_4rows_35decode_row(CYTHON_UNUSED PyObject *__py
     if (unlikely(size != 2)) {
       if (size > 2) __Pyx_RaiseTooManyValuesError(2);
       else if (size >= 0) __Pyx_RaiseNeedMoreValuesError(size);
-      __PYX_ERR(0, 493, __pyx_L1_error)
+      __PYX_ERR(0, 501, __pyx_L1_error)
     }
     #if CYTHON_ASSUME_SAFE_MACROS && !CYTHON_AVOID_BORROWED_REFS
     if (likely(PyTuple_CheckExact(sequence))) {
@@ -16868,22 +16884,22 @@ static PyObject *__pyx_pf_5dmrec_4rows_35decode_row(CYTHON_UNUSED PyObject *__py
       __Pyx_INCREF(__pyx_t_2);
     } else {
       __pyx_t_5 = __Pyx_PyList_GET_ITEM_REF(sequence, 0, __Pyx_ReferenceSharing_SharedReference);
-      if (unlikely(!__pyx_t_5)) __PYX_ERR(0, 493, __pyx_L1_error)
+      if (unlikely(!__pyx_t_5)) __PYX_ERR(0, 501, __pyx_L1_error)
       __Pyx_XGOTREF(__pyx_t_5);
       __pyx_t_2 = __Pyx_PyList_GET_ITEM_REF(sequence, 1, __Pyx_ReferenceSharing_SharedReference);
-      if (unlikely(!__pyx_t_2)) __PYX_ERR(0, 493, __pyx_L1_error)
+      if (unlikely(!__pyx_t_2)) __PYX_ERR(0, 501, __pyx_L1_error)
       __Pyx_XGOTREF(__pyx_t_2);
     }
     #else
-    __pyx_t_5 = __Pyx_PySequence_ITEM(sequence, 0); if (unlikely(!__pyx_t_5)) __PYX_ERR(0, 493, __pyx_L1_error)
+    __pyx_t_5 = __Pyx_PySequence_ITEM(sequence, 0); if (unlikely(!__pyx_t_5)) __PYX_ERR(0, 501, __pyx_L1_error)
     __Pyx_GOTREF(__pyx_t_5);
-    __pyx_t_2 = __Pyx_PySequence_ITEM(sequence, 1); if (unlikely(!__pyx_t_2)) __PYX_ERR(0, 493, __pyx_L1_error)
+    __pyx_t_2 = __Pyx_PySequence_ITEM(sequence, 1); if (unlikely(!__pyx_t_2)) __PYX_ERR(0, 501, __pyx_L1_error)
     __Pyx_GOTREF(__pyx_t_2);
     #endif
     __Pyx_DECREF(__pyx_t_1); __pyx_t_1 = 0;
   } else {
     Py_ssize_t index = -1;
-    __pyx_t_3 = PyObject_GetIter(__pyx_t_1); if (unlikely(!__pyx_t_3)) __PYX_ERR(0, 493, __pyx_L1_error)
+    __pyx_t_3 = PyObject_GetIter(__pyx_t_1); if (unlikely(!__pyx_t_3)) __PYX_ERR(0, 501, __pyx_L1_error)
     __Pyx_GOTREF(__pyx_t_3);
     __Pyx_DECREF(__pyx_t_1); __pyx_t_1 = 0;
     __pyx_t_7 = (CYTHON_COMPILING_IN_LIMITED_API) ? PyIter_Next : __Pyx_PyObject_GetIterNextFunc(__pyx_t_3);
@@ -16891,7 +16907,7 @@ static PyObject *__pyx_pf_5dmrec_4rows_35decode_row(CYTHON_UNUSED PyObject *__py
     __Pyx_GOTREF(__pyx_t_5);
     index = 1; __pyx_t_2 = __pyx_t_7(__pyx_t_3); if (unlikely(!__pyx_t_2)) goto __pyx_L6_unpacking_failed;
     __Pyx_GOTREF(__pyx_t_2);
-    if (__Pyx_IternextUnpackEndCheck(__pyx_t_7(__pyx_t_3), 2) < (0)) __PYX_ERR(0, 493, __pyx_L1_error)
+    if (__Pyx_IternextUnpackEndCheck(__pyx_t_7(__pyx_t_3), 2) < (0)) __PYX_ERR(0, 501, __pyx_L1_error)
     __pyx_t_7 = NULL;
     __Pyx_DECREF(__pyx_t_3); __pyx_t_3 = 0;
     goto __pyx_L7_unpacking_done;
@@ -16899,7 +16915,7 @@ static PyObject *__pyx_pf_5dmrec_4rows_35decode_row(CYTHON_UNUSED PyObject *__py
     __Pyx_DECREF(__pyx_t_3); __pyx_t_3 = 0;
     __pyx_t_7 = NULL;
     if (__Pyx_IterFinish() == 0) __Pyx_RaiseNeedMoreValuesError(index);
-    __PYX_ERR(0, 493, __pyx_L1_error)
+    __PYX_ERR(0, 501, __pyx_L1_error)
     __pyx_L7_unpacking_done:;
   }
   __pyx_v_value_area = __pyx_t_5;
@@ -16907,19 +16923,19 @@ static PyObject *__pyx_pf_5dmrec_4rows_35decode_row(CYTHON_UNUSED PyObject *__py
   __pyx_v_trx = __pyx_t_2;
   __pyx_t_2 = 0;
 
-  /* "dmrec/rows.py":494
+  /* "dmrec/rows.py":502
  *         raise DmRowError("unsupported row metadata state 10")
  *     value_area, trx = strip_trx_tail(body[meta_len:])
  *     out: List[Any] = []             # <<<<<<<<<<<<<<
  *     fixed_total = sum(
  *         {"int": 4, "int4": 4, "int8": 8, "bigint": 8, "int2": 2,
 */
-  __pyx_t_1 = PyList_New(0); if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 494, __pyx_L1_error)
+  __pyx_t_1 = PyList_New(0); if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 502, __pyx_L1_error)
   __Pyx_GOTREF(__pyx_t_1);
   __pyx_v_out = ((PyObject*)__pyx_t_1);
   __pyx_t_1 = 0;
 
-  /* "dmrec/rows.py":495
+  /* "dmrec/rows.py":503
  *     value_area, trx = strip_trx_tail(body[meta_len:])
  *     out: List[Any] = []
  *     fixed_total = sum(             # <<<<<<<<<<<<<<
@@ -16928,14 +16944,14 @@ static PyObject *__pyx_pf_5dmrec_4rows_35decode_row(CYTHON_UNUSED PyObject *__py
 */
   __pyx_t_2 = NULL;
 
-  /* "dmrec/rows.py":498
+  /* "dmrec/rows.py":506
  *         {"int": 4, "int4": 4, "int8": 8, "bigint": 8, "int2": 2,
  *          "float4": 4, "float": 4, "float8": 8, "double": 8, "byte": 1}.get(
  *              c["type"], 0) + (c.get("size", 0) if c["type"] == "char" else 0)             # <<<<<<<<<<<<<<
  *         for c in cols)
  *     fixed_off = 0
 */
-  __pyx_t_5 = __pyx_pf_5dmrec_4rows_10decode_row_genexpr(NULL, __pyx_v_cols); if (unlikely(!__pyx_t_5)) __PYX_ERR(0, 498, __pyx_L1_error)
+  __pyx_t_5 = __pyx_pf_5dmrec_4rows_10decode_row_genexpr(NULL, __pyx_v_cols); if (unlikely(!__pyx_t_5)) __PYX_ERR(0, 506, __pyx_L1_error)
   __Pyx_GOTREF(__pyx_t_5);
   __pyx_t_6 = 1;
   {
@@ -16943,13 +16959,13 @@ static PyObject *__pyx_pf_5dmrec_4rows_35decode_row(CYTHON_UNUSED PyObject *__py
     __pyx_t_1 = __Pyx_PyObject_FastCall((PyObject*)__pyx_builtin_sum, __pyx_callargs+__pyx_t_6, (2-__pyx_t_6) | (__pyx_t_6*__Pyx_PY_VECTORCALL_ARGUMENTS_OFFSET));
     __Pyx_XDECREF(__pyx_t_2); __pyx_t_2 = 0;
     __Pyx_DECREF(__pyx_t_5); __pyx_t_5 = 0;
-    if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 495, __pyx_L1_error)
+    if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 503, __pyx_L1_error)
     __Pyx_GOTREF(__pyx_t_1);
   }
   __pyx_v_fixed_total = __pyx_t_1;
   __pyx_t_1 = 0;
 
-  /* "dmrec/rows.py":500
+  /* "dmrec/rows.py":508
  *              c["type"], 0) + (c.get("size", 0) if c["type"] == "char" else 0)
  *         for c in cols)
  *     fixed_off = 0             # <<<<<<<<<<<<<<
@@ -16959,7 +16975,7 @@ static PyObject *__pyx_pf_5dmrec_4rows_35decode_row(CYTHON_UNUSED PyObject *__py
   __Pyx_INCREF(__pyx_mstate_global->__pyx_int_0);
   __pyx_v_fixed_off = __pyx_mstate_global->__pyx_int_0;
 
-  /* "dmrec/rows.py":501
+  /* "dmrec/rows.py":509
  *         for c in cols)
  *     fixed_off = 0
  *     var_off = fixed_total             # <<<<<<<<<<<<<<
@@ -16969,7 +16985,7 @@ static PyObject *__pyx_pf_5dmrec_4rows_35decode_row(CYTHON_UNUSED PyObject *__py
   __Pyx_INCREF(__pyx_v_fixed_total);
   __pyx_v_var_off = __pyx_v_fixed_total;
 
-  /* "dmrec/rows.py":502
+  /* "dmrec/rows.py":510
  *     fixed_off = 0
  *     var_off = fixed_total
  *     for i, col in enumerate(cols):             # <<<<<<<<<<<<<<
@@ -16984,56 +17000,56 @@ static PyObject *__pyx_pf_5dmrec_4rows_35decode_row(CYTHON_UNUSED PyObject *__py
     {
       Py_ssize_t __pyx_temp = __Pyx_PyList_GET_SIZE(__pyx_t_1);
       #if !CYTHON_ASSUME_SAFE_SIZE
-      if (unlikely((__pyx_temp < 0))) __PYX_ERR(0, 502, __pyx_L1_error)
+      if (unlikely((__pyx_temp < 0))) __PYX_ERR(0, 510, __pyx_L1_error)
       #endif
       if (__pyx_t_9 >= __pyx_temp) break;
     }
     __pyx_t_5 = __Pyx_PyList_GET_ITEM_REF(__pyx_t_1, __pyx_t_9, __Pyx_ReferenceSharing_OwnStrongReference);
     ++__pyx_t_9;
-    if (unlikely(!__pyx_t_5)) __PYX_ERR(0, 502, __pyx_L1_error)
+    if (unlikely(!__pyx_t_5)) __PYX_ERR(0, 510, __pyx_L1_error)
     __Pyx_GOTREF(__pyx_t_5);
     __Pyx_XDECREF_SET(__pyx_v_col, __pyx_t_5);
     __pyx_t_5 = 0;
     __pyx_v_i = __pyx_t_4;
     __pyx_t_4 = (__pyx_t_4 + 1);
 
-    /* "dmrec/rows.py":503
+    /* "dmrec/rows.py":511
  *     var_off = fixed_total
  *     for i, col in enumerate(cols):
  *         m = meta[i]             # <<<<<<<<<<<<<<
  *         if m == META_NULL:
  *             out.append(None)
 */
-    __pyx_t_5 = __Pyx_GetItemInt(__pyx_v_meta, __pyx_v_i, Py_ssize_t, 1, PyLong_FromSsize_t, 1, 1, 1, __Pyx_ReferenceSharing_OwnStrongReference); if (unlikely(!__pyx_t_5)) __PYX_ERR(0, 503, __pyx_L1_error)
+    __pyx_t_5 = __Pyx_GetItemInt(__pyx_v_meta, __pyx_v_i, Py_ssize_t, 1, PyLong_FromSsize_t, 1, 1, 1, __Pyx_ReferenceSharing_OwnStrongReference); if (unlikely(!__pyx_t_5)) __PYX_ERR(0, 511, __pyx_L1_error)
     __Pyx_GOTREF(__pyx_t_5);
     __Pyx_XDECREF_SET(__pyx_v_m, __pyx_t_5);
     __pyx_t_5 = 0;
 
-    /* "dmrec/rows.py":504
+    /* "dmrec/rows.py":512
  *     for i, col in enumerate(cols):
  *         m = meta[i]
  *         if m == META_NULL:             # <<<<<<<<<<<<<<
  *             out.append(None)
  *             continue
 */
-    __Pyx_GetModuleGlobalName(__pyx_t_5, __pyx_mstate_global->__pyx_n_u_META_NULL); if (unlikely(!__pyx_t_5)) __PYX_ERR(0, 504, __pyx_L1_error)
+    __Pyx_GetModuleGlobalName(__pyx_t_5, __pyx_mstate_global->__pyx_n_u_META_NULL); if (unlikely(!__pyx_t_5)) __PYX_ERR(0, 512, __pyx_L1_error)
     __Pyx_GOTREF(__pyx_t_5);
-    __pyx_t_8 = __Pyx_PyObject_CompareBoolEq_object_object(__pyx_v_m, __pyx_t_5, Py_EQ); if (unlikely((__pyx_t_8 < 0))) __PYX_ERR(0, 504, __pyx_L1_error)
+    __pyx_t_8 = __Pyx_PyObject_CompareBoolEq_object_object(__pyx_v_m, __pyx_t_5, Py_EQ); if (unlikely((__pyx_t_8 < 0))) __PYX_ERR(0, 512, __pyx_L1_error)
     __Pyx_DECREF(__pyx_t_5); __pyx_t_5 = 0;
     if (__pyx_t_8) {
 
 
-      /* "dmrec/rows.py":505
+      /* "dmrec/rows.py":513
  *         m = meta[i]
  *         if m == META_NULL:
  *             out.append(None)             # <<<<<<<<<<<<<<
  *             continue
  *         if m == META_LOB:
 */
-      __pyx_t_10 = __Pyx_PyList_Append(__pyx_v_out, Py_None); if (unlikely(__pyx_t_10 == ((int)-1))) __PYX_ERR(0, 505, __pyx_L1_error)
+      __pyx_t_10 = __Pyx_PyList_Append(__pyx_v_out, Py_None); if (unlikely(__pyx_t_10 == ((int)-1))) __PYX_ERR(0, 513, __pyx_L1_error)
 
 
-      /* "dmrec/rows.py":506
+      /* "dmrec/rows.py":514
  *         if m == META_NULL:
  *             out.append(None)
  *             continue             # <<<<<<<<<<<<<<
@@ -17042,7 +17058,7 @@ static PyObject *__pyx_pf_5dmrec_4rows_35decode_row(CYTHON_UNUSED PyObject *__py
 */
       goto __pyx_L8_continue;
 
-      /* "dmrec/rows.py":504
+      /* "dmrec/rows.py":512
  *     for i, col in enumerate(cols):
  *         m = meta[i]
  *         if m == META_NULL:             # <<<<<<<<<<<<<<
@@ -17051,21 +17067,21 @@ static PyObject *__pyx_pf_5dmrec_4rows_35decode_row(CYTHON_UNUSED PyObject *__py
 */
     }
 
-    /* "dmrec/rows.py":507
+    /* "dmrec/rows.py":515
  *             out.append(None)
  *             continue
  *         if m == META_LOB:             # <<<<<<<<<<<<<<
  *             # try the inline 21-byte locator envelope, else raw marker chain
  *             payload, used = read_varlen(value_area, var_off)
 */
-    __Pyx_GetModuleGlobalName(__pyx_t_5, __pyx_mstate_global->__pyx_n_u_META_LOB); if (unlikely(!__pyx_t_5)) __PYX_ERR(0, 507, __pyx_L1_error)
+    __Pyx_GetModuleGlobalName(__pyx_t_5, __pyx_mstate_global->__pyx_n_u_META_LOB); if (unlikely(!__pyx_t_5)) __PYX_ERR(0, 515, __pyx_L1_error)
     __Pyx_GOTREF(__pyx_t_5);
-    __pyx_t_8 = __Pyx_PyObject_CompareBoolEq_object_object(__pyx_v_m, __pyx_t_5, Py_EQ); if (unlikely((__pyx_t_8 < 0))) __PYX_ERR(0, 507, __pyx_L1_error)
+    __pyx_t_8 = __Pyx_PyObject_CompareBoolEq_object_object(__pyx_v_m, __pyx_t_5, Py_EQ); if (unlikely((__pyx_t_8 < 0))) __PYX_ERR(0, 515, __pyx_L1_error)
     __Pyx_DECREF(__pyx_t_5); __pyx_t_5 = 0;
     if (__pyx_t_8) {
 
 
-      /* "dmrec/rows.py":509
+      /* "dmrec/rows.py":517
  *         if m == META_LOB:
  *             # try the inline 21-byte locator envelope, else raw marker chain
  *             payload, used = read_varlen(value_area, var_off)             # <<<<<<<<<<<<<<
@@ -17073,7 +17089,7 @@ static PyObject *__pyx_pf_5dmrec_4rows_35decode_row(CYTHON_UNUSED PyObject *__py
  *             out.append({"_lob": payload.hex()})
 */
       __pyx_t_2 = NULL;
-      __Pyx_GetModuleGlobalName(__pyx_t_3, __pyx_mstate_global->__pyx_n_u_read_varlen); if (unlikely(!__pyx_t_3)) __PYX_ERR(0, 509, __pyx_L1_error)
+      __Pyx_GetModuleGlobalName(__pyx_t_3, __pyx_mstate_global->__pyx_n_u_read_varlen); if (unlikely(!__pyx_t_3)) __PYX_ERR(0, 517, __pyx_L1_error)
       __Pyx_GOTREF(__pyx_t_3);
       __pyx_t_6 = 1;
       #if CYTHON_UNPACK_METHODS
@@ -17092,7 +17108,7 @@ static PyObject *__pyx_pf_5dmrec_4rows_35decode_row(CYTHON_UNUSED PyObject *__py
         __pyx_t_5 = __Pyx_PyObject_FastCall((PyObject*)__pyx_t_3, __pyx_callargs+__pyx_t_6, (3-__pyx_t_6) | (__pyx_t_6*__Pyx_PY_VECTORCALL_ARGUMENTS_OFFSET));
         __Pyx_XDECREF(__pyx_t_2); __pyx_t_2 = 0;
         __Pyx_DECREF(__pyx_t_3); __pyx_t_3 = 0;
-        if (unlikely(!__pyx_t_5)) __PYX_ERR(0, 509, __pyx_L1_error)
+        if (unlikely(!__pyx_t_5)) __PYX_ERR(0, 517, __pyx_L1_error)
         __Pyx_GOTREF(__pyx_t_5);
       }
       if ((likely(PyTuple_CheckExact(__pyx_t_5))) || (PyList_CheckExact(__pyx_t_5))) {
@@ -17101,7 +17117,7 @@ static PyObject *__pyx_pf_5dmrec_4rows_35decode_row(CYTHON_UNUSED PyObject *__py
         if (unlikely(size != 2)) {
           if (size > 2) __Pyx_RaiseTooManyValuesError(2);
           else if (size >= 0) __Pyx_RaiseNeedMoreValuesError(size);
-          __PYX_ERR(0, 509, __pyx_L1_error)
+          __PYX_ERR(0, 517, __pyx_L1_error)
         }
         #if CYTHON_ASSUME_SAFE_MACROS && !CYTHON_AVOID_BORROWED_REFS
         if (likely(PyTuple_CheckExact(sequence))) {
@@ -17111,22 +17127,22 @@ static PyObject *__pyx_pf_5dmrec_4rows_35decode_row(CYTHON_UNUSED PyObject *__py
           __Pyx_INCREF(__pyx_t_2);
         } else {
           __pyx_t_3 = __Pyx_PyList_GET_ITEM_REF(sequence, 0, __Pyx_ReferenceSharing_SharedReference);
-          if (unlikely(!__pyx_t_3)) __PYX_ERR(0, 509, __pyx_L1_error)
+          if (unlikely(!__pyx_t_3)) __PYX_ERR(0, 517, __pyx_L1_error)
           __Pyx_XGOTREF(__pyx_t_3);
           __pyx_t_2 = __Pyx_PyList_GET_ITEM_REF(sequence, 1, __Pyx_ReferenceSharing_SharedReference);
-          if (unlikely(!__pyx_t_2)) __PYX_ERR(0, 509, __pyx_L1_error)
+          if (unlikely(!__pyx_t_2)) __PYX_ERR(0, 517, __pyx_L1_error)
           __Pyx_XGOTREF(__pyx_t_2);
         }
         #else
-        __pyx_t_3 = __Pyx_PySequence_ITEM(sequence, 0); if (unlikely(!__pyx_t_3)) __PYX_ERR(0, 509, __pyx_L1_error)
+        __pyx_t_3 = __Pyx_PySequence_ITEM(sequence, 0); if (unlikely(!__pyx_t_3)) __PYX_ERR(0, 517, __pyx_L1_error)
         __Pyx_GOTREF(__pyx_t_3);
-        __pyx_t_2 = __Pyx_PySequence_ITEM(sequence, 1); if (unlikely(!__pyx_t_2)) __PYX_ERR(0, 509, __pyx_L1_error)
+        __pyx_t_2 = __Pyx_PySequence_ITEM(sequence, 1); if (unlikely(!__pyx_t_2)) __PYX_ERR(0, 517, __pyx_L1_error)
         __Pyx_GOTREF(__pyx_t_2);
         #endif
         __Pyx_DECREF(__pyx_t_5); __pyx_t_5 = 0;
       } else {
         Py_ssize_t index = -1;
-        __pyx_t_11 = PyObject_GetIter(__pyx_t_5); if (unlikely(!__pyx_t_11)) __PYX_ERR(0, 509, __pyx_L1_error)
+        __pyx_t_11 = PyObject_GetIter(__pyx_t_5); if (unlikely(!__pyx_t_11)) __PYX_ERR(0, 517, __pyx_L1_error)
         __Pyx_GOTREF(__pyx_t_11);
         __Pyx_DECREF(__pyx_t_5); __pyx_t_5 = 0;
         __pyx_t_7 = (CYTHON_COMPILING_IN_LIMITED_API) ? PyIter_Next : __Pyx_PyObject_GetIterNextFunc(__pyx_t_11);
@@ -17134,7 +17150,7 @@ static PyObject *__pyx_pf_5dmrec_4rows_35decode_row(CYTHON_UNUSED PyObject *__py
         __Pyx_GOTREF(__pyx_t_3);
         index = 1; __pyx_t_2 = __pyx_t_7(__pyx_t_11); if (unlikely(!__pyx_t_2)) goto __pyx_L12_unpacking_failed;
         __Pyx_GOTREF(__pyx_t_2);
-        if (__Pyx_IternextUnpackEndCheck(__pyx_t_7(__pyx_t_11), 2) < (0)) __PYX_ERR(0, 509, __pyx_L1_error)
+        if (__Pyx_IternextUnpackEndCheck(__pyx_t_7(__pyx_t_11), 2) < (0)) __PYX_ERR(0, 517, __pyx_L1_error)
         __pyx_t_7 = NULL;
         __Pyx_DECREF(__pyx_t_11); __pyx_t_11 = 0;
         goto __pyx_L13_unpacking_done;
@@ -17142,7 +17158,7 @@ static PyObject *__pyx_pf_5dmrec_4rows_35decode_row(CYTHON_UNUSED PyObject *__py
         __Pyx_DECREF(__pyx_t_11); __pyx_t_11 = 0;
         __pyx_t_7 = NULL;
         if (__Pyx_IterFinish() == 0) __Pyx_RaiseNeedMoreValuesError(index);
-        __PYX_ERR(0, 509, __pyx_L1_error)
+        __PYX_ERR(0, 517, __pyx_L1_error)
         __pyx_L13_unpacking_done:;
       }
       __Pyx_XDECREF_SET(__pyx_v_payload, __pyx_t_3);
@@ -17150,26 +17166,26 @@ static PyObject *__pyx_pf_5dmrec_4rows_35decode_row(CYTHON_UNUSED PyObject *__py
       __Pyx_XDECREF_SET(__pyx_v_used, __pyx_t_2);
       __pyx_t_2 = 0;
 
-      /* "dmrec/rows.py":510
+      /* "dmrec/rows.py":518
  *             # try the inline 21-byte locator envelope, else raw marker chain
  *             payload, used = read_varlen(value_area, var_off)
  *             var_off += used             # <<<<<<<<<<<<<<
  *             out.append({"_lob": payload.hex()})
  *             continue
 */
-      __pyx_t_5 = __Pyx_PyNumber_InPlaceAdd_object_object(__pyx_v_var_off, __pyx_v_used); if (unlikely(!__pyx_t_5)) __PYX_ERR(0, 510, __pyx_L1_error)
+      __pyx_t_5 = __Pyx_PyNumber_InPlaceAdd_object_object(__pyx_v_var_off, __pyx_v_used); if (unlikely(!__pyx_t_5)) __PYX_ERR(0, 518, __pyx_L1_error)
       __Pyx_GOTREF(__pyx_t_5);
       __Pyx_DECREF_SET(__pyx_v_var_off, __pyx_t_5);
       __pyx_t_5 = 0;
 
-      /* "dmrec/rows.py":511
+      /* "dmrec/rows.py":519
  *             payload, used = read_varlen(value_area, var_off)
  *             var_off += used
  *             out.append({"_lob": payload.hex()})             # <<<<<<<<<<<<<<
  *             continue
  *         kind = col["type"]
 */
-      __pyx_t_5 = __Pyx_PyDict_NewPresized(1); if (unlikely(!__pyx_t_5)) __PYX_ERR(0, 511, __pyx_L1_error)
+      __pyx_t_5 = __Pyx_PyDict_NewPresized(1); if (unlikely(!__pyx_t_5)) __PYX_ERR(0, 519, __pyx_L1_error)
       __Pyx_GOTREF(__pyx_t_5);
       __pyx_t_3 = __pyx_v_payload;
       __Pyx_INCREF(__pyx_t_3);
@@ -17178,16 +17194,16 @@ static PyObject *__pyx_pf_5dmrec_4rows_35decode_row(CYTHON_UNUSED PyObject *__py
         PyObject *__pyx_callargs[2] = {__pyx_t_3, NULL};
         __pyx_t_2 = __Pyx_PyObject_FastCallMethod((PyObject*)__pyx_mstate_global->__pyx_n_u_hex, __pyx_callargs+__pyx_t_6, (1-__pyx_t_6) | (1*__Pyx_PY_VECTORCALL_ARGUMENTS_OFFSET));
         __Pyx_XDECREF(__pyx_t_3); __pyx_t_3 = 0;
-        if (unlikely(!__pyx_t_2)) __PYX_ERR(0, 511, __pyx_L1_error)
+        if (unlikely(!__pyx_t_2)) __PYX_ERR(0, 519, __pyx_L1_error)
         __Pyx_GOTREF(__pyx_t_2);
       }
-      if (PyDict_SetItem(__pyx_t_5, __pyx_mstate_global->__pyx_n_u_lob, __pyx_t_2) < (0)) __PYX_ERR(0, 511, __pyx_L1_error)
+      if (PyDict_SetItem(__pyx_t_5, __pyx_mstate_global->__pyx_n_u_lob, __pyx_t_2) < (0)) __PYX_ERR(0, 519, __pyx_L1_error)
       __Pyx_DECREF(__pyx_t_2); __pyx_t_2 = 0;
-      __pyx_t_10 = __Pyx_PyList_Append(__pyx_v_out, __pyx_t_5); if (unlikely(__pyx_t_10 == ((int)-1))) __PYX_ERR(0, 511, __pyx_L1_error)
+      __pyx_t_10 = __Pyx_PyList_Append(__pyx_v_out, __pyx_t_5); if (unlikely(__pyx_t_10 == ((int)-1))) __PYX_ERR(0, 519, __pyx_L1_error)
       __Pyx_DECREF(__pyx_t_5); __pyx_t_5 = 0;
 
 
-      /* "dmrec/rows.py":512
+      /* "dmrec/rows.py":520
  *             var_off += used
  *             out.append({"_lob": payload.hex()})
  *             continue             # <<<<<<<<<<<<<<
@@ -17196,7 +17212,7 @@ static PyObject *__pyx_pf_5dmrec_4rows_35decode_row(CYTHON_UNUSED PyObject *__py
 */
       goto __pyx_L8_continue;
 
-      /* "dmrec/rows.py":507
+      /* "dmrec/rows.py":515
  *             out.append(None)
  *             continue
  *         if m == META_LOB:             # <<<<<<<<<<<<<<
@@ -17205,19 +17221,19 @@ static PyObject *__pyx_pf_5dmrec_4rows_35decode_row(CYTHON_UNUSED PyObject *__py
 */
     }
 
-    /* "dmrec/rows.py":513
+    /* "dmrec/rows.py":521
  *             out.append({"_lob": payload.hex()})
  *             continue
  *         kind = col["type"]             # <<<<<<<<<<<<<<
  *         if kind in ("char", "varchar", "text", "raw"):
  *             if kind == "char" and col.get("size"):
 */
-    __pyx_t_5 = __Pyx_PyObject_Dict_GetItem(__pyx_v_col, __pyx_mstate_global->__pyx_n_u_type); if (unlikely(!__pyx_t_5)) __PYX_ERR(0, 513, __pyx_L1_error)
+    __pyx_t_5 = __Pyx_PyObject_Dict_GetItem(__pyx_v_col, __pyx_mstate_global->__pyx_n_u_type); if (unlikely(!__pyx_t_5)) __PYX_ERR(0, 521, __pyx_L1_error)
     __Pyx_GOTREF(__pyx_t_5);
     __Pyx_XDECREF_SET(__pyx_v_kind, __pyx_t_5);
     __pyx_t_5 = 0;
 
-    /* "dmrec/rows.py":514
+    /* "dmrec/rows.py":522
  *             continue
  *         kind = col["type"]
  *         if kind in ("char", "varchar", "text", "raw"):             # <<<<<<<<<<<<<<
@@ -17226,7 +17242,7 @@ static PyObject *__pyx_pf_5dmrec_4rows_35decode_row(CYTHON_UNUSED PyObject *__py
 */
     __Pyx_INCREF(__pyx_v_kind);
     __pyx_t_5 = __pyx_v_kind;
-    __pyx_t_12 = __Pyx_PyObject_CompareBoolEq_object_str(__pyx_t_5, __pyx_mstate_global->__pyx_n_u_char, Py_EQ); if (unlikely((__pyx_t_12 < 0))) __PYX_ERR(0, 514, __pyx_L1_error)
+    __pyx_t_12 = __Pyx_PyObject_CompareBoolEq_object_str(__pyx_t_5, __pyx_mstate_global->__pyx_n_u_char, Py_EQ); if (unlikely((__pyx_t_12 < 0))) __PYX_ERR(0, 522, __pyx_L1_error)
     if (!__pyx_t_12) {
 
     } else {
@@ -17235,7 +17251,7 @@ static PyObject *__pyx_pf_5dmrec_4rows_35decode_row(CYTHON_UNUSED PyObject *__py
 
       goto __pyx_L15_bool_binop_done;
     }
-    __pyx_t_12 = __Pyx_PyObject_CompareBoolEq_object_str(__pyx_t_5, __pyx_mstate_global->__pyx_n_u_varchar, Py_EQ); if (unlikely((__pyx_t_12 < 0))) __PYX_ERR(0, 514, __pyx_L1_error)
+    __pyx_t_12 = __Pyx_PyObject_CompareBoolEq_object_str(__pyx_t_5, __pyx_mstate_global->__pyx_n_u_varchar, Py_EQ); if (unlikely((__pyx_t_12 < 0))) __PYX_ERR(0, 522, __pyx_L1_error)
     if (!__pyx_t_12) {
 
     } else {
@@ -17244,7 +17260,7 @@ static PyObject *__pyx_pf_5dmrec_4rows_35decode_row(CYTHON_UNUSED PyObject *__py
 
       goto __pyx_L15_bool_binop_done;
     }
-    __pyx_t_12 = __Pyx_PyObject_CompareBoolEq_object_str(__pyx_t_5, __pyx_mstate_global->__pyx_n_u_text, Py_EQ); if (unlikely((__pyx_t_12 < 0))) __PYX_ERR(0, 514, __pyx_L1_error)
+    __pyx_t_12 = __Pyx_PyObject_CompareBoolEq_object_str(__pyx_t_5, __pyx_mstate_global->__pyx_n_u_text, Py_EQ); if (unlikely((__pyx_t_12 < 0))) __PYX_ERR(0, 522, __pyx_L1_error)
     if (!__pyx_t_12) {
 
     } else {
@@ -17253,7 +17269,7 @@ static PyObject *__pyx_pf_5dmrec_4rows_35decode_row(CYTHON_UNUSED PyObject *__py
 
       goto __pyx_L15_bool_binop_done;
     }
-    __pyx_t_12 = __Pyx_PyObject_CompareBoolEq_object_str(__pyx_t_5, __pyx_mstate_global->__pyx_n_u_raw, Py_EQ); if (unlikely((__pyx_t_12 < 0))) __PYX_ERR(0, 514, __pyx_L1_error)
+    __pyx_t_12 = __Pyx_PyObject_CompareBoolEq_object_str(__pyx_t_5, __pyx_mstate_global->__pyx_n_u_raw, Py_EQ); if (unlikely((__pyx_t_12 < 0))) __PYX_ERR(0, 522, __pyx_L1_error)
 
     __pyx_t_8 = __pyx_t_12;
 
@@ -17265,14 +17281,14 @@ static PyObject *__pyx_pf_5dmrec_4rows_35decode_row(CYTHON_UNUSED PyObject *__py
     if (__pyx_t_12) {
 
 
-      /* "dmrec/rows.py":515
+      /* "dmrec/rows.py":523
  *         kind = col["type"]
  *         if kind in ("char", "varchar", "text", "raw"):
  *             if kind == "char" and col.get("size"):             # <<<<<<<<<<<<<<
  *                 ln = col["size"]
  *                 if fixed_off + ln > len(value_area):
 */
-      __pyx_t_8 = __Pyx_PyObject_CompareBoolEq_object_str(__pyx_v_kind, __pyx_mstate_global->__pyx_n_u_char, Py_EQ); if (unlikely((__pyx_t_8 < 0))) __PYX_ERR(0, 515, __pyx_L1_error)
+      __pyx_t_8 = __Pyx_PyObject_CompareBoolEq_object_str(__pyx_v_kind, __pyx_mstate_global->__pyx_n_u_char, Py_EQ); if (unlikely((__pyx_t_8 < 0))) __PYX_ERR(0, 523, __pyx_L1_error)
       if (__pyx_t_8) {
 
       } else {
@@ -17288,10 +17304,10 @@ static PyObject *__pyx_pf_5dmrec_4rows_35decode_row(CYTHON_UNUSED PyObject *__py
         PyObject *__pyx_callargs[2] = {__pyx_t_2, __pyx_mstate_global->__pyx_n_u_size};
         __pyx_t_5 = __Pyx_PyObject_FastCallMethod((PyObject*)__pyx_mstate_global->__pyx_n_u_get, __pyx_callargs+__pyx_t_6, (2-__pyx_t_6) | (1*__Pyx_PY_VECTORCALL_ARGUMENTS_OFFSET));
         __Pyx_XDECREF(__pyx_t_2); __pyx_t_2 = 0;
-        if (unlikely(!__pyx_t_5)) __PYX_ERR(0, 515, __pyx_L1_error)
+        if (unlikely(!__pyx_t_5)) __PYX_ERR(0, 523, __pyx_L1_error)
         __Pyx_GOTREF(__pyx_t_5);
       }
-      __pyx_t_8 = __Pyx_PyObject_IsTrue(__pyx_t_5); if (unlikely((__pyx_t_8 < 0))) __PYX_ERR(0, 515, __pyx_L1_error)
+      __pyx_t_8 = __Pyx_PyObject_IsTrue(__pyx_t_5); if (unlikely((__pyx_t_8 < 0))) __PYX_ERR(0, 523, __pyx_L1_error)
       __Pyx_DECREF(__pyx_t_5); __pyx_t_5 = 0;
 
       __pyx_t_12 = __pyx_t_8;
@@ -17300,50 +17316,50 @@ static PyObject *__pyx_pf_5dmrec_4rows_35decode_row(CYTHON_UNUSED PyObject *__py
       if (__pyx_t_12) {
 
 
-        /* "dmrec/rows.py":516
+        /* "dmrec/rows.py":524
  *         if kind in ("char", "varchar", "text", "raw"):
  *             if kind == "char" and col.get("size"):
  *                 ln = col["size"]             # <<<<<<<<<<<<<<
  *                 if fixed_off + ln > len(value_area):
  *                     raise DmRowError("fixed char past end: %s" % col["name"])
 */
-        __pyx_t_5 = __Pyx_PyObject_Dict_GetItem(__pyx_v_col, __pyx_mstate_global->__pyx_n_u_size); if (unlikely(!__pyx_t_5)) __PYX_ERR(0, 516, __pyx_L1_error)
+        __pyx_t_5 = __Pyx_PyObject_Dict_GetItem(__pyx_v_col, __pyx_mstate_global->__pyx_n_u_size); if (unlikely(!__pyx_t_5)) __PYX_ERR(0, 524, __pyx_L1_error)
         __Pyx_GOTREF(__pyx_t_5);
         __Pyx_XDECREF_SET(__pyx_v_ln, __pyx_t_5);
         __pyx_t_5 = 0;
 
-        /* "dmrec/rows.py":517
+        /* "dmrec/rows.py":525
  *             if kind == "char" and col.get("size"):
  *                 ln = col["size"]
  *                 if fixed_off + ln > len(value_area):             # <<<<<<<<<<<<<<
  *                     raise DmRowError("fixed char past end: %s" % col["name"])
- *                 out.append(value_area[fixed_off:fixed_off + ln])
+ *                 out.append(value_area[fixed_off:fixed_off + ln]
 */
-        __pyx_t_5 = __Pyx_PyNumber_Add_object_object(__pyx_v_fixed_off, __pyx_v_ln); if (unlikely(!__pyx_t_5)) __PYX_ERR(0, 517, __pyx_L1_error)
+        __pyx_t_5 = __Pyx_PyNumber_Add_object_object(__pyx_v_fixed_off, __pyx_v_ln); if (unlikely(!__pyx_t_5)) __PYX_ERR(0, 525, __pyx_L1_error)
         __Pyx_GOTREF(__pyx_t_5);
-        __pyx_t_13 = PyObject_Length(__pyx_v_value_area); if (unlikely(__pyx_t_13 == ((Py_ssize_t)-1))) __PYX_ERR(0, 517, __pyx_L1_error)
-        __pyx_t_2 = PyLong_FromSsize_t(__pyx_t_13); if (unlikely(!__pyx_t_2)) __PYX_ERR(0, 517, __pyx_L1_error)
+        __pyx_t_13 = PyObject_Length(__pyx_v_value_area); if (unlikely(__pyx_t_13 == ((Py_ssize_t)-1))) __PYX_ERR(0, 525, __pyx_L1_error)
+        __pyx_t_2 = PyLong_FromSsize_t(__pyx_t_13); if (unlikely(!__pyx_t_2)) __PYX_ERR(0, 525, __pyx_L1_error)
         __Pyx_GOTREF(__pyx_t_2);
 
-        __pyx_t_12 = __Pyx_PyObject_CompareBoolGt_object_int(__pyx_t_5, __pyx_t_2, Py_GT); if (unlikely((__pyx_t_12 < 0))) __PYX_ERR(0, 517, __pyx_L1_error)
+        __pyx_t_12 = __Pyx_PyObject_CompareBoolGt_object_int(__pyx_t_5, __pyx_t_2, Py_GT); if (unlikely((__pyx_t_12 < 0))) __PYX_ERR(0, 525, __pyx_L1_error)
         __Pyx_DECREF(__pyx_t_5); __pyx_t_5 = 0;
         __Pyx_DECREF(__pyx_t_2); __pyx_t_2 = 0;
         if (unlikely(__pyx_t_12)) {
 
 
-          /* "dmrec/rows.py":518
+          /* "dmrec/rows.py":526
  *                 ln = col["size"]
  *                 if fixed_off + ln > len(value_area):
  *                     raise DmRowError("fixed char past end: %s" % col["name"])             # <<<<<<<<<<<<<<
- *                 out.append(value_area[fixed_off:fixed_off + ln])
- *                 fixed_off += ln
+ *                 out.append(value_area[fixed_off:fixed_off + ln]
+ *                            .decode(charset, "replace"))
 */
           __pyx_t_5 = NULL;
-          __Pyx_GetModuleGlobalName(__pyx_t_3, __pyx_mstate_global->__pyx_n_u_DmRowError); if (unlikely(!__pyx_t_3)) __PYX_ERR(0, 518, __pyx_L1_error)
+          __Pyx_GetModuleGlobalName(__pyx_t_3, __pyx_mstate_global->__pyx_n_u_DmRowError); if (unlikely(!__pyx_t_3)) __PYX_ERR(0, 526, __pyx_L1_error)
           __Pyx_GOTREF(__pyx_t_3);
-          __pyx_t_11 = __Pyx_PyObject_Dict_GetItem(__pyx_v_col, __pyx_mstate_global->__pyx_n_u_name); if (unlikely(!__pyx_t_11)) __PYX_ERR(0, 518, __pyx_L1_error)
+          __pyx_t_11 = __Pyx_PyObject_Dict_GetItem(__pyx_v_col, __pyx_mstate_global->__pyx_n_u_name); if (unlikely(!__pyx_t_11)) __PYX_ERR(0, 526, __pyx_L1_error)
           __Pyx_GOTREF(__pyx_t_11);
-          __pyx_t_14 = __Pyx_PyUnicode_FormatSafe(__pyx_mstate_global->__pyx_kp_u_fixed_char_past_end_s, __pyx_t_11); if (unlikely(!__pyx_t_14)) __PYX_ERR(0, 518, __pyx_L1_error)
+          __pyx_t_14 = __Pyx_PyUnicode_FormatSafe(__pyx_mstate_global->__pyx_kp_u_fixed_char_past_end_s, __pyx_t_11); if (unlikely(!__pyx_t_14)) __PYX_ERR(0, 526, __pyx_L1_error)
           __Pyx_GOTREF(__pyx_t_14);
           __Pyx_DECREF(__pyx_t_11); __pyx_t_11 = 0;
           __pyx_t_6 = 1;
@@ -17364,51 +17380,78 @@ static PyObject *__pyx_pf_5dmrec_4rows_35decode_row(CYTHON_UNUSED PyObject *__py
             __Pyx_XDECREF(__pyx_t_5); __pyx_t_5 = 0;
             __Pyx_DECREF(__pyx_t_14); __pyx_t_14 = 0;
             __Pyx_DECREF(__pyx_t_3); __pyx_t_3 = 0;
-            if (unlikely(!__pyx_t_2)) __PYX_ERR(0, 518, __pyx_L1_error)
+            if (unlikely(!__pyx_t_2)) __PYX_ERR(0, 526, __pyx_L1_error)
             __Pyx_GOTREF(__pyx_t_2);
           }
           __Pyx_Raise(__pyx_t_2, 0, 0, 0);
           __Pyx_DECREF(__pyx_t_2); __pyx_t_2 = 0;
-          __PYX_ERR(0, 518, __pyx_L1_error)
+          __PYX_ERR(0, 526, __pyx_L1_error)
 
-          /* "dmrec/rows.py":517
+          /* "dmrec/rows.py":525
  *             if kind == "char" and col.get("size"):
  *                 ln = col["size"]
  *                 if fixed_off + ln > len(value_area):             # <<<<<<<<<<<<<<
  *                     raise DmRowError("fixed char past end: %s" % col["name"])
- *                 out.append(value_area[fixed_off:fixed_off + ln])
+ *                 out.append(value_area[fixed_off:fixed_off + ln]
 */
         }
 
-        /* "dmrec/rows.py":519
+        /* "dmrec/rows.py":527
  *                 if fixed_off + ln > len(value_area):
  *                     raise DmRowError("fixed char past end: %s" % col["name"])
- *                 out.append(value_area[fixed_off:fixed_off + ln])             # <<<<<<<<<<<<<<
+ *                 out.append(value_area[fixed_off:fixed_off + ln]             # <<<<<<<<<<<<<<
+ *                            .decode(charset, "replace"))
+ *                 fixed_off += ln
+*/
+        __pyx_t_14 = __Pyx_PyNumber_Add_object_object(__pyx_v_fixed_off, __pyx_v_ln); if (unlikely(!__pyx_t_14)) __PYX_ERR(0, 527, __pyx_L1_error)
+        __Pyx_GOTREF(__pyx_t_14);
+        __pyx_t_5 = __Pyx_PyObject_GetSlice(__pyx_v_value_area, 0, 0, &__pyx_v_fixed_off, &__pyx_t_14, NULL, 0, 0, 1); if (unlikely(!__pyx_t_5)) __PYX_ERR(0, 527, __pyx_L1_error)
+        __Pyx_GOTREF(__pyx_t_5);
+        __Pyx_DECREF(__pyx_t_14); __pyx_t_14 = 0;
+        __pyx_t_3 = __pyx_t_5;
+        __Pyx_INCREF(__pyx_t_3);
+
+        /* "dmrec/rows.py":528
+ *                     raise DmRowError("fixed char past end: %s" % col["name"])
+ *                 out.append(value_area[fixed_off:fixed_off + ln]
+ *                            .decode(charset, "replace"))             # <<<<<<<<<<<<<<
  *                 fixed_off += ln
  *             else:
 */
-        __pyx_t_2 = __Pyx_PyNumber_Add_object_object(__pyx_v_fixed_off, __pyx_v_ln); if (unlikely(!__pyx_t_2)) __PYX_ERR(0, 519, __pyx_L1_error)
-        __Pyx_GOTREF(__pyx_t_2);
-        __pyx_t_3 = __Pyx_PyObject_GetSlice(__pyx_v_value_area, 0, 0, &__pyx_v_fixed_off, &__pyx_t_2, NULL, 0, 0, 1); if (unlikely(!__pyx_t_3)) __PYX_ERR(0, 519, __pyx_L1_error)
-        __Pyx_GOTREF(__pyx_t_3);
-        __Pyx_DECREF(__pyx_t_2); __pyx_t_2 = 0;
-        __pyx_t_10 = __Pyx_PyList_Append(__pyx_v_out, __pyx_t_3); if (unlikely(__pyx_t_10 == ((int)-1))) __PYX_ERR(0, 519, __pyx_L1_error)
-        __Pyx_DECREF(__pyx_t_3); __pyx_t_3 = 0;
+        __pyx_t_6 = 0;
+        {
+          PyObject *__pyx_callargs[3] = {__pyx_t_3, __pyx_v_charset, __pyx_mstate_global->__pyx_n_u_replace};
+          __pyx_t_2 = __Pyx_PyObject_FastCallMethod((PyObject*)__pyx_mstate_global->__pyx_n_u_decode, __pyx_callargs+__pyx_t_6, (3-__pyx_t_6) | (1*__Pyx_PY_VECTORCALL_ARGUMENTS_OFFSET));
+          __Pyx_XDECREF(__pyx_t_3); __pyx_t_3 = 0;
+          __Pyx_DECREF(__pyx_t_5); __pyx_t_5 = 0;
+          if (unlikely(!__pyx_t_2)) __PYX_ERR(0, 528, __pyx_L1_error)
+          __Pyx_GOTREF(__pyx_t_2);
+        }
 
-
-        /* "dmrec/rows.py":520
+        /* "dmrec/rows.py":527
+ *                 if fixed_off + ln > len(value_area):
  *                     raise DmRowError("fixed char past end: %s" % col["name"])
- *                 out.append(value_area[fixed_off:fixed_off + ln])
+ *                 out.append(value_area[fixed_off:fixed_off + ln]             # <<<<<<<<<<<<<<
+ *                            .decode(charset, "replace"))
+ *                 fixed_off += ln
+*/
+        __pyx_t_10 = __Pyx_PyList_Append(__pyx_v_out, __pyx_t_2); if (unlikely(__pyx_t_10 == ((int)-1))) __PYX_ERR(0, 527, __pyx_L1_error)
+        __Pyx_DECREF(__pyx_t_2); __pyx_t_2 = 0;
+
+
+        /* "dmrec/rows.py":529
+ *                 out.append(value_area[fixed_off:fixed_off + ln]
+ *                            .decode(charset, "replace"))
  *                 fixed_off += ln             # <<<<<<<<<<<<<<
  *             else:
  *                 payload, used = read_varlen(value_area, var_off)
 */
-        __pyx_t_3 = __Pyx_PyNumber_InPlaceAdd_object_object(__pyx_v_fixed_off, __pyx_v_ln); if (unlikely(!__pyx_t_3)) __PYX_ERR(0, 520, __pyx_L1_error)
-        __Pyx_GOTREF(__pyx_t_3);
-        __Pyx_DECREF_SET(__pyx_v_fixed_off, __pyx_t_3);
-        __pyx_t_3 = 0;
+        __pyx_t_2 = __Pyx_PyNumber_InPlaceAdd_object_object(__pyx_v_fixed_off, __pyx_v_ln); if (unlikely(!__pyx_t_2)) __PYX_ERR(0, 529, __pyx_L1_error)
+        __Pyx_GOTREF(__pyx_t_2);
+        __Pyx_DECREF_SET(__pyx_v_fixed_off, __pyx_t_2);
+        __pyx_t_2 = 0;
 
-        /* "dmrec/rows.py":515
+        /* "dmrec/rows.py":523
  *         kind = col["type"]
  *         if kind in ("char", "varchar", "text", "raw"):
  *             if kind == "char" and col.get("size"):             # <<<<<<<<<<<<<<
@@ -17418,7 +17461,7 @@ static PyObject *__pyx_pf_5dmrec_4rows_35decode_row(CYTHON_UNUSED PyObject *__py
         goto __pyx_L19;
       }
 
-      /* "dmrec/rows.py":522
+      /* "dmrec/rows.py":531
  *                 fixed_off += ln
  *             else:
  *                 payload, used = read_varlen(value_area, var_off)             # <<<<<<<<<<<<<<
@@ -17426,106 +17469,106 @@ static PyObject *__pyx_pf_5dmrec_4rows_35decode_row(CYTHON_UNUSED PyObject *__py
  *                 if kind in ("varchar", "text"):
 */
       /*else*/ {
-        __pyx_t_2 = NULL;
-        __Pyx_GetModuleGlobalName(__pyx_t_14, __pyx_mstate_global->__pyx_n_u_read_varlen); if (unlikely(!__pyx_t_14)) __PYX_ERR(0, 522, __pyx_L1_error)
-        __Pyx_GOTREF(__pyx_t_14);
+        __pyx_t_5 = NULL;
+        __Pyx_GetModuleGlobalName(__pyx_t_3, __pyx_mstate_global->__pyx_n_u_read_varlen); if (unlikely(!__pyx_t_3)) __PYX_ERR(0, 531, __pyx_L1_error)
+        __Pyx_GOTREF(__pyx_t_3);
         __pyx_t_6 = 1;
         #if CYTHON_UNPACK_METHODS
-        if (unlikely(PyMethod_Check(__pyx_t_14))) {
-          __pyx_t_2 = PyMethod_GET_SELF(__pyx_t_14);
-          assert(__pyx_t_2);
-          PyObject* __pyx__function = PyMethod_GET_FUNCTION(__pyx_t_14);
-          __Pyx_INCREF(__pyx_t_2);
+        if (unlikely(PyMethod_Check(__pyx_t_3))) {
+          __pyx_t_5 = PyMethod_GET_SELF(__pyx_t_3);
+          assert(__pyx_t_5);
+          PyObject* __pyx__function = PyMethod_GET_FUNCTION(__pyx_t_3);
+          __Pyx_INCREF(__pyx_t_5);
           __Pyx_INCREF(__pyx__function);
-          __Pyx_DECREF_SET(__pyx_t_14, __pyx__function);
+          __Pyx_DECREF_SET(__pyx_t_3, __pyx__function);
           __pyx_t_6 = 0;
         }
         #endif
         {
-          PyObject *__pyx_callargs[3] = {__pyx_t_2, __pyx_v_value_area, __pyx_v_var_off};
-          __pyx_t_3 = __Pyx_PyObject_FastCall((PyObject*)__pyx_t_14, __pyx_callargs+__pyx_t_6, (3-__pyx_t_6) | (__pyx_t_6*__Pyx_PY_VECTORCALL_ARGUMENTS_OFFSET));
-          __Pyx_XDECREF(__pyx_t_2); __pyx_t_2 = 0;
-          __Pyx_DECREF(__pyx_t_14); __pyx_t_14 = 0;
-          if (unlikely(!__pyx_t_3)) __PYX_ERR(0, 522, __pyx_L1_error)
-          __Pyx_GOTREF(__pyx_t_3);
+          PyObject *__pyx_callargs[3] = {__pyx_t_5, __pyx_v_value_area, __pyx_v_var_off};
+          __pyx_t_2 = __Pyx_PyObject_FastCall((PyObject*)__pyx_t_3, __pyx_callargs+__pyx_t_6, (3-__pyx_t_6) | (__pyx_t_6*__Pyx_PY_VECTORCALL_ARGUMENTS_OFFSET));
+          __Pyx_XDECREF(__pyx_t_5); __pyx_t_5 = 0;
+          __Pyx_DECREF(__pyx_t_3); __pyx_t_3 = 0;
+          if (unlikely(!__pyx_t_2)) __PYX_ERR(0, 531, __pyx_L1_error)
+          __Pyx_GOTREF(__pyx_t_2);
         }
-        if ((likely(PyTuple_CheckExact(__pyx_t_3))) || (PyList_CheckExact(__pyx_t_3))) {
-          PyObject* sequence = __pyx_t_3;
+        if ((likely(PyTuple_CheckExact(__pyx_t_2))) || (PyList_CheckExact(__pyx_t_2))) {
+          PyObject* sequence = __pyx_t_2;
           Py_ssize_t size = __Pyx_PySequence_SIZE(sequence);
           if (unlikely(size != 2)) {
             if (size > 2) __Pyx_RaiseTooManyValuesError(2);
             else if (size >= 0) __Pyx_RaiseNeedMoreValuesError(size);
-            __PYX_ERR(0, 522, __pyx_L1_error)
+            __PYX_ERR(0, 531, __pyx_L1_error)
           }
           #if CYTHON_ASSUME_SAFE_MACROS && !CYTHON_AVOID_BORROWED_REFS
           if (likely(PyTuple_CheckExact(sequence))) {
-            __pyx_t_14 = PyTuple_GET_ITEM(sequence, 0);
-            __Pyx_INCREF(__pyx_t_14);
-            __pyx_t_2 = PyTuple_GET_ITEM(sequence, 1);
-            __Pyx_INCREF(__pyx_t_2);
+            __pyx_t_3 = PyTuple_GET_ITEM(sequence, 0);
+            __Pyx_INCREF(__pyx_t_3);
+            __pyx_t_5 = PyTuple_GET_ITEM(sequence, 1);
+            __Pyx_INCREF(__pyx_t_5);
           } else {
-            __pyx_t_14 = __Pyx_PyList_GET_ITEM_REF(sequence, 0, __Pyx_ReferenceSharing_SharedReference);
-            if (unlikely(!__pyx_t_14)) __PYX_ERR(0, 522, __pyx_L1_error)
-            __Pyx_XGOTREF(__pyx_t_14);
-            __pyx_t_2 = __Pyx_PyList_GET_ITEM_REF(sequence, 1, __Pyx_ReferenceSharing_SharedReference);
-            if (unlikely(!__pyx_t_2)) __PYX_ERR(0, 522, __pyx_L1_error)
-            __Pyx_XGOTREF(__pyx_t_2);
+            __pyx_t_3 = __Pyx_PyList_GET_ITEM_REF(sequence, 0, __Pyx_ReferenceSharing_SharedReference);
+            if (unlikely(!__pyx_t_3)) __PYX_ERR(0, 531, __pyx_L1_error)
+            __Pyx_XGOTREF(__pyx_t_3);
+            __pyx_t_5 = __Pyx_PyList_GET_ITEM_REF(sequence, 1, __Pyx_ReferenceSharing_SharedReference);
+            if (unlikely(!__pyx_t_5)) __PYX_ERR(0, 531, __pyx_L1_error)
+            __Pyx_XGOTREF(__pyx_t_5);
           }
           #else
-          __pyx_t_14 = __Pyx_PySequence_ITEM(sequence, 0); if (unlikely(!__pyx_t_14)) __PYX_ERR(0, 522, __pyx_L1_error)
-          __Pyx_GOTREF(__pyx_t_14);
-          __pyx_t_2 = __Pyx_PySequence_ITEM(sequence, 1); if (unlikely(!__pyx_t_2)) __PYX_ERR(0, 522, __pyx_L1_error)
-          __Pyx_GOTREF(__pyx_t_2);
+          __pyx_t_3 = __Pyx_PySequence_ITEM(sequence, 0); if (unlikely(!__pyx_t_3)) __PYX_ERR(0, 531, __pyx_L1_error)
+          __Pyx_GOTREF(__pyx_t_3);
+          __pyx_t_5 = __Pyx_PySequence_ITEM(sequence, 1); if (unlikely(!__pyx_t_5)) __PYX_ERR(0, 531, __pyx_L1_error)
+          __Pyx_GOTREF(__pyx_t_5);
           #endif
-          __Pyx_DECREF(__pyx_t_3); __pyx_t_3 = 0;
+          __Pyx_DECREF(__pyx_t_2); __pyx_t_2 = 0;
         } else {
           Py_ssize_t index = -1;
-          __pyx_t_5 = PyObject_GetIter(__pyx_t_3); if (unlikely(!__pyx_t_5)) __PYX_ERR(0, 522, __pyx_L1_error)
-          __Pyx_GOTREF(__pyx_t_5);
-          __Pyx_DECREF(__pyx_t_3); __pyx_t_3 = 0;
-          __pyx_t_7 = (CYTHON_COMPILING_IN_LIMITED_API) ? PyIter_Next : __Pyx_PyObject_GetIterNextFunc(__pyx_t_5);
-          index = 0; __pyx_t_14 = __pyx_t_7(__pyx_t_5); if (unlikely(!__pyx_t_14)) goto __pyx_L23_unpacking_failed;
+          __pyx_t_14 = PyObject_GetIter(__pyx_t_2); if (unlikely(!__pyx_t_14)) __PYX_ERR(0, 531, __pyx_L1_error)
           __Pyx_GOTREF(__pyx_t_14);
-          index = 1; __pyx_t_2 = __pyx_t_7(__pyx_t_5); if (unlikely(!__pyx_t_2)) goto __pyx_L23_unpacking_failed;
-          __Pyx_GOTREF(__pyx_t_2);
-          if (__Pyx_IternextUnpackEndCheck(__pyx_t_7(__pyx_t_5), 2) < (0)) __PYX_ERR(0, 522, __pyx_L1_error)
+          __Pyx_DECREF(__pyx_t_2); __pyx_t_2 = 0;
+          __pyx_t_7 = (CYTHON_COMPILING_IN_LIMITED_API) ? PyIter_Next : __Pyx_PyObject_GetIterNextFunc(__pyx_t_14);
+          index = 0; __pyx_t_3 = __pyx_t_7(__pyx_t_14); if (unlikely(!__pyx_t_3)) goto __pyx_L23_unpacking_failed;
+          __Pyx_GOTREF(__pyx_t_3);
+          index = 1; __pyx_t_5 = __pyx_t_7(__pyx_t_14); if (unlikely(!__pyx_t_5)) goto __pyx_L23_unpacking_failed;
+          __Pyx_GOTREF(__pyx_t_5);
+          if (__Pyx_IternextUnpackEndCheck(__pyx_t_7(__pyx_t_14), 2) < (0)) __PYX_ERR(0, 531, __pyx_L1_error)
           __pyx_t_7 = NULL;
-          __Pyx_DECREF(__pyx_t_5); __pyx_t_5 = 0;
+          __Pyx_DECREF(__pyx_t_14); __pyx_t_14 = 0;
           goto __pyx_L24_unpacking_done;
           __pyx_L23_unpacking_failed:;
-          __Pyx_DECREF(__pyx_t_5); __pyx_t_5 = 0;
+          __Pyx_DECREF(__pyx_t_14); __pyx_t_14 = 0;
           __pyx_t_7 = NULL;
           if (__Pyx_IterFinish() == 0) __Pyx_RaiseNeedMoreValuesError(index);
-          __PYX_ERR(0, 522, __pyx_L1_error)
+          __PYX_ERR(0, 531, __pyx_L1_error)
           __pyx_L24_unpacking_done:;
         }
-        __Pyx_XDECREF_SET(__pyx_v_payload, __pyx_t_14);
-        __pyx_t_14 = 0;
-        __Pyx_XDECREF_SET(__pyx_v_used, __pyx_t_2);
-        __pyx_t_2 = 0;
+        __Pyx_XDECREF_SET(__pyx_v_payload, __pyx_t_3);
+        __pyx_t_3 = 0;
+        __Pyx_XDECREF_SET(__pyx_v_used, __pyx_t_5);
+        __pyx_t_5 = 0;
 
-        /* "dmrec/rows.py":523
+        /* "dmrec/rows.py":532
  *             else:
  *                 payload, used = read_varlen(value_area, var_off)
  *                 var_off += used             # <<<<<<<<<<<<<<
  *                 if kind in ("varchar", "text"):
- *                     out.append(payload.decode("utf-8", "replace"))
+ *                     out.append(payload.decode(charset, "replace"))
 */
-        __pyx_t_3 = __Pyx_PyNumber_InPlaceAdd_object_object(__pyx_v_var_off, __pyx_v_used); if (unlikely(!__pyx_t_3)) __PYX_ERR(0, 523, __pyx_L1_error)
-        __Pyx_GOTREF(__pyx_t_3);
-        __Pyx_DECREF_SET(__pyx_v_var_off, __pyx_t_3);
-        __pyx_t_3 = 0;
+        __pyx_t_2 = __Pyx_PyNumber_InPlaceAdd_object_object(__pyx_v_var_off, __pyx_v_used); if (unlikely(!__pyx_t_2)) __PYX_ERR(0, 532, __pyx_L1_error)
+        __Pyx_GOTREF(__pyx_t_2);
+        __Pyx_DECREF_SET(__pyx_v_var_off, __pyx_t_2);
+        __pyx_t_2 = 0;
 
-        /* "dmrec/rows.py":524
+        /* "dmrec/rows.py":533
  *                 payload, used = read_varlen(value_area, var_off)
  *                 var_off += used
  *                 if kind in ("varchar", "text"):             # <<<<<<<<<<<<<<
- *                     out.append(payload.decode("utf-8", "replace"))
+ *                     out.append(payload.decode(charset, "replace"))
  *                 else:
 */
         __Pyx_INCREF(__pyx_v_kind);
-        __pyx_t_3 = __pyx_v_kind;
-        __pyx_t_8 = __Pyx_PyObject_CompareBoolEq_object_str(__pyx_t_3, __pyx_mstate_global->__pyx_n_u_varchar, Py_EQ); if (unlikely((__pyx_t_8 < 0))) __PYX_ERR(0, 524, __pyx_L1_error)
+        __pyx_t_2 = __pyx_v_kind;
+        __pyx_t_8 = __Pyx_PyObject_CompareBoolEq_object_str(__pyx_t_2, __pyx_mstate_global->__pyx_n_u_varchar, Py_EQ); if (unlikely((__pyx_t_8 < 0))) __PYX_ERR(0, 533, __pyx_L1_error)
         if (!__pyx_t_8) {
 
         } else {
@@ -17534,60 +17577,65 @@ static PyObject *__pyx_pf_5dmrec_4rows_35decode_row(CYTHON_UNUSED PyObject *__py
 
           goto __pyx_L26_bool_binop_done;
         }
-        __pyx_t_8 = __Pyx_PyObject_CompareBoolEq_object_str(__pyx_t_3, __pyx_mstate_global->__pyx_n_u_text, Py_EQ); if (unlikely((__pyx_t_8 < 0))) __PYX_ERR(0, 524, __pyx_L1_error)
+        __pyx_t_8 = __Pyx_PyObject_CompareBoolEq_object_str(__pyx_t_2, __pyx_mstate_global->__pyx_n_u_text, Py_EQ); if (unlikely((__pyx_t_8 < 0))) __PYX_ERR(0, 533, __pyx_L1_error)
 
         __pyx_t_12 = __pyx_t_8;
 
         __pyx_L26_bool_binop_done:;
-        __Pyx_DECREF(__pyx_t_3); __pyx_t_3 = 0;
+        __Pyx_DECREF(__pyx_t_2); __pyx_t_2 = 0;
         __pyx_t_8 = __pyx_t_12;
 
 
         if (__pyx_t_8) {
 
 
-          /* "dmrec/rows.py":525
+          /* "dmrec/rows.py":534
  *                 var_off += used
  *                 if kind in ("varchar", "text"):
- *                     out.append(payload.decode("utf-8", "replace"))             # <<<<<<<<<<<<<<
+ *                     out.append(payload.decode(charset, "replace"))             # <<<<<<<<<<<<<<
  *                 else:
  *                     out.append(payload)
 */
-          __pyx_t_3 = __Pyx_PyObject_GetAttrStr(__pyx_v_payload, __pyx_mstate_global->__pyx_n_u_decode); if (unlikely(!__pyx_t_3)) __PYX_ERR(0, 525, __pyx_L1_error)
-          __Pyx_GOTREF(__pyx_t_3);
-          __pyx_t_2 = __Pyx_PyObject_Call(__pyx_t_3, __pyx_mstate_global->__pyx_tuple[2], NULL); if (unlikely(!__pyx_t_2)) __PYX_ERR(0, 525, __pyx_L1_error)
-          __Pyx_GOTREF(__pyx_t_2);
-          __Pyx_DECREF(__pyx_t_3); __pyx_t_3 = 0;
-          __pyx_t_10 = __Pyx_PyList_Append(__pyx_v_out, __pyx_t_2); if (unlikely(__pyx_t_10 == ((int)-1))) __PYX_ERR(0, 525, __pyx_L1_error)
+          __pyx_t_5 = __pyx_v_payload;
+          __Pyx_INCREF(__pyx_t_5);
+          __pyx_t_6 = 0;
+          {
+            PyObject *__pyx_callargs[3] = {__pyx_t_5, __pyx_v_charset, __pyx_mstate_global->__pyx_n_u_replace};
+            __pyx_t_2 = __Pyx_PyObject_FastCallMethod((PyObject*)__pyx_mstate_global->__pyx_n_u_decode, __pyx_callargs+__pyx_t_6, (3-__pyx_t_6) | (1*__Pyx_PY_VECTORCALL_ARGUMENTS_OFFSET));
+            __Pyx_XDECREF(__pyx_t_5); __pyx_t_5 = 0;
+            if (unlikely(!__pyx_t_2)) __PYX_ERR(0, 534, __pyx_L1_error)
+            __Pyx_GOTREF(__pyx_t_2);
+          }
+          __pyx_t_10 = __Pyx_PyList_Append(__pyx_v_out, __pyx_t_2); if (unlikely(__pyx_t_10 == ((int)-1))) __PYX_ERR(0, 534, __pyx_L1_error)
           __Pyx_DECREF(__pyx_t_2); __pyx_t_2 = 0;
 
 
-          /* "dmrec/rows.py":524
+          /* "dmrec/rows.py":533
  *                 payload, used = read_varlen(value_area, var_off)
  *                 var_off += used
  *                 if kind in ("varchar", "text"):             # <<<<<<<<<<<<<<
- *                     out.append(payload.decode("utf-8", "replace"))
+ *                     out.append(payload.decode(charset, "replace"))
  *                 else:
 */
           goto __pyx_L25;
         }
 
-        /* "dmrec/rows.py":527
- *                     out.append(payload.decode("utf-8", "replace"))
+        /* "dmrec/rows.py":536
+ *                     out.append(payload.decode(charset, "replace"))
  *                 else:
  *                     out.append(payload)             # <<<<<<<<<<<<<<
  *         else:
  *             n = 4 if kind in ("int", "int4", "float4", "float") else \
 */
         /*else*/ {
-          __pyx_t_10 = __Pyx_PyList_Append(__pyx_v_out, __pyx_v_payload); if (unlikely(__pyx_t_10 == ((int)-1))) __PYX_ERR(0, 527, __pyx_L1_error)
+          __pyx_t_10 = __Pyx_PyList_Append(__pyx_v_out, __pyx_v_payload); if (unlikely(__pyx_t_10 == ((int)-1))) __PYX_ERR(0, 536, __pyx_L1_error)
 
         }
         __pyx_L25:;
       }
       __pyx_L19:;
 
-      /* "dmrec/rows.py":514
+      /* "dmrec/rows.py":522
  *             continue
  *         kind = col["type"]
  *         if kind in ("char", "varchar", "text", "raw"):             # <<<<<<<<<<<<<<
@@ -17597,7 +17645,7 @@ static PyObject *__pyx_pf_5dmrec_4rows_35decode_row(CYTHON_UNUSED PyObject *__py
       goto __pyx_L14;
     }
 
-    /* "dmrec/rows.py":529
+    /* "dmrec/rows.py":538
  *                     out.append(payload)
  *         else:
  *             n = 4 if kind in ("int", "int4", "float4", "float") else \             # <<<<<<<<<<<<<<
@@ -17606,8 +17654,8 @@ static PyObject *__pyx_pf_5dmrec_4rows_35decode_row(CYTHON_UNUSED PyObject *__py
 */
     /*else*/ {
       __Pyx_INCREF(__pyx_v_kind);
-      __pyx_t_3 = __pyx_v_kind;
-      __pyx_t_12 = __Pyx_PyObject_CompareBoolEq_object_str(__pyx_t_3, __pyx_mstate_global->__pyx_n_u_int, Py_EQ); if (unlikely((__pyx_t_12 < 0))) __PYX_ERR(0, 529, __pyx_L1_error)
+      __pyx_t_5 = __pyx_v_kind;
+      __pyx_t_12 = __Pyx_PyObject_CompareBoolEq_object_str(__pyx_t_5, __pyx_mstate_global->__pyx_n_u_int, Py_EQ); if (unlikely((__pyx_t_12 < 0))) __PYX_ERR(0, 538, __pyx_L1_error)
       if (!__pyx_t_12) {
 
       } else {
@@ -17616,7 +17664,7 @@ static PyObject *__pyx_pf_5dmrec_4rows_35decode_row(CYTHON_UNUSED PyObject *__py
 
         goto __pyx_L28_bool_binop_done;
       }
-      __pyx_t_12 = __Pyx_PyObject_CompareBoolEq_object_str(__pyx_t_3, __pyx_mstate_global->__pyx_n_u_int4, Py_EQ); if (unlikely((__pyx_t_12 < 0))) __PYX_ERR(0, 529, __pyx_L1_error)
+      __pyx_t_12 = __Pyx_PyObject_CompareBoolEq_object_str(__pyx_t_5, __pyx_mstate_global->__pyx_n_u_int4, Py_EQ); if (unlikely((__pyx_t_12 < 0))) __PYX_ERR(0, 538, __pyx_L1_error)
       if (!__pyx_t_12) {
 
       } else {
@@ -17625,7 +17673,7 @@ static PyObject *__pyx_pf_5dmrec_4rows_35decode_row(CYTHON_UNUSED PyObject *__py
 
         goto __pyx_L28_bool_binop_done;
       }
-      __pyx_t_12 = __Pyx_PyObject_CompareBoolEq_object_str(__pyx_t_3, __pyx_mstate_global->__pyx_n_u_float4, Py_EQ); if (unlikely((__pyx_t_12 < 0))) __PYX_ERR(0, 529, __pyx_L1_error)
+      __pyx_t_12 = __Pyx_PyObject_CompareBoolEq_object_str(__pyx_t_5, __pyx_mstate_global->__pyx_n_u_float4, Py_EQ); if (unlikely((__pyx_t_12 < 0))) __PYX_ERR(0, 538, __pyx_L1_error)
       if (!__pyx_t_12) {
 
       } else {
@@ -17634,12 +17682,12 @@ static PyObject *__pyx_pf_5dmrec_4rows_35decode_row(CYTHON_UNUSED PyObject *__py
 
         goto __pyx_L28_bool_binop_done;
       }
-      __pyx_t_12 = __Pyx_PyObject_CompareBoolEq_object_str(__pyx_t_3, __pyx_mstate_global->__pyx_n_u_float, Py_EQ); if (unlikely((__pyx_t_12 < 0))) __PYX_ERR(0, 529, __pyx_L1_error)
+      __pyx_t_12 = __Pyx_PyObject_CompareBoolEq_object_str(__pyx_t_5, __pyx_mstate_global->__pyx_n_u_float, Py_EQ); if (unlikely((__pyx_t_12 < 0))) __PYX_ERR(0, 538, __pyx_L1_error)
 
       __pyx_t_8 = __pyx_t_12;
 
       __pyx_L28_bool_binop_done:;
-      __Pyx_DECREF(__pyx_t_3); __pyx_t_3 = 0;
+      __Pyx_DECREF(__pyx_t_5); __pyx_t_5 = 0;
       __pyx_t_12 = __pyx_t_8;
 
 
@@ -17648,7 +17696,7 @@ static PyObject *__pyx_pf_5dmrec_4rows_35decode_row(CYTHON_UNUSED PyObject *__py
         __pyx_t_2 = __pyx_mstate_global->__pyx_int_4;
       } else {
 
-        /* "dmrec/rows.py":530
+        /* "dmrec/rows.py":539
  *         else:
  *             n = 4 if kind in ("int", "int4", "float4", "float") else \
  *                 8 if kind in ("int8", "bigint", "float8", "double") else \             # <<<<<<<<<<<<<<
@@ -17656,8 +17704,8 @@ static PyObject *__pyx_pf_5dmrec_4rows_35decode_row(CYTHON_UNUSED PyObject *__py
  *             if fixed_off + n > len(value_area):
 */
         __Pyx_INCREF(__pyx_v_kind);
-        __pyx_t_14 = __pyx_v_kind;
-        __pyx_t_15 = __Pyx_PyObject_CompareBoolEq_object_str(__pyx_t_14, __pyx_mstate_global->__pyx_n_u_int8, Py_EQ); if (unlikely((__pyx_t_15 < 0))) __PYX_ERR(0, 530, __pyx_L1_error)
+        __pyx_t_3 = __pyx_v_kind;
+        __pyx_t_15 = __Pyx_PyObject_CompareBoolEq_object_str(__pyx_t_3, __pyx_mstate_global->__pyx_n_u_int8, Py_EQ); if (unlikely((__pyx_t_15 < 0))) __PYX_ERR(0, 539, __pyx_L1_error)
         if (!__pyx_t_15) {
 
         } else {
@@ -17666,7 +17714,7 @@ static PyObject *__pyx_pf_5dmrec_4rows_35decode_row(CYTHON_UNUSED PyObject *__py
 
           goto __pyx_L32_bool_binop_done;
         }
-        __pyx_t_15 = __Pyx_PyObject_CompareBoolEq_object_str(__pyx_t_14, __pyx_mstate_global->__pyx_n_u_bigint, Py_EQ); if (unlikely((__pyx_t_15 < 0))) __PYX_ERR(0, 530, __pyx_L1_error)
+        __pyx_t_15 = __Pyx_PyObject_CompareBoolEq_object_str(__pyx_t_3, __pyx_mstate_global->__pyx_n_u_bigint, Py_EQ); if (unlikely((__pyx_t_15 < 0))) __PYX_ERR(0, 539, __pyx_L1_error)
         if (!__pyx_t_15) {
 
         } else {
@@ -17675,7 +17723,7 @@ static PyObject *__pyx_pf_5dmrec_4rows_35decode_row(CYTHON_UNUSED PyObject *__py
 
           goto __pyx_L32_bool_binop_done;
         }
-        __pyx_t_15 = __Pyx_PyObject_CompareBoolEq_object_str(__pyx_t_14, __pyx_mstate_global->__pyx_n_u_float8, Py_EQ); if (unlikely((__pyx_t_15 < 0))) __PYX_ERR(0, 530, __pyx_L1_error)
+        __pyx_t_15 = __Pyx_PyObject_CompareBoolEq_object_str(__pyx_t_3, __pyx_mstate_global->__pyx_n_u_float8, Py_EQ); if (unlikely((__pyx_t_15 < 0))) __PYX_ERR(0, 539, __pyx_L1_error)
         if (!__pyx_t_15) {
 
         } else {
@@ -17684,67 +17732,67 @@ static PyObject *__pyx_pf_5dmrec_4rows_35decode_row(CYTHON_UNUSED PyObject *__py
 
           goto __pyx_L32_bool_binop_done;
         }
-        __pyx_t_15 = __Pyx_PyObject_CompareBoolEq_object_str(__pyx_t_14, __pyx_mstate_global->__pyx_n_u_double, Py_EQ); if (unlikely((__pyx_t_15 < 0))) __PYX_ERR(0, 530, __pyx_L1_error)
+        __pyx_t_15 = __Pyx_PyObject_CompareBoolEq_object_str(__pyx_t_3, __pyx_mstate_global->__pyx_n_u_double, Py_EQ); if (unlikely((__pyx_t_15 < 0))) __PYX_ERR(0, 539, __pyx_L1_error)
 
         __pyx_t_8 = __pyx_t_15;
 
         __pyx_L32_bool_binop_done:;
-        __Pyx_DECREF(__pyx_t_14); __pyx_t_14 = 0;
+        __Pyx_DECREF(__pyx_t_3); __pyx_t_3 = 0;
         __pyx_t_15 = __pyx_t_8;
 
 
         if (__pyx_t_15) {
           __Pyx_INCREF(__pyx_mstate_global->__pyx_int_8);
-          __pyx_t_3 = __pyx_mstate_global->__pyx_int_8;
+          __pyx_t_5 = __pyx_mstate_global->__pyx_int_8;
         } else {
 
-          /* "dmrec/rows.py":531
+          /* "dmrec/rows.py":540
  *             n = 4 if kind in ("int", "int4", "float4", "float") else \
  *                 8 if kind in ("int8", "bigint", "float8", "double") else \
  *                 2 if kind == "int2" else 1             # <<<<<<<<<<<<<<
  *             if fixed_off + n > len(value_area):
  *                 raise DmRowError("fixed column past end: %s" % col["name"])
 */
-          __pyx_t_8 = __Pyx_PyObject_CompareBoolEq_object_str(__pyx_v_kind, __pyx_mstate_global->__pyx_n_u_int2, Py_EQ); if (unlikely((__pyx_t_8 < 0))) __PYX_ERR(0, 531, __pyx_L1_error)
+          __pyx_t_8 = __Pyx_PyObject_CompareBoolEq_object_str(__pyx_v_kind, __pyx_mstate_global->__pyx_n_u_int2, Py_EQ); if (unlikely((__pyx_t_8 < 0))) __PYX_ERR(0, 540, __pyx_L1_error)
           if (__pyx_t_8) {
             __Pyx_INCREF(__pyx_mstate_global->__pyx_int_2);
-            __pyx_t_14 = __pyx_mstate_global->__pyx_int_2;
+            __pyx_t_3 = __pyx_mstate_global->__pyx_int_2;
           } else {
             __Pyx_INCREF(__pyx_mstate_global->__pyx_int_1);
-            __pyx_t_14 = __pyx_mstate_global->__pyx_int_1;
+            __pyx_t_3 = __pyx_mstate_global->__pyx_int_1;
           }
 
-          __pyx_t_3 = __pyx_t_14;
-          __pyx_t_14 = 0;
+          __pyx_t_5 = __pyx_t_3;
+          __pyx_t_3 = 0;
         }
 
-        __pyx_t_2 = __pyx_t_3;
-        __pyx_t_3 = 0;
+        __pyx_t_2 = __pyx_t_5;
+        __pyx_t_5 = 0;
       }
 
       __Pyx_XDECREF_SET(__pyx_v_n, ((PyObject*)__pyx_t_2));
       __pyx_t_2 = 0;
 
-      /* "dmrec/rows.py":532
+      /* "dmrec/rows.py":541
  *                 8 if kind in ("int8", "bigint", "float8", "double") else \
  *                 2 if kind == "int2" else 1
  *             if fixed_off + n > len(value_area):             # <<<<<<<<<<<<<<
  *                 raise DmRowError("fixed column past end: %s" % col["name"])
  *             v, used = _fixed_read(kind, value_area, fixed_off)
 */
-      __pyx_t_2 = __Pyx_PyNumber_Add_object_int(__pyx_v_fixed_off, __pyx_v_n); if (unlikely(!__pyx_t_2)) __PYX_ERR(0, 532, __pyx_L1_error)
+      __pyx_t_2 = __Pyx_PyNumber_Add_object_int(__pyx_v_fixed_off, __pyx_v_n); if (unlikely(!__pyx_t_2)) __PYX_ERR(0, 541, __pyx_L1_error)
       __Pyx_GOTREF(__pyx_t_2);
-      __pyx_t_13 = PyObject_Length(__pyx_v_value_area); if (unlikely(__pyx_t_13 == ((Py_ssize_t)-1))) __PYX_ERR(0, 532, __pyx_L1_error)
-      __pyx_t_3 = PyLong_FromSsize_t(__pyx_t_13); if (unlikely(!__pyx_t_3)) __PYX_ERR(0, 532, __pyx_L1_error)
-      __Pyx_GOTREF(__pyx_t_3);
+      __pyx_t_13 = PyObject_Length(__pyx_v_value_area); if (unlikely(__pyx_t_13 == ((Py_ssize_t)-1))) __PYX_ERR(0, 541, __pyx_L1_error)
+      __pyx_t_5 = PyLong_FromSsize_t(__pyx_t_13); if (unlikely(!__pyx_t_5)) __PYX_ERR(0, 541, __pyx_L1_error)
+      __Pyx_GOTREF(__pyx_t_5);
 
-      __pyx_t_12 = __Pyx_PyObject_CompareBoolGt_object_int(__pyx_t_2, __pyx_t_3, Py_GT); if (unlikely((__pyx_t_12 < 0))) __PYX_ERR(0, 532, __pyx_L1_error)
+      __pyx_t_12 = __Pyx_PyObject_CompareBoolGt_object_int(__pyx_t_2, __pyx_t_5, Py_GT); if (unlikely((__pyx_t_12 < 0))) __PYX_ERR(0, 541, __pyx_L1_error)
       __Pyx_DECREF(__pyx_t_2); __pyx_t_2 = 0;
-      __Pyx_DECREF(__pyx_t_3); __pyx_t_3 = 0;
+      __Pyx_DECREF(__pyx_t_5); __pyx_t_5 = 0;
       if (unlikely(__pyx_t_12)) {
 
 
-        /* "dmrec/rows.py":533
+        /* "dmrec/rows.py":542
  *                 2 if kind == "int2" else 1
  *             if fixed_off + n > len(value_area):
  *                 raise DmRowError("fixed column past end: %s" % col["name"])             # <<<<<<<<<<<<<<
@@ -17752,39 +17800,39 @@ static PyObject *__pyx_pf_5dmrec_4rows_35decode_row(CYTHON_UNUSED PyObject *__py
  *             fixed_off += used
 */
         __pyx_t_2 = NULL;
-        __Pyx_GetModuleGlobalName(__pyx_t_14, __pyx_mstate_global->__pyx_n_u_DmRowError); if (unlikely(!__pyx_t_14)) __PYX_ERR(0, 533, __pyx_L1_error)
+        __Pyx_GetModuleGlobalName(__pyx_t_3, __pyx_mstate_global->__pyx_n_u_DmRowError); if (unlikely(!__pyx_t_3)) __PYX_ERR(0, 542, __pyx_L1_error)
+        __Pyx_GOTREF(__pyx_t_3);
+        __pyx_t_14 = __Pyx_PyObject_Dict_GetItem(__pyx_v_col, __pyx_mstate_global->__pyx_n_u_name); if (unlikely(!__pyx_t_14)) __PYX_ERR(0, 542, __pyx_L1_error)
         __Pyx_GOTREF(__pyx_t_14);
-        __pyx_t_5 = __Pyx_PyObject_Dict_GetItem(__pyx_v_col, __pyx_mstate_global->__pyx_n_u_name); if (unlikely(!__pyx_t_5)) __PYX_ERR(0, 533, __pyx_L1_error)
-        __Pyx_GOTREF(__pyx_t_5);
-        __pyx_t_11 = __Pyx_PyUnicode_FormatSafe(__pyx_mstate_global->__pyx_kp_u_fixed_column_past_end_s, __pyx_t_5); if (unlikely(!__pyx_t_11)) __PYX_ERR(0, 533, __pyx_L1_error)
+        __pyx_t_11 = __Pyx_PyUnicode_FormatSafe(__pyx_mstate_global->__pyx_kp_u_fixed_column_past_end_s, __pyx_t_14); if (unlikely(!__pyx_t_11)) __PYX_ERR(0, 542, __pyx_L1_error)
         __Pyx_GOTREF(__pyx_t_11);
-        __Pyx_DECREF(__pyx_t_5); __pyx_t_5 = 0;
+        __Pyx_DECREF(__pyx_t_14); __pyx_t_14 = 0;
         __pyx_t_6 = 1;
         #if CYTHON_UNPACK_METHODS
-        if (unlikely(PyMethod_Check(__pyx_t_14))) {
-          __pyx_t_2 = PyMethod_GET_SELF(__pyx_t_14);
+        if (unlikely(PyMethod_Check(__pyx_t_3))) {
+          __pyx_t_2 = PyMethod_GET_SELF(__pyx_t_3);
           assert(__pyx_t_2);
-          PyObject* __pyx__function = PyMethod_GET_FUNCTION(__pyx_t_14);
+          PyObject* __pyx__function = PyMethod_GET_FUNCTION(__pyx_t_3);
           __Pyx_INCREF(__pyx_t_2);
           __Pyx_INCREF(__pyx__function);
-          __Pyx_DECREF_SET(__pyx_t_14, __pyx__function);
+          __Pyx_DECREF_SET(__pyx_t_3, __pyx__function);
           __pyx_t_6 = 0;
         }
         #endif
         {
           PyObject *__pyx_callargs[2] = {__pyx_t_2, __pyx_t_11};
-          __pyx_t_3 = __Pyx_PyObject_FastCall((PyObject*)__pyx_t_14, __pyx_callargs+__pyx_t_6, (2-__pyx_t_6) | (__pyx_t_6*__Pyx_PY_VECTORCALL_ARGUMENTS_OFFSET));
+          __pyx_t_5 = __Pyx_PyObject_FastCall((PyObject*)__pyx_t_3, __pyx_callargs+__pyx_t_6, (2-__pyx_t_6) | (__pyx_t_6*__Pyx_PY_VECTORCALL_ARGUMENTS_OFFSET));
           __Pyx_XDECREF(__pyx_t_2); __pyx_t_2 = 0;
           __Pyx_DECREF(__pyx_t_11); __pyx_t_11 = 0;
-          __Pyx_DECREF(__pyx_t_14); __pyx_t_14 = 0;
-          if (unlikely(!__pyx_t_3)) __PYX_ERR(0, 533, __pyx_L1_error)
-          __Pyx_GOTREF(__pyx_t_3);
+          __Pyx_DECREF(__pyx_t_3); __pyx_t_3 = 0;
+          if (unlikely(!__pyx_t_5)) __PYX_ERR(0, 542, __pyx_L1_error)
+          __Pyx_GOTREF(__pyx_t_5);
         }
-        __Pyx_Raise(__pyx_t_3, 0, 0, 0);
-        __Pyx_DECREF(__pyx_t_3); __pyx_t_3 = 0;
-        __PYX_ERR(0, 533, __pyx_L1_error)
+        __Pyx_Raise(__pyx_t_5, 0, 0, 0);
+        __Pyx_DECREF(__pyx_t_5); __pyx_t_5 = 0;
+        __PYX_ERR(0, 542, __pyx_L1_error)
 
-        /* "dmrec/rows.py":532
+        /* "dmrec/rows.py":541
  *                 8 if kind in ("int8", "bigint", "float8", "double") else \
  *                 2 if kind == "int2" else 1
  *             if fixed_off + n > len(value_area):             # <<<<<<<<<<<<<<
@@ -17793,76 +17841,76 @@ static PyObject *__pyx_pf_5dmrec_4rows_35decode_row(CYTHON_UNUSED PyObject *__py
 */
       }
 
-      /* "dmrec/rows.py":534
+      /* "dmrec/rows.py":543
  *             if fixed_off + n > len(value_area):
  *                 raise DmRowError("fixed column past end: %s" % col["name"])
  *             v, used = _fixed_read(kind, value_area, fixed_off)             # <<<<<<<<<<<<<<
  *             fixed_off += used
  *             out.append(v)
 */
-      __pyx_t_14 = NULL;
-      __Pyx_GetModuleGlobalName(__pyx_t_11, __pyx_mstate_global->__pyx_n_u_fixed_read); if (unlikely(!__pyx_t_11)) __PYX_ERR(0, 534, __pyx_L1_error)
+      __pyx_t_3 = NULL;
+      __Pyx_GetModuleGlobalName(__pyx_t_11, __pyx_mstate_global->__pyx_n_u_fixed_read); if (unlikely(!__pyx_t_11)) __PYX_ERR(0, 543, __pyx_L1_error)
       __Pyx_GOTREF(__pyx_t_11);
       __pyx_t_6 = 1;
       #if CYTHON_UNPACK_METHODS
       if (unlikely(PyMethod_Check(__pyx_t_11))) {
-        __pyx_t_14 = PyMethod_GET_SELF(__pyx_t_11);
-        assert(__pyx_t_14);
+        __pyx_t_3 = PyMethod_GET_SELF(__pyx_t_11);
+        assert(__pyx_t_3);
         PyObject* __pyx__function = PyMethod_GET_FUNCTION(__pyx_t_11);
-        __Pyx_INCREF(__pyx_t_14);
+        __Pyx_INCREF(__pyx_t_3);
         __Pyx_INCREF(__pyx__function);
         __Pyx_DECREF_SET(__pyx_t_11, __pyx__function);
         __pyx_t_6 = 0;
       }
       #endif
       {
-        PyObject *__pyx_callargs[4] = {__pyx_t_14, __pyx_v_kind, __pyx_v_value_area, __pyx_v_fixed_off};
-        __pyx_t_3 = __Pyx_PyObject_FastCall((PyObject*)__pyx_t_11, __pyx_callargs+__pyx_t_6, (4-__pyx_t_6) | (__pyx_t_6*__Pyx_PY_VECTORCALL_ARGUMENTS_OFFSET));
-        __Pyx_XDECREF(__pyx_t_14); __pyx_t_14 = 0;
+        PyObject *__pyx_callargs[4] = {__pyx_t_3, __pyx_v_kind, __pyx_v_value_area, __pyx_v_fixed_off};
+        __pyx_t_5 = __Pyx_PyObject_FastCall((PyObject*)__pyx_t_11, __pyx_callargs+__pyx_t_6, (4-__pyx_t_6) | (__pyx_t_6*__Pyx_PY_VECTORCALL_ARGUMENTS_OFFSET));
+        __Pyx_XDECREF(__pyx_t_3); __pyx_t_3 = 0;
         __Pyx_DECREF(__pyx_t_11); __pyx_t_11 = 0;
-        if (unlikely(!__pyx_t_3)) __PYX_ERR(0, 534, __pyx_L1_error)
-        __Pyx_GOTREF(__pyx_t_3);
+        if (unlikely(!__pyx_t_5)) __PYX_ERR(0, 543, __pyx_L1_error)
+        __Pyx_GOTREF(__pyx_t_5);
       }
-      if ((likely(PyTuple_CheckExact(__pyx_t_3))) || (PyList_CheckExact(__pyx_t_3))) {
-        PyObject* sequence = __pyx_t_3;
+      if ((likely(PyTuple_CheckExact(__pyx_t_5))) || (PyList_CheckExact(__pyx_t_5))) {
+        PyObject* sequence = __pyx_t_5;
         Py_ssize_t size = __Pyx_PySequence_SIZE(sequence);
         if (unlikely(size != 2)) {
           if (size > 2) __Pyx_RaiseTooManyValuesError(2);
           else if (size >= 0) __Pyx_RaiseNeedMoreValuesError(size);
-          __PYX_ERR(0, 534, __pyx_L1_error)
+          __PYX_ERR(0, 543, __pyx_L1_error)
         }
         #if CYTHON_ASSUME_SAFE_MACROS && !CYTHON_AVOID_BORROWED_REFS
         if (likely(PyTuple_CheckExact(sequence))) {
           __pyx_t_11 = PyTuple_GET_ITEM(sequence, 0);
           __Pyx_INCREF(__pyx_t_11);
-          __pyx_t_14 = PyTuple_GET_ITEM(sequence, 1);
-          __Pyx_INCREF(__pyx_t_14);
+          __pyx_t_3 = PyTuple_GET_ITEM(sequence, 1);
+          __Pyx_INCREF(__pyx_t_3);
         } else {
           __pyx_t_11 = __Pyx_PyList_GET_ITEM_REF(sequence, 0, __Pyx_ReferenceSharing_SharedReference);
-          if (unlikely(!__pyx_t_11)) __PYX_ERR(0, 534, __pyx_L1_error)
+          if (unlikely(!__pyx_t_11)) __PYX_ERR(0, 543, __pyx_L1_error)
           __Pyx_XGOTREF(__pyx_t_11);
-          __pyx_t_14 = __Pyx_PyList_GET_ITEM_REF(sequence, 1, __Pyx_ReferenceSharing_SharedReference);
-          if (unlikely(!__pyx_t_14)) __PYX_ERR(0, 534, __pyx_L1_error)
-          __Pyx_XGOTREF(__pyx_t_14);
+          __pyx_t_3 = __Pyx_PyList_GET_ITEM_REF(sequence, 1, __Pyx_ReferenceSharing_SharedReference);
+          if (unlikely(!__pyx_t_3)) __PYX_ERR(0, 543, __pyx_L1_error)
+          __Pyx_XGOTREF(__pyx_t_3);
         }
         #else
-        __pyx_t_11 = __Pyx_PySequence_ITEM(sequence, 0); if (unlikely(!__pyx_t_11)) __PYX_ERR(0, 534, __pyx_L1_error)
+        __pyx_t_11 = __Pyx_PySequence_ITEM(sequence, 0); if (unlikely(!__pyx_t_11)) __PYX_ERR(0, 543, __pyx_L1_error)
         __Pyx_GOTREF(__pyx_t_11);
-        __pyx_t_14 = __Pyx_PySequence_ITEM(sequence, 1); if (unlikely(!__pyx_t_14)) __PYX_ERR(0, 534, __pyx_L1_error)
-        __Pyx_GOTREF(__pyx_t_14);
+        __pyx_t_3 = __Pyx_PySequence_ITEM(sequence, 1); if (unlikely(!__pyx_t_3)) __PYX_ERR(0, 543, __pyx_L1_error)
+        __Pyx_GOTREF(__pyx_t_3);
         #endif
-        __Pyx_DECREF(__pyx_t_3); __pyx_t_3 = 0;
+        __Pyx_DECREF(__pyx_t_5); __pyx_t_5 = 0;
       } else {
         Py_ssize_t index = -1;
-        __pyx_t_2 = PyObject_GetIter(__pyx_t_3); if (unlikely(!__pyx_t_2)) __PYX_ERR(0, 534, __pyx_L1_error)
+        __pyx_t_2 = PyObject_GetIter(__pyx_t_5); if (unlikely(!__pyx_t_2)) __PYX_ERR(0, 543, __pyx_L1_error)
         __Pyx_GOTREF(__pyx_t_2);
-        __Pyx_DECREF(__pyx_t_3); __pyx_t_3 = 0;
+        __Pyx_DECREF(__pyx_t_5); __pyx_t_5 = 0;
         __pyx_t_7 = (CYTHON_COMPILING_IN_LIMITED_API) ? PyIter_Next : __Pyx_PyObject_GetIterNextFunc(__pyx_t_2);
         index = 0; __pyx_t_11 = __pyx_t_7(__pyx_t_2); if (unlikely(!__pyx_t_11)) goto __pyx_L37_unpacking_failed;
         __Pyx_GOTREF(__pyx_t_11);
-        index = 1; __pyx_t_14 = __pyx_t_7(__pyx_t_2); if (unlikely(!__pyx_t_14)) goto __pyx_L37_unpacking_failed;
-        __Pyx_GOTREF(__pyx_t_14);
-        if (__Pyx_IternextUnpackEndCheck(__pyx_t_7(__pyx_t_2), 2) < (0)) __PYX_ERR(0, 534, __pyx_L1_error)
+        index = 1; __pyx_t_3 = __pyx_t_7(__pyx_t_2); if (unlikely(!__pyx_t_3)) goto __pyx_L37_unpacking_failed;
+        __Pyx_GOTREF(__pyx_t_3);
+        if (__Pyx_IternextUnpackEndCheck(__pyx_t_7(__pyx_t_2), 2) < (0)) __PYX_ERR(0, 543, __pyx_L1_error)
         __pyx_t_7 = NULL;
         __Pyx_DECREF(__pyx_t_2); __pyx_t_2 = 0;
         goto __pyx_L38_unpacking_done;
@@ -17870,39 +17918,39 @@ static PyObject *__pyx_pf_5dmrec_4rows_35decode_row(CYTHON_UNUSED PyObject *__py
         __Pyx_DECREF(__pyx_t_2); __pyx_t_2 = 0;
         __pyx_t_7 = NULL;
         if (__Pyx_IterFinish() == 0) __Pyx_RaiseNeedMoreValuesError(index);
-        __PYX_ERR(0, 534, __pyx_L1_error)
+        __PYX_ERR(0, 543, __pyx_L1_error)
         __pyx_L38_unpacking_done:;
       }
       __Pyx_XDECREF_SET(__pyx_v_v, __pyx_t_11);
       __pyx_t_11 = 0;
-      __Pyx_XDECREF_SET(__pyx_v_used, __pyx_t_14);
-      __pyx_t_14 = 0;
+      __Pyx_XDECREF_SET(__pyx_v_used, __pyx_t_3);
+      __pyx_t_3 = 0;
 
-      /* "dmrec/rows.py":535
+      /* "dmrec/rows.py":544
  *                 raise DmRowError("fixed column past end: %s" % col["name"])
  *             v, used = _fixed_read(kind, value_area, fixed_off)
  *             fixed_off += used             # <<<<<<<<<<<<<<
  *             out.append(v)
  *     return {"values": out, "trx": trx,
 */
-      __pyx_t_3 = __Pyx_PyNumber_InPlaceAdd_object_object(__pyx_v_fixed_off, __pyx_v_used); if (unlikely(!__pyx_t_3)) __PYX_ERR(0, 535, __pyx_L1_error)
-      __Pyx_GOTREF(__pyx_t_3);
-      __Pyx_DECREF_SET(__pyx_v_fixed_off, __pyx_t_3);
-      __pyx_t_3 = 0;
+      __pyx_t_5 = __Pyx_PyNumber_InPlaceAdd_object_object(__pyx_v_fixed_off, __pyx_v_used); if (unlikely(!__pyx_t_5)) __PYX_ERR(0, 544, __pyx_L1_error)
+      __Pyx_GOTREF(__pyx_t_5);
+      __Pyx_DECREF_SET(__pyx_v_fixed_off, __pyx_t_5);
+      __pyx_t_5 = 0;
 
-      /* "dmrec/rows.py":536
+      /* "dmrec/rows.py":545
  *             v, used = _fixed_read(kind, value_area, fixed_off)
  *             fixed_off += used
  *             out.append(v)             # <<<<<<<<<<<<<<
  *     return {"values": out, "trx": trx,
  *             "meta": meta, "value_area_len": len(value_area)}
 */
-      __pyx_t_10 = __Pyx_PyList_Append(__pyx_v_out, __pyx_v_v); if (unlikely(__pyx_t_10 == ((int)-1))) __PYX_ERR(0, 536, __pyx_L1_error)
+      __pyx_t_10 = __Pyx_PyList_Append(__pyx_v_out, __pyx_v_v); if (unlikely(__pyx_t_10 == ((int)-1))) __PYX_ERR(0, 545, __pyx_L1_error)
 
     }
     __pyx_L14:;
 
-    /* "dmrec/rows.py":502
+    /* "dmrec/rows.py":510
  *     fixed_off = 0
  *     var_off = fixed_total
  *     for i, col in enumerate(cols):             # <<<<<<<<<<<<<<
@@ -17913,29 +17961,29 @@ static PyObject *__pyx_pf_5dmrec_4rows_35decode_row(CYTHON_UNUSED PyObject *__py
   }
   __Pyx_DECREF(__pyx_t_1); __pyx_t_1 = 0;
 
-  /* "dmrec/rows.py":537
+  /* "dmrec/rows.py":546
  *             fixed_off += used
  *             out.append(v)
  *     return {"values": out, "trx": trx,             # <<<<<<<<<<<<<<
  *             "meta": meta, "value_area_len": len(value_area)}
 */
-  __pyx_t_1 = __Pyx_PyDict_NewPresized(4); if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 537, __pyx_L1_error)
+  __pyx_t_1 = __Pyx_PyDict_NewPresized(4); if (unlikely(!__pyx_t_1)) __PYX_ERR(0, 546, __pyx_L1_error)
   __Pyx_GOTREF(__pyx_t_1);
-  if (PyDict_SetItem(__pyx_t_1, __pyx_mstate_global->__pyx_n_u_values, __pyx_v_out) < (0)) __PYX_ERR(0, 537, __pyx_L1_error)
-  if (PyDict_SetItem(__pyx_t_1, __pyx_mstate_global->__pyx_n_u_trx, __pyx_v_trx) < (0)) __PYX_ERR(0, 537, __pyx_L1_error)
+  if (PyDict_SetItem(__pyx_t_1, __pyx_mstate_global->__pyx_n_u_values, __pyx_v_out) < (0)) __PYX_ERR(0, 546, __pyx_L1_error)
+  if (PyDict_SetItem(__pyx_t_1, __pyx_mstate_global->__pyx_n_u_trx, __pyx_v_trx) < (0)) __PYX_ERR(0, 546, __pyx_L1_error)
 
-  /* "dmrec/rows.py":538
+  /* "dmrec/rows.py":547
  *             out.append(v)
  *     return {"values": out, "trx": trx,
  *             "meta": meta, "value_area_len": len(value_area)}             # <<<<<<<<<<<<<<
 */
-  if (PyDict_SetItem(__pyx_t_1, __pyx_mstate_global->__pyx_n_u_meta, __pyx_v_meta) < (0)) __PYX_ERR(0, 537, __pyx_L1_error)
-  __pyx_t_4 = PyObject_Length(__pyx_v_value_area); if (unlikely(__pyx_t_4 == ((Py_ssize_t)-1))) __PYX_ERR(0, 538, __pyx_L1_error)
-  __pyx_t_3 = PyLong_FromSsize_t(__pyx_t_4); if (unlikely(!__pyx_t_3)) __PYX_ERR(0, 538, __pyx_L1_error)
-  __Pyx_GOTREF(__pyx_t_3);
+  if (PyDict_SetItem(__pyx_t_1, __pyx_mstate_global->__pyx_n_u_meta, __pyx_v_meta) < (0)) __PYX_ERR(0, 546, __pyx_L1_error)
+  __pyx_t_4 = PyObject_Length(__pyx_v_value_area); if (unlikely(__pyx_t_4 == ((Py_ssize_t)-1))) __PYX_ERR(0, 547, __pyx_L1_error)
+  __pyx_t_5 = PyLong_FromSsize_t(__pyx_t_4); if (unlikely(!__pyx_t_5)) __PYX_ERR(0, 547, __pyx_L1_error)
+  __Pyx_GOTREF(__pyx_t_5);
 
-  if (PyDict_SetItem(__pyx_t_1, __pyx_mstate_global->__pyx_n_u_value_area_len, __pyx_t_3) < (0)) __PYX_ERR(0, 537, __pyx_L1_error)
-  __Pyx_DECREF(__pyx_t_3); __pyx_t_3 = 0;
+  if (PyDict_SetItem(__pyx_t_1, __pyx_mstate_global->__pyx_n_u_value_area_len, __pyx_t_5) < (0)) __PYX_ERR(0, 546, __pyx_L1_error)
+  __Pyx_DECREF(__pyx_t_5); __pyx_t_5 = 0;
   {
     PyObject *__pyx_temp;
     {
@@ -17950,9 +17998,9 @@ static PyObject *__pyx_pf_5dmrec_4rows_35decode_row(CYTHON_UNUSED PyObject *__py
   /* "dmrec/rows.py":481
  * 
  * 
- * def decode_row(body: bytes, cols: List[dict]) -> dict:             # <<<<<<<<<<<<<<
- *     """Decode one row body against a column spec (legacy interface).
- * 
+ * def decode_row(body: bytes, cols: List[dict],             # <<<<<<<<<<<<<<
+ *                charset: str = "utf-8") -> dict:
+ *     """Decode one row body against a column spec (legacy dmdul interface).
 */
 
   /* function exit code */
@@ -19716,14 +19764,14 @@ static int __Pyx_modinit_Exttype___pyx_obj_5dmrec_4rows___pyx_scope_struct_6_gen
   __Pyx_RefNannySetupContext("__Pyx_modinit_Exttype___pyx_obj_5dmrec_4rows___pyx_scope_struct_6_genexpr", 0);
   /*--- Exttype __pyx_obj_5dmrec_4rows___pyx_scope_struct_6_genexpr ---*/
   #if CYTHON_USE_TYPE_SPECS
-  __pyx_mstate->__pyx_ptype_5dmrec_4rows___pyx_scope_struct_6_genexpr = (PyTypeObject *) __Pyx_PyType_FromModuleAndSpec(__pyx_m, &__pyx_type_5dmrec_4rows___pyx_scope_struct_6_genexpr_spec, NULL); if (unlikely(!__pyx_mstate->__pyx_ptype_5dmrec_4rows___pyx_scope_struct_6_genexpr)) __PYX_ERR(0, 498, __pyx_L1_error)
+  __pyx_mstate->__pyx_ptype_5dmrec_4rows___pyx_scope_struct_6_genexpr = (PyTypeObject *) __Pyx_PyType_FromModuleAndSpec(__pyx_m, &__pyx_type_5dmrec_4rows___pyx_scope_struct_6_genexpr_spec, NULL); if (unlikely(!__pyx_mstate->__pyx_ptype_5dmrec_4rows___pyx_scope_struct_6_genexpr)) __PYX_ERR(0, 506, __pyx_L1_error)
   #else
   __pyx_mstate->__pyx_ptype_5dmrec_4rows___pyx_scope_struct_6_genexpr = &__pyx_type_5dmrec_4rows___pyx_scope_struct_6_genexpr;
   #endif
   #if !CYTHON_COMPILING_IN_LIMITED_API
   #endif
   #if !CYTHON_USE_TYPE_SPECS
-  if (__Pyx_PyType_Ready(__pyx_mstate->__pyx_ptype_5dmrec_4rows___pyx_scope_struct_6_genexpr) < (0)) __PYX_ERR(0, 498, __pyx_L1_error)
+  if (__Pyx_PyType_Ready(__pyx_mstate->__pyx_ptype_5dmrec_4rows___pyx_scope_struct_6_genexpr) < (0)) __PYX_ERR(0, 506, __pyx_L1_error)
   #endif
   #if CYTHON_COMPILING_IN_CPYTHON && PY_VERSION_HEX >= 0x030E0000
   PyUnstable_Object_EnableDeferredRefcount((PyObject*)__pyx_mstate->__pyx_ptype_5dmrec_4rows___pyx_scope_struct_6_genexpr);
@@ -20442,7 +20490,7 @@ __Pyx_RefNannySetupContext("PyInit_rows", 0);
   #if CYTHON_COMPILING_IN_CPYTHON && PY_VERSION_HEX >= 0x030E0000
   PyUnstable_Object_EnableDeferredRefcount(__pyx_t_5);
   #endif
-  __Pyx_CyFunction_SetDefaultsTuple(__pyx_t_5, __pyx_mstate_global->__pyx_tuple[3]);
+  __Pyx_CyFunction_SetDefaultsTuple(__pyx_t_5, __pyx_mstate_global->__pyx_tuple[2]);
   __Pyx_CyFunction_SetAnnotationsDict(__pyx_t_5, __pyx_t_4);
   __Pyx_DECREF(__pyx_t_4); __pyx_t_4 = 0;
   if (PyDict_SetItem(__pyx_mstate_global->__pyx_d, __pyx_mstate_global->__pyx_n_u_decode_columns, __pyx_t_5) < (0)) __PYX_ERR(0, 216, __pyx_L1_error)
@@ -20490,7 +20538,7 @@ __Pyx_RefNannySetupContext("PyInit_rows", 0);
   #if CYTHON_COMPILING_IN_CPYTHON && PY_VERSION_HEX >= 0x030E0000
   PyUnstable_Object_EnableDeferredRefcount(__pyx_t_5);
   #endif
-  __Pyx_CyFunction_SetDefaultsTuple(__pyx_t_5, __pyx_mstate_global->__pyx_tuple[4]);
+  __Pyx_CyFunction_SetDefaultsTuple(__pyx_t_5, __pyx_mstate_global->__pyx_tuple[3]);
   __Pyx_CyFunction_SetAnnotationsDict(__pyx_t_5, __pyx_t_4);
   __Pyx_DECREF(__pyx_t_4); __pyx_t_4 = 0;
   if (PyDict_SetItem(__pyx_mstate_global->__pyx_d, __pyx_mstate_global->__pyx_n_u_decode_row_v2, __pyx_t_5) < (0)) __PYX_ERR(0, 367, __pyx_L1_error)
@@ -20512,7 +20560,7 @@ __Pyx_RefNannySetupContext("PyInit_rows", 0);
   #if CYTHON_COMPILING_IN_CPYTHON && PY_VERSION_HEX >= 0x030E0000
   PyUnstable_Object_EnableDeferredRefcount(__pyx_t_4);
   #endif
-  __Pyx_CyFunction_SetDefaultsTuple(__pyx_t_4, __pyx_mstate_global->__pyx_tuple[5]);
+  __Pyx_CyFunction_SetDefaultsTuple(__pyx_t_4, __pyx_mstate_global->__pyx_tuple[4]);
   __Pyx_CyFunction_SetAnnotationsDict(__pyx_t_4, __pyx_t_5);
   __Pyx_DECREF(__pyx_t_5); __pyx_t_5 = 0;
   if (PyDict_SetItem(__pyx_mstate_global->__pyx_d, __pyx_mstate_global->__pyx_n_u_layout_candidates, __pyx_t_4) < (0)) __PYX_ERR(0, 393, __pyx_L1_error)
@@ -20559,7 +20607,7 @@ __Pyx_RefNannySetupContext("PyInit_rows", 0);
   #if CYTHON_COMPILING_IN_CPYTHON && PY_VERSION_HEX >= 0x030E0000
   PyUnstable_Object_EnableDeferredRefcount(__pyx_t_4);
   #endif
-  __Pyx_CyFunction_SetDefaultsTuple(__pyx_t_4, __pyx_mstate_global->__pyx_tuple[6]);
+  __Pyx_CyFunction_SetDefaultsTuple(__pyx_t_4, __pyx_mstate_global->__pyx_tuple[5]);
   __Pyx_CyFunction_SetAnnotationsDict(__pyx_t_4, __pyx_t_5);
   __Pyx_DECREF(__pyx_t_5); __pyx_t_5 = 0;
   if (PyDict_SetItem(__pyx_mstate_global->__pyx_d, __pyx_mstate_global->__pyx_n_u_calibrate_layout, __pyx_t_4) < (0)) __PYX_ERR(0, 411, __pyx_L1_error)
@@ -20583,7 +20631,7 @@ __Pyx_RefNannySetupContext("PyInit_rows", 0);
   #if CYTHON_COMPILING_IN_CPYTHON && PY_VERSION_HEX >= 0x030E0000
   PyUnstable_Object_EnableDeferredRefcount(__pyx_t_5);
   #endif
-  __Pyx_CyFunction_SetDefaultsTuple(__pyx_t_5, __pyx_mstate_global->__pyx_tuple[7]);
+  __Pyx_CyFunction_SetDefaultsTuple(__pyx_t_5, __pyx_mstate_global->__pyx_tuple[6]);
   __Pyx_CyFunction_SetAnnotationsDict(__pyx_t_5, __pyx_t_4);
   __Pyx_DECREF(__pyx_t_4); __pyx_t_4 = 0;
   if (PyDict_SetItem(__pyx_mstate_global->__pyx_d, __pyx_mstate_global->__pyx_n_u_decode_row_real, __pyx_t_5) < (0)) __PYX_ERR(0, 452, __pyx_L1_error)
@@ -20592,20 +20640,22 @@ __Pyx_RefNannySetupContext("PyInit_rows", 0);
   /* "dmrec/rows.py":481
  * 
  * 
- * def decode_row(body: bytes, cols: List[dict]) -> dict:             # <<<<<<<<<<<<<<
- *     """Decode one row body against a column spec (legacy interface).
- * 
+ * def decode_row(body: bytes, cols: List[dict],             # <<<<<<<<<<<<<<
+ *                charset: str = "utf-8") -> dict:
+ *     """Decode one row body against a column spec (legacy dmdul interface).
 */
-  __pyx_t_5 = __Pyx_PyDict_NewPresized(3); if (unlikely(!__pyx_t_5)) __PYX_ERR(0, 481, __pyx_L1_error)
+  __pyx_t_5 = __Pyx_PyDict_NewPresized(4); if (unlikely(!__pyx_t_5)) __PYX_ERR(0, 481, __pyx_L1_error)
   __Pyx_GOTREF(__pyx_t_5);
   if (PyDict_SetItem(__pyx_t_5, __pyx_mstate_global->__pyx_n_u_body, __pyx_mstate_global->__pyx_n_u_bytes) < (0)) __PYX_ERR(0, 481, __pyx_L1_error)
   if (PyDict_SetItem(__pyx_t_5, __pyx_mstate_global->__pyx_n_u_cols, __pyx_mstate_global->__pyx_kp_u_List_dict) < (0)) __PYX_ERR(0, 481, __pyx_L1_error)
+  if (PyDict_SetItem(__pyx_t_5, __pyx_mstate_global->__pyx_n_u_charset, __pyx_mstate_global->__pyx_n_u_str) < (0)) __PYX_ERR(0, 481, __pyx_L1_error)
   if (PyDict_SetItem(__pyx_t_5, __pyx_mstate_global->__pyx_n_u_return, __pyx_mstate_global->__pyx_n_u_dict) < (0)) __PYX_ERR(0, 481, __pyx_L1_error)
   __pyx_t_4 = __Pyx_CyFunction_New(&__pyx_mdef_5dmrec_4rows_36decode_row, 0, __pyx_mstate_global->__pyx_n_u_decode_row, NULL, __pyx_mstate_global->__pyx_n_u_dmrec_rows, __pyx_mstate_global->__pyx_d, ((PyObject *)__pyx_mstate_global->__pyx_codeobj_tab[23])); if (unlikely(!__pyx_t_4)) __PYX_ERR(0, 481, __pyx_L1_error)
   __Pyx_GOTREF(__pyx_t_4);
   #if CYTHON_COMPILING_IN_CPYTHON && PY_VERSION_HEX >= 0x030E0000
   PyUnstable_Object_EnableDeferredRefcount(__pyx_t_4);
   #endif
+  __Pyx_CyFunction_SetDefaultsTuple(__pyx_t_4, __pyx_mstate_global->__pyx_tuple[7]);
   __Pyx_CyFunction_SetAnnotationsDict(__pyx_t_4, __pyx_t_5);
   __Pyx_DECREF(__pyx_t_5); __pyx_t_5 = 0;
   if (PyDict_SetItem(__pyx_mstate_global->__pyx_d, __pyx_mstate_global->__pyx_n_u_decode_row, __pyx_t_4) < (0)) __PYX_ERR(0, 481, __pyx_L1_error)
@@ -20733,20 +20783,6 @@ static int __Pyx_InitCachedConstants(__pyx_mstatetype *__pyx_mstate) {
   __Pyx_GOTREF(__pyx_mstate_global->__pyx_slice[0]);
   __Pyx_GIVEREF(__pyx_mstate_global->__pyx_slice[0]);
 
-  /* "dmrec/rows.py":525
- *                 var_off += used
- *                 if kind in ("varchar", "text"):
- *                     out.append(payload.decode("utf-8", "replace"))             # <<<<<<<<<<<<<<
- *                 else:
- *                     out.append(payload)
-*/
-  {
-    PyObject* __pyx_temp[2] = {__pyx_mstate_global->__pyx_kp_u_utf_8, __pyx_mstate_global->__pyx_n_u_replace};
-    __pyx_mstate_global->__pyx_tuple[2] = __Pyx_PyTuple_FromArray(__pyx_temp, 2); if (unlikely(!__pyx_mstate_global->__pyx_tuple[2])) __PYX_ERR(0, 525, __pyx_L1_error)
-    __Pyx_GOTREF(__pyx_mstate_global->__pyx_tuple[2]);
-  }
-  __Pyx_GIVEREF(__pyx_mstate_global->__pyx_tuple[2]);
-
   /* "dmrec/rows.py":216
  * 
  * 
@@ -20756,10 +20792,10 @@ static int __Pyx_InitCachedConstants(__pyx_mstatetype *__pyx_mstate) {
 */
   {
     PyObject* __pyx_temp[2] = {Py_None, Py_None};
-    __pyx_mstate_global->__pyx_tuple[3] = __Pyx_PyTuple_FromArray(__pyx_temp, 2); if (unlikely(!__pyx_mstate_global->__pyx_tuple[3])) __PYX_ERR(0, 216, __pyx_L1_error)
-    __Pyx_GOTREF(__pyx_mstate_global->__pyx_tuple[3]);
+    __pyx_mstate_global->__pyx_tuple[2] = __Pyx_PyTuple_FromArray(__pyx_temp, 2); if (unlikely(!__pyx_mstate_global->__pyx_tuple[2])) __PYX_ERR(0, 216, __pyx_L1_error)
+    __Pyx_GOTREF(__pyx_mstate_global->__pyx_tuple[2]);
   }
-  __Pyx_GIVEREF(__pyx_mstate_global->__pyx_tuple[3]);
+  __Pyx_GIVEREF(__pyx_mstate_global->__pyx_tuple[2]);
 
   /* "dmrec/rows.py":367
  * 
@@ -20770,10 +20806,10 @@ static int __Pyx_InitCachedConstants(__pyx_mstatetype *__pyx_mstate) {
 */
   {
     PyObject* __pyx_temp[4] = {((PyObject*)__pyx_mstate_global->__pyx_n_u_gbk), Py_None, Py_None, Py_None};
-    __pyx_mstate_global->__pyx_tuple[4] = __Pyx_PyTuple_FromArray(__pyx_temp, 4); if (unlikely(!__pyx_mstate_global->__pyx_tuple[4])) __PYX_ERR(0, 367, __pyx_L1_error)
-    __Pyx_GOTREF(__pyx_mstate_global->__pyx_tuple[4]);
+    __pyx_mstate_global->__pyx_tuple[3] = __Pyx_PyTuple_FromArray(__pyx_temp, 4); if (unlikely(!__pyx_mstate_global->__pyx_tuple[3])) __PYX_ERR(0, 367, __pyx_L1_error)
+    __Pyx_GOTREF(__pyx_mstate_global->__pyx_tuple[3]);
   }
-  __Pyx_GIVEREF(__pyx_mstate_global->__pyx_tuple[4]);
+  __Pyx_GIVEREF(__pyx_mstate_global->__pyx_tuple[3]);
 
   /* "dmrec/rows.py":393
  * 
@@ -20784,10 +20820,10 @@ static int __Pyx_InitCachedConstants(__pyx_mstatetype *__pyx_mstate) {
 */
   {
     PyObject* __pyx_temp[1] = {((PyObject*)__pyx_mstate_global->__pyx_int_24)};
-    __pyx_mstate_global->__pyx_tuple[5] = __Pyx_PyTuple_FromArray(__pyx_temp, 1); if (unlikely(!__pyx_mstate_global->__pyx_tuple[5])) __PYX_ERR(0, 393, __pyx_L1_error)
-    __Pyx_GOTREF(__pyx_mstate_global->__pyx_tuple[5]);
+    __pyx_mstate_global->__pyx_tuple[4] = __Pyx_PyTuple_FromArray(__pyx_temp, 1); if (unlikely(!__pyx_mstate_global->__pyx_tuple[4])) __PYX_ERR(0, 393, __pyx_L1_error)
+    __Pyx_GOTREF(__pyx_mstate_global->__pyx_tuple[4]);
   }
-  __Pyx_GIVEREF(__pyx_mstate_global->__pyx_tuple[5]);
+  __Pyx_GIVEREF(__pyx_mstate_global->__pyx_tuple[4]);
 
   /* "dmrec/rows.py":411
  * 
@@ -20798,10 +20834,10 @@ static int __Pyx_InitCachedConstants(__pyx_mstatetype *__pyx_mstate) {
 */
   {
     PyObject* __pyx_temp[2] = {((PyObject*)__pyx_mstate_global->__pyx_n_u_gbk), ((PyObject*)__pyx_mstate_global->__pyx_int_24)};
-    __pyx_mstate_global->__pyx_tuple[6] = __Pyx_PyTuple_FromArray(__pyx_temp, 2); if (unlikely(!__pyx_mstate_global->__pyx_tuple[6])) __PYX_ERR(0, 411, __pyx_L1_error)
-    __Pyx_GOTREF(__pyx_mstate_global->__pyx_tuple[6]);
+    __pyx_mstate_global->__pyx_tuple[5] = __Pyx_PyTuple_FromArray(__pyx_temp, 2); if (unlikely(!__pyx_mstate_global->__pyx_tuple[5])) __PYX_ERR(0, 411, __pyx_L1_error)
+    __Pyx_GOTREF(__pyx_mstate_global->__pyx_tuple[5]);
   }
-  __Pyx_GIVEREF(__pyx_mstate_global->__pyx_tuple[6]);
+  __Pyx_GIVEREF(__pyx_mstate_global->__pyx_tuple[5]);
 
   /* "dmrec/rows.py":452
  * 
@@ -20812,7 +20848,21 @@ static int __Pyx_InitCachedConstants(__pyx_mstatetype *__pyx_mstate) {
 */
   {
     PyObject* __pyx_temp[1] = {((PyObject*)__pyx_mstate_global->__pyx_n_u_gbk)};
-    __pyx_mstate_global->__pyx_tuple[7] = __Pyx_PyTuple_FromArray(__pyx_temp, 1); if (unlikely(!__pyx_mstate_global->__pyx_tuple[7])) __PYX_ERR(0, 452, __pyx_L1_error)
+    __pyx_mstate_global->__pyx_tuple[6] = __Pyx_PyTuple_FromArray(__pyx_temp, 1); if (unlikely(!__pyx_mstate_global->__pyx_tuple[6])) __PYX_ERR(0, 452, __pyx_L1_error)
+    __Pyx_GOTREF(__pyx_mstate_global->__pyx_tuple[6]);
+  }
+  __Pyx_GIVEREF(__pyx_mstate_global->__pyx_tuple[6]);
+
+  /* "dmrec/rows.py":481
+ * 
+ * 
+ * def decode_row(body: bytes, cols: List[dict],             # <<<<<<<<<<<<<<
+ *                charset: str = "utf-8") -> dict:
+ *     """Decode one row body against a column spec (legacy dmdul interface).
+*/
+  {
+    PyObject* __pyx_temp[1] = {((PyObject*)__pyx_mstate_global->__pyx_kp_u_utf_8)};
+    __pyx_mstate_global->__pyx_tuple[7] = __Pyx_PyTuple_FromArray(__pyx_temp, 1); if (unlikely(!__pyx_mstate_global->__pyx_tuple[7])) __PYX_ERR(0, 481, __pyx_L1_error)
     __Pyx_GOTREF(__pyx_mstate_global->__pyx_tuple[7]);
   }
   __Pyx_GIVEREF(__pyx_mstate_global->__pyx_tuple[7]);
@@ -20877,39 +20927,39 @@ static int __Pyx_InitConstants(__pyx_mstatetype *__pyx_mstate) {
   CYTHON_UNUSED_VAR(__pyx_mstate);
   {
     const struct { const unsigned int length: 8; } str_length_index[] = {{0},{4},{17},{19},{1},{32},{1},{1},{1},{1},{2},{2},{23},{2},{2},{2},{2},{2},{2},{2},{2},{1},{9},{16},{10},{179},{14},{19},{13},{14},{15},{8},{34},{7},{13},{6},{23},{25},{2},{9},{18},{37},{36},{37},{28},{22},{33},{5},{15},{24},{3},{4},{10},{11},{4},{13},{11},{8},{9},{11},{13},{8},{8},{13},{5},{20},{12},{17},{7},{8},{8},{13},{10},{15},{8},{11},{12},{8},{15},{10},{10},{27},{11},{13},{18},{4},{13},{14},{31},{18},{1},{2},{4},{6},{13},{6},{4},{4},{3},{4},{5},{1},{16},{4},{2},{4},{7},{2},{18},{5},{9},{3},{4},{4},{1},{3},{7},{6},{10},{27},{15},{13},{4},{6},{10},{6},{1},{9},{5},{5},{9},{10},{11},{5},{6},{6},{10},{3},{7},{3},{3},{1},{3},{4},{4},{4},{4},{8},{5},{3},{4},{6},{6},{2},{5},{3},{6},{1},{3},{6},{7},{4},{10},{8},{1},{5},{6},{4},{6},{5},{4},{6},{7},{3},{4},{4},{5},{3},{1},{5},{7},{5},{15},{32},{3},{7},{3},{11},{7},{6},{9},{8},{11},{9},{1},{4},{4},{10},{5},{4},{4},{5},{14},{10},{6},{3},{5},{14},{6},{3},{4},{8},{7},{9},{4},{5},{3},{6},{4},{6},{4},{11},{4},{1},{4},{5},{10},{14},{6},{3},{7},{7},{4},{10},{3}};
-    const struct { const unsigned int length: 11; } bytes_length_index[] = {{0},{2},{2},{2},{2},{2},{20},{61},{197},{190},{474},{209},{172},{73},{201},{112},{168},{103},{177},{244},{1277},{132},{9},{242}};
+    const struct { const unsigned int length: 11; } bytes_length_index[] = {{0},{2},{2},{2},{2},{2},{20},{61},{197},{190},{489},{209},{172},{73},{201},{112},{168},{103},{177},{244},{1277},{132},{9},{242}};
     #ifndef CYTHON_COMPRESS_STRINGS
       #define CYTHON_COMPRESS_STRINGS 90
     #endif
-    #if (CYTHON_COMPRESS_STRINGS) == 2 /* compression: bz2 (3185 bytes) */
-static const char cstring[] = "BZh91AY&SY\315\352\014\203\000\002\214\377\377\377\377\377\377\377\377\377\377\277\377\377\377\277\377\377\375@@@@@@@@@@@@@\000@\000`\014_t<{/^\354\217M\266t\003\240\000h\000\317U\325\030\001\365g\000\310\204%4\r\000\r\014\2004d\000y42a\352a$\000i\3514f\240\032\032=M\001\351\006A\220J\020\232h\000\232\032h\232&\324\364\232\231\03254\007\251\246L\206\232\032\014\232\000\000\000\000\3204\003@\r4\004\222 \000\000\000\000\000\000\032\000\000\000\000\000\000\000\003@\006\t\021J?LTy54\006\200h\3204\302\006\2311=\245\000\320\000\006\020\304z\232hmM4\365\000\000\021\0214\002\003L\230\214\200\323\t\204\300\310\004\000\032\000a\030#F\000L i\246M\r\030\022Jh\332L\223(\325=O\324dL\323&\2400\t\264L\232\003M\000\0000\203\000\230\214\236\240\310\365<\240yOSD\237\036}\3656U\230\310\325\264\001S\037ZG\360\037\312\027\364\217\354\331\r\250\177\204j,\332ug\014A0\300\263\260ww\200\251\025\r\006\177d*H\204\230H\002\004\005\217\376\244\217\013\002L\310C\014\314\201\334\034Oj\264\236bC\216\2358\016/\371V\025\212\272\321L\324\221bEqTW0\014\311$g\"\"&M9\212wEF\205@1y+kK\032`d\303\014\300\301d\361\027\000\030\230fBL\302wv\0233(\336N(.d\344S\213&M\3009(Y\004@\2752\024`n\243!\020\022(\210\301\014+\014I\323(\200\222I\002@HZ\302\314 \020D\010;:2\260s1\352\200\031\200\031\216b\003\223=\242Q\020\223I\na\246\336\263F\223X\302/\202\242b\n\203\322g9\352\320\270\265+K\0241\264\254\t\tQHO\211\0201$\343\216,\037\033\010q\304L\224\211\004\326\204\226K\247x\314\324a\200j\024(\031z2\312\220;\017}\370\321~I\016\2610\231\220P\231\n+\242\212\355\222nYX\274\341L\036\253)\r\002\023\324\313Z\301\047dkX\344NC\2735\320.\r\343\205\354\033\247\235\017\274\365\374]\245u\376\355\035\030\023\367yO\\D\352\301\r}\204\347.\242\351\316\016\323\210\324Q\047I,\256G\267\t$jr\254\007P\276\323I\315\002\356\216\3246\201\230\235\2074NcHW@\354\030H\220UQ\\\273\304*\263\013XJ0\024\224$P\265PC\206\362JQ\211\024\242\254\222=\371\361\223\275\201\\ ;\240\246\267\352yr\236^\356v\332:3UQ2z\263\216\260t\036\377E\314z<7n\364\252\273\362""\347\353\327I\351\317{\251\347\353\367-\345\016\256\177T\035\355x|\r\302\316\212\375\217[\253\332\333\316\234\267\367\372tG\210\226!bu\366 \371\201E\007\267y\305\010B\310\274@\262*\026U\276\307\263L.\t\244\246\211\253JR!\020\212\214O\243\312\317\241!I:\177\217F\354\267\007J\345\\\002\004\021\"H\254U\327\016!2\226Y\363U\344\232\026\250Y9\327\\#\332\355\325\231\346g\007\357m\264T\336|\372A\263\033\360\321\357\255F\r|k)\304\345\047\021\227\257\335v2^\327\202`\024t\304\030\021\350\\\320\030\323Ra\264\207DE%hw|x\201\020\210F%\2634\267\023\341`\233>\341P(P(\265?o\006\277\201\274\354\320\253N\354\305\211b\027\037%\205u\230a\222QL\013\356\343\370\320\264\225\232\332\213\364\3728{?\305/\262\253\357\340\361\366\201\263\371W_\024\347\373z\276 \272\355\352\264\366i\316\222\245Z/\204|/\036\255\306\241\030ji\234\247W\262\253U\312HF%\240q(\256\222\025g\273M\300\2034\ta\227\2618\200\350\264\025$\2660\035\016\047Hz\016\260\r]]7JHJA!/\322bdI\254s\222%Nr\023\353\343\331)\322\230$\325\343\2030\3143-\017\255\221$J\007\221\213\n\241\346[\031\224\271\020\271&\363\334\355\023\277\251vA\020\300\242\003\217\300\034L3\222\227\373\n\014+\213\r0to\276\273 \361v\n\342okJ_\330\305\365\351\270Y\342P\241!\376[\007\255\351\276\036\334\356\241\313>\372\241\236\347!Tm[*\246\270\315\253\031\017\r\356\216\017DV\2445\221|\035\210A\203\303\351\2429!\350\"\371\023\033\274\374iH\311V\271\207\271\037&hb\n\217\213\355#\254\024\201\nQG\270\202\316a|\323\320A\023\250\330\211\334Ci\310w4\032\016XA\310\302w\341\315\321t\021\306\373\254\337\241i\350/\217Q\247\314\353\"\263\247T\262\217\245\237\210\263\211\325\273$\3115\355\211\2566\035\016\014\251\202a\026LH_\307\240\342\3621\333:}\r\345\275\221Dig\047\326\226\332\276)\300\252h+o\332\211\264\023i\266b\245\"\277)\\/\215_s\003!T\025\256\332\204\331\337\333\234\324,s\312\t\r\366\331\030\306Q\205\010\331)\234\316\266k\250h\266Y\031!\313^\373\205\027\233\025\363\331\261UVe\345\265t7u\242\257B\200\204aLA\244\201\223\371\357\204\325y `]\014\202c\325\307\206\372\330C\375R""\347=\024\266~\312\256\2717\020^HN\226/\006j\317\032V\235\322\225\311\272{\257\237\004\350\267\025\243\005\342\273\025\2245\342\3059Oj\002\223L6\024MN\252\220\363\026\253\372N\224\342\234L|\330\366\235\233\322\331\221\352\205\234!\213f\371\241\007K\342\3510\365\371\014\335\213\202`\230&\t\337\312\263\276\232\327\267J\372G,J\273j\250\307\257s#\002\252\210\252X\212t\027\317\030\344D\236\337q\232\202\262\362\301\316\344\261\357jM\252\234V\234\032\215\266<\304_W\301\321\322y\047>\025\371) 2+^\367\035xU\207[\351\355\367Bl\327d\332hc\004!2\006\211\321\346vr@\353\016\276E\346\331Y\344\266\336\331\031\205\374\024V\031\273\224\204\306\211\242mqd\210\247]\241\262\004\244\312S>\245\252\202w% \260\274\330\222\346\022\3024\250UC-\217r\245\261p\220\022\2542C\233\237\212p\355\247-F\373\266\275\256KQE|\360(\325\222\273d\350M0\266\272\334\014*\340\374\022(\3170z\353\251\2410\240\264\347;\252\005L\360{\205\047aK\225\220{2\314F\227\304\272w\227\365O\035V]C\362\232\025\200\365\026F\266\222\317\356\323\\+\223J{\204\271C17\\\257\303?\025\344T(*u \250\216c\312`+\2478w\244OJ\220\222[u\nyK\272\365\022\241TO-B+\005MZ\357}\265\354\311\r*}l:\246&\315\036Q\340\262W\276m\223\047\005\271a\360\303\312n\274\ng\261!\377\271\206\264D\344s\003\274\231\375:D\200\345A\220T\200I\010\306B\024\231:\307J\204x\304\337\001\2128V\310n\267\231\300|\310\312\270v\253s1\350\217\032\031jB*\250\324.\213(\267(\251\302#\350\343KV\n\277/\207(x\347\272\366\262\240{\002\212\0348\031\201\2714\341\274\337\262\272\312{\214\0334\332\016z\315\025s\231\314\365M\215<[\r%)1\235=zz\225X\323\016\350\026\332\027\242\025N[Q;\263EQU #4\323\357{\267\312W3\312,\255\363\276\227\350\206\200\232\032\006\211\241\272}\266\246lW\225d\312\253\331\036\352\240\341\302\250\252\321\204\314\311\024K\343\340\325\2676\256%2W(\253=\017 T\333\242\3036\327!a\007\020\036(/(\316\357\005B\017\233:/\234\256\2524\005$\351\346\234\306\222\214 \256\276\245IP\303\302y\270\315B\321{\234\323;\336\2241#\246\207\277\202pA8\034\016\t\324&\353\2760b:\367\203\321Ne""\273u\240\364\047\353\2357\373\024CC\320f\351\260O\n\206@\231!\220j9g\356unq\225\230\352\363vM\r7\347<\327\"\\&\362\363\020J\026\345LB \221\010\313W[N\266 b\200\313\022\256\006\253\227j\372\212\330r\225F:\231\022a;N\220>\r7\234w\0078\317\255\254\265\017@\363\221E\000\002H\021\333s\367(}9\n]\004\301\350\364Q<\344}\205\327&\210h\006Q\250\332#f\334\375\n{\273\361dJ(\246\216\312\002\376\230\207EW \242g\205?\037\247\270/i\227(\2261\3053\232\302\006H\343\303\202\204((\304B\t\"O\236\200\255\246I\262\320\217\255\334r\006\333\372\2745\336\\Z\356\210\203\353b\310M\264\"\010\202\010^tbB\247\3549aU\242\312\005\256\247\017\010x\202\032-\nm]\r\177\233F.\r@\340\036\226\030\\Q\375\270\034\037\020PC\200K\224\201m\3222\277\327T\222\346\024>\003\254-~\243X\343\353\257\330{\317\202]\270\3332\310\242Q\003@Q\251\330\373\202\362!\341)\024B(\255\302\204%HY=\362\270\205\3737d\372\353I\202\307\333k\333\331\355\t\375m\305|\237p0\351\364\2338!\r\224\340\322\335\351Sk\\A\262\263\002\333~?\2344\325\321:_-k\212\273\205\"Y\032\013\306\252\030\200\013E\010v@\013\210\032\342\215\010}\3409\261\241Y#\033V\220\210-kq\017\033dqq\255q\307@\253\311\266\222\200\350!\314!\307E\302\027c\231\200\362\366\366\032\343z\203\\\354\\y\245\265 \031\352[\240\200T\322\252\007e\000z\010^\266\340_\313\334\004\350\231\030kC\213TFr5#P$\215\036\240}\344\022\224\224\243J\240k\\\302\213\017\311\302I%\001\rk\253dJ\346\315\010\230\025j#\033R5X\344\315@4\302J\331&\231\"@\331Z\032\342\"\371M\354\026$2\200\252\252u;\306L\tTe\005\013+\220M\363I\\\n\254,\263\223;\374\r\313\035i\025\226L\301\316C\245\327alSz\355Ya\233%\020Y\214\234\266\"\255\233\0275S\2413\345\201,\314\025\261.`\271\241,\2702\027\2061\r\205+\263\271Z\255T\005\350\362\373\256\212\000\335h-\273:\330\260\037\031\254\373\002\304\213[4X1\352\306\n,\256i\220[S\344\204\327\254*\327c\314\241\300\251\t\220|u*TKh\\\3671\342\nU\310\252\264\362<\250\032\327\252ui\214\312KL\325\313\031lW\020\304\303\360RLqk\370\332lF\273=\235I\363\351b\343\245+]\001\r*n!an0\2361\276\330\372\314""\nQ<.\306\242\224mb^\263K\251i\006 \240r\261B\345O\240\r\037E\345\002\026\203zC\321\325\035\337\325\026\003\224.\322\036\302-\310\0179\307\207[p\204S\223\004p\302\313nY<\342\016f(\377){\017\031\220\200\200\351h\270Q\276\345a\363m\341u\2173\230\213\306\366r\223\216\262\021\232\022\275\371\030\033vqY[[\205\303\277\363\323\276\030\330\t\317\357\357\205\366/v\033\305.\274Tb\2703\2753l\276M\355e\330\3534\006\241\340\036$\007\246\230c$\200\334\036A]\213Q\323\236\007\227\234\356\341\337\345\276\235\363g4\345g-\005\002q\271aF\361\047x\025\252\306\365V\261\266z\302\356\362\2357v\245\355QJ\n8\271\224\357/T\253\033,,\025\233\302E\025\263UA\246\264@VkT\330\322\227\006\312\\5EL\2651.^\250\005*\313(\311\006(\314,\2040\220\024\244\231\222a\031\335V\036\231\021\236M#\361\255f\245%\031(L#\242\222\272\033\316\227%\344\233\232\320\0007\006/*\353\212\251\212\244i\202\247Q\027\316\2573v!\256\210R\212\214\263L\241\335\205\006{\177\305\334\221N\024$3z\203 \300";
-    PyObject *data = __Pyx_DecompressString(cstring, 3185, 2);
+    #if (CYTHON_COMPRESS_STRINGS) == 2 /* compression: bz2 (3206 bytes) */
+static const char cstring[] = "BZh91AY&SY/\341\215\305\000\002\220\177\377\377\377\377\377\377\377\377\377\277\377\377\377\277\377\377\375@@@@@@@@@@@@@\000@\000`\014_t<{/]\331\004\333\000\000\0004\000m\321\352\214\000\372\267\000hB\"\232\006\200\000d\r\031\032\006\206\236C44\3644\222h\320\032~\251\2434\206\214L\236\246\2324\364C \310%\010\023@&@\323D\023jd\324\304\032\232zOS\324\323##\020\323#M\000\000\000\320\320df\240\032\000\206@\222\2204\000\000\000\000\0002\000\0004\000\000\000\000\000\006\201\240\t\020\210\250\236OJa4\006@f\220bm5\006L\236\211\355(ha\000\006F\206C\324\017P\323\032#&@\010\246\246\202hd\320\321\211\232F\021\241\241\200d\321= \310\323@\310\311\264FF&\0010C@\302h\032\002IL\236I\222\236\211\252i\35214ze4h\320\006\206C\010\320\310\000d\000\001\246\021\211\240b\0314\332\236\220\244h\325\311\233=\372\007\273d\002\346>t\216\260\177H]t\177f\300l\313\374\036\342\375\230,\350\301\000\206@\316\310\356\357\010V*\032\004\376\302\025\224\205\230XD\204\200\276;)#\375`I\231\010a\231\220D\004\n0X\025\332$A\n\024\001\002\377\224\302b\234\321m\252H\275\"n\254\261`\031\222H\333!\304T\252\203J\270\272{\027\000\306E0\232Z\023\003&\030f\006\013\353\244b\000i0\314\204\231\205\021\014&fO\221WA\213(\035@\36336\302\314\242\314h0\302\322\207P\033\231\2044\r\246\211\201\020;\227K54\r\266\330\2206Z\305\240`\306\202O\002\224\326\0219\026\304\014\200dY\020D\316u\245\271hn\033eA\016\";\250j\234.0\223\340\250\230\202\240\364\213\234\365k\356K\022\325\014n,\002\201*)\n1\034\014R\202\010\026h\320\302 \201\025)B\201U\255E\251\215r\031\232\3140\rb\305\203>\2753\320!\210\313-\010\313R\204-&\0232\013\025%[)\246\313\211\246k;{\r\323\032\342\365Zi\032\004\047c-\253\004\276nG9\216%\004;/\\\274\227\267\014\033\347\270\241\245\243\257\336O\305\272v\333\245\247\246\361\376\356 \334\020\237\0102\257\272\236\304\331M\211\341\237\342\204\254\246n\232[d\317\202\023IV\345X\016\245|M74\013\371<d6\201\220\235\244\351Kto\\x\365$\227.8\205\024\352*\326\210\251\047\034L\025\006\226*\346\005\014)A\024\rj*;\216\223\253\350\217f\336R""\210\274\047)\021\010-\374t\315\345\024\341\315L\356\035(\327Y\024\365h\035h\350=\377\047\320{\207rg\237\243]\376\326\357b\312\217J\215\016\253\253\330\350\273\263\016\307W\332\007x\274\236\353p\344\257\331\372<\376-\2754\351\337\334\346\315\036\"d\205\251\321\324\203\342\n0N\355\334\nR\225\357\016\005\356\245}\336\016\215\213f\304*\222\252*\260-g\007\007N\347\311\337j\330\240\250\241G\273\257\216\234\004%\212\234\202D\221B\210\230\2479x\345K_\177\275u7f\265T\336\372\316r~_2\355\246\363l\035\\0\262\266\347\337\335\006\303\345\233_\365_\213\007\363\241\262TY%C-\257u\267\224\236\367\221(\032WN\342D#\327u0\245.\276m:~lQ\016,\025\003\235\3368\016\016\016\345jn\266\365\3613&\325\304V\n\212\202\244\366\375\377w\371\373\253\340\310\033\277^\224\261,\023\314\327\001\357.\273]\021E\004\366\274\316\016\231D<^\332\177\037\261\207\271\357&\213k\321\243\203\307\334\006\317~\3139S\247\370s\374\261u\335\317q\356U\225Ej\366=\315\260\337Q\033[\233Da\264\315[%\265\357\352\325t\333&\t\264\221-\313\273l\235\367w\255u\322\t3H\246m>\305\\\010F\000\255E\330\314B P\221\026$\227\007\275\357w\3359\2419\204\304\321\234H\242F\3279$V\347!F\276^\251\320\225A#f83\014\3032\322\373\031\022d\340x\330\260\252\036U\322\212\227\242\027\244|\347;4\355\351]\220D0TAv\372\047\255s\325R\277\004\207\022\365\340\350\301{\217\364\347\223\341?\362\330S\337T\256\205\205T\306b\321\"\225\t\217\362X=\217I\360\370(u.Z7\327\014\2679\n\345r\333]VJ:q\230\360\336\351`\364Ej\203Y\047\301\330\204\030<\217I\021\311\017=\027\306\211\273\316\306\244\224\325l\210\367#\346\315\014AQ\362}\304\265\202\220!R(\367\020Z\0144F\212H\"s\233\021;\010m8\216\351A\240\345\204\034\214\047n\035.\223\240\2167\337n\374\313\217=|:L\376\207A%\2419\347\252^\206]\342\336S\237v\244\324\232\366\310\327+NG\006\252\240\230I\223\022\0329y\016W\222\226\332\023\353o.\352\222#O)\276\304\272\345\357P\005q\202\266\375\250\233A6\233bV\244\227\326W\013\341W\336\300\310W\005k\366\241\034\264u\345\032VYj\202C}\326\312R\234\241J6\2452\213\256\215\364\264\233V""\243R\034u\357\274QzX\263\247f\305UX\257\035\253\231\273\001\361x\360r\022{\016&\2429\337\007lv\226\255\303\004T\254u\0259\245\336\204\241\376\252s\236\212]GUw\336\233\210/\024(KW\2035\207\205,N\311R\352nn\313\350\3019.\305i\301yWb\262\206\274X\253U\027 )\030\215\2051\253MhyK^\216c\2319S\224\307\313\227Y\325\275.\212=P\267\2041l\237\030A\323\364\363\210\365\371\314\335K\202`\230&\t\333\325a\333Mk\327\235\234\303\226E}u\326c\321\271\221\201UDU-E9\r\024JZ\211\024]\360\262PV^89\334V]\255)\265S\225j\301\251\333k\314E\365{\234\234\307t\351\341gu&\006\242\305\355r\353\302\274:\037W_|M\232\355\216y\230\301\010E\0034\344\362\272\270\240t\007G\023A\266v\367[o\\\314\203G\005\025\206n\305A\0234\3156\270\266d\223\242\340\331\002se*\243J\327IC\222\240Xh6$\372BxJ\245\n\351e\265\356T\272N\022\002W\206\244:\\\374S\207]Z\264\233\357\332\366\275.E\025\364@\247N\245v\312\020\214E\271\327`a_\007\340\222Fy\203\327]m\010\212\013VT:\260T\313\007\270R\206\024\275Y\007\263,IT\371\027\320\363G=\022\323m\364\277Ta`\017Qfki\255\036bk\205\223i\321x\227\250d&\353\325\370e\336\320IB\222\267T\n\210\346<v\002\312\262\207je\025)\t\245\327\322\247\216\273\264(\225\212\242y*\022X*i\327\241\367Y\263R\031\326\373\030ulG$yOr\331\350|vE8-\353\017\224\036;t`UE\251\017\375\322\032\321\023\3057@g\254\375\372\265\302\234\016\343\206\r\261K\270\232\275\336\215,,\252\330T\030\255\256\3247C\314\240>(\312\270u\253t\230\362K\226\226Z\320\222\2525+\232\316M\306Jp\220\372yjk\001W\327\341\306\036\032/\320\326\326\017`QC\207\003 7&|7\233\366YaWa\203f{A\317X\311\\\346s=ScQ&\3039\316leWF~\245v\264Gr\013u+\311\n\350.\254\241\331\"\250\252\220\021\2324o{\267\316w\263\312m\261\364>\247\346\206`\231\231\206i\231\272\215\267&LY\252\302*\253\325.\312\240\341\302\250\252\322\204Y\222H\232%\334\323\267&\262ESW(\253E/ V\333\244\3036\327!i\007\020\036(/\031P\356\345b\017\216T\350\240\262\272s\005&\352#A\215E8A]\242\265I\322\303\302\210\362\306\225\247C\234\321w\200\245\211\234\324\275\374\023\202\t\300\340pNq7_\363\003\021\332""\036\017E:K\266\353A\350Q\321Bo\366i\206g\236\315\315h\236B\206\240MHj\r\047\034\276\036\235\3165[\216\237/da\236\374\250\215\350\227\211\274\320b\tJ\336\251\210H\022A)\351\350j\026\324\014P\031dW\300\323z\355_Q[\0163\254\307K\"DN\263T\017:\332j\235\252\316g\324\324n\321s\327-\223&\000fa\033\236gn\307C\024\315\317h\026\266\263K\352k\333{w\r\020\302\023U1\r\037u\276\274\256~\r\002\315&\231\032\031g\230\027P\007\364\321*\021\236\200B\372}\255\004\307V\226\021)L#\313Z\210\014Qx\375\353D\t\313C\033i.C\n\351BJ\317+^\317\211\3115\343[\313y\367-x\244I\371Af\227\320\321|Fa\352/\327\026\241u\217(\210\243\222\310\364\341o\267\247\3125\304\242\027\307\327!\377\235%/F\244\211\017c\014.R\3768:>aC8)D\323\024\022\341Y\377\256VC\210(\373\3070k\n5\356\230;-\237\304xe\333\002\3702\224\225T\233\020p8]Q\360\245p\334\313\226K\227n\034\241\272e\234p\035\311Q\356^\022\345\013\212)O\266\333\271}~\006\026\341+\350\373\224\275\\\031\263\240E\026#\363F\357Q\026\265\301\006129\322\343\372\246k\273Ka\364\326\231W\211M\245\010\312\243\032\251R\300yh\225\252\003\342\220\364\214\254\352\204N\246Wf\324\304;L\242KZ\334U\306\3254\261\2553\216\304\3573\256\333\221eDN\022\261\313q\227\203\237\201\351k\352C\343r\3155\251p\322D5(\014\344%\350\230\025u\353\001\3410\032a\366\245\227\223Y\254\002|\345F\026\260\302Z\010\312\246\314h\004\221\233P\ry\003\210\334F\262C\013[\024F\217\3520I#\2002\206\332X\016b\345|J\t\026f\245\325\215\02292\214\r\200n\\\222\312s\214-\313\013a\t\332\222\350\010\244\047\000\210\210[>R\222\355\310<\341\0029\206%\372\233\230\t\021\365X\305\237\376\005j.\374\210\253\005(c\014\265\261\224K\235.\177o\321b6\024\270\246b\304\204S(\321\"\265\264x\022\265\317\035\211B.q\246H\265\242\347_q\t\241J2\211\t7\266\241\255X\3014\332M\266\311\317\005\355\275e\231vDA\261\224-\210E\"C\224\"(\366\243\004h\346,\244\026P\263\037*\360\212\325\324\322p`$ u\013\327V\255S\262d\306\261M\017R\256B\252S\203\330c\272\3065\rP\014\232I\001V\230L\244a\005\035\376E9\222\230\233\370\312\2125\2639X4(A\211L\340\233""\000?\005F\020G\327HP\024\276\364\366\324\020\214\362YK\014\360\346\302\271V\266\014\3060\205\022\310\304\t\221B\210,<\332$\016\212\273\201H\260\221\200\301\300n\221\272\216\030iE\200\263\334\316\350p\006\236tP\310\n$\227\004\217\3140C\330\314\371\356\363\026C\"\0101\373\035\"\364\354Y\352\365\263:\230\305\177\3324\350\350_\035\3428\206X:\367D8\027j\350$;|\336u\326l\034\220z\264M\244*\002\0146;\305e\317!\033\222\246\250n\233\223}\236\252M5\202!\340!\034\004\275@\2049\300~,\223\337\021\274\333}\372\246\303\311\303\237\310\320\331_6\3713\225D\326r\2069\034LD\330\245yn/ \207\205\227x\205\213\327\2512\316\\\231!\246\035\203:\006,;Ne\245\334=\240T \202jR\201\263U@\246\264B\026kT\330Q\016\202\304:5EL\2650\016\036\251\020\202\306U\226\004P\2302\212!a\010Y\023 B\263\2710\364\312\254\362\202\225\360-f\242\002\262\322L+\251\000\351/\035n[\305\233\232\320\210\202\344`\362\\\343jb\251Z`\021\2531\206%\346n\305\265\321\004)V3LQ\335\222\221\254\177\342\356H\247\n\022\005\3741\270\240";
+    PyObject *data = __Pyx_DecompressString(cstring, 3206, 2);
     #define __Pyx_DecompressString_LZSS_UNUSED
     if (unlikely(!data)) __PYX_ERR(0, 1, __pyx_L1_error)
     const char* const bytes = __Pyx_PyBytes_AsString(data);
     #if !CYTHON_ASSUME_SAFE_MACROS
     if (likely(bytes)); else { Py_DECREF(data); __PYX_ERR(0, 1, __pyx_L1_error) }
     #endif
-    #elif (CYTHON_COMPRESS_STRINGS) == 1 /* compression: zlib (3270 bytes) */
-static const char cstring[] = "x\332\315WKw\323\326\026\306\304\t\001\2346v\034\002\224\364\312\t\020\240M\210\363\202Ks\333e\362(\341\246\264NB\241\245\\-\331\222c\021Y\262\365\310\203v\335\325\241\206g\250\241\206\032j\350\241\207\014=\3640?\201\237p\277}$;\311\205\325\301\355\340v-?\316\3219g\237\375\370\366\267\267n\315\316\311S\266S\327\224W\005\375\350KA\325\355\327S\361\203\322\221\255X\361\243;w\205iA\223\216\014\307\026j\252U\223\354r\365K\3014\016\004kO\255\327\025yz\346\376\354\354\314\354\341\3344\035\0234E\337\265\253\202m:zY\262\025y\371\311\362\306\262\274\\Y\256.\253\313\215\257\237|\263\251Z6]\371\232\017\370\317\252Z\266_Gs\231\206\317\014\010\262\253\222-\254\034\331UC\027TK\220\025M-)&DjG\202e\233\330\247\230\264I\027~X\373az\341\341\202 \351\262`*o\224\262m\t\226S*k\222e)\226`T\204\222\243j\266\252\013\366Q]\261f\204\215\212\000{\004]Qd\3016\204:\366\235>`W\025]\260\024\233\006\302\224\244\353\206-\331\252\241\2138\256\352\273S\202\254\232\270D\335W\350\364\272\244Y\312\314\367u\332!i\221-\275\031\267\211\374x\362\210f\333J\303Q\364\262\022\355\356\315\270\337_K\262,\342J\245lhNM\357\372^6\240\031\036\013\0255R\014!\220UK*i\212\\\203:\3671\267f\352G\212N\217*\352!l+W%\223\254\263\005E\227\037\t\267\254\370q$\370\364\302nY\265\242\223rM\261%Y\262\245\223\020\352\206pV\027\016\202\310Q\330u(\330\222\252qDT\r\263\027\025Z\354\311*\251vM\252\177t\217mJ\272%\225\311;\\\220m\030\270@?\352\336\271\257\032\032w\277%\334q\364=\3358\320\205\310\016\212&)\357\350\226S\257\223X\231\003\263w\253\205\270)B~\326\261+\323\017\367%\023\330\354Y\335\233\036i\206$\237\030\013dRPVk[\306\301\232i\032\346\372\306\313\265U\361\305\306\352\316\023\212\346w\205\227\342NacS\334\336\370y\355\273\265\235\202\270\361ls\343Y4\334\374\3761\377\177\366|s\223\017\266\326\236\256\255\354|\267\361\354\344L\027\010\335\250\357l\235\022\270C\371\047\212?\034\035\342Kz\210\317\224C{K\251\210b\214C\254\212\"G\252\270\253\330\252\255\324\350\201l\224\351\257\002#\350\277&\251:\377\207\047\242\27541dG\343\307k\246!*"":rH\341\013\272T\343\217\353\246R\227L>l8\222\326}\014L\332t\005\000)+b\024\025K\224kb\3050\201\004\032\351N\r\271y2\232Y\326\2142\362\342\353\231]EW\016\353\246\310#&\232\212$\213\252\005!&p\244\352\212\030!J,#wU\304\014\niFI\264\260\241\267\266/i\216\3025R\355\243\263\263\017\356\221\254#\275\254\0323\275\013\254Ri\266\004\003J\352.\022/\202\241\310qa\225\014Y\345\277G%\303\320JN\205\322\217\247`\0312\325\022qM\254\003\251W\256R:\321\027\324PV\313\032\251\0177\003\277e\245$\225\367\312\232a)e\315\021\201AU\206\237\360\261\312\266\251\311p\035>jM\322\"\047\306\256\244\014\356\215>0\345d\211\334\246\235\232\356\317\021K\312\260\310\266x\356\317P\356\313\206\203\364U\024D\200\323d\0059\025%|\344{\243R\211\006\226\3726\342\007\321\006\240\264\n\360o\363\237\005\376\373\260b\0325\221\373a\267\264\027+\003\250U\225C\025.\304\047\217\357\034\276\013\370>D4\2710B\242\265\247\034\355\251\272\0349\r\001\2625E\3235\343@15\253\244\021k\327k5i\267&\231{\n\260sHJ\021F\351\033]\311GHL]\027q\257\316\021L@\324\371\252N.\205Bv\0043n\252Z\206\020|f\361\2353\3406\212|\275.\251\246\025\047w\035\314\246\325\253G\226\n\007\213|\213\365_\323\017\274_7\3521\306L\351\200\3036\"\014\244\210\206x\233\212\355\230\272ih\032\254\327\024>\300\375\335\177 \204\017\353\322\256\202\222\242\350 W\031\017eD\305\321l\316\201\226\272\253S(\254:n\341?b\227\270\200O\254\037\250v5B*\034\307}\307\177\000\270C\221\210\0223\007!vj\2345\361%\277\361\177c\217\377\221t\033\316\262\253\300\007N\321AU&\326\214\n\231\243\253\rG\257\003\272\"\305\334\261\024y\037\351e\361\024\213\362\014t \235\214\350\002>\303\026\023\0372u?\312\tb\351\023\246~\253\326\335\"kxi/\357\047\332\3472\354\256\227\357$/\273\217X\221)\336\234Wl\237\313\262\r\257x\214g\363\256\314r\354!m\270\360\273\343\256\270\215\316\340\247\256\205g\363L\366r\336C\177\336\227\350\360W|\272\344\247\351\360SOz\2379\327?\370\273\355.`\363$\004\227\275\021\257@g\033\235\344\220[\214G\027\335\021\267\200\031\204[\356$=\036f}l\216a\220f\031\266\350\r\372\t""\332\372\026\312\336\361\247\202t\264s\302-\274\0378w1\315\372\331\026k\320!\354J\271kl\204\025p65\314\222\3541\223:\251O]\023b\362\235\341t\047\225fc^\302K\177T\362\235 GF,\262\363Pv\307\203\021\243\354\027\377j\220\3065\334\214y\267\314\322,\327\031\374\304}\303\245\300\210m\226`\\\241\003Z$a\016+\234\232\017\271/\270\026X\260\311\246\343\301\313p\007)4\307\266\271\220T\206\335\363\n^\221\366\376\310\226\275\206?\340+\301B\320\010\023\275S\221\343\037Cd\006>\227\310\334\236\016\024\037\t\267\256y\031o\321\357\367\267|+\230\010\n\244\375k\377~\230\246 \\v\277`\377\362\363\376z0\031\024\003\211\304\375F\202N\211\031f\003L\367\013\376N\220&?\214\322\245\031\212\032\254\2771~\234$\367&?qqv\320\355s\037\020^(\226)w\225{\000f\315\2213\310\335\007\\\303\324P\357\341qj\224\275\360\376\3517\202TX\350\244\306h\225\266\225\020\200\013\276\035\344\371\346\010Ry:\265\210\330=\301\201\303\200\357t\330\n;\360d\1772\326nx4\366\335\360\010{\344my\226?\341\257@z\242\223\275\356\335\363\013\355[\3374\315\326H\253\320*\322\226\007\000\345#\277\350\277\t/5\047\232\205\316\3608p=|\315\033\363/\007\371`\263\231\350\014\177\006pc\347\242\227$5;\3311\334\047y\007\376.\334\245\206\215\343\370A\343\030\260\352g\317\275\233\336\256\3772\3709l\220.4\255r\351\271h:\351\375\002\224\246\010X\031\344\022)\230\363q\301\025\366\006\311\226\373Gs\253i\265r\255|\344\205=?\355\337\216<s\315K\23780\231r\237\"\027\037\370\271N*\313\326\333\327\277\014V\010\025\355s$\047\025<\t\013\021.V\331\005\306Sr\037x%Y\375\301N\230\016o\206R7a\017\220z\243^\331O\377\341\256?\222\261\312.y\271?\261~\2124\226\010n\227\334{\254\320\036\235\tJd\320\030\373\315\377*\250\206\3221\320u\036\251\275\316&\020\363\206\227\240\235\267\311>\257\337\333F\266B\230I|\021!\357<\273\t\020%\2161!\006\211\361\326\307\362\310A\036\251-f{\363^\311?\017\354\024\375J\3608\220(\204}q\366\215b\251\317\237\003\2542\301| \005V\230\013\027\233\347\021G8\377[\300\341\2747\341\255\362\323?\005r8\021\026\"]\277\ts\307\311.^\221\025\n\373\332\037""\3617\333\263+\010*\216\302Zv\021\244r\027QO]\007\374\346\001\236_\201\\\004\227V2^\276}\356\2527\344\377\022^\303e\231\317=\251\223\271\nk3\330\374~\370\\\377\247\234jn\343\376\311\310lb\346W\320\365Qp\212\014\316\222Q\217s\322l\034\327\355\373?r\233\032\344\302[\200\200\301=\260\036\336m\346;S\367\003\047\\\t\337\266\322\247\302s\212R\026\240f\"B`\305{\342\257\006\311`5L5W\232\215V\202\022\370\337\020\376 \274\025\0366\0330\244}\365\213`\231\306\357S\304\224\277\022m\304\344~\311\275\351\226H\024\047\224A\267\337}\036%y\344=\n\303@\034\004\"\256\\\360(\344q|\000\000\254y\3318\271\037\203\021\347\310\362\313.\034\207,y?H\027Yn\316]\342\334\376\201\356D\312i\226\245\322@ \242\220\177\005\247\330 \301\307\276L\014G\365\201\n\005g>\r\t\272\024\\\tL`\026k\0470\036\010\312\321#\242\372\313\340\274U?\201P\257\005\234\375_{_\370\257\261:t\035\003\021\3718D\334\006\035\226Y\203\364\374\334o\034\003\036\025\224\200\250\366\361\312\365\241\322\037:\307\006\206\351P\372\017\235\261\310\220<\327\332\327\356\005\367\233\334\047C\310\214\230\240\251\340V\242rk!M$v\3505H\330#^\210GA\2477\001\207\002O\323\211p\035\314\270\336\232\004a\246o\200\002\337\206c\315d\263\320|\365.\361\016\224D\372\221i^\037JL\022\326g\203W\315\301\326\340\273\344;$\332H\\\2238Ss\245c\324\016\023\237\r\361HG2\242\370]\367\246\211c\307\333\343\323A\221 \223r\363\244\365E\366787M\251\275\016\354_jO,\204\005\300\001\305\001\324Y\343\365k\n\ts\2735\320\222:#Y^\3213l\032%\263\337/v\013\205\343\255 \314s\335Rq\025\304\361\034\201L|\014\350\027\335Q\004\347\333\250\263\241\300\314c\272\302,\336\305\214\370\205\223\255\013\017\302\006<\022%\000G\265D\360\276\360{\303\035Bi]\n\306\302\2760\037n4\213M\2513:N\346\373Y\224\210S6\267\247\226Q|\2627\020\223l\234\346c(\301\020v\207\335Byy\023\360<\317G\001\314\273q\033\261\313\353\013\270\033\r\312DT\001(\305\323\264-\t\222\372{\324<\020J\246xXa+\342\263\215m`\272\013\034\377\335\362z\n\006\013QTz;\262D\231C\335\342K.IE\315\307\0263\251\322\216\261}\030E\355E\243{j""\300\323\220\260K\341\225\320n\346\233\034\010\371\316P\006\267T=\351\177?N\344\361\047\356F\211\375\277\035\237\214\032O\332\222\344a9\263\220\346\255\3516_z\351o\007\374\"\336\031w\206\263\344r c8\335\275}\033\344\237\373\350\355t~\007\350\"\302\234B\366\022\241\237\030\200v\202\222\r\r\254\227\213\232\tb\221\223\013\210\241\206\323\247V\2507{\214\200\321\3121\232\240\005\230MmK\261\223\375\214\247\301\032\252c\236\366\375\350-\243\313\032\010*\341j3\321LG\262bu\237\243R\256x&.\037\246B\026\337\267\312\323`\313wPyw\303b\2506\033\224\313\322\361\007\353\253\341y\324\023\023RoL\"\3237\2209\020\357p\315\206\322\354Jl\367\026\352\332\226\277\317\341\0353\325_\310\334\247\276D\355ll\314YS\317\256\331\315\271\346\363\326D\253\320\263\022\364=t\345/b\307\232\237\361\027p&\211\260)\341\\\270C\247N\331rv}\001a\033m\226Z}\255\205V\343$j\340\262%6\312$\220_\373:1\375\047\274>\271[\270x\221\267s\203`*\336\013\346\320\267\355`\257\202FI\246\0271(\316\037/\361\327\264(\227\242\267\217\230 \007\351m\217\032\257\245\250D\306t6t\352\215\204:8j\004#\002\036GO~-\314a\320\036GY\351\214R\317\205\237Z\220\177/D\357w\017\242\367\276\270s\351]4@-&\211\333`\"^\220x\206\017\240\264>m\337~\010\177\216\241  0Y^\325\340\345\335\360\247f\005q\275s\2673v\265\223\035\355\326.j\031\370+\006\325\320>\270\317\004K\323\313\030*\302\232\177\005\230~\321m\350\343f\231\277\033_A+\362\302[\367yK\372\314\273MN\343\305\024Tn#\024\324\234\365#Y\320fNzExo\232w\261y\352\322\250\216\345\377\003v\352z\362";
-    PyObject *data = __Pyx_DecompressString(cstring, 3270, 1);
+    #elif (CYTHON_COMPRESS_STRINGS) == 1 /* compression: zlib (3286 bytes) */
+static const char cstring[] = "x\332\315WKw\323\326\026N\310\203\000N\211\035\207\004JZ9\001\002\264\tq^P\232\333.\223G\t7\245u\022\n-\345j\311\226\034\213\310\222\255G\036\264\353\256\0165<C\r5\324PC\017=d\350\241\207\371\t\374\204\373\355#\3311\027V\007\267\203\333\265\3748G\347\234}\366\343\333\337\336\2729\277 \317\330NUS^\346\364\223/\005U\267_\315\304\017\n\047\266b\305\217n\337\021f\005M:1\034[\250\250VE\262\213\345/\005\3238\022\254\003\265ZU\344\331\271{\363\363s\363\307\013\263tL\320\024}\337.\013\266\351\350E\311V\344\325\307\253[\253\362ji\265\274\252\256\326\276y\374\355\266j\331t\345+>\340?\353j\321~\025\315e\032>5 \310.K\266\260vb\227\r]P-AV4\265\240\230\020\251\235\010\226mb\237b\322&]\370q\343\307\331\245\007K\202\244\313\202\251\274V\212\266%XN\241\250I\226\245X\202Q\022\n\216\252\331\252.\330\047U\305\232\023\266J\002\354\021tE\221\005\333\020\252\330\327}\300.+\272`)6\r\204\031I\327\r[\262UC\027q\\\325\367g\004Y5q\211z\250\320\351MI\263\224\271\037\252\264C\322\"[:3n\023\371\361\354\021\315v\225\232\243\350E%\332\335\231q\277\277\222dY\304\225J\321\320\234\212\336\366\275l@3<\026Jj\244\030B \253\226T\320\024\271\002u\356an\315UO\024\235\036\225\324c\330V,K&Yg\013\212.?\024nZ\361\343Hp\367\302~Q\265\242\223rE\261%Y\262\245\263\020\352\206\360\276.\034\004\221\243\260\353X\260%U\343\210(\033f\047*\264\330\221UP\355\212T\375\350\036\333\224tK*\222w\270 \3330p\201~\322\276\363P54\356~K\270\355\350\007\272q\244\013\221\035\024MR\336\321-\247Z%\2612\007f\347V\013qS\204\354\274c\227f\037\034J&\260\331\261\2723=\321\014I>3\026\310\244\240\254Wv\214\243\r\3234\314\315\255\027\033\353\342\363\255\365\275\307\024\315\357s/\304\275\334\326\266\270\273\365\313\306\367\033{9q\353\351\366\326\323h\270\375\303#\376\377\364\331\3666\037\354l<\331X\333\373~\353\351\331\2316\020\332Q\337\333\351\022\270G\371\047\212?\236\034\343Kz\210O\225c{G)\211b\214C\254\212\"G\252\270\257\330\252\255T\350\201l\024\351\257\004#\350\277\"\251:\377\207\047\242\27541dG\343\307+\246!*:rH\341\013\272T\341\217\253""\246R\225L>\2549\222\326~\014L\332t\005\000)+b\024\025K\224+b\3110\201\004\032\351N\005\271y6\232[\325\214\"\362\342\233\271}EW\216\253\246\310#&\232\212$\213\252\005!&p\244\352\212\030!J,\"wU\304\014\niFA\264\260\241\263v(i\216\3025R\355\223\367g\037\334#Y\047zQ5\346:\027X\205\302|\001\006\024\324}$^\004C\221\343\302*\030\262\312\177O\n\206\241\025\234\022\245\037O\301\"d\252\005\342\232X\007R\257X\246t\242/\250\241\250\0265R\037n\006~\213JA*\036\0245\303R\212\232#\002\203\252\014?\341c\025mS\223\341:|\324\212\244EN\214]I\031\334\031}`\312\331\022\271M\353\232\036.\020K\312\260\310\266x\356\317Q\356\313\206\203\364U\024D\200\323d\t9\025%|\344{\243T\212\006\226\372&\342\007\321\006\240\264\022\360o\363\237%\376\373\240d\032\025\221\373a\277p\020+\003\250\225\225c\025.\304\047\213\357\002\276K\370>@4\2710B\242u\240\234\034\250\272\0349\r\001\2625E\3235\343H15\253\240\021kW+\025i\277\"\231\007\n\260sLJ\021F\351\033]\311GHL]\027q\257\316\021L@\324\371\252N.\205Bv\0043n\252Z\204\020|\346\361]0\3406\212|\265*\251\246\025\047w\025\314\246U\313\047\226\n\007\213|\213\365_\323\017\274_5\2521\306L\351\210\3036\"\014\244\210\206x\233\212\355\230\272ih\032\254\327\024>\300\375\355\177 \204\017\253\322\276\202\222\242\350 W\031\017eD\305\321l\316\201\226\272\257S(\254*n\341?b\233\270\200O\254\037\251v9B*\034\307}\307\177\000\270c\221\210\0223\007!v*\2345\361%\277\361\177\343\200\377\221t\033\316\262\313\300\007N\321AU&\326\214\n\231\243\2535G\257\002\272\"\305\334\261\024\371\020\351e\361\024\213\362\014t \235\215\350\002>\303\026\023\0372\3650\312\tb\3513\246~\243V\335<\253yI/\353\3676{R\354\216\227m\365_r\037\262<S\274\005/\337\354I\263-/\177\212g\213\256\3142\354\001m8\377\207\343\256\271\265\326\320e\327\302\263E&{\031\357\201\277\350Kt\370k>]\361\223t\370\211\047\275K\365\014\014\375a\273K\330<\r\301Eo\324\313\321\331Z\253\177\330\315\307\243\013\356\250\233\303\014\302-w\232\036\217\260>\266\3000H\262\024[\366\206\374^\332\372\006\312\336\366g\202d\264s\312\315\275\033""\354\271\220d\003l\207\325\350\020v%\334\r6\312r8\233\030a\375\354\021\223Z\211\313\256\t1\331\326H\262\225H\262q\257\327K~T\362\355 CF,\263sPv\317\203\021c\354W\177\"H\342\032n\306\242[dI\226i\r}\342\276\346R`\304.\353e\\\241#Z$a\016\313u\315\207\335\347\\\013,\330d\323\351\320%\270\203\024Z`\273\\H\"\305\356z9/O{\177b\253^\315\037\364\225`)\250\205\275\235S\221\343\037Ad\n>\227\310\334\216\016\024\037\t\267nx)o\331\037\360w|+\230\nr\244\375+?\323\272<\321\234\270\033d\336\t=\003\227\334/\330\277\374\254\277\031L\007\371@\"\241\277\223\270.a#l\220\351~\316\337\013\222\344\2151\272:E\261\203\017\256O\236\366\223\223\373?qqv\310\355s\357\023j(\242\tw\235\373\001\306-\220K\310\351G\\\317\304p\347\341ib\214=\367\376\351\327\202D\230k%\306i\225\266\025\020\206\363\276\035d\371\346\010XY:\265\214\010>\306\201\343\200\357t\330\032;\362d\177:\326nd,\366\340\310({\350\355x\226?\345\257Azo+}\315\273\353\347\2327\277\255\233\215\321F\256\221\247-\367\001\315\207~\336\177\035^\254O\325s\255O\247\374\214\377U\220k\215L\002\346#W\275q\377R\220\r\266\353\275\255\221O\201u\034Y\366\372I\337Vz\034\027K\336\221\277\017\277\251a\3554~P;\005\312\006\3303\357\206\267\357\277\010~\tk\244\024M\313\374\232L4\235\366~\005h\023\204\263\024R\2134\315\370\270\340\n{\215\334\313\374\243\276S\267\032\231F6r\307\201\237\364oE.\272\352%\317<\331\237p\237 5\357#\246\2114\333l^\3732X#\2204{HN\"x\034\346\"\230\254\263\363\214g\350!\340K\262\006\202\2750\031\336\010\245v\376\036!\023\307\274\242\237\374\323]\177&c\235]\3642\177a\275\213CV\010w\027\335\273,\327\034\233\013\nd\3208\373\335\377:(\207\322)`v\016\231\276\311\246\020\374\232\327K;o\221}\336\200\267\213\344\2050\223\350#\202\3409v\003h\352=\305\204\010%\006^\037\313\"%y\244v\230\355-z\005\377\034@\224\367K\301\243@\242\020\366\305\3118\206\245>\177\001\370J\005\213\201\024Xa&\\\256\237C\034\341\374\357\000\207s\336\224\267\316O\377\034\310\341T\230\213t\3756\314\234\366\267\201\213\364P\3307\376\250\277\335\234_CPq\024\326\262\013\340\230;""\210z\342\032p\270\010\360\374\006\010#\270\264\222\362\262\315\236\to\330\3775\274\212\313R\237yR+5\001kS\330\374n\244g\3402g\236[\270\177:2\233\210\372%t}\030tq\303\373\334\324\241\240$\233\304u\207\376O\334\246\032\271\360& `p\017l\206w\352\331\326\314\275\300\t\327\3027\215dWx\272\030f\tj\366F\010,y\217\375\365\240?X\017\023\365\265z\255\321K\231\374o\010\277\037\336\014\217\3535\030\322\234\370\"X\245\361\273\004\021\347o\304\0371\327_to\270\005\022\305\231e\310\035p\237E\331\036y\217\3020\030\007\201x,\023<\014y\034\357\003\000\033^:\316\362G \310\005\262\374\222\013\307!K\336\r\321E\226\233qW8\325\177\240;qt\222\245\251R\020\210(\344_\303)6\330\360\221/\023\325Q\271\240\272\301)PC\202\256\004W\002\023\230\305\332\031\214\007\203b\364\210\230\377\022\310o\335\357E\2507\002^\014^y_\370\257\260:|\r\003\021\3718L$\007\035VY\215\364\374\314\257\235\002\036%T\204\250\024\362B\366\241\322\037:\307\006\206\351P\362O\235\261\314\220<W\233W\357\006\367\352\334\047\303\310\214\230\251\251\376\226\242\352k!M$v\354\325H\330C^\227\307\300\2537\000\207\034O\323\251p\023\024\271\331\230\006s&\257\203\002\337\204\343\365\376z\256\376\362m\357[P\022\351G\246y}\2508\375\260>\035\274\254\0175\206\336\366\277E\242\215\306%\212S6W:F\355\010\361\3310\217t$#\212\3375o\2268v\26299\033\344\t2\t7KZ_`\237\303\271IJ\355M`\377bsj)\314\001\016\250\022\240\316\n/d3H\230[\215\301\206\324\032M\363\002\237b\263\250\240\003~\276]1\034o\ra^h\327\214\t\020\3073\004\262\367c@\277\340\216!8\337E\215\016\005f\021\3235f\361\246f\324\317\235m]\272\037\326\340\221(\0018\252%\202\367\371?j\3560j\354J0\036\366\205\331p\253\236\257K\255\261I2\337O\243Dt\331\334\234YE\025J_GL\322q\232\217\243\026C\330mv\023\345\345u\300\363<\033\0050\353\306]\305>\257/\340n\364+SQ\005\240\024O\322\266~\220\324WQ/A(\231\341a\205\255\210\317.\266\201\351\316s\374\267\353l\027\014\226\242\250tv\244\2112\207\333U\230\\\222\210z\221\035fR\311\035g\2070\212\272\215Z\373\324\240\247!aW\302+\241]\317\3269\020\262\255\341\024n){""\322\377~\234\310\343/\334\215\022\373\177;>\035\365\241\264\245\237\207\345\275\205$\357Tw\371\322\013\1777\340\027\361F\2715\222&\227\003\031#\311\366\355\273 \377\314Go\247\363{@\027\021\346\014\262\227\010\375\314\000\264\023\224l\350g\275L\324L\020\213\234]@\0145\222\354Z\241&\355\021\002F+\247h\202\226`6\265-\371V\372S\236\006\033\250\216Y\332\367\223\267\212vk0(\205\353\365\336z2\222\025\253\373\014\225r\3153q\371\010\025\262\370\276u\236\006;\276\203\312\273\037\346C\265^\243\\\226N?X_\017\317\241\236\230\220z}\032\231\276\205\314\201x\207k6\234dWb\273wP\327v\374C\016\357\230\251\376F\346>\361%\352kcc\3367\365\3755\273\276P\177\326\230j\344:V\202\276\207\257\374M\354\330\360S\376\022\316\364#lJ\270\020\356\321\251.[\336__B\330\306\352\205F_c\251Q;\213\032\270l\205\2151\t\344\327\274FL\377\t\257O\356\016.^\346\355\334\020\230\212\367\202\031\364m{\330\253\240Q\222\351\275\014\212\363\307+\374\255-\312\245\3505$&\310!z\371\243\306k%*\2211\235\rw\275\232P\007G\215`D\300\223\350\311\257\206\031\014\232\223(+\2551\352\271\360S\t\262\364\252D\257{\367\243\327\300\270s\351\\4H-&\211\333b\"\336\224x\206\017\242\264>i\336z\000\177\216\243  0i^\325\340\345\375\360\347z\tq\275}\2475>\321J\217\265k\027\265\014\374\025\203jh\037\334g\202\245\351\255\014\025a\303\277\002L?o7\364q\263\314_\225\257\240\025y\356m\372\274%}\352\335\"\247\361b\n*\267\021\nj\316\006\220,h3\247\275<\2747\313\273\330,uiT\307\262\377\001\003\r\200\243";
+    PyObject *data = __Pyx_DecompressString(cstring, 3286, 1);
     #define __Pyx_DecompressString_LZSS_UNUSED
     if (unlikely(!data)) __PYX_ERR(0, 1, __pyx_L1_error)
     const char* const bytes = __Pyx_PyBytes_AsString(data);
     #if !CYTHON_ASSUME_SAFE_MACROS
     if (likely(bytes)); else { Py_DECREF(data); __PYX_ERR(0, 1, __pyx_L1_error) }
     #endif
-    #elif (CYTHON_COMPRESS_STRINGS) > 0 && (CYTHON_COMPRESS_STRINGS) <= 90 /* compression: lzss (4377 bytes) */
-static const char cstring[] = "\377%02d\047tup\377le[Any, \337int]\047\n\004by\367tes\014\004() -\377 layout \377mismatch\377, row sk\377ipped-./\17700.0x2-3\001\377 length \377truncate\377d<H<I<d<\377f<h<i<q>\277H?Listo\001]|\004\002\t\002Dict]\n\003\375d\007\001Note t\377hat Cyth\377on is de\337liberP\000lyo str0\000er!\001\377n PEP-48\3774 and re\377jects su\377bclasses\377 of buil\377tin type\277s. If \315\000 \377need to \371p%\000%\tthen \367set\200\000e \047a\377nnotatio\373n_<\000ing\047 \267dirb\000iv\242\000o\377 False.O\035p\036\001al[\307\002\005\006\350\002\362\327!]\030\006\345!Sequ\217ence(\003\005\006\363\"]\357add_p\000ecoolumn\364%do\310\000\316\207\000 fi\223\003\200@di\177sabledm\214\000\375/\220@s.pyen\356\017\001fix\331\000cha\375r\332\001t end:\207 %s\020\004S\003\364\000\020\006g\367cis4\003dmet\337adata\271Gno\301 ~\013\200b\327 \246 \346@x \357tail\215bhor\361t\216E\031\001C\006bitm\373ap\017\022trans\363ac\335!D\002too \357manyl\005vio\375l\372\"s (unk\037nown \331\003\312A\322\001\277unsuppw\001d\364\224\204\002\271\006s\265@e 10\377utf-8var\361l\325@\356\005\006\006yloa\335d\246\204\007Any\213\204\001Dm\377RowError\377FIXED_WI\367DTH\267\204\001MAX_\377TAIL_SIZ\377EMETA_INwLIN\005\003LOB\016\002\357NULL\027\002REJ?ECTMIN*\007\242e\326\374ETRF\010T\215\206\001__\347Pyx\001\000\223\205\001_Ne\177xtRef__\201\204\004\337e____\326\204\002_g\277etitem\r\001d\273oc\024\001fun\003\002m\207ain$\001\310A&\0033\000m\357odul:\002mro\377_entries\356J\001namQ\002pre\367par\\\002qual\336\017\005testr\000de\337code_\220\204\003s_\377dm_forma\375t\006\001number\376\000\007.<local\377s>.genex\367pr_\214\204\002_rea\357d_isB\000rou\337tine_\324\207\003_c\317andi\363`\216\000lo\277b_scor\023\006v\337alue_\216\001it\363y_\001\nW\016asyn\317cio.=\000[\003sb\367b0b\276\000bigi\353nt\201\204\003_\223bsbo\371d\376\000\003\000ybool\247buf\363\210\001\366\210\002c\271\000i1b\350\207\001\231\004\233\001ch\313\205\001\317\205\001\177setcicl\273\001\376\344 traceba\377ckclosec\377lu_rowid\377colco""lsc\317trld\270 \273 im\303al\277#\304$\276\206\001\317#ro\321w\242.\033\007\263!l\004\010v2Z\242\211\001d\317\000ts\367\206\002.\370\206\001\377doubleee<\211@\242\211\002fact\353\206\003\366#\367off\377#size\376\211Ctotalfl\327oat\000\0024\006\0028f\357rom_\376\212\002gbk\374\271D\350`hexiin\377tint1int\3772int4int\3618\313@\350\207\002\206\204\001skey\357kind\251\213\003lit\377tlelnlow\277erlsbl\262\212\001p\377mmagmark\re\271`x_\222\000\354\207\001\360\207\001m\003~\005\002lennn_\265`Sn_\212\210\001\234\204\001n\217\214\002n\317!2\316`t\353c\346\002ic\327\000\332\000}0\336\0002orde\327a\377ppairspa\376\330\206\002penalph\177ysical_\036\002\271s\000\014\240\204\016pop\353dr\363aw\262\204\002\272\207\003repl\376\355@returnr\377oll_file\270\004\002\336 \000\005set\027\002p\337agess\221@se\377ndsetdef\337aults\244\211\001si\233gn\207Asp\246 \000\002_\376\363\211\005startswwith\244\204\003str\267\"\276\274\"_trx_\356\211\001s\377tructsum\274\373\211\001\377\211\001_len\003\002o\371k\n\002\345Atextt\317hrow3\0005\001id\374\200\215\001\303\214\003uniqun\337pack_\360Aus\177edvvals\354\205\002\036\360\205\003area\000\007]\001\211\206\002\336 \000rvar\273Ava\361r\343\213\001\242\212\001\240\212\007zip\210\377Q\220q\230\021\2301\240\377\001\320\000\022\220)\2301\377\330\004\013\210:\220Q\220\377e\2302\230Q\320\000\024\337\220I\230Q\340\021\0003\210\337d\220!\2208\035\001\007\200\377u\210C\210q\330\010\017\373\210s\021\0003\220d\230!\277\2308\2403\240a9\001;\356\n\0026\240\0219\001J\230a\377\360\022\000\005\010\200t\210\3654*\000#V\000c\230\023\230\375A8\001q\330\004\r\210Q\276\003\004\t\210\023\210A\013\000\004\337\007\200s\210#\023\001\020\220\357\003\2202\220\035\000\021\220\022\277\2205\230\010\240\001m\001z~\252\000(\240\047\250\021\330%\002\377\"\210A\360\006\000\t\021\337\220\005\220R\220\217\000\020\220\376#\000\014\210E\220\023\220A\3769\000\014\020\220\004\220B\220\277a\330\014\017\210rD\0001\377\330\020\021\330\014\021\220\027\277\230\001\230\021\330\010G\020(""\373\250!\376\0015\220\002\220#\367\220T\230\302\000\025\220\\\240\347\030\250\021d\000\302\0023\210c\377\220\021\220!\330\010\016\210yjA\002\302\000S\220\001\220\214\0029w\031\001\224!u\220A\235\001\t\004\247\r\210W\201\002\256 t\320\001\340s\010\013\214 \215\0012\220S\206\002\177\014\022\220*\230A\230\213 \377\r\210V\220<\230q\240\377\006\240e\2504\250q\260\270\361\0021\002\356\001u\210B}\000\022\317\2203\220a\353\001{\006\013\210\3773\210a\210u\220E\230\377\022\2305\240\005\240R\240\377s\250\"\250A\320\000\025\277\220]\240/\260\021\201A\013\377\210+\220^\2401\240F\337\250#\250Q\250\251@\007\200\371|E\001\300\010\020\220\006\220n\277\240A\240T\250\021\204!\025\326\374 \004\022\206 Q\342 \034\035\273\340\004\333!\004\016\210\345@\010\317\210\003\2107\254a\310A\014\210\231D\375\002\324\0002\210\212 \353!w\356\235\002\014\r\330\r\005\340\014\025\377\220W\230K\240q\250\014\237\260A\330\014\027\254@\223@w\373\220b\330@\007\240t\2501\251\330)\001\315c12\0015\271@H\356.\000x\250q\274Au\220C\277\220w\230d\240#\227\004\020\375\025\265$\020\023\220:\230R\277\230s\240\"\240C[\000\001\377\330\024\032\230*\240A\320\377%?\270r\300\023\300A\367\300Q\330 \0007\230!\230\377:\240Q\240j\260\n\270\377\"\270A\330\020\035\230Q\377\340\020\031\230\027\240\013\250\3771\250L\270\001\330\020\033\325\230\235`\023\351`\004\243\001\330\024}\027m\000a\230w\240g\254 oi\260q\340\n\004q\340\324`\377\005\220U\230$\230g\240?X\250Z\260q\330\211\000\013\001\365hY\002!\t\003#\230\\\250\256\352`\017\210z\221@2\234\002!\375\240\376`\026\220j\240\001\320\377!=\270R\270s\300!\373\3001\247#k\240\021\240&\356\224#\031\230\021\267\047\004\014\210\377J\220e\2307\240!\330\377\014\024\220F\320\032,\250\355C\222a\320\000D\001\014\250H\325\260\344bu\377 \007\375\204\001\017\210\367v\220\\G\002\005\250T\260\317\021\260$\260\344B\255\206\001w\220\177c\230\025\230c\240\021\265\206\001\372\r\026q\003\030D\220\n\230!\370\000\035<\037\261\207\0016\230\021\330\004\377\n\210*\220A\320\025.\377\250b\260\001\320\000\027""\220\377|\240;\250h\260a\340\377\004\010\210\002\210\"\210F\273\220\"\361@q\230\001&\001&}\220\335\000\230\005\230S\240\014\000\267\007\200r\254\207\001\330\010\366a\002\033\220$\302`\001\340\n\000\276\207\001\376d\257\003\2201\220\344`\020\225\207\002t\277\2303\230b\240\002\271`Q?\240f\250B\250a\277A\333\207\001\372\372\205\001\025\030\000\003\2402\240T\377\250\022\2503\250a\250s\377\260!\2605\270\002\270!\375\330\372 G\2205\230\002\230\367\"\230D9\002Y\250d\260\367\"\260A\246\003?\260!\340\375\004\250\204\005\004\016\210e\220>\177\240\023\240L\3200C\322@\376\265@C\210q\220\t\230\021{\230)\363@\014\032\230!\201\000\257a\230{\250\306@\017\025\002\022\377\2301\320\000\030\230\r\240\367\\\260\031j\000\022\036\230a\327\330\022\030\353\000\022*\000\360\020W\000\005\017\346\207\002&}\000#\361\003\376\226\212\001[\240\003\240:\250Q\354\203\207\007\377\207\013\007\200\375\207\004\021\220\035\277\230a\230v\240V\317\002q~\351!%\210w\220o\240\376\001\377F\260)\2701\330\047/\177\250u\260C\260z\300\310\211\002\304\315\212\004\310\207\0104\276\000\371 \376af\230\377H\240D\250\004\250D\260\177\014\270C\270q\300\001\275\206\001\375~Z\0007\260%\260x\270}q\306\000\320\030+\250<\010\001\313\360\014\355\212\001{\263\207\001\340\212\004\n\210\317$\210b\220\304@\314\207\002\010\210\177\005\210U\220!\2201\271\213\005\362\201\211\001\006\376$\265\210\001!\250:\260uQ\264\207\0017\376@E\230\024\326\206\004\337B\240e\2502\366\001\013\210\276\266 \031\230\021\360\010\326\213\001s/\210!\2106\327\212\002\010\254\r\221\212\001G\021\220\024\227\213\001\301a\316\213\001;\222 \177t\2401\240B\240d\346\212\001\364\234\213\001\245\213\001\004\366\210\001l\240!\240\3776\250\026\250r\260\021\260w!\330\004\301\205\007\006\250c\r\003\177\r\210S\220\013\2301\213`\365\001\350@E\202\214\001\r\210]\230\267+\240].\000\r\032\006\000_\357\260A\330\r\330\210\001\004\013\210\373<\220\225 \031\230\036\240q\377\340\004\016\210f\220B\220p\366\214\003\337\214\002\243\017\213/t\22010\002\375\021\360\0325\220\001\320""\000\031\277\320\031*\250/\270\217\"\rO\210A\330\004\233\212\003\355\215\001f\351\215\003\377s\220$\220a\220x\230\361q\216\212\001\336\216\001\212\207\001d\240$\240\367f\250A\246\207\002\"\260F\270\377\"\270F\300#\300Q\330\377\021\034\230K\240z\260\027\377\270\004\270A\270[\310\001\317\310\021\330\014\212\213\001\327\001\230\003\377\2305\240\004\240E\250\024\377\250[\270\010\300\010\310\004\337\310A\330\014\023\215\214\004\014\017\253\210u\257\003\230\260\204\003\020\314\210\001\r\364\246\217\002>\003\004\273B\032\230-\240\377q\330\024\035\320\035-\250\335Q\257a\014\2101\262\001\t\220\367\037\240\001\240\210\001\014\210F\220\377&\230\n\320\"4\260A\376\214`\014\r\330\020\026\220m\376\273\214\002\047\260\031\270&\300\006\337\300a\330\023\024\315\216\002\022\220\177-\230q\240\005\240Q\241\213\005\237u\230C\230t\317\206\002\305\214\001\020\377\030\230\005\230U\240&\250\\\266\207\002\331\204\r\t\210\025\232@G\324\220\003\372\312a3\251@C\220s\230!\277\2306\240\023\240A\341\216\0074\2477\260q\217 \373\204\003\004\322\204\001a\373\210q\205\220\001q\210\r\220^\376\271`\027\260\003\2601\260I\177\270Q\270a\330\025\035\250\210\001\317\240\024\240X\253\204\006\361\000\320\047\177<\270A\330\024\034\230\002\000\356\340\206\004\027\220a\207\211\001(\220%\257\220w\230j\240\001\013\205#\003\327\2101\210\300\217\004g\352\213\002c\240\237\021\240(\250\"\374\212\003\273\220\001\021\276\344A\004\210G\2209\267\217\003\013\377\2107\220\047\230\025\230d\374\350\001\235@S\260\001\330\014\020\242\265\211\002\001\326\215\006\374H\220\222\001!\027\010\024r\257\211\001\r\365\215\005\217!\014\017\210\257\220\001\377R\220r\230\021\330\020\027\257\220v\230S\332\217\002qP\005\006\377\230l\250!\2506\260\026\337\260t\2701\270\204b1\330\177\r\022\220$\220h\230\363\221\002\362\t3#\272\222\001B7j\240\001\330\241\014\000<\302\2005\266\002\357#\004\317\222\002\014\323\023\220\216\"\317\002\021\226\224\002S\230^\027\001X\240S\250\243\002s\250\211\002\377\020\024\220G\2301\230A|\240\224\002\362#S\230\002""\230!\3432rW\001T\333`\346\222\001\047\260\021\314\212\002\336a\005$\220k\240\254\206\002T\230\203\021\230\353\213\002\370\216\001\275@X\006\372\221\001\020r\340\217\004c\326A\230\222\001B\230a\337A\277q\340\020\023\2204\356@\022\356\377\226\001\330\024\033\202\205\002E\250\022\373\2501\345\220\001V\230<\240q\377\250\006\250f\260D\270\001\365\270\220bq\344%U\230\"\230\217C\230r\240\250`\305\214\001\312\004D\373\240\001\244\002u\250B\250g\277\260Q\260i\270q\310\206\001a\375\340\017\016D\260\002\260%\260\375rS\000\034#\2401\240I\333\250Q\360au\230\226\001\r\021\357\220\026\220q\263\"R\230v\037\240R\240v\250\333\204\001\243\210\004d\210\027J\240a\313\224\001\250\307\003\335\013\016\013\377t\2702\270U\300\"\300\375A\335\006\360\010\000\r\026\220\376\261\201\203E\240\022\2404\240q\377\250\004\250B\250e\2602\233\260T\351A\026\220\256F\022\0134\376\264@\025\270b\300\003\3004\373\300q\254G\004\013\2106\220\377\025\220a\320\000\032\320\032\376\346\212\001\016\000\005\r\210A\210\337R\210t\2205\312\222\002\010\250\375\001\312\232\001\n\210!\2102\210\375T)\000e\2303\230d\240\237(\250!\2501\237\223\001\330\216\0035&\254\205\002Q\330\370\227\003\232\211\004\010\352\232\001\365\221\001\234\312\223\001\317\231\002s\220!\302\227\002\211\230\006\014\363\210G\204\223\002\357\213\003\035\230\\\250\377\031\260!\320\000\035\320\035\2374\260A\330\025\360\221\001\002\000m/\2501\360 \241\234\0037\362\232\003\232\234\004\362`\006\006\337\223\001\354\223\001I\220_\240\371A\345\213\001\250\231\001f\230J\320&\1778\270\001\270\027\300\001\327\233\001\375\024\321\214\002\250\006\250g\260Y\373\270f\325@()\330\027\030\047\330\024\025\264\214\005\257\217\001\020\337\227\001\300\215\001\335\003\334 r\250\024\210\232\002\024\034\377\230E\240\026\240v\250W\374\311\226\005\333\235\004q\330\004\t\210\026\177\210v\220W\230F\240\216\224\002\317N\230&\240\262 \214\216\002\220a\357\220t\2301\230\222\002\005\250Q\377\330\014\032\230#\230Q\230\227d\240-\301\224\0021\343\231\001\304\214\0011";
-    PyObject *data = __Pyx_DecompressString_LZSS(cstring, 4377, 6215);
+    #elif (CYTHON_COMPRESS_STRINGS) > 0 && (CYTHON_COMPRESS_STRINGS) <= 90 /* compression: lzss (4398 bytes) */
+static const char cstring[] = "\377%02d\047tup\377le[Any, \337int]\047\n\004by\367tes\014\004() -\377 layout \377mismatch\377, row sk\377ipped-./\17700.0x2-3\001\377 length \377truncate\377d<H<I<d<\377f<h<i<q>\277H?Listo\001]|\004\002\t\002Dict]\n\003\375d\007\001Note t\377hat Cyth\377on is de\337liberP\000lyo str0\000er!\001\377n PEP-48\3774 and re\377jects su\377bclasses\377 of buil\377tin type\277s. If \315\000 \377need to \371p%\000%\tthen \367set\200\000e \047a\377nnotatio\373n_<\000ing\047 \267dirb\000iv\242\000o\377 False.O\035p\036\001al[\307\002\005\006\350\002\362\327!]\030\006\345!Sequ\217ence(\003\005\006\363\"]\357add_p\000ecoolumn\364%do\310\000\316\207\000 fi\223\003\200@di\177sabledm\214\000\375/\220@s.pyen\356\017\001fix\331\000cha\375r\332\001t end:\207 %s\020\004S\003\364\000\020\006g\367cis4\003dmet\337adata\271Gno\301 ~\013\200b\327 \246 \346@x \357tail\215bhor\361t\216E\031\001C\006bitm\373ap\017\022trans\363ac\335!D\002too \357manyl\005vio\375l\372\"s (unk\037nown \331\003\312A\322\001\277unsuppw\001d\364\224\204\002\271\006s\265@e 10\377utf-8var\361l\325@\356\005\006\006yloa\335d\246\204\007Any\213\204\001Dm\377RowError\377FIXED_WI\367DTH\267\204\001MAX_\377TAIL_SIZ\377EMETA_INwLIN\005\003LOB\016\002\357NULL\027\002REJ?ECTMIN*\007\242e\326\374ETRF\010T\215\206\001__\347Pyx\001\000\223\205\001_Ne\177xtRef__\201\204\004\337e____\326\204\002_g\277etitem\r\001d\273oc\024\001fun\003\002m\207ain$\001\310A&\0033\000m\357odul:\002mro\377_entries\356J\001namQ\002pre\367par\\\002qual\336\017\005testr\000de\337code_\220\204\003s_\377dm_forma\375t\006\001number\376\000\007.<local\377s>.genex\367pr_\214\204\002_rea\357d_isB\000rou\337tine_\324\207\003_c\317andi\363`\216\000lo\277b_scor\023\006v\337alue_\216\001it\363y_\001\nW\016asyn\317cio.=\000[\003sb\367b0b\276\000bigi\353nt\201\204\003_\223bsbo\371d\376\000\003\000ybool\247buf\363\210\001\366\210\002c\271\000i1b\350\207\001\231\004\233\001ch\313\205\001\317\205\001\177setcicl\273\001\376\344 traceba\377ckclosec\377lu_rowid\377colco""lsc\317trld\270 \273 im\303al\277#\304$\276\206\001\317#ro\321w\242.\033\007\263!l\004\010v2Z\242\211\001d\317\000ts\367\206\002.\370\206\001\377doubleee<\211@\242\211\002fact\353\206\003\366#\367off\377#size\376\211Ctotalfl\327oat\000\0024\006\0028f\357rom_\376\212\002gbk\374\271D\350`hexiin\377tint1int\3772int4int\3618\313@\350\207\002\206\204\001skey\357kind\251\213\003lit\377tlelnlow\277erlsbl\262\212\001p\377mmagmark\re\271`x_\222\000\354\207\001\360\207\001m\003~\005\002lennn_\265`Sn_\212\210\001\234\204\001n\217\214\002n\317!2\316`t\353c\346\002ic\327\000\332\000}0\336\0002orde\327a\377ppairspa\376\330\206\002penalph\177ysical_\036\002\271s\000\014\240\204\016pop\353dr\363aw\262\204\002\272\207\003repl\376\355@returnr\377oll_file\270\004\002\336 \000\005set\027\002p\337agess\221@se\377ndsetdef\337aults\244\211\001si\233gn\207Asp\246 \000\002_\376\363\211\005startswwith\244\204\003str\267\"\276\274\"_trx_\356\211\001s\377tructsum\274\373\211\001\377\211\001_len\003\002o\371k\n\002\345Atextt\317hrow3\0005\001id\374\200\215\001\303\214\003uniqun\337pack_\360Aus\177edvvals\354\205\002\036\360\205\003area\000\007]\001\211\206\002\336 \000rvar\273Ava\361r\343\213\001\242\212\001\240\212\007zip\210\377Q\220q\230\021\2301\240\377\001\320\000\022\220)\2301\377\330\004\013\210:\220Q\220\377e\2302\230Q\320\000\024\337\220I\230Q\340\021\0003\210\337d\220!\2208\035\001\007\200\377u\210C\210q\330\010\017\373\210s\021\0003\220d\230!\277\2308\2403\240a9\001;\356\n\0026\240\0219\001J\230a\377\360\022\000\005\010\200t\210\3654*\000#V\000c\230\023\230\375A8\001q\330\004\r\210Q\276\003\004\t\210\023\210A\013\000\004\337\007\200s\210#\023\001\020\220\357\003\2202\220\035\000\021\220\022\277\2205\230\010\240\001m\001z~\252\000(\240\047\250\021\330%\002\377\"\210A\360\006\000\t\021\337\220\005\220R\220\217\000\020\220\376#\000\014\210E\220\023\220A\3769\000\014\020\220\004\220B\220\277a\330\014\017\210rD\0001\377\330\020\021\330\014\021\220\027\277\230\001\230\021\330\010G\020(""\373\250!\376\0015\220\002\220#\367\220T\230\302\000\025\220\\\240\347\030\250\021d\000\302\0023\210c\377\220\021\220!\330\010\016\210yjA\002\302\000S\220\001\220\214\0029w\031\001\224!u\220A\235\001\t\004\247\r\210W\201\002\256 t\320\001\340s\010\013\214 \215\0012\220S\206\002\177\014\022\220*\230A\230\213 \377\r\210V\220<\230q\240\377\006\240e\2504\250q\260\270\361\0021\002\356\001u\210B}\000\022\317\2203\220a\353\001{\006\013\210\3773\210a\210u\220E\230\377\022\2305\240\005\240R\240\377s\250\"\250A\320\000\025\377\220]\240!\330\017\030\320\377\030*\250!\360 \000\005\377\013\210+\220^\2401\240\277F\250#\250Q\250\257@\007\363\200|K\001\306\010\020\220\006\220\177n\240A\240T\250\021\212!\255\025\202@\004\022\214 Q\350 \034w\035\340\004\341!\004\016\210\353@\237\010\210\003\2107\262a\316A\0143\210D\203\"\332\0002\210\220 \361!\335w\243\002\014\r\330\r\005\340\014\377\025\220W\230K\240q\250?\014\260A\330\014\027\262@\231@\367w\220b\336@\007\240t\250S1\330)\001\323c12\0015\277@\335H.\000x\250q\302Au\220\177C\220w\230d\240#\227\004\373\020\025\273$\020\023\220:\230\177R\230s\240\"\240C[\000\377\001\330\024\032\230*\240A\377\320%?\270r\300\023\300\357A\300Q\330 \0007\230!\377\230:\240Q\240j\260\n\377\270\"\270A\330\033\"\240\377!\2409\250A\330\020\035\377\230Q\340\020\031\230\027\240\377\013\2501\250L\270\001\330W\020\033\230\254`\023\370`\004\254\001\367\330\024\027v\000a\230w\240\275g\265 i\260q\340\n\004q\375\340\343`\005\220U\230$\230\377g\240X\250Z\260q\330\324\222\000\013\001hb\002!\t\003#\230\273\\\250\371`\017\210z\240@2\376\245\002!\2401\330\020\026\220\377j\240\001\320!=\270R\277\270s\300!\3001\260#k\357\240\021\240&\235#\031\230\021\376\300\047\004\014\210J\220e\230\3757\321@\014\024\220F\320\032\267,\250C\241a\320\000D\001\014W\250H\260\363bu\210@\007\214\205\001\337\017\210v\220\\G\002\005\250?T\260\021\260$\260\355B\274\206\001\377w\220c\230\025\230c\240\351\021\304\206\001\r\026q\003\030D\220\n\343\230!\000\035<\037\300\207\0016\230\021\377\330\004\n\210*""\220A\320\377\025.\250b\260\001\320\000\377\027\220|\240;\250h\260\377a\340\004\010\210\002\210\"\357\210F\220\"\372@q\230\001\366&\001&\220\335\000\230\005\230S\335\240\014\000\007\200r\273\207\001\330\010n\377a\002\220$\313`\001\340\n\000\274\315\207\001\207\204\004\003\2201\220\355`\020\376\244\207\002t\2303\230b\240\002\376\302`Q\240f\250B\250a\350\277A\352\207\001\211\206\001\025\030\000\003\2402\377\240T\250\022\2503\250a\377\250s\260!\2605\270\002\367\270!\330\372 G\2205\230\337\002\230\"\230D9\002Y\250\337d\260\"\260A\246\003?\260\367!\340\004\261\204\005\004\016\210e\377\220>\240\023\240L\3200\371C\322@\265@C\210q\220\t\357\230\021\230)\363@\014\032\230}!\201\000a\230{\250!\230\210\001\376\026\001\022\2301\320\000\030\230\337\r\240\\\260\031j\000\022\036_\230a\330\022\030\353\000\022*\000_\360\020\000\005\017\365\207\002&}\000\371#\361\003\245\212\001[\240\003\240:\263\250Q\222\207\007\216\210\013\007\200\214\210\004\021\377\220\035\230a\230v\240V\372\317\002q\351!%\210w\220o\375\240\376\001F\260)\2701\330\377\047/\250u\260C\260z\021\300\327\211\002\334\212\004\327\207\0104\276\000\371 \376a\377f\230H\240D\250\004\250\377D\260\014\270C\270q\300\365\001\306\206\001~Z\0007\260%\260\367x\270q\306\000\320\030+\250-<\010\001\360\014\374\212\001{\274\207\001\357\212\004?\n\210$\210b\220\304@\325\207\002\377\010\210\005\210U\220!\220\3111\310\213\005\220\211\001\006\376$\304\210\001!\250\327:\260Q\275\207\0017\376@E\230}\024\337\206\004B\240e\2502\366\001\373\013\210\266 \031\230\021\360\010\276\345\213\001s\210!\2106\346\212\002\010\034\254\r\240\212\001\021\220\024\246\213\001\301a\335\213\001\375;\222 t\2401\240B\240\321d\365\212\001\253\213\001\264\213\001\004\377\210\001l\240\377!\2406\250\026\250r\260\337\021\260!\330\004\301\205\007\006\250\375c\r\003\r\210S\220\013\230\3251\213`\001\350@E\221\214\001\r\210\337]\230+\240].\000\r\032\276\006\000_\260A\330\r\341\210\001\004\357\013\210<\220\225 \031\230\036\377\240q\340\004\016\210f\220\303B\220\205\215\003""\356\214\002\243\017\213/t\220\36510\002\021\360\0325\220\001\320\377\000\031\320\031*\250/\270>\217\"\r\210A\330\004\244\212\003\374\215\001\375f\370\215\003s\220$\220a\220\307x\230q\227\212\001\355\216\001\212\207\001d\240\337$\240f\250A\246\207\002\"\260\377F\270\"\270F\300#\300\377Q\330\021\034\230K\240z\377\260\027\270\004\270A\270[?\310\001\310\021\330\014\223\213\001\327\001\377\230\003\2305\240\004\240E\377\250\024\250[\270\010\300\010\177\310\004\310A\330\014\023\234\214\004\257\014\017\210u\257\003\230\260\204\003\020\322\314\210\001\r\265\217\002>\003\004\273B\032\230\377-\240q\330\024\035\320\035w-\250Q\257a\014\2101\262\001\337\t\220\037\240\001\240\210\001\014\210\377F\220&\230\n\320\"4[\260A\214`\014\r\267\211\001m\304\214\002\377\047\260\031\270&\300\006\300\357a\330\023\024\334\216\002\022\220-\277\230q\240\005\240Q\252\213\005u\317\230C\230t\317\206\002\316\214\001\020\030\177\230\005\230U\240&\250\266\207\002.\331\204\r\t\210\025\232@G\343\220\003\312a\3753\251@C\220s\230!\230\3376\240\023\240A\360\216\00747\323\260q\217 \373\204\003\004\322\204\001a\210}q\224\220\001q\210\r\220^\271`\377\027\260\003\2601\260I\270\277Q\270a\330\025\035\250\210\001\240\347\024\240X\253\204\006\361\000\320\047<?\270A\330\024\034\230\002\000\340\206\004\367\027\220a\207\211\001(\220%\220\327w\230j\240\001\013\205#\003\210\3531\210\317\217\004g\352\213\002c\240\021O\240(\250\"\374\212\003\312\220\001\021\344A\337\004\210G\2209\306\217\003\013\210\1777\220\047\230\025\230d\350\001~\235@S\260\001\330\014\020\265\211\002Q\001\337\215\006\374H\237\222\001!\027\010\024\257\211\001\271\r\376\215\005\217!\014\017\210\276\220\001R\377\220r\230\021\330\020\027\220\327v\230S\351\217\002qP\005\006\230\377l\250!\2506\260\026\260\357t\2701\270\204b1\330\r?\022\220$\220h\230\202\222\002\t3\371#\311\222\001B7j\240\001\330\014\320\000<\302\2005\266\002\357#\004\336\222\002\014\023i\220\216\"\317\002\021\245\224\002S\230\027\001\257X\240S\250\243\002s\250\211\002\020\177\024\220G\2301""\230A\257\224\002>\362#S\230\002\230!\3432W\0019T\333`\365\222\001\047\260\021\314\212\002a\005\357$\220k\240\254\206\002T\230\021A\230\353\213\002\370\216\001\275@X\006\203\222\001\020\340\217\004\271c\326A\241\222\001B\230a\337Aq_\340\020\023\2204\356@\022\216\227\001\367\330\024\033\202\205\002E\250\022\250\3751\345\220\001V\230<\240q\250\377\006\250f\260D\270\001\270\372\220bq\344%U\230\"\230C\307\230r\240\250`\305\214\001\312\004D\240\375\001\244\002u\250B\250g\260\337Q\260i\270q\203\221\001a\340\376\017\016D\260\002\260%\260r\376S\000\034#\2401\240I\250\355Q\360au\230\226\001\r\021\220\367\026\220q\263\"R\230v\240\217R\240v\250\333\204\001\243\210\004d\210J\213\240a\324\224\001\250\307\003\335\013\016\013t\377\2702\270U\300\"\300A~\335\006\360\010\000\r\026\220\261\201\203\377E\240\022\2404\240q\250\377\004\250B\250e\2602\260MT\351A\026\220\256F\022\0134\264@\377\025\270b\300\003\3004\300\375q\254G\004\013\2106\220\025\177\220a\320\000\032\320\032\346\212\001\377\016\000\005\r\210A\210R\357\210t\2205\312\222\002\010\250\001\376\331\232\001\n\210!\2102\210T\376)\000e\2303\230d\240(O\250!\2501\237\223\001\330\216\0035\254\205\002\023Q\330\201\230\003\232\211\004\010\371\232\001\365\221\001\312\223\001\316\336\231\002s\220!\313\227\002\222\230\006\014\210\371G\204\223\002\357\213\003\035\230\\\250\031\377\260!\320\000\035\320\0354\317\260A\330\025\360\221\001\002\000m\250\2111\247\231\001\262\234\0017\201\233\003\251\234\004`\006\006|\337\223\001\354\223\001I\220_\240A\345\213\001\376\261\231\001f\230J\320&8\270_\001\270\027\300\001\346\233\001\024\321\214\002\377\250\006\250g\260Y\270f\376\325@()\330\027\030\330\024I\025\264\214\005\257\217\001\020\337\227\001\300\215\001\003\334 \367r\250\024\221\232\002\024\034\230E?\240\026\240v\250W\311\226\005\352\235\004\377q\330\004\t\210\026\210v\337\220W\230F\240\216\224\002N\230\363&\240\262 \214\216\002\220a\220t\373\2301\230\222\002\005\250Q\330\014\377\032\230#\230Q\230d\240%-\301\224\0021\354\231\001\304\214\0011";
+    PyObject *data = __Pyx_DecompressString_LZSS(cstring, 4398, 6230);
     #define __Pyx_DecompressString_UNUSED
     if (unlikely(!data)) __PYX_ERR(0, 1, __pyx_L1_error)
     const char* const bytes = __Pyx_PyBytes_AsString(data);
     #if !CYTHON_ASSUME_SAFE_MACROS
     if (likely(bytes)); else { Py_DECREF(data); __PYX_ERR(0, 1, __pyx_L1_error) }
     #endif
-    #else /* compression: none (6215 bytes) */
-static const char bytes[] = "%02d\047tuple[Any, int]\047\047tuple[bytes, int]\047() - layout mismatch, row skipped-./00.0x2-byte length truncated<H<I<d<f<h<i<q>H?List[Any]List[List[Dict]]List[dict]Note that Cython is deliberately stricter than PEP-484 and rejects subclasses of builtin types. If you need to pass subclasses then set the \047annotation_typing\047 directive to False.Optional[Dict]Optional[List[int]]Optional[int]Sequence[Dict]Sequence[bytes]add_notecolumn layout does not fit the rowdisabledmrec/rows.pyenablefixed char past end: %sfixed column past end: %sgcisenabledmetadata truncatedno column layout matches the trx tailrow shorter than the metadata bitmaprow shorter than the transaction tailtoo many column violations (unknown fixed type: %sunsupported row metadata state 10utf-8varlen past endvarlen payload truncatedAnyDictDmRowErrorFIXED_WIDTHListMAX_TAIL_SIZEMETA_INLINEMETA_LOBMETA_NULLMETA_REJECTMIN_TAIL_SIZEOptionalSequenceTRX_TAIL_SIZETuple__Pyx_PyDict_NextRef__annotate____class_getitem____doc____func____main____metaclass____module____mro_entries____name____prepare____qualname____test___decode_columns_dm_format_dm_number_dm_number.<locals>.genexpr_fixed_read_is_coroutine_layout_candidates_lob_score_layout_value_quality_value_quality.<locals>.genexprasyncio.coroutinesbb0bestbigintbitmap_statesbodiesbodyboolbufbytebytesccalibrate_layoutcandchcharcharsetcicline_in_tracebackcloseclu_rowidcolcolsctrlddecdecimaldecodedecode_rowdecode_row.<locals>.genexprdecode_row_realdecode_row_v2dictdigitsdmrec.rowsdoubleeenumeratefactsfixedfixed_offfixed_sizefixed_totalfloatfloat4float8from_bytesgbkgenexprgethexiintint1int2int4int8is_fixeditemskeykindlayoutlittlelnlowerlsblstripmmagmarkermax_offmetameta_bytesmeta_lennn_expn_metanamenbytesncolsnextnumbernumericoffoff0off2orderoutppairspayloadpenalphysical_ordersphysical_orders.<locals>.genexprpopqualityrawread_varlenreplacereturnroll_fileroll_offroll_offsetroll_pagesseensendsetdefaultshortsignsizesplitsplit_metadatastartswithstatesstrstripstrip_trx_""tailstructsumtailtail_lentail_oktail_sizetextthrowtrxtrx_idtypetypinguniqunpack_fromusedvvalsvaluevalue_areavalue_area_lenvaluesvarvar_offvarcharviolviolationszip\210Q\220q\230\021\2301\240\001\320\000\022\220)\2301\330\004\013\210:\220Q\220e\2302\230Q\320\000\024\220I\230Q\340\004\013\2103\210d\220!\2208\2301\330\004\007\200u\210C\210q\330\010\017\210s\220!\2203\220d\230!\2308\2403\240a\330\004\013\210;\220d\230!\2306\240\021\320\000\024\220J\230a\360\022\000\005\010\200t\2104\210s\220#\220Q\220c\230\023\230A\330\010\017\210q\330\004\r\210Q\330\010\017\210q\330\004\t\210\023\210A\210Q\330\004\007\200s\210#\210Q\330\010\020\220\003\2202\220Q\330\010\021\220\022\2205\230\010\240\001\330\010\017\210z\230\021\230(\240\047\250\021\330\004\007\200s\210\"\210A\360\006\000\t\021\220\005\220R\220q\330\010\020\220\001\330\010\014\210E\220\023\220A\220Q\330\014\020\220\004\220B\220a\330\014\017\210r\220\022\2201\330\020\021\330\014\021\220\027\230\001\230\021\330\010\021\220\022\2205\230\010\240\001\330\010\017\210z\230\021\230(\240(\250!\330\004\013\2105\220\002\220#\220T\230\021\320\000\025\220\\\240\030\250\021\360\006\000\005\010\200t\2103\210c\220\021\220!\330\010\016\210j\230\001\230\021\330\004\r\210S\220\001\220\021\330\004\007\200w\210c\220\021\330\010\017\210u\220A\330\004\007\200w\210c\220\021\330\010\r\210W\220B\220a\330\010\017\210t\2202\220Q\340\010\013\2104\210r\220\022\2202\220S\230\001\230\021\330\014\022\220*\230A\230Q\330\010\r\210V\220<\230q\240\006\240e\2504\250q\260\001\330\010\017\210t\2202\220Q\330\004\007\200u\210B\210c\220\022\2203\220a\220q\330\010\016\210j\230\001\230\021\330\004\013\2103\210a\210u\220E\230\022\2305\240\005\240R\240s\250\"\250A\320\000\025\220]\240/\260\021\360\022\000\005\013\210+\220^\2401\240F\250#\250Q\250a\330\004\007\200|\2203\220a\330\010\016\210j\230\001\230\021\330\004\020\220\006\220n\240A\240T\250\021\250!\330\004\025\220Q\330\004\022\220#\220Q\360\006\000\034\035\340\004\020\220\001\330\004\016\210a\330\004\010\210\003""\2107\220)\2301\230A\330\010\014\210D\220\001\220\021\330\010\013\2102\210S\220\001\330\014\017\210w\220a\220q\330\014\r\330\010\013\2102\210S\220\001\340\014\025\220W\230K\240q\250\014\260A\330\014\027\220q\330\014\017\210w\220b\230\010\240\007\240t\2501\330\014\r\330\010\017\210s\220!\2201\330\010\013\2105\220\004\220H\230K\240x\250q\330\014\017\210u\220C\220w\230d\240#\240T\250\021\250!\330\020\025\220S\230\001\230\021\330\020\023\220:\230R\230s\240\"\240C\240q\250\001\330\024\032\230*\240A\320%?\270r\300\023\300A\300Q\330\020\023\2207\230!\230:\240Q\240j\260\n\270\"\270A\330\020\035\230Q\340\020\031\230\027\240\013\2501\250L\270\001\330\020\033\2301\330\020\023\2205\230\004\230K\240q\330\024\027\220w\230a\230w\240g\250Q\250i\260q\340\024\027\220w\230a\230q\340\014\020\220\005\220U\230$\230g\240X\250Z\260q\330\020\025\220U\230$\230h\240j\260\n\270!\330\020\025\220U\230#\230\\\250\021\330\014\017\210z\230\022\2302\230R\230s\240!\2401\330\020\026\220j\240\001\320!=\270R\270s\300!\3001\330\014\017\210w\220k\240\021\240&\250\014\260A\330\014\031\230\021\330\014\017\210w\220a\220q\330\004\014\210J\220e\2307\240!\330\014\024\220F\320\032,\250C\250q\260\001\320\000\026\220j\240\014\250H\260A\330\004\007\200u\210D\220\007\220q\330\010\017\210v\220\\\240\021\240&\250\005\250T\260\021\260$\260a\330\004\007\200u\210C\210w\220c\230\025\230c\240\021\330\010\017\210v\220\\\240\021\240&\250\005\250T\260\021\260$\260a\330\004\007\200u\210C\210q\330\010\017\210v\220\\\240\021\240&\250\005\250T\260\021\260$\260a\330\004\007\200u\210D\220\n\230!\330\010\017\210v\220\\\240\021\240&\250\005\250T\260\021\260$\260a\330\004\007\200u\210D\220\n\230!\330\010\017\210v\220\\\240\021\240&\250\005\250T\260\021\260$\260a\330\004\007\200u\210C\210q\330\010\017\210s\220!\2206\230\021\330\004\n\210*\220A\320\025.\250b\260\001\320\000\027\220|\240;\250h\260a\340\004\010\210\002\210\"\210F\220\"\220C\220q\230\001\330\004\n\210&\220\007\220q\230\005\230S\240\001\330\004\007\200r\210\023\210A\330""\010\014\210D\220\002\220$\220b\230\001\340\010\014\210A\210Q\330\010\013\2102\210S\220\003\2201\220A\330\014\020\220\005\220R\220t\2303\230b\240\002\240#\240Q\240f\250B\250a\340\014\020\220\003\2202\220S\230\001\230\025\230b\240\003\2402\240T\250\022\2503\250a\250s\260!\2605\270\002\270!\330\004\014\210G\2205\230\002\230\"\230D\240\002\240#\240Y\250d\260\"\260A\320\000\027\220|\240?\260!\340\004\017\210s\220!\2201\330\004\016\210e\220>\240\023\240L\3200C\3001\330\004\014\210C\210q\220\t\230\021\230)\2401\330\014\032\230!\2303\230a\230{\250!\330\014\017\210q\220\t\230\022\2301\320\000\030\230\r\240\\\260\031\270!\330\022\036\230a\330\022\030\230\001\330\022\032\230!\360\020\000\005\017\210c\220\021\220&\230\002\230#\230S\240\001\330\004\013\210:\220[\240\003\240:\250Q\330\004\007\200u\210B\210c\220\021\220!\330\010\016\210j\230\001\230\021\330\004\007\200w\210c\220\021\330\010\021\220\035\230a\230v\240V\2503\250a\250q\330\004\n\210%\210w\220o\240Q\240f\250F\260)\2701\330\047/\250u\260C\260z\300\021\330\004\007\200u\210C\210q\330\010\016\210j\230\001\230\021\330\004\013\2104\210q\220\001\330\004\014\210J\220f\230H\240D\250\004\250D\260\014\270C\270q\300\001\330\014\027\220~\240V\2507\260%\260x\270q\320\000\030\320\030+\250<\260x\270q\360\014\000\005\010\200{\220#\220Q\330\010\017\210q\330\004\n\210$\210b\220\001\330\004\025\220Q\330\004\010\210\005\210U\220!\2201\330\010\017\210s\220!\2202\220S\230\006\230b\240\003\2402\240R\240s\250!\250:\260Q\330\010\013\2107\220\"\220E\230\024\230R\230s\240\"\240B\240e\2502\250Q\330\004\013\2101\320\000\031\230\021\360\010\000\005\010\200s\210!\2106\220\022\2201\330\010\016\210j\230\001\230\021\330\004\013\2104\210q\220\001\220\021\330\004\021\220\024\220R\220q\230\001\330\004\020\220\003\220;\230a\230t\2401\240B\240d\250!\330\004\020\220\004\220A\220Q\330\004\020\220\006\220l\240!\2406\250\026\250r\260\021\260!\330\004\017\210v\220\\\240\021\240&\250\006\250c\260\021\260!\330\004\r\210S\220\013\2301\230D\240\001\240\023\240E\250""\021\330\004\r\210]\230+\240]\260!\330\r\032\230+\240_\260A\330\r\027\220q\330\004\013\210<\220q\320\000\031\230\036\240q\340\004\016\210f\220B\220c\230\023\230A\330\004\007\200s\210!\2106\220\022\2201\330\010\016\210j\230\001\230\021\330\004\025\220Q\330\004\010\210\005\210U\220!\2201\330\010\017\210t\2201\220B\220c\230\021\330\010\013\2107\220\"\220E\230\024\230R\230s\240\"\240B\240e\2502\250Q\330\004\013\2105\220\001\320\000\031\320\031*\250/\270\021\360\010\000\005\r\210A\330\004\010\210\003\2107\220#\220Q\220f\230A\330\010\017\210s\220$\220a\220x\230q\330\010\013\210:\220Q\220c\230\025\230d\240$\240f\250A\250T\260\021\260\"\260F\270\"\270F\300#\300Q\330\021\034\230K\240z\260\027\270\004\270A\270[\310\001\310\021\330\014\025\220Q\330\r\027\220q\230\003\2305\240\004\240E\250\024\250[\270\010\300\010\310\004\310A\330\014\023\2203\220a\220q\330\014\017\210u\220B\220c\230\021\230#\230S\240\001\330\020\031\230\021\330\r\017\210s\220!\330\014\025\220Q\330\004\013\2101\320\000\032\230-\240q\330\024\035\320\035-\250Q\360\014\000\005\014\2101\330\004\010\210\t\220\037\240\001\240\021\330\010\014\210F\220&\230\n\320\"4\260A\260Q\330\014\r\330\020\026\220m\2401\240F\250\047\260\031\270&\300\006\300a\330\023\024\330\020\021\330\014\022\220-\230q\240\005\240Q\330\014\017\210u\220C\220u\230C\230t\2402\240T\250\021\250!\330\020\030\230\005\230U\240&\250\001\330\004\007\200u\210C\210q\330\010\016\210j\230\001\230\021\330\004\t\210\025\210f\220G\2301\330\004\007\200s\210!\2103\210f\220C\220s\230!\2306\240\023\240A\330\010\016\210j\230\001\230\021\33047\260q\270\004\270C\270q\300\001\330\004\n\210$\210a\210q\330\004\007\200q\210\r\220^\2406\250\027\260\003\2601\260I\270Q\270a\330\025\035\230S\240\001\240\024\240X\250Q\330\004\013\2101\320\000\032\230-\320\047<\270A\330\024\034\230A\330\024\032\230!\360\020\000\005\027\220a\330\004\n\210(\220%\220w\230j\250\001\330\004\013\2101\330\004\010\210\003\2101\210A\330\004\007\200w\210g\220U\230$\230c\240\021\240(\250\"\250C\250q\260\001""\330\010\021\220\021\330\004\010\210\004\210G\2209\230A\230Q\330\010\013\2107\220\047\230\025\230d\240&\250\001\250\024\250S\260\001\330\014\020\220\007\220q\230\001\330\014\r\330\010\017\210s\220$\220a\220x\230q\330\010\013\2104\210s\220!\330\014\020\220\007\220q\230\001\330\014\024\220A\330\014\r\330\010\013\2105\220\004\220G\2301\330\014\017\210t\2202\220R\220r\230\021\330\020\027\220v\230S\240\005\240R\240q\330\014\020\220\007\220q\230\006\230l\250!\2506\260\026\260t\2701\270A\330\014\023\2201\330\r\022\220$\220h\230a\330\014\017\210t\2202\220R\220r\230\021\330\020\027\220v\230S\240\005\240R\240q\330\014\020\220\007\220q\230\006\230l\250!\2506\260\026\260t\2701\270A\330\014\023\2201\330\r\022\220#\220Q\330\014\017\210t\2202\220R\220r\230\021\330\020\027\220v\230S\240\005\240R\240q\330\014\020\220\007\220q\230\006\230l\250!\2506\260\026\260t\2701\270A\330\014\023\2201\330\r\022\220$\220j\240\001\330\014\017\210t\2202\220R\220r\230\021\330\020\027\220v\230S\240\005\240R\240q\330\014\020\220\007\220q\230\006\230l\250!\2506\260\026\260t\2701\270A\330\014\023\2201\330\r\022\220$\220j\240\001\330\014\017\210t\2202\220R\220r\230\021\330\020\027\220v\230S\240\005\240R\240q\330\014\020\220\007\220q\230\006\230l\250!\2506\260\026\260t\2701\270A\330\014\023\2201\330\r\022\220#\220Q\330\014\020\220\007\220q\230\004\230A\230Q\330\014\023\2201\330\r\022\220#\220Q\330\014\021\220\023\220A\220S\230\004\230A\230X\240S\250\001\330\014\017\210s\220#\220Q\330\020\024\220G\2301\230A\330\020\021\330\014\017\210t\2202\220S\230\002\230!\330\020\027\220v\230S\240\005\240R\240q\330\014\020\220\007\220q\230\004\230A\230T\240\024\240R\240s\250\047\260\021\260)\2701\330\014\023\2201\330\r\022\220$\220k\240\021\330\014\025\220T\230\021\230!\330\014\017\210w\220c\230\021\330\020\024\220G\2301\230A\330\020\027\220q\330\020\021\330\014\017\210w\220c\230\021\330\020\025\220W\230B\230a\330\020\027\220q\340\020\023\2204\220r\230\022\2302\230Q\330\024\033\2306\240\023\240E\250\022\2501\330\020\025""\220V\230<\240q\250\006\250f\260D\270\001\270\021\330\020\027\220q\330\014\017\210t\2202\220U\230\"\230C\230r\240\021\330\020\030\230\001\330\020\024\220G\2301\230D\240\001\240\024\240R\240u\250B\250g\260Q\260i\270q\330\020\026\220a\340\020\024\220G\2301\230D\240\001\240\024\240R\240u\250D\260\002\260%\260r\270\021\330\034#\2401\240I\250Q\330\020\027\220u\230B\230a\330\r\021\220\026\220q\230\004\230A\230R\230v\240R\240v\250S\260\001\330\021\034\230K\240z\260\021\330\014\025\220T\230\021\230!\330\014\017\210w\220c\230\021\330\020\024\220G\2301\230A\330\020\027\220q\330\020\021\330\014\017\210w\220c\230\021\330\020\025\220W\230B\230a\330\020\027\220q\340\020\023\2204\220r\230\022\2302\230Q\330\024\033\2306\240\023\240E\250\022\2501\330\020\025\220V\230<\240q\250\006\250f\260D\270\001\270\021\330\020\027\220q\330\014\017\210t\2202\220U\230\"\230C\230r\240\021\330\020\030\230\001\330\020\024\220G\2301\230J\240a\240t\2501\250D\260\002\260%\260q\330\020\026\220a\340\020\024\220G\2301\230J\240a\240t\2501\250D\260\002\260%\260t\2702\270U\300\"\300A\330\020\027\220u\230B\230a\360\010\000\r\026\220T\230\021\230!\330\014\017\210w\220c\230\021\330\020\024\220G\2301\230A\330\020\027\220q\330\020\021\330\014\017\210w\220c\230\021\330\020\025\220W\230B\230a\330\020\027\220q\340\020\023\2204\220r\230\022\2302\230Q\330\024\033\2306\240\023\240E\250\022\2501\330\020\025\220V\230<\240q\250\006\250f\260D\270\001\270\021\330\020\027\220q\330\014\017\210t\2202\220U\230\"\230C\230r\240\021\330\020\030\230\001\330\020\024\220G\2301\230E\240\022\2404\240q\250\004\250B\250e\2602\260T\270\021\330\020\026\220a\340\020\024\220G\2301\230E\240\022\2404\240q\250\004\250B\250e\2604\260r\270\025\270b\300\003\3004\300q\330\020\027\220u\230B\230a\330\004\013\2106\220\025\220a\320\000\032\320\032-\250Q\360\016\000\005\r\210A\210R\210t\2205\230\005\230S\240\010\250\001\250\021\330\004\n\210!\2102\210T\220\025\220e\2303\230d\240(\250!\2501\330\004\n\210!\2106\220\022\2205\230\004\230A\230Q\330\004\016""\210a\330\004\013\2101\330\004\010\210\010\220\001\330\010\016\210e\2206\230\021\330\010\013\2104\210s\220!\330\014\r\330\010\014\210D\220\001\220\021\330\010\014\210G\2201\220A\330\004\013\2101\320\000\035\230\\\250\031\260!\320\000\035\320\0354\260A\330\025\036\230a\330\025\036\230m\2501\360 \000\005\010\200t\2107\220#\220T\230\021\330\010\017\210q\330\004\013\2101\330\004\010\210\010\220\006\220b\230\001\330\010\014\210I\220_\240A\240Q\330\014\020\220\006\220f\230J\320&8\270\001\270\027\300\001\330\020\021\330\024\032\230-\240q\250\006\250g\260Y\270f\300A\330()\330\027\030\330\024\025\330\020\026\220m\2401\240E\250\021\330\020\023\2205\230\003\2305\240\003\2404\240r\250\024\250Q\250a\330\024\034\230E\240\026\240v\250W\260A\330\004\007\200u\210C\210q\330\010\017\210q\330\004\t\210\026\210v\220W\230F\240!\330\004\014\210N\230&\240\010\250\001\330\014\025\220Q\220a\220t\2301\230H\240D\250\005\250Q\330\014\032\230#\230Q\230d\240-\250s\260!\2601\330\014\027\220s\230!\2301";
+    #else /* compression: none (6230 bytes) */
+static const char bytes[] = "%02d\047tuple[Any, int]\047\047tuple[bytes, int]\047() - layout mismatch, row skipped-./00.0x2-byte length truncated<H<I<d<f<h<i<q>H?List[Any]List[List[Dict]]List[dict]Note that Cython is deliberately stricter than PEP-484 and rejects subclasses of builtin types. If you need to pass subclasses then set the \047annotation_typing\047 directive to False.Optional[Dict]Optional[List[int]]Optional[int]Sequence[Dict]Sequence[bytes]add_notecolumn layout does not fit the rowdisabledmrec/rows.pyenablefixed char past end: %sfixed column past end: %sgcisenabledmetadata truncatedno column layout matches the trx tailrow shorter than the metadata bitmaprow shorter than the transaction tailtoo many column violations (unknown fixed type: %sunsupported row metadata state 10utf-8varlen past endvarlen payload truncatedAnyDictDmRowErrorFIXED_WIDTHListMAX_TAIL_SIZEMETA_INLINEMETA_LOBMETA_NULLMETA_REJECTMIN_TAIL_SIZEOptionalSequenceTRX_TAIL_SIZETuple__Pyx_PyDict_NextRef__annotate____class_getitem____doc____func____main____metaclass____module____mro_entries____name____prepare____qualname____test___decode_columns_dm_format_dm_number_dm_number.<locals>.genexpr_fixed_read_is_coroutine_layout_candidates_lob_score_layout_value_quality_value_quality.<locals>.genexprasyncio.coroutinesbb0bestbigintbitmap_statesbodiesbodyboolbufbytebytesccalibrate_layoutcandchcharcharsetcicline_in_tracebackcloseclu_rowidcolcolsctrlddecdecimaldecodedecode_rowdecode_row.<locals>.genexprdecode_row_realdecode_row_v2dictdigitsdmrec.rowsdoubleeenumeratefactsfixedfixed_offfixed_sizefixed_totalfloatfloat4float8from_bytesgbkgenexprgethexiintint1int2int4int8is_fixeditemskeykindlayoutlittlelnlowerlsblstripmmagmarkermax_offmetameta_bytesmeta_lennn_expn_metanamenbytesncolsnextnumbernumericoffoff0off2orderoutppairspayloadpenalphysical_ordersphysical_orders.<locals>.genexprpopqualityrawread_varlenreplacereturnroll_fileroll_offroll_offsetroll_pagesseensendsetdefaultshortsignsizesplitsplit_metadatastartswithstatesstrstripstrip_trx_""tailstructsumtailtail_lentail_oktail_sizetextthrowtrxtrx_idtypetypinguniqunpack_fromusedvvalsvaluevalue_areavalue_area_lenvaluesvarvar_offvarcharviolviolationszip\210Q\220q\230\021\2301\240\001\320\000\022\220)\2301\330\004\013\210:\220Q\220e\2302\230Q\320\000\024\220I\230Q\340\004\013\2103\210d\220!\2208\2301\330\004\007\200u\210C\210q\330\010\017\210s\220!\2203\220d\230!\2308\2403\240a\330\004\013\210;\220d\230!\2306\240\021\320\000\024\220J\230a\360\022\000\005\010\200t\2104\210s\220#\220Q\220c\230\023\230A\330\010\017\210q\330\004\r\210Q\330\010\017\210q\330\004\t\210\023\210A\210Q\330\004\007\200s\210#\210Q\330\010\020\220\003\2202\220Q\330\010\021\220\022\2205\230\010\240\001\330\010\017\210z\230\021\230(\240\047\250\021\330\004\007\200s\210\"\210A\360\006\000\t\021\220\005\220R\220q\330\010\020\220\001\330\010\014\210E\220\023\220A\220Q\330\014\020\220\004\220B\220a\330\014\017\210r\220\022\2201\330\020\021\330\014\021\220\027\230\001\230\021\330\010\021\220\022\2205\230\010\240\001\330\010\017\210z\230\021\230(\240(\250!\330\004\013\2105\220\002\220#\220T\230\021\320\000\025\220\\\240\030\250\021\360\006\000\005\010\200t\2103\210c\220\021\220!\330\010\016\210j\230\001\230\021\330\004\r\210S\220\001\220\021\330\004\007\200w\210c\220\021\330\010\017\210u\220A\330\004\007\200w\210c\220\021\330\010\r\210W\220B\220a\330\010\017\210t\2202\220Q\340\010\013\2104\210r\220\022\2202\220S\230\001\230\021\330\014\022\220*\230A\230Q\330\010\r\210V\220<\230q\240\006\240e\2504\250q\260\001\330\010\017\210t\2202\220Q\330\004\007\200u\210B\210c\220\022\2203\220a\220q\330\010\016\210j\230\001\230\021\330\004\013\2103\210a\210u\220E\230\022\2305\240\005\240R\240s\250\"\250A\320\000\025\220]\240!\330\017\030\320\030*\250!\360 \000\005\013\210+\220^\2401\240F\250#\250Q\250a\330\004\007\200|\2203\220a\330\010\016\210j\230\001\230\021\330\004\020\220\006\220n\240A\240T\250\021\250!\330\004\025\220Q\330\004\022\220#\220Q\360\006\000\034\035\340\004\020\220\001\330\004\016\210a\330""\004\010\210\003\2107\220)\2301\230A\330\010\014\210D\220\001\220\021\330\010\013\2102\210S\220\001\330\014\017\210w\220a\220q\330\014\r\330\010\013\2102\210S\220\001\340\014\025\220W\230K\240q\250\014\260A\330\014\027\220q\330\014\017\210w\220b\230\010\240\007\240t\2501\330\014\r\330\010\017\210s\220!\2201\330\010\013\2105\220\004\220H\230K\240x\250q\330\014\017\210u\220C\220w\230d\240#\240T\250\021\250!\330\020\025\220S\230\001\230\021\330\020\023\220:\230R\230s\240\"\240C\240q\250\001\330\024\032\230*\240A\320%?\270r\300\023\300A\300Q\330\020\023\2207\230!\230:\240Q\240j\260\n\270\"\270A\330\033\"\240!\2409\250A\330\020\035\230Q\340\020\031\230\027\240\013\2501\250L\270\001\330\020\033\2301\330\020\023\2205\230\004\230K\240q\330\024\027\220w\230a\230w\240g\250Q\250i\260q\340\024\027\220w\230a\230q\340\014\020\220\005\220U\230$\230g\240X\250Z\260q\330\020\025\220U\230$\230h\240j\260\n\270!\330\020\025\220U\230#\230\\\250\021\330\014\017\210z\230\022\2302\230R\230s\240!\2401\330\020\026\220j\240\001\320!=\270R\270s\300!\3001\330\014\017\210w\220k\240\021\240&\250\014\260A\330\014\031\230\021\330\014\017\210w\220a\220q\330\004\014\210J\220e\2307\240!\330\014\024\220F\320\032,\250C\250q\260\001\320\000\026\220j\240\014\250H\260A\330\004\007\200u\210D\220\007\220q\330\010\017\210v\220\\\240\021\240&\250\005\250T\260\021\260$\260a\330\004\007\200u\210C\210w\220c\230\025\230c\240\021\330\010\017\210v\220\\\240\021\240&\250\005\250T\260\021\260$\260a\330\004\007\200u\210C\210q\330\010\017\210v\220\\\240\021\240&\250\005\250T\260\021\260$\260a\330\004\007\200u\210D\220\n\230!\330\010\017\210v\220\\\240\021\240&\250\005\250T\260\021\260$\260a\330\004\007\200u\210D\220\n\230!\330\010\017\210v\220\\\240\021\240&\250\005\250T\260\021\260$\260a\330\004\007\200u\210C\210q\330\010\017\210s\220!\2206\230\021\330\004\n\210*\220A\320\025.\250b\260\001\320\000\027\220|\240;\250h\260a\340\004\010\210\002\210\"\210F\220\"\220C\220q\230\001\330\004\n\210&\220\007\220q\230\005\230S\240""\001\330\004\007\200r\210\023\210A\330\010\014\210D\220\002\220$\220b\230\001\340\010\014\210A\210Q\330\010\013\2102\210S\220\003\2201\220A\330\014\020\220\005\220R\220t\2303\230b\240\002\240#\240Q\240f\250B\250a\340\014\020\220\003\2202\220S\230\001\230\025\230b\240\003\2402\240T\250\022\2503\250a\250s\260!\2605\270\002\270!\330\004\014\210G\2205\230\002\230\"\230D\240\002\240#\240Y\250d\260\"\260A\320\000\027\220|\240?\260!\340\004\017\210s\220!\2201\330\004\016\210e\220>\240\023\240L\3200C\3001\330\004\014\210C\210q\220\t\230\021\230)\2401\330\014\032\230!\2303\230a\230{\250!\330\014\017\210q\220\t\230\022\2301\320\000\030\230\r\240\\\260\031\270!\330\022\036\230a\330\022\030\230\001\330\022\032\230!\360\020\000\005\017\210c\220\021\220&\230\002\230#\230S\240\001\330\004\013\210:\220[\240\003\240:\250Q\330\004\007\200u\210B\210c\220\021\220!\330\010\016\210j\230\001\230\021\330\004\007\200w\210c\220\021\330\010\021\220\035\230a\230v\240V\2503\250a\250q\330\004\n\210%\210w\220o\240Q\240f\250F\260)\2701\330\047/\250u\260C\260z\300\021\330\004\007\200u\210C\210q\330\010\016\210j\230\001\230\021\330\004\013\2104\210q\220\001\330\004\014\210J\220f\230H\240D\250\004\250D\260\014\270C\270q\300\001\330\014\027\220~\240V\2507\260%\260x\270q\320\000\030\320\030+\250<\260x\270q\360\014\000\005\010\200{\220#\220Q\330\010\017\210q\330\004\n\210$\210b\220\001\330\004\025\220Q\330\004\010\210\005\210U\220!\2201\330\010\017\210s\220!\2202\220S\230\006\230b\240\003\2402\240R\240s\250!\250:\260Q\330\010\013\2107\220\"\220E\230\024\230R\230s\240\"\240B\240e\2502\250Q\330\004\013\2101\320\000\031\230\021\360\010\000\005\010\200s\210!\2106\220\022\2201\330\010\016\210j\230\001\230\021\330\004\013\2104\210q\220\001\220\021\330\004\021\220\024\220R\220q\230\001\330\004\020\220\003\220;\230a\230t\2401\240B\240d\250!\330\004\020\220\004\220A\220Q\330\004\020\220\006\220l\240!\2406\250\026\250r\260\021\260!\330\004\017\210v\220\\\240\021\240&\250\006\250c\260\021\260!\330\004\r\210S\220""\013\2301\230D\240\001\240\023\240E\250\021\330\004\r\210]\230+\240]\260!\330\r\032\230+\240_\260A\330\r\027\220q\330\004\013\210<\220q\320\000\031\230\036\240q\340\004\016\210f\220B\220c\230\023\230A\330\004\007\200s\210!\2106\220\022\2201\330\010\016\210j\230\001\230\021\330\004\025\220Q\330\004\010\210\005\210U\220!\2201\330\010\017\210t\2201\220B\220c\230\021\330\010\013\2107\220\"\220E\230\024\230R\230s\240\"\240B\240e\2502\250Q\330\004\013\2105\220\001\320\000\031\320\031*\250/\270\021\360\010\000\005\r\210A\330\004\010\210\003\2107\220#\220Q\220f\230A\330\010\017\210s\220$\220a\220x\230q\330\010\013\210:\220Q\220c\230\025\230d\240$\240f\250A\250T\260\021\260\"\260F\270\"\270F\300#\300Q\330\021\034\230K\240z\260\027\270\004\270A\270[\310\001\310\021\330\014\025\220Q\330\r\027\220q\230\003\2305\240\004\240E\250\024\250[\270\010\300\010\310\004\310A\330\014\023\2203\220a\220q\330\014\017\210u\220B\220c\230\021\230#\230S\240\001\330\020\031\230\021\330\r\017\210s\220!\330\014\025\220Q\330\004\013\2101\320\000\032\230-\240q\330\024\035\320\035-\250Q\360\014\000\005\014\2101\330\004\010\210\t\220\037\240\001\240\021\330\010\014\210F\220&\230\n\320\"4\260A\260Q\330\014\r\330\020\026\220m\2401\240F\250\047\260\031\270&\300\006\300a\330\023\024\330\020\021\330\014\022\220-\230q\240\005\240Q\330\014\017\210u\220C\220u\230C\230t\2402\240T\250\021\250!\330\020\030\230\005\230U\240&\250\001\330\004\007\200u\210C\210q\330\010\016\210j\230\001\230\021\330\004\t\210\025\210f\220G\2301\330\004\007\200s\210!\2103\210f\220C\220s\230!\2306\240\023\240A\330\010\016\210j\230\001\230\021\33047\260q\270\004\270C\270q\300\001\330\004\n\210$\210a\210q\330\004\007\200q\210\r\220^\2406\250\027\260\003\2601\260I\270Q\270a\330\025\035\230S\240\001\240\024\240X\250Q\330\004\013\2101\320\000\032\230-\320\047<\270A\330\024\034\230A\330\024\032\230!\360\020\000\005\027\220a\330\004\n\210(\220%\220w\230j\250\001\330\004\013\2101\330\004\010\210\003\2101\210A\330\004\007\200w\210g\220U\230$""\230c\240\021\240(\250\"\250C\250q\260\001\330\010\021\220\021\330\004\010\210\004\210G\2209\230A\230Q\330\010\013\2107\220\047\230\025\230d\240&\250\001\250\024\250S\260\001\330\014\020\220\007\220q\230\001\330\014\r\330\010\017\210s\220$\220a\220x\230q\330\010\013\2104\210s\220!\330\014\020\220\007\220q\230\001\330\014\024\220A\330\014\r\330\010\013\2105\220\004\220G\2301\330\014\017\210t\2202\220R\220r\230\021\330\020\027\220v\230S\240\005\240R\240q\330\014\020\220\007\220q\230\006\230l\250!\2506\260\026\260t\2701\270A\330\014\023\2201\330\r\022\220$\220h\230a\330\014\017\210t\2202\220R\220r\230\021\330\020\027\220v\230S\240\005\240R\240q\330\014\020\220\007\220q\230\006\230l\250!\2506\260\026\260t\2701\270A\330\014\023\2201\330\r\022\220#\220Q\330\014\017\210t\2202\220R\220r\230\021\330\020\027\220v\230S\240\005\240R\240q\330\014\020\220\007\220q\230\006\230l\250!\2506\260\026\260t\2701\270A\330\014\023\2201\330\r\022\220$\220j\240\001\330\014\017\210t\2202\220R\220r\230\021\330\020\027\220v\230S\240\005\240R\240q\330\014\020\220\007\220q\230\006\230l\250!\2506\260\026\260t\2701\270A\330\014\023\2201\330\r\022\220$\220j\240\001\330\014\017\210t\2202\220R\220r\230\021\330\020\027\220v\230S\240\005\240R\240q\330\014\020\220\007\220q\230\006\230l\250!\2506\260\026\260t\2701\270A\330\014\023\2201\330\r\022\220#\220Q\330\014\020\220\007\220q\230\004\230A\230Q\330\014\023\2201\330\r\022\220#\220Q\330\014\021\220\023\220A\220S\230\004\230A\230X\240S\250\001\330\014\017\210s\220#\220Q\330\020\024\220G\2301\230A\330\020\021\330\014\017\210t\2202\220S\230\002\230!\330\020\027\220v\230S\240\005\240R\240q\330\014\020\220\007\220q\230\004\230A\230T\240\024\240R\240s\250\047\260\021\260)\2701\330\014\023\2201\330\r\022\220$\220k\240\021\330\014\025\220T\230\021\230!\330\014\017\210w\220c\230\021\330\020\024\220G\2301\230A\330\020\027\220q\330\020\021\330\014\017\210w\220c\230\021\330\020\025\220W\230B\230a\330\020\027\220q\340\020\023\2204\220r\230\022\2302\230Q\330\024\033""\2306\240\023\240E\250\022\2501\330\020\025\220V\230<\240q\250\006\250f\260D\270\001\270\021\330\020\027\220q\330\014\017\210t\2202\220U\230\"\230C\230r\240\021\330\020\030\230\001\330\020\024\220G\2301\230D\240\001\240\024\240R\240u\250B\250g\260Q\260i\270q\330\020\026\220a\340\020\024\220G\2301\230D\240\001\240\024\240R\240u\250D\260\002\260%\260r\270\021\330\034#\2401\240I\250Q\330\020\027\220u\230B\230a\330\r\021\220\026\220q\230\004\230A\230R\230v\240R\240v\250S\260\001\330\021\034\230K\240z\260\021\330\014\025\220T\230\021\230!\330\014\017\210w\220c\230\021\330\020\024\220G\2301\230A\330\020\027\220q\330\020\021\330\014\017\210w\220c\230\021\330\020\025\220W\230B\230a\330\020\027\220q\340\020\023\2204\220r\230\022\2302\230Q\330\024\033\2306\240\023\240E\250\022\2501\330\020\025\220V\230<\240q\250\006\250f\260D\270\001\270\021\330\020\027\220q\330\014\017\210t\2202\220U\230\"\230C\230r\240\021\330\020\030\230\001\330\020\024\220G\2301\230J\240a\240t\2501\250D\260\002\260%\260q\330\020\026\220a\340\020\024\220G\2301\230J\240a\240t\2501\250D\260\002\260%\260t\2702\270U\300\"\300A\330\020\027\220u\230B\230a\360\010\000\r\026\220T\230\021\230!\330\014\017\210w\220c\230\021\330\020\024\220G\2301\230A\330\020\027\220q\330\020\021\330\014\017\210w\220c\230\021\330\020\025\220W\230B\230a\330\020\027\220q\340\020\023\2204\220r\230\022\2302\230Q\330\024\033\2306\240\023\240E\250\022\2501\330\020\025\220V\230<\240q\250\006\250f\260D\270\001\270\021\330\020\027\220q\330\014\017\210t\2202\220U\230\"\230C\230r\240\021\330\020\030\230\001\330\020\024\220G\2301\230E\240\022\2404\240q\250\004\250B\250e\2602\260T\270\021\330\020\026\220a\340\020\024\220G\2301\230E\240\022\2404\240q\250\004\250B\250e\2604\260r\270\025\270b\300\003\3004\300q\330\020\027\220u\230B\230a\330\004\013\2106\220\025\220a\320\000\032\320\032-\250Q\360\016\000\005\r\210A\210R\210t\2205\230\005\230S\240\010\250\001\250\021\330\004\n\210!\2102\210T\220\025\220e\2303\230d\240(\250!\2501\330\004\n\210!\2106""\220\022\2205\230\004\230A\230Q\330\004\016\210a\330\004\013\2101\330\004\010\210\010\220\001\330\010\016\210e\2206\230\021\330\010\013\2104\210s\220!\330\014\r\330\010\014\210D\220\001\220\021\330\010\014\210G\2201\220A\330\004\013\2101\320\000\035\230\\\250\031\260!\320\000\035\320\0354\260A\330\025\036\230a\330\025\036\230m\2501\360 \000\005\010\200t\2107\220#\220T\230\021\330\010\017\210q\330\004\013\2101\330\004\010\210\010\220\006\220b\230\001\330\010\014\210I\220_\240A\240Q\330\014\020\220\006\220f\230J\320&8\270\001\270\027\300\001\330\020\021\330\024\032\230-\240q\250\006\250g\260Y\270f\300A\330()\330\027\030\330\024\025\330\020\026\220m\2401\240E\250\021\330\020\023\2205\230\003\2305\240\003\2404\240r\250\024\250Q\250a\330\024\034\230E\240\026\240v\250W\260A\330\004\007\200u\210C\210q\330\010\017\210q\330\004\t\210\026\210v\220W\230F\240!\330\004\014\210N\230&\240\010\250\001\330\014\025\220Q\220a\220t\2301\230H\240D\250\005\250Q\330\014\032\230#\230Q\230d\240-\250s\260!\2601\330\014\027\220s\230!\2301";
     PyObject *data = NULL;
     #define __Pyx_DecompressString_UNUSED
     #define __Pyx_DecompressString_LZSS_UNUSED
@@ -21063,7 +21113,7 @@ static int __Pyx_CreateCodeObjects(__pyx_mstatetype *__pyx_mstate) {
     __pyx_mstate_global->__pyx_codeobj_tab[5] = __Pyx_PyCode_New(descr, varnames, __pyx_mstate->__pyx_kp_u_dmrec_rows_py, __pyx_mstate->__pyx_n_u_layout_candidates, __pyx_mstate->__pyx_kp_b_iso88591__9, tuple_dedup_map); if (unlikely(!__pyx_mstate_global->__pyx_codeobj_tab[5])) goto bad;
   }
   {
-    const __Pyx_PyCode_New_function_description descr = {0, 0, 0, 1, (unsigned int)(CO_OPTIMIZED|CO_NEWLOCALS|CO_GENERATOR), 498};
+    const __Pyx_PyCode_New_function_description descr = {0, 0, 0, 1, (unsigned int)(CO_OPTIMIZED|CO_NEWLOCALS|CO_GENERATOR), 506};
     PyObject* const varnames[] = {__pyx_mstate->__pyx_n_u_c};
     __pyx_mstate_global->__pyx_codeobj_tab[6] = __Pyx_PyCode_New(descr, varnames, __pyx_mstate->__pyx_kp_u_dmrec_rows_py, __pyx_mstate->__pyx_n_u_genexpr, __pyx_mstate->__pyx_kp_b_iso88591_1, tuple_dedup_map); if (unlikely(!__pyx_mstate_global->__pyx_codeobj_tab[6])) goto bad;
   }
@@ -21148,8 +21198,8 @@ static int __Pyx_CreateCodeObjects(__pyx_mstatetype *__pyx_mstate) {
     __pyx_mstate_global->__pyx_codeobj_tab[22] = __Pyx_PyCode_New(descr, varnames, __pyx_mstate->__pyx_kp_u_dmrec_rows_py, __pyx_mstate->__pyx_n_u_decode_row_real, __pyx_mstate->__pyx_kp_b_iso88591_q_Q_1_F_4AQ_m1F_a_q_Q_uCuCt2T_U, tuple_dedup_map); if (unlikely(!__pyx_mstate_global->__pyx_codeobj_tab[22])) goto bad;
   }
   {
-    const __Pyx_PyCode_New_function_description descr = {2, 0, 0, 21, (unsigned int)(CO_OPTIMIZED|CO_NEWLOCALS), 481};
-    PyObject* const varnames[] = {__pyx_mstate->__pyx_n_u_body, __pyx_mstate->__pyx_n_u_cols, __pyx_mstate->__pyx_n_u_meta, __pyx_mstate->__pyx_n_u_meta_len, __pyx_mstate->__pyx_n_u_value_area, __pyx_mstate->__pyx_n_u_trx, __pyx_mstate->__pyx_n_u_out, __pyx_mstate->__pyx_n_u_fixed_total, __pyx_mstate->__pyx_n_u_fixed_off, __pyx_mstate->__pyx_n_u_var_off, __pyx_mstate->__pyx_n_u_i_2, __pyx_mstate->__pyx_n_u_col, __pyx_mstate->__pyx_n_u_m, __pyx_mstate->__pyx_n_u_payload, __pyx_mstate->__pyx_n_u_used, __pyx_mstate->__pyx_n_u_kind, __pyx_mstate->__pyx_n_u_ln, __pyx_mstate->__pyx_n_u_n, __pyx_mstate->__pyx_n_u_v, __pyx_mstate->__pyx_n_u_genexpr, __pyx_mstate->__pyx_n_u_genexpr};
+    const __Pyx_PyCode_New_function_description descr = {3, 0, 0, 22, (unsigned int)(CO_OPTIMIZED|CO_NEWLOCALS), 481};
+    PyObject* const varnames[] = {__pyx_mstate->__pyx_n_u_body, __pyx_mstate->__pyx_n_u_cols, __pyx_mstate->__pyx_n_u_charset, __pyx_mstate->__pyx_n_u_meta, __pyx_mstate->__pyx_n_u_meta_len, __pyx_mstate->__pyx_n_u_value_area, __pyx_mstate->__pyx_n_u_trx, __pyx_mstate->__pyx_n_u_out, __pyx_mstate->__pyx_n_u_fixed_total, __pyx_mstate->__pyx_n_u_fixed_off, __pyx_mstate->__pyx_n_u_var_off, __pyx_mstate->__pyx_n_u_i_2, __pyx_mstate->__pyx_n_u_col, __pyx_mstate->__pyx_n_u_m, __pyx_mstate->__pyx_n_u_payload, __pyx_mstate->__pyx_n_u_used, __pyx_mstate->__pyx_n_u_kind, __pyx_mstate->__pyx_n_u_ln, __pyx_mstate->__pyx_n_u_n, __pyx_mstate->__pyx_n_u_v, __pyx_mstate->__pyx_n_u_genexpr, __pyx_mstate->__pyx_n_u_genexpr};
     __pyx_mstate_global->__pyx_codeobj_tab[23] = __Pyx_PyCode_New(descr, varnames, __pyx_mstate->__pyx_kp_u_dmrec_rows_py, __pyx_mstate->__pyx_n_u_decode_row, __pyx_mstate->__pyx_kp_b_iso88591_1F_Qa_3a_j_nAT_Q_Q_a_7_1A_D_2S, tuple_dedup_map); if (unlikely(!__pyx_mstate_global->__pyx_codeobj_tab[23])) goto bad;
   }
   Py_DECREF(tuple_dedup_map);
