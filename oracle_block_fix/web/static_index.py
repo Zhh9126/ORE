@@ -413,8 +413,9 @@ const PANELS=[
           {n:'force',l:'FORCE',t:'check'}],danger:true},
 
  {id:'octl',grp:'Oracle · 数据挖掘',name:'① 控制文件信息',kind:'sync',ep:'/api/ctl',
-  fields:[{n:'file',l:'控制文件',t:'file'}],
-  hint:'对标 pgder「控制文件信息」：DBID/块大小/数据文件与日志清单'},
+  fields:[{n:'file',l:'控制文件',t:'file'},
+          {n:'DIR',l:'与磁盘目录对照（缺/多文件）'}],
+  hint:'对标 pgder「控制文件信息」：DBID/块大小/数据文件与日志清单；填 DIR= 出 MISSING/EXTRA 对照'},
  {id:'odbf',grp:'Oracle · 数据挖掘',name:'② 物理数据文件信息',kind:'sync',ep:'/api/load',
   fields:[{n:'file',l:'数据文件（含 SYSTEM）',t:'file'},
           {n:'block',l:'查看块号',t:'num',d:'1'}],
@@ -508,8 +509,9 @@ const PANELS=[
           {n:'COLS',l:'列定义（无 SDI 时）',t:'text',ph:'id:int4!,v:varchar(20)'},
           {n:'PK',l:'主键列数',t:'num',d:'1'},
           {n:'LIMIT',l:'预览行数',t:'num',d:'50'},
-          {n:'ALL',l:'含已删行',t:'check'}],
-  hint:'选好表直接读行：勾 DICT 零手工输入，结果区直接显示行数据'},
+          {n:'ALL',l:'含已删行',t:'check'},
+          {n:'RAW',l:'RAW=1 原始记录字节取证',t:'check'}],
+  hint:'选好表直接读行：勾 DICT 零手工输入；无 SDI/无 COLS 时勾 RAW 输出 _hex/_text 原始证据，不推断类型'},
  {id:'mdig',grp:'MySQL · 数据挖掘',name:'③ 导出数据（整表抢救）',kind:'job',task:'mysql.recover',
   fields:[{n:'file',l:'.ibd 文件',t:'file'},
           {n:'mode',l:'模式',t:'sel',o:['unload','recover','scan','desc'],d:'unload'},
@@ -556,36 +558,49 @@ const PANELS=[
           {n:'BACKUP',l:'全备 SQL（无则给出降级方案）'},{n:'START',l:'起始坐标'}]},
 
  {id:'pgtables',grp:'PostgreSQL',name:'① 库表浏览（离线字典）',kind:'sync',ep:'/api/pg/tables',
-  fields:[{n:'pgdata',l:'PGDATA 数据目录（不用启库）',t:'text',ph:'/var/lib/postgresql/data'},
-          {n:'db',l:'库名或 OID（留空取第一个）',ph:'nw 或 16384'}],
-  hint:'对标 pgder：列出库+OID → 表+OID/filenode → 列名/类型/NOT NULL；先看这一步，再用表名或 OID 直接挖掘'},
+   fields:[{n:'pgdata',l:'PGDATA 数据目录（不用启库）',t:'text',ph:'/var/lib/postgresql/data'},
+           {n:'remote',l:'或 远端 SSH 拉取 user@host:/pgdata',ph:'root@10.0.0.5:22:/var/lib/postgresql/data'},
+           {n:'SSHKEY',l:'SSH 私钥（可选）',ph:'/root/.ssh/id_rsa'},
+           {n:'MAXMB',l:'单文件拉取上限 MB（0=默认）',t:'num'},
+           {n:'db',l:'库名或 OID（留空取第一个）',ph:'nw 或 16384'}],
+   hint:'对标 pgder：列出库+OID → 表+OID/filenode → 列名/类型/NOT NULL；填远端=SSH 只拉字典文件就地分析'},
  {id:'pgrecover',grp:'PostgreSQL',name:'② 数据挖掘（按表名/OID）',kind:'sync',ep:'/api/pg/recover',
-  fields:[{n:'pgdata',l:'PGDATA（字典模式）',t:'text',ph:'/var/lib/postgresql/data'},
-          {n:'db',l:'库名或 OID',ph:'nw'},
-          {n:'table',l:'表名 / schema.表名 / OID',ph:'t3 或 32768'},
-          {n:'file',l:'堆文件（留空=按字典自动定位）',t:'file'},
-          {n:'cols',l:'列定义（无字典时才填）',t:'text',ph:'id:int4,name:varchar(50),salary:numeric(8,2)'},
-          {n:'STREAM',l:'流式导出到文件（大表/GB 级选这个，浏览器不卡）',ph:'/tmp/t_export.csv'},
-          {n:'deleted',l:'含已删行',t:'check',d:'1'}],
-  hint:'直接读数据：字典自动给列结构；大表填 STREAM 边扫边写；结果区/文件两路输出'},
-{id:'pgstream',grp:'PostgreSQL',name:'③ 大表流式导出（可中途停止）',kind:'job',task:'pg.stream',
-  fields:[{n:'pgdata',l:'PGDATA（字典模式）',t:'text',ph:'/var/lib/postgresql/data'},
-          {n:'db',l:'库名或 OID',ph:'nw'},
-          {n:'table',l:'表名 / schema.表名 / OID',ph:'big_t 或 32768'},
-          {n:'file',l:'堆文件（留空=按字典自动定位）',t:'file'},
-          {n:'cols',l:'列定义（无字典时才填）',t:'text',ph:'id:int4,name:varchar(50)'},
-          {n:'STREAM',l:'输出文件',ph:'/tmp/big_t.csv'},
-          {n:'deleted',l:'含已删行',t:'check',d:'1'}],
-  hint:'对标 pgder 实时导出：边扫边写、内存恒定；任务可随时取消，已导出的行保留在输出文件中'},
-{id:'pgwal',grp:'PostgreSQL',name:'WAL 日志解析 (pgwal)',kind:'sync',ep:'/api/pg/wal',
-  fields:[{n:'file',l:'WAL 段文件（pg_wal/0*）',t:'file'},
-          {n:'cols',l:'列定义（提取行时）',t:'text',ph:'id:int4,name:varchar(50)'}],
-  hint:'统计 INSERT/DELETE/UPDATE/TRUNCATE，可提取行数据；支持跨页记录与 FPI'},
+   fields:[{n:'pgdata',l:'PGDATA（字典模式）',t:'text',ph:'/var/lib/postgresql/data'},
+           {n:'remote',l:'或 远端 SSH user@host:/pgdata',ph:'root@10.0.0.5:/pgdata'},
+           {n:'SSHKEY',l:'SSH 私钥（可选）'},
+           {n:'MAXMB',l:'单文件拉取上限 MB（0=默认）',t:'num'},
+           {n:'db',l:'库名或 OID',ph:'nw'},
+           {n:'table',l:'表名 / schema.表名 / OID',ph:'t3 或 32768'},
+           {n:'file',l:'堆文件（留空=按字典自动定位）',t:'file'},
+           {n:'cols',l:'列定义（无字典时才填）',t:'text',ph:'id:int4,name:varchar(50),salary:numeric(8,2)'},
+           {n:'STREAM',l:'流式导出到文件（大表/GB 级选这个，浏览器不卡）',ph:'/tmp/t_export.csv'},
+           {n:'deleted',l:'含已删行',t:'check',d:'1'}],
+   hint:'直接读数据：字典自动给列结构；远端模式只拉该表堆文件+TOAST（filenode.map+字典先拉），就地挖掘'},
+ {id:'pgstream',grp:'PostgreSQL',name:'③ 大表流式导出（可中途停止）',kind:'job',task:'pg.stream',
+   fields:[{n:'pgdata',l:'PGDATA（字典模式）',t:'text',ph:'/var/lib/postgresql/data'},
+           {n:'remote',l:'或 远端 SSH user@host:/pgdata',ph:'root@10.0.0.5:/pgdata'},
+           {n:'SSHKEY',l:'SSH 私钥（可选）'},
+           {n:'MAXMB',l:'单文件拉取上限 MB（0=默认）',t:'num'},
+           {n:'db',l:'库名或 OID',ph:'nw'},
+           {n:'table',l:'表名 / schema.表名 / OID',ph:'big_t 或 32768'},
+           {n:'file',l:'堆文件（留空=按字典自动定位）',t:'file'},
+           {n:'cols',l:'列定义（无字典时才填）',t:'text',ph:'id:int4,name:varchar(50)'},
+           {n:'STREAM',l:'输出文件',ph:'/tmp/big_t.csv'},
+           {n:'deleted',l:'含已删行',t:'check',d:'1'}],
+   hint:'对标 pgder 实时导出：边扫边写、内存恒定、可随时取消；远端模式先拉堆文件再流式导出'},
+ {id:'pgwal',grp:'PostgreSQL',name:'WAL 日志解析 (pgwal)',kind:'sync',ep:'/api/pg/wal',
+   fields:[{n:'file',l:'WAL 段文件（pg_wal/0*）',t:'file'},
+           {n:'remote',l:'或 远端 SSH user@host:/pgdata（自动拉段）',ph:'root@10.0.0.5:/pgdata'},
+           {n:'SSHKEY',l:'SSH 私钥（可选）'},
+           {n:'MAXMB',l:'单文件拉取上限 MB（0=256）',t:'num'},
+           {n:'cols',l:'列定义（提取行时）',t:'text',ph:'id:int4,name:varchar(50)'}],
+   hint:'统计 INSERT/DELETE/UPDATE/TRUNCATE，可提取行数据；远端模式只拉指定的 WAL 段'},
  {id:'pgcarve',grp:'PostgreSQL',name:'页雕刻 (pgcarve)',kind:'sync',ep:'/api/pg/carve',
   fields:[{n:'file',l:'裸设备/孤立文件',t:'file'},
-          {n:'cols',l:'列定义',t:'text',ph:'id:int4,name:varchar(50)'},
+          {n:'cols',l:'列定义（留空=原始元组取证）',t:'text',ph:'id:int4,name:varchar(50)'},
+          {n:'align',l:'对齐粒度',t:'num',d:'512'},
           {n:'out',l:'输出 CSV',d:'/tmp/pgcarved.csv'}],
-  hint:'文件系统损坏时按页签名雕刻（无需字典）'},
+  hint:'文件系统损坏时按页签名雕刻；不填列定义即输出 _hex/_text 原始证据，不猜测类型'},
 
  {id:'dmscan',grp:'达梦 DM',name:'① 数据文件诊断',kind:'sync',ep:'/api/dm/scan',
   fields:[{n:'file',l:'DM 数据文件（*.DBF）',t:'file'}],
@@ -598,8 +613,11 @@ const PANELS=[
           {n:'dict_file',l:'SYSTEM.DBF（离线字典，自动取列）',t:'file'},
           {n:'table',l:'表名（从②复制）'},
           {n:'cols',l:'列定义（无字典时）',t:'text',ph:'id:int4,name:varchar,salary:float8'},
-          {n:'format',l:'格式',t:'sel',o:['csv','sql'],d:'csv'}],
-  hint:'选表直接读行：给 SYSTEM.DBF 即免手工列（固定列在前变长列在后自动排序）；误删行直接捞出'},
+          {n:'format',l:'格式',t:'sel',o:['csv','sql'],d:'csv'},
+          {n:'AUTO',l:'AUTO=1 按段自动归属字典表',t:'check'},
+          {n:'LAYOUT',l:'行布局（留空=real）',t:'sel',o:['','real','dmdul'],d:''},
+          {n:'CHARSET',l:'库字符集',t:'sel',o:['','gbk','utf8'],d:''}],
+  hint:'选表直接读行：给 SYSTEM.DBF 即免手工列；勾 AUTO 按段自动归属表并给置信度（与 CLI dmrecover 同一路径）'},
  {id:'kbdiagnose',grp:'金仓 KingBase',name:'① 目录诊断',kind:'sync',ep:'/api/kb/diagnose',
   fields:[{n:'pgdata',l:'KingBase 数据目录',t:'text',ph:'/opt/Kingbase/ES/V9/data'}],
   hint:'KingBase V6-V9 = PG 内核衍生，自动识别引擎与版本（V9 内核 PG12，sys_* 命名自动适配）'},
@@ -628,10 +646,55 @@ const PANELS=[
   fields:[{n:'file',l:'WAL 段文件（sys_wal/0*）',t:'file'},
           {n:'cols',l:'列定义（提取行时）',t:'text'}],
   hint:'统计与行提取；V9 的 WAL 目录为 sys_wal/'},
+
+/* ---- v2.2k: 同一能力 Web + CLI 双入口 ---- */
+{id:'dualist',grp:'双入口 · v2.2k',name:'① Web/CLI 能力对照表',kind:'sync',ep:'/api/dual/list',
+ fields:[],
+ hint:'每条能力都登记 CLI 命令、Web 端点与同一个执行函数；两侧共用 core.dual.invoke'},
+{id:'dualparity',grp:'双入口 · v2.2k',name:'② 双入口一致性自检',kind:'sync',ep:'/api/dual/parity',
+ fields:[],
+ hint:'校验每个 CLI handler 与 Web 端点都真实存在；missing 必须为空才算双入口完整'},
+{id:'dualrun',grp:'双入口 · v2.2k',name:'③ 通用命令台（任一注册能力）',kind:'sync',ep:'/api/dual',
+ fields:[{n:'cmd',l:'能力 id',ph:'oracle.unload.table / fs.carve / dm.dmfixredo'},
+         {n:'file',l:'目标文件',t:'file'},
+         {n:'args',l:'其余参数',t:'text',ph:'OBJ=90751 DDL=/tmp/t.sql OUTPUT=/tmp/r.csv'},
+         {n:'CONFIRM',l:'危险能力确认（CONFIRM=1）',t:'check'}],
+ hint:'与 aidbm dual <id> KEY=VALUE ... 等价；能力 id 先在①查。参数框也接受 JSON 对象以处理含空格的路径；写类能力必须勾确认'},
+{id:'odir',grp:'双入口 · v2.2k',name:'④ 目录盘点（无 SYSTEM 第一步）',kind:'sync',ep:'/api/info',
+ fields:[{n:'file',l:'镜像/数据文件目录',t:'file'}],
+ hint:'按 kcvfh 文件头识别数据文件，不按扩展名过滤；传单个文件则显示文件头信息'},
+{id:'recoverany',grp:'双入口 · v2.2k',name:'⑤ 统一恢复调度 (recover-any)',kind:'sync',ep:'/api/recover-any',
+ fields:[{n:'TARGET',l:'目标',ph:'/path/users01.dbf 或 oracle://user:pwd@host:1521/sid'},
+         {n:'SCENARIO',l:'场景',t:'sel',o:['delete','truncate','drop','corrupt','whole_db','fs_undelete','raw_carve'],d:'delete'},
+         {n:'PROBE_ONLY',l:'只探测不执行',t:'check',d:'1'},
+         {n:'CONFIRM',l:'实际执行需勾确认（CONFIRM=1）',t:'check'},
+         {n:'OUTDIR',l:'输出目录',ph:'recovered'},
+         {n:'COLS',l:'列定义',t:'text'},
+         {n:'TABLE',l:'在线表名'}],danger:true,
+ hint:'自动探测在线/离线/远程并规划恢复路径；只探测不写任何文件。取消「只探测」后必须同时勾确认'},
+{id:'oworkflow',grp:'双入口 · v2.2k',name:'⑥ Oracle 无字典直挖工作流',kind:'sync',ep:'/api/oracle/workflow',
+ fields:[{n:'file',l:'业务数据文件',t:'file'},
+         {n:'OBJ',l:'data_object_id（精确挖单段）'},
+         {n:'ALL',l:'ALL=1 全块扫描（无 OBJ 时）',t:'check'},
+         {n:'DDL',l:'DDL 文件或 CREATE TABLE 文本'},
+         {n:'DDLS',l:'多个 DDL（逗号分隔，用于表名匹配）'},
+         {n:'COLS',l:'手写列名',ph:'ID,NAME'},
+         {n:'CHARSET',l:'强制字符集（VARCHAR2/CHAR）',t:'sel',o:['','ZHS16GBK','AL32UTF8','UTF8','GBK','GB18030','LATIN1'],d:''},
+         {n:'NCHARSET',l:'国家字符集（NCHAR/NVARCHAR2）',t:'sel',o:['','AL16UTF16','AL32UTF8','UTF8'],d:''},
+         {n:'INFER',l:'INFER=1 无 DDL 时按原始字节推断列类型',t:'check'},
+         {n:'BLOBMAX',l:'BLOB hex 截断字节',t:'num'},
+         {n:'SEGMENTS',l:'登记全部段与样本',t:'check'},
+         {n:'MATCH',l:'按列数建议表名',t:'check'},
+         {n:'PREVIEW',l:'纯预览（不写盘）',t:'check'},
+         {n:'PREVIEWLIMIT',l:'预览采样行数（默认 20）',t:'num'},
+         {n:'FORMAT',l:'导出格式',t:'sel',o:['csv','sqlldr','json','txt'],d:'csv'},
+         {n:'LIMIT',l:'行数上限',t:'num'},
+         {n:'OUTPUT',l:'输出文件'}],
+ hint:'DDL= 还原列名/类型；无 DDL 时 INFER=1 按原始字节推断类型并给置信度；CHARSET= 与 NCHARSET= 分别管数据库/国家字符集；SEGMENTS=1 登记段、MATCH=1 按列数+类型形状建议表名、PREVIEW=1 不写盘；csv/sqlldr/json/txt 四格式'},
 ];
 
 /* ============================ nav ============================ */
-const GRP_ENG={'Oracle · 诊断':'ORA','Oracle · 修复':'ORA','Oracle · 数据挖掘':'ORA','Oracle · 数据抢救（高级）':'ORA','Oracle · 磁盘/勒索':'ORA','MySQL · 数据挖掘':'MY','MySQL · 表空间':'MY','MySQL · 高级':'MY','MySQL · binlog':'MY','Linux · 文件系统':'FS','PostgreSQL':'PG','达梦 DM':'DM','金仓 KingBase':'KB','在线纳管':'LIVE'};
+const GRP_ENG={'双入口 · v2.2k':'DUAL','Oracle · 诊断':'ORA','Oracle · 修复':'ORA','Oracle · 数据挖掘':'ORA','Oracle · 数据抢救（高级）':'ORA','Oracle · 磁盘/勒索':'ORA','MySQL · 数据挖掘':'MY','MySQL · 表空间':'MY','MySQL · 高级':'MY','MySQL · binlog':'MY','Linux · 文件系统':'FS','PostgreSQL':'PG','达梦 DM':'DM','金仓 KingBase':'KB','在线纳管':'LIVE'};
 
 /* two-level navigation: top-level categories, collapsible sub-menus */
 const ICONS={
@@ -656,6 +719,7 @@ const NAV=[
   {n:'达梦 DM',key:'dm',icon:'dm',eng:'DM',grps:['达梦 DM']},
   {n:'金仓 KingBase',key:'kb',icon:'kb',eng:'KB',grps:['金仓 KingBase']},
   {n:'Linux 文件',key:'fs',icon:'fs',eng:'FS',grps:['Linux · 文件系统']},
+  {n:'双入口',key:'dual',icon:'sys',eng:'DUAL',items:['dualist','dualparity','dualrun','odir','recoverany','oworkflow']},
   {n:'系统管理',key:'sys',icon:'sys',items:['live','activate']},
   {n:'日志审计',key:'aud',icon:'aud',items:['audit']},
 ];
@@ -804,8 +868,33 @@ function renderData(pid,d){
   if(pid==='info') return renderLoad(d);
   if(pid==='dbv'&&d.stats) return renderDbv(d.stats);
   if(pid==='llsof'&&Array.isArray(d.results)) return tableLsof(d.results);
+  if(Array.isArray(d.capabilities)) return tableDual(d.capabilities,d.parity);
+  if(typeof d.inventory==='string') return '<pre>'+esc(d.inventory)+'</pre>';
   if(d.output) return '<pre>'+esc(d.output)+'</pre>';
   return '<pre>'+esc(JSON.stringify(d,null,2))+'</pre>';
+}
+function dualFilter(q){
+  q=(q||'').toLowerCase().trim();
+  document.querySelectorAll('#dual_table tr[data-s]').forEach(tr=>{
+    tr.style.display=(!q||tr.getAttribute('data-s').indexOf(q)>=0)?'':'none';
+  });
+}
+function tableDual(caps,parity){
+  let h='<div class="hint" style="margin-bottom:8px">'+
+        esc((parity&&parity.total)||caps.length)+' 项能力 · 一致性 '+
+        esc(parity&&parity.ok?'OK':'INCOMPLETE')+
+        ' · 写类 '+esc((parity&&parity.dangerous)||0)+' 项需 CONFIRM=1</div>';
+  h+='<div class="f" style="max-width:360px;margin-bottom:8px"><label>过滤（id / CLI / Web / 引擎）</label>'+
+     '<input id="dual_filter" oninput="dualFilter(this.value)" placeholder="oracle / unload / pg"></div>';
+  h+='<table id="dual_table"><tr><th>能力 id</th><th>引擎</th><th>CLI</th><th>Web</th><th>写操作</th><th>执行函数</th></tr>';
+  caps.forEach(c=>{
+    const s=(c.id+' '+c.engine+' '+c.cli+' '+c.web+' '+(c.func||'')).toLowerCase();
+    h+='<tr data-s="'+esc(s)+'"><td>'+esc(c.id)+'</td><td>'+esc(c.engine)+'</td><td>'+
+       esc(c.cli)+'</td><td>'+esc(c.web)+'</td><td>'+
+       (c.danger?'<span class="warn">需 CONFIRM=1</span>':'只读')+'</td><td>'+
+       esc(c.func||'')+'</td></tr>';
+  });
+  return h+'</table>';
 }
 function tableResults(rows,outdir){
   if(!rows.length) return '<span class="hint">没有找到可恢复的文件（数据可能已被覆盖）</span>';

@@ -324,6 +324,69 @@ class TestInnodb(unittest.TestCase):
             os.unlink(name)
 
 
+class TestMyscanRaw(unittest.TestCase):
+    """No SDI, no COLS: raw record evidence instead of a hard refusal."""
+
+    def setUp(self):
+        import tempfile
+        ps = 16384
+        pg = bytearray(ps)
+        struct.pack_into(">H", pg, 24, 0x45BF)      # FIL_PAGE_INDEX
+        struct.pack_into(">H", pg, 54, 1)           # PAGE_N_RECS
+        struct.pack_into(">H", pg, 64, 0)           # leaf
+        origin = 127
+        pg[94:97] = ((1 << 16) | (0 << 3) | 2).to_bytes(3, "big")
+        pg[97:99] = (origin - 99).to_bytes(2, "big", signed=True)
+        pg[99:107] = b"infimum\0"
+        pg[107:110] = ((1 << 16) | (1 << 3) | 3).to_bytes(3, "big")
+        pg[110:112] = (0).to_bytes(2, "big", signed=True)
+        pg[112:120] = b"supremum"
+        pg[120] = 3
+        pg[121] = 0
+        field = (2 << 3) | 0
+        pg[origin - 5:origin - 2] = field.to_bytes(3, "big")
+        pg[origin - 2:origin] = (112 - origin).to_bytes(2, "big", signed=True)
+        body = bytes([0x80, 0, 0, 1]) + bytes(13) + b"abc"
+        pg[origin:origin + len(body)] = body
+        write_checksum(pg, ps)
+        fd, self.path = tempfile.mkstemp(suffix=".ibd")
+        os.write(fd, bytes(pg))
+        os.close(fd)
+        fd, self.out = tempfile.mkstemp(suffix=".csv")
+        os.close(fd)
+
+    def tearDown(self):
+        for p in (self.path, self.out):
+            if os.path.exists(p):
+                os.unlink(p)
+
+    def _run(self, argv):
+        import contextlib
+        import io
+        from cli.commands import CliRunner
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+            code = CliRunner(argv).run()
+        return code, buf.getvalue()
+
+    def test_raw_mode_without_dictionary(self):
+        import csv
+        code, text = self._run(["myscan", self.path, "RAW=1",
+                                "OUT=" + self.out])
+        self.assertEqual(0, code, text)
+        self.assertIn("raw records: 1", text)
+        with open(self.out, encoding="utf-8", newline="") as fh:
+            rows = list(csv.DictReader(fh))
+        self.assertEqual(1, len(rows))
+        self.assertIn("abc", rows[0]["_text"])
+        self.assertTrue(rows[0]["_hex"])
+
+    def test_no_layout_still_reports_options(self):
+        code, text = self._run(["myscan", self.path])
+        self.assertNotEqual(0, code)
+        self.assertIn("RAW=1", text)
+
+
 # ---------------------------------------------------------------------------
 # InnoDB health check + page carving (offline, no MySQL server)
 # ---------------------------------------------------------------------------
@@ -418,6 +481,86 @@ class TestCarveAndCheck(unittest.TestCase):
             res = carve(path, page_size=self.PS, step=512)
             self.assertEqual(res.count, 2)
             self.assertEqual(set(res.index_ids()), {170, 171})
+        finally:
+            os.unlink(path)
+
+    # ---- 第四轮 (2026-11-07): 记录级雕刻（页头丢失场景） ----------------
+
+    PS_RECORDS_ORIGIN0 = 8300
+
+    @staticmethod
+    def _records_page(n: int, origin0: int = 8300, ps: int = 16384):
+        """A compact leaf page holding ``n`` uniform records, first one at
+        ``origin0`` (put them in the page's UPPER half to model a densely
+        filled page whose front half is about to be destroyed)."""
+        pg = bytearray(ps)
+        pg[99:107] = b"infimum\0"
+        pg[107:110] = ((1 << 16) | (1 << 3) | 2).to_bytes(3, "big")
+        pg[112:120] = b"supremum"
+        span = 5 + 1 + 1 + 4 + 13 + 3          # extra+varlen+null+id+trx+name
+        for i in range(n):
+            o = origin0 + i * span
+            heap = i + 2
+            pg[o - 5:o - 2] = ((heap << 3) | 0).to_bytes(3, "big")
+            if i + 1 < n:
+                nxt = origin0 + (i + 1) * span
+            else:
+                nxt = 112                       # last record -> supremum
+            pg[o - 2:o] = (nxt - o).to_bytes(2, "big", signed=True)
+            pg[o - 7] = 3                       # varlen len('nXX')
+            pg[o - 6] = 0x00                    # null bitmap: not null
+            body = bytes([0x80, 0x00, 0x00, i + 1]) + bytes(13) + \
+                ("n%02d" % (i + 1)).encode()
+            pg[o:o + len(body)] = body
+        return pg, span
+
+    def test_record_carve_recovers_upper_half(self):
+        """Front 8 KB zeroed on a densely filled leaf: the FIL header, page
+        directory and every low-origin record are physically gone, but the
+        records stored above 8 KB are intact - record carving must recover
+        exactly them (真机对照: w3_cdc_edge.ibd 92/92)."""
+        from mysqlrec.carve import record_carve
+        cols = parse_columns("id:int4!,name:varchar(20)")
+        pg, _span = self._records_page(30, origin0=8300, ps=self.PS)
+        pg[0:8192] = b"\x00" * 8192             # destroy front half
+        rows = record_carve(bytes(pg), cols, 1, self.PS)
+        ids = [r[1]["id"] for r in rows]
+        self.assertEqual(len(ids), 30)
+        self.assertEqual(ids, list(range(1, 31)))
+        self.assertEqual(rows[0][1]["name"], "n01")
+
+    def test_record_carve_honest_zero_when_gone(self):
+        """Records living BELOW the destroyed region are physically gone -
+        carving must return 0 rows, not fabricate any (真机对照:
+        t_orders_big 188 行全部位于页下半区, 前 8KB 清零 -> 如实 0 行)."""
+        from mysqlrec.carve import record_carve
+        cols = parse_columns("id:int4!,name:varchar(20)")
+        pg, _span = self._records_page(30, origin0=127, ps=self.PS)
+        pg[0:8192] = b"\x00" * 8192
+        rows = record_carve(bytes(pg), cols, 1, self.PS)
+        self.assertEqual(rows, [])
+
+    def test_deep_iter_and_recover(self):
+        """iter_pages(deep=True) yields the header-lost page and
+        recover_rows(deep=True) decodes it end to end."""
+        import tempfile
+        from mysqlrec.carve import iter_pages, recover_rows
+        cols = parse_columns("id:int4!,name:varchar(20)")
+        pg, _span = self._records_page(20, origin0=8300, ps=self.PS)
+        pg[0:8192] = b"\x00" * 8192
+        with tempfile.NamedTemporaryFile(delete=False, suffix=".ibd") as fh:
+            fh.write(bytes(pg))
+            path = fh.name
+        try:
+            pages = list(iter_pages(path, page_size=self.PS, step=512,
+                                    deep=True))
+            self.assertEqual([r.get("deep") for _o, _p, r in pages],
+                             [True])
+            res = carve(path, page_size=self.PS, step=512, deep=True)
+            rows = recover_rows(res, cols, pk_count=1, deep=True)
+            self.assertEqual(sorted(r["id"] for r in rows),
+                             list(range(1, 21)))
+            self.assertTrue(all(r.get("_deep") for r in rows))
         finally:
             os.unlink(path)
 

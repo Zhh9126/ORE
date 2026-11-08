@@ -147,9 +147,29 @@ class DmDictionary:
         return {"objects": len(self.objects),
                 "tables": [{"name": t["name"], "id": t.get("id"),
                             "columns": [c["name"] for c in t.get("cols", [])],
-                            "confidence": t.get("confidence", "")}
+                            "confidence": t.get("confidence", ""),
+                            "suspect": table_layout_suspect(t)}
                            for t in self.tables],
                 "warnings": list(self.warnings)}
+
+
+def table_layout_suspect(table: Dict) -> Optional[str]:
+    """Flag a catalogue record whose column cluster looks like joined noise.
+
+    The dictionary is recovered heuristically from raw bytes: neighbouring
+    cluster chains can be merged into one table, producing dozens of columns
+    with repeated names.  Such a layout is NOT safe to decode against, so it
+    is surfaced explicitly instead of being presented as a reliable schema.
+    This does not change the attribution algorithm - only its confidence
+    label - so a good table is never silently dropped.
+    """
+    cols = table.get("cols") or []
+    names = [str(c.get("name", "")) for c in cols]
+    if len(cols) > 32:
+        return "too-many-columns(%d)" % len(cols)
+    if len(names) != len(set(names)):
+        return "duplicate-column-names"
+    return None
 
 
 def _collect_rows(data: bytes, ps: int):
@@ -274,6 +294,13 @@ def load_dictionary(path: str) -> DmDictionary:
     for o in ordered_objs:
         if o.get("type") == "SCHOBJ" and o.get("cols"):
             dic.tables.append(o)
+    suspect = [o["name"] for o in dic.tables if table_layout_suspect(o)]
+    if suspect:
+        dic.warnings.append(
+            "%d/%d table layout(s) look like joined heuristic noise "
+            "(SUSPECT); do not import rows decoded from them without "
+            "verification: %s"
+            % (len(suspect), len(dic.tables), ", ".join(suspect[:8])))
     return dic
 
 

@@ -495,6 +495,19 @@ class TestUnloadCli(unittest.TestCase):
         code, _ = self._run(["unload", "table", str(self.file)])
         self.assertEqual(code, C.EXIT_ARG)
 
+    def test_unload_table_all_without_dictionary(self):
+        """Only a cold datafile remains: no OBJ/NAME/SYSTEM, ALL=1 still
+        unloads every table block and tags rows with the on-disk object id."""
+        out_csv = str(self.dir / "u_all.csv")
+        code, text = self._run(["unload", "table", str(self.file),
+                                "ALL=1", "OUTPUT=%s" % out_csv])
+        self.assertEqual(code, C.EXIT_OK, text)
+        self.assertIn("no-dictionary scan", text)
+        content = Path(out_csv).read_text(encoding="utf-8")
+        self.assertIn("CLIROW", content)
+        self.assertIn("_OBJD", content)
+        self.assertIn("555", content)
+
     def test_unload_sqlldr_cli(self):
         code, text = self._run(["unload", "block", str(self.file), "2", "2",
                                 "FORMAT=sqlldr",

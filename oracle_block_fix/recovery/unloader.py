@@ -13,6 +13,7 @@ All output is read-only: nothing in this module writes to the datafile.
 from __future__ import annotations
 
 import csv
+import json
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
@@ -22,8 +23,11 @@ from core.rowdata import (TableDataBlock, decode_column_value, decode_text,
                           looks_like_number, looks_like_text,
                           ROW_FLAG_HEAD, ROW_FLAG_FIRST, ROW_FLAG_LAST,
                           ROW_FLAG_CONT_PREV)
+from recovery.outrow_lob import LobResolver
 
-FORMATS = ("csv", "sqlldr")
+# csv/sqlldr are the import-oriented formats; json/txt are evidence exports.
+# All four are available from both the CLI (FORMAT=) and the Web API.
+FORMATS = ("csv", "sqlldr", "json", "txt")
 
 
 # ---------------------------------------------------------------------------
@@ -50,8 +54,15 @@ def _num_int(raw, default: int = 0) -> int:
 class Unloader:
     """Row unload + heuristic dictionary scan over one datafile."""
 
-    def __init__(self, io: BlockIO):
+    def __init__(self, io: BlockIO, ncharset: Optional[str] = None):
         self.io = io
+        # NLS_NCHAR_CHARACTERSET codec for NCHAR/NVARCHAR2 columns; kept
+        # separate from the database charset (CHARSET=) on purpose.
+        self.ncharset = ncharset
+        # Out-of-row BASICFILE LOB reassembly.  The resolver scans the file
+        # lazily (only on the first 20-byte locator), so ordinary scans cost
+        # nothing and a full-table unload pays for the scan only once.
+        self.lob = LobResolver(io)
 
     # ------------------------------------------------------------------ scan
     def parse_block(self, block_no: int) -> Optional[TableDataBlock]:
@@ -76,7 +87,10 @@ class Unloader:
     def _collect_rows(self, blocks_iter, objd: Optional[int], types,
                       include_deleted: bool, limit: int,
                       extra_objd: bool = False,
-                      scn_min: int = 0, scn_max: int = 0
+                      scn_min: int = 0, scn_max: int = 0,
+                      charset: Optional[str] = None,
+                      blob_limit: int = 0,
+                      layout_cols: Optional[int] = None
                       ) -> Tuple[List[List[str]], int, int, int, int]:
         """Shared row collection: returns (rows, scanned, hit, del_skip, ncols).
 
@@ -92,6 +106,7 @@ class Unloader:
         ncols_max = 0
         chained = 0
         orphans = 0
+        mismatch = 0
 
         # A chained row's pieces live in other blocks (and in other slots of
         # the same block), so buffer the pieces first, then follow the chain.
@@ -141,12 +156,22 @@ class Unloader:
             return cols
 
         def emit(odb_i, row_i, cols) -> None:
-            nonlocal ncols_max
+            nonlocal ncols_max, mismatch
             data = []
             for i, raw in enumerate(cols):
                 tc = types[i] if types and i < len(types) else 0
-                data.append(decode_column_value(raw, tc, self.io.endian))
+                # Oracle's internal scalar layouts (NUMBER / DATE /
+                # TIMESTAMP / BINARY_FLOAT / INTERVAL) are fixed network-order
+                # encodings; they do NOT follow the datafile header's platform
+                # byte order.  On a real 11.2.0.4 Linux file BlockIO reports
+                # '<' while the TIMESTAMP fraction is still big-endian, so
+                # passing io.endian here used to turn .123456 into .013261.
+                data.append(decode_column_value(
+                    raw, tc, ">", charset, blob_limit, self.ncharset,
+                    lob_resolver=self.lob))
             ncols_max = max(ncols_max, len(data))
+            if layout_cols and len(data) != layout_cols:
+                mismatch += 1
             # keep the metadata OUT of the variable-width data part: in a
             # mixed scan rows have different column counts, so a trailing
             # _OBJD would land on a different CSV column for every row
@@ -203,17 +228,19 @@ class Unloader:
             if limit and len(rows_out) >= limit:
                 break
 
-        self.last_chain_stats = {"chained": chained, "orphans": orphans}
-        # final layout: ROWID | COL_0..COL_n | [_OBJD]  (fixed positions)
-        final: List[List[str]] = []
-        for rid, data, objd in rows_out:
+        self.last_chain_stats = {"chained": chained, "orphans": orphans,
+                                 "mismatch": mismatch}
+        # final layout: ROWID | COL_0..COL_n | [_OBJD]  (fixed positions).
+        # Rewrite in place - building a second `final` list doubled peak
+        # memory for no benefit on large tables.
+        for i, (rid, data, oid) in enumerate(rows_out):
             row = [rid] + list(data)
             if len(row) - 1 < ncols_max:
                 row += [""] * (ncols_max - (len(row) - 1))
             if extra_objd:
-                row.append(objd if objd is not None else "")
-            final.append(row)
-        return final, blocks_scanned, blocks_hit, deleted_skipped, ncols_max
+                row.append(oid if oid is not None else "")
+            rows_out[i] = row
+        return rows_out, blocks_scanned, blocks_hit, deleted_skipped, ncols_max
 
     @staticmethod
     def _header_for(colnames, ncols_max: int) -> List[str]:
@@ -239,9 +266,86 @@ class Unloader:
                                ctl_path_obj, table_label)
             out_path = dat_path
             ctl_path = str(ctl_path_obj)
+        elif fmt == "json":
+            out_path = out_path.with_suffix(".json")
+            self._write_json(out_path, header, rows_out)
+        elif fmt == "txt":
+            out_path = out_path.with_suffix(".txt")
+            self._write_txt(out_path, header, rows_out)
         else:
             self._write_csv(out_path, header, rows_out)
         return str(out_path), ctl_path
+
+    @staticmethod
+    def _write_json(out: Path, header: List[str],
+                    rows: List[List[str]]) -> None:
+        """Stream the JSON array instead of building a second list of dicts.
+
+        Byte-compatible with ``json.dump(list_of_dicts, indent=2)`` so the
+        evidence files stay stable, but peak memory is one row, not a full
+        second copy of the table.
+        """
+        def cell(v) -> str:
+            return "" if v is None else str(v)
+        with open(out, "w", encoding="utf-8") as f:
+            if not rows:
+                f.write("[]\n")
+                return
+            f.write("[\n")
+            for i, r in enumerate(rows):
+                if i:
+                    f.write(",\n")
+                obj = dict(zip(header, [cell(v) for v in r]))
+                f.write("  " + json.dumps(obj, ensure_ascii=False, indent=2)
+                        .replace("\n", "\n  "))
+            f.write("\n]\n")
+
+    @staticmethod
+    def _write_txt(out: Path, header: List[str],
+                   rows: List[List[str]]) -> None:
+        def cell(v) -> str:
+            if v is None:
+                return ""
+            return str(v).replace("\\", "\\\\").replace("\t", "\\t") \
+                         .replace("\r", "\\r").replace("\n", "\\n")
+        with open(out, "w", encoding="utf-8") as f:
+            f.write("\t".join(header) + "\n")
+            for r in rows:
+                f.write("\t".join(cell(v) for v in r) + "\n")
+
+    def collect(self, start: int, end: int, objd: Optional[int] = None,
+                with_objd: bool = False, types: Optional[List[int]] = None,
+                colnames: Optional[List[str]] = None,
+                include_deleted: bool = False, limit: int = 0,
+                scn_min: int = 0, scn_max: int = 0,
+                charset: Optional[str] = None,
+                blob_limit: int = 0) -> Tuple[List[str], List[List[str]],
+                                              Dict[str, object]]:
+        """Collect rows *without writing anything* (preview / JSON evidence).
+
+        Returns (header, rows, stats).  ``unload_blocks`` uses the same
+        collector, so a preview can never disagree with an exported file.
+        """
+        rows_out, scanned, hit, dskip, ncols = self._collect_rows(
+            self.iter_table_blocks(start, end), objd, types,
+            include_deleted, limit, extra_objd=with_objd,
+            scn_min=scn_min, scn_max=scn_max,
+            charset=charset, blob_limit=blob_limit,
+            layout_cols=len(colnames) if colnames else None)
+        header = self._header_for(colnames, ncols)
+        if with_objd:
+            header = header + ["_OBJD"]
+        chain = getattr(self, "last_chain_stats", {})
+        stats: Dict[str, object] = {
+            "rows": len(rows_out),
+            "blocks_scanned": scanned,
+            "blocks_hit": hit,
+            "deleted_skipped": dskip,
+            "chained": chain.get("chained", 0),
+            "orphans": chain.get("orphans", 0),
+            "layout_mismatch": chain.get("mismatch", 0),
+        }
+        return header, rows_out, stats
 
     def unload_blocks(self, start: int, end: int, objd: Optional[int] = None,
                       with_objd: bool = False,
@@ -251,7 +355,9 @@ class Unloader:
                       include_deleted: bool = False,
                       limit: int = 0,
                       table_label: str = "TABLE",
-                      scn_min: int = 0, scn_max: int = 0) -> Dict[str, object]:
+                      scn_min: int = 0, scn_max: int = 0,
+                      charset: Optional[str] = None,
+                      blob_limit: int = 0) -> Dict[str, object]:
         """Unload rows from blocks [start, end] (0 = to EOF).
 
         When objd is given, only blocks whose seg/obj == objd are unloaded.
@@ -261,29 +367,19 @@ class Unloader:
         """
         fmt = fmt.lower()
         if fmt not in FORMATS:
-            raise C.ArgError("Error: unknown format: %s (use csv|sqlldr)" % fmt)
-        rows_out, scanned, hit, dskip, ncols = self._collect_rows(
-            self.iter_table_blocks(start, end), objd, types,
-            include_deleted, limit, extra_objd=with_objd,
-            scn_min=scn_min, scn_max=scn_max)
-        header = self._header_for(colnames, ncols)
-        if with_objd:
-            header = header + ["_OBJD"]
+            raise C.ArgError("Error: unknown format: %s (use %s)"
+                             % (fmt, "|".join(FORMATS)))
+        header, rows_out, stats = self.collect(
+            start, end, objd=objd, with_objd=with_objd, types=types,
+            colnames=colnames, include_deleted=include_deleted, limit=limit,
+            scn_min=scn_min, scn_max=scn_max,
+            charset=charset, blob_limit=blob_limit)
         out_path, ctl_path = self._write_rows(
             rows_out, header, output, fmt,
             "%s_%d_rows.csv" % (table_label.lower(), objd or start),
             table_label)
-        return {
-            "rows": len(rows_out),
-            "blocks_scanned": scanned,
-            "blocks_hit": hit,
-            "deleted_skipped": dskip,
-            "chained": getattr(self, "last_chain_stats", {}).get("chained", 0),
-            "orphans": getattr(self, "last_chain_stats", {}).get("orphans", 0),
-            "output": out_path,
-            "ctl": ctl_path,
-            "fmt": fmt,
-        }
+        stats.update({"output": out_path, "ctl": ctl_path, "fmt": fmt})
+        return stats
 
     def unload_block_list(self, block_nos: List[int],
                           objd: Optional[int] = None,
@@ -293,13 +389,16 @@ class Unloader:
                           include_deleted: bool = False,
                           limit: int = 0,
                           table_label: str = "SEGMENT",
-                          scn_min: int = 0, scn_max: int = 0
+                          scn_min: int = 0, scn_max: int = 0,
+                          charset: Optional[str] = None,
+                          blob_limit: int = 0
                           ) -> Dict[str, object]:
         """Unload rows from an explicit block list (used by unload segment:
         the block list comes from the segment header's extent map)."""
         fmt = fmt.lower()
         if fmt not in FORMATS:
-            raise C.ArgError("Error: unknown format: %s (use csv|sqlldr)" % fmt)
+            raise C.ArgError("Error: unknown format: %s (use %s)"
+                             % (fmt, "|".join(FORMATS)))
         n = self.io.num_blocks()
         seen = set()
         ordered: List[int] = []
@@ -316,7 +415,9 @@ class Unloader:
 
         rows_out, scanned, hit, dskip, ncols = self._collect_rows(
             gen(), objd, types, include_deleted, limit,
-            scn_min=scn_min, scn_max=scn_max)
+            scn_min=scn_min, scn_max=scn_max,
+            charset=charset, blob_limit=blob_limit,
+            layout_cols=len(colnames) if colnames else None)
         header = self._header_for(colnames, ncols)
         out_path, ctl_path = self._write_rows(
             rows_out, header, output, fmt,
@@ -329,6 +430,8 @@ class Unloader:
             "deleted_skipped": dskip,
             "chained": getattr(self, "last_chain_stats", {}).get("chained", 0),
             "orphans": getattr(self, "last_chain_stats", {}).get("orphans", 0),
+            "layout_mismatch": getattr(self, "last_chain_stats", {}).get(
+                "mismatch", 0),
             "blocks_requested": len(ordered),
             "output": out_path,
             "ctl": ctl_path,
@@ -373,9 +476,90 @@ class Unloader:
             "DISCARDFILE '%s.dsc'\n"
             "INTO TABLE \"%s\"\n"
             "FIELDS TERMINATED BY '|'\n"
+            "TRAILING NULLCOLS\n"
             "(\n%s\n)\n" % (dat.name, dat.stem, dat.stem, table_label,
                              col_defs),
             encoding="utf-8")
+
+    # ---------------------------------------------------------- segment scan
+    def scan_segments(self, start: int = 2, end: int = 0,
+                      samples: int = 5,
+                      charset: Optional[str] = None,
+                      blob_limit: int = 0,
+                      include_deleted: bool = False
+                      ) -> Tuple[List[Dict[str, object]],
+                                 List[Dict[str, object]]]:
+        """Group the cold datafile by on-disk data object id (ktbbh.sid).
+
+        One pass over the file, then per-segment row reassembly in memory.
+        Returns (segment records, sample rows).  A segment whose blocks were
+        found but yielded no rows is reported as NO_ROWS instead of being
+        silently dropped (blank / unformatted / IOT / torn blocks).
+        """
+        by_sid: Dict[int, list] = {}
+        for bno, odb in self.iter_table_blocks(start, end):
+            by_sid.setdefault(odb.sid, []).append((bno, odb))
+        segments: List[Dict[str, object]] = []
+        sample_rows: List[Dict[str, object]] = []
+        for sid, blocks in sorted(by_sid.items()):
+            rows, _scanned, _hit, _dskip, ncols = self._collect_rows(
+                iter(blocks), sid, None, include_deleted, 0,
+                charset=charset, blob_limit=blob_limit)
+            segments.append({"objd": sid, "blocks": len(blocks),
+                             "rows": len(rows), "cols": ncols,
+                             "status": "OK" if rows else "NO_ROWS"})
+            for i, r in enumerate(rows[:max(0, samples)]):
+                sample_rows.append({"objd": sid, "n": i + 1,
+                                    "rowid": r[0], "values": r[1:]})
+        return segments, sample_rows
+
+    def infer_all_segments(self, start: int = 2, end: int = 0,
+                           max_rows: int = 20,
+                           include_deleted: bool = False
+                           ) -> Dict[int, List[Dict[str, object]]]:
+        """One pass over the file: propose a column layout per data object.
+
+        Works on the *raw* column bytes, not on decoded strings.  Chained row
+        pieces are not reassembled here; a fragment simply lowers that
+        column's confidence instead of being guessed at.
+        """
+        from recovery.layout_infer import infer_column_types
+        by_sid: Dict[int, list] = {}
+        for _bno, odb in self.iter_table_blocks(start, end):
+            bucket = by_sid.setdefault(odb.sid, [])
+            if len(bucket) >= max_rows:
+                continue
+            for row in odb.rows:
+                if row.corrupt:
+                    continue
+                if row.deleted and not include_deleted:
+                    continue
+                bucket.append(list(row.cols))
+                if len(bucket) >= max_rows:
+                    break
+        return {sid: infer_column_types(rows, self.io.endian)
+                for sid, rows in by_sid.items()}
+
+    @staticmethod
+    def write_segments_csv(out: Path, segments: List[Dict],
+                           samples_path: Path,
+                           samples: List[Dict]) -> None:
+        out.parent.mkdir(parents=True, exist_ok=True)
+        with open(out, "w", newline="", encoding="utf-8") as fh:
+            w = csv.writer(fh)
+            w.writerow(["objd", "blocks", "rows", "cols", "status"])
+            for s in segments:
+                w.writerow([s["objd"], s["blocks"], s["rows"],
+                            s["cols"], s["status"]])
+        maxcols = max((len(s["values"]) for s in samples), default=0)
+        with open(samples_path, "w", newline="", encoding="utf-8") as fh:
+            w = csv.writer(fh)
+            w.writerow(["objd", "sample", "rowid"]
+                       + ["C%d" % i for i in range(maxcols)])
+            for s in samples:
+                vals = list(s["values"])
+                vals += [""] * (maxcols - len(vals))
+                w.writerow([s["objd"], s["n"], s["rowid"]] + vals)
 
     # -------------------------------------------------------------- dict scan
     def dict_scan(self, output: str = "",

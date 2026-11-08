@@ -8,10 +8,21 @@ from dmrec.pages import PAGE_KIND_NAMES, parse_page
 from dmrec.rows import decode_row, decode_row_real, DmRowError
 
 
+# Bounded, caller-independent probe window: 512 pages of the largest
+# candidate size.  dmscan passes the whole file, scan_file passes a slice -
+# both must see identical evidence, because page size is a property of the
+# file, not of how much of it the caller happened to pass in.
+PROBE_WINDOW = 512 * 32768
+
+
 def probe_page_size(data: bytes) -> Optional[int]:
     """Guess the DM page size.  A candidate size only scores when its pages
     are strictly page_no-monotonic; ties go to the larger size (DM default
-    is 8K, and a smaller-size false positive is a subset artefact)."""
+    is 8K, and a smaller-size false positive is a subset artefact).
+
+    The evidence is clipped to PROBE_WINDOW so every caller gets the same
+    answer on the same file, with bounded work on TB-class images."""
+    data = data[:PROBE_WINDOW]
     best = None
     best_score = -1
     for ps in (8192, 16384, 32768, 4096):
@@ -43,8 +54,15 @@ def probe_page_size(data: bytes) -> Optional[int]:
 
 def scan_file(path: str, cols: List[dict],
               progress: Optional[Callable[[int, int], None]] = None,
-              layout: str = "dmdul", charset: str = "gbk") -> Dict:
+              layout: str = "dmdul", charset: str = "gbk",
+              cols_by_seg: Optional[Dict[int, List[dict]]] = None) -> Dict:
     """Scan a DM data file: auto page size, extract rows (live + deleted).
+
+    ``cols_by_seg`` is the offline-dictionary path: a column spec keyed by
+    the page-header storage id.  One pass can then decode a file holding
+    several tables, each with its own catalogue layout, without a single
+    hand-written COLS.  Segments with no attributed spec are reported as
+    skipped instead of being decoded against a wrong layout.
 
     The file is mmap'd, not read into memory: peak RSS stays flat on TB-class
     files (measured: 128MB file -> 145MB RSS before, ~40MB with mmap).  The
@@ -66,8 +84,7 @@ def scan_file(path: str, cols: List[dict],
             except ValueError:
                 data = fh.read()      # empty file
     try:
-        ps = probe_page_size(data[:1024 * 1024] if hasattr(data, "__getitem__")
-                             else data)
+        ps = probe_page_size(data[:PROBE_WINDOW])
         if ps is None:
             raise ValueError("not a DM data file (no valid pages found): %s"
                              % path)
@@ -76,15 +93,21 @@ def scan_file(path: str, cols: List[dict],
         pages_hit = 0
         pages_seen = len(data) // ps
         bad = 0
+        skipped_segs = set()
         protected = ps in (16384, 32768)
         for i, pg in parse_stream(data, ps, protected):
             pages_hit += 1
             if not pg.is_data_page:
                 continue
-            for r in pg.rows:
+            spec = cols
+            if cols_by_seg is not None:
+                spec = cols_by_seg.get(pg.storage_id) or []
+                if not spec:
+                    skipped_segs.add(pg.storage_id)
+            for r in (pg.rows if spec else ()):
                 try:
                     if layout == "real":
-                        decoded = decode_row_real(r["body"], cols, charset)
+                        decoded = decode_row_real(r["body"], spec, charset)
                         # deleted flag (calibrated on a real DM8 MAIN.DBF):
                         # live rows carry an all-0xFF roll pointer in the trx
                         # tail; deleted rows show their undo chain there
@@ -104,7 +127,9 @@ def scan_file(path: str, cols: List[dict],
                                 deleted = (b"\xff\xff\xff\xff\x7f\xff\xff"
                                            not in bytes(trx_raw))
                     else:
-                        decoded = decode_row(r["body"], cols)
+                        # Same CHARSET= as the "real" branch: the legacy
+                        # dmdul layout must not silently fall back to utf-8.
+                        decoded = decode_row(r["body"], spec, charset)
                         trx_id = decoded.get("trx", {}).get("trx_id", "") \
                             if isinstance(decoded.get("trx"), dict) else ""
                         deleted = r["deleted"]
@@ -143,8 +168,23 @@ def scan_file(path: str, cols: List[dict],
         # the fresh leaf copy and drop the b-tree twin when both decode equal
         seen = {}
         deduped = []
+
+        def _hashable(v):
+            """Decoded column values can be containers (LOB / array layouts);
+            a stable repr keeps them usable as dedup keys without guessing
+            their types, on every DM build."""
+            try:
+                hash(v)
+            except TypeError:
+                return repr(v)
+            return v
+
         for row in rows:
-            key = tuple(row["values"])
+            # a per-segment spec means two tables can legitimately decode to
+            # the same values; keep the storage id in the key so neither is
+            # silently dropped as a "duplicate"
+            key = (row.get("seg", 0),
+                   tuple(_hashable(v) for v in row["values"]))
             prev = seen.get(key)
             if prev is None:
                 seen[key] = row
@@ -166,6 +206,7 @@ def scan_file(path: str, cols: List[dict],
                "deleted": len(rows) - live, "bad_rows": bad,
                "id_fixed": bad_rowid_fixed,
                "stale_rows": stale_rows, "oversize_rows": oversize,
+               "skipped_segs": sorted(skipped_segs),
                "engine_note": ("dmrec-adaptive: page=%dB walk-chain guard="
                                "20B..half-page, stale-btree dedup, auto-fit "
                                "row-header (pre-2025-05 + 2025-05 layouts)"

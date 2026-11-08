@@ -95,9 +95,18 @@ class CliRunner:
         "pgcarve": H.cmd_pgcarve,
         # dameng + kingbase
         "dmscan": H.cmd_dmscan,
+        "dmtables": H.cmd_dmtables,
         "dmrecover": H.cmd_dmrecover,
         "dmfixredo": H.cmd_dmfixredo,
         "kbdiagnose": H.cmd_kbdiagnose,
+        # KingBase aliases for the /api/kb/* Web routes (same PG engine)
+        "kbtables": H.cmd_pgtables,
+        "kbrecover": H.cmd_pgrecover,
+        "kbwal": H.cmd_pgwal,
+        # Web/CLI dual entry + management mirror + no-SYSTEM workflow
+        "dual": H.cmd_dual,
+        "admin": H.cmd_admin,
+        "workflow": H.cmd_workflow,
         # debug
         "damage1": H.cmd_damage1,
         "damage2": H.cmd_damage2,
@@ -150,16 +159,32 @@ class CliRunner:
                 "PostgreSQL / 金仓 示例:\n"
                 "  aidbm pgtables --pgdata /var/lib/pgsql/data 列出库与表\n"
                 "  aidbm pgrecover --pgdata ... --table emp    堆文件恢复 (含死元组)\n"
+                "  aidbm pgcarve /dev/sdb1 --out raw.csv       无 catalog/无 COLS 原始行取证\n"
                 "  aidbm kbdiagnose --pgdata /opt/kingbase/data 金仓目录诊断\n"
                 "\n"
-                "达梦 示例:\n"
+                "达梦 示例 (全离线: 无实例/无备份/无日志):\n"
                 "  aidbm dmscan SYSTEM.DBF                     数据文件诊断\n"
-                "  aidbm dmrecover SYSTEM.DBF COLS=id:int4     行恢复\n"
+                "  aidbm dmtables SYSTEM.DBF                   离线字典表目录\n"
+                "  aidbm dmrecover MAIN.DBF DICT=SYSTEM.DBF TABLE=EMP  字典联表行恢复\n"
+                "  aidbm dmrecover MAIN.DBF DICT=SYSTEM.DBF AUTO=1     自动表归属\n"
+                "  aidbm dmrecover MAIN.DBF COLS=id:int4       手写列定义行恢复\n"
                 "  aidbm dmfixredo /dm/log/PROD/redo01.log     redo 头诊断(--apply 修复)\n"
                 "\n"
                 "Linux 文件系统 示例:\n"
                 "  aidbm linux-recover carve /dev/sdb1 OUT=/rec   误删文件雕刻\n"
                 "  aidbm linux-recover lsof NAME=.ibd             已删仍被持有的文件\n"
+                "\n"
+                "Web/CLI 双入口 示例 (v2.2k):\n"
+                "  aidbm dual list                             能力对照表 + 一致性自检\n"
+                "  aidbm dual oracle.unload.table FILE=u.dbf OBJ=90751 DDL=t.sql CHARSET=ZHS16GBK\n"
+                "  aidbm admin audit|license|instances|jobs|parity   Web 管理能力的 CLI 入口\n"
+                "  aidbm workflow FILE=u.dbf OBJ=90751 DDL=t.sql PREVIEW=1   纯预览不写盘\n"
+                "  aidbm workflow FILE=u.dbf MATCH=1 DDLS=t1.sql,t2.sql       按列数建议表名\n"
+                "  aidbm workflow FILE=u.dbf OBJ=90751 FORMAT=json OUTPUT=r.csv JSON 证据导出\n"
+                "  aidbm workflow FILE=u.dbf OBJ=90751 INFER=1 PREVIEW=1   无 DDL 按原始字节推断列类型\n"
+                "  aidbm unload table u.dbf OBJ=90751 DDL=t.sql NCHARSET=AL16UTF16  NCHAR 国家字符集\n"
+                "  aidbm recover-any /path/users01.dbf --probe-only  只探测不执行\n"
+                "  aidbm kbtables --pgdata /opt/Kingbase/ES/V9/data  金仓 CLI 别名\n"
                 "\n"
                 "全局选项: --verbose 详细日志 · --force 允许写原文件 · --yes 自动确认\n"
                 "所有恢复操作自动记录审计日志: ~/aidbm/recovery/ 与 ~/.tianshu/audit.jsonl"))
@@ -463,8 +488,13 @@ class CliRunner:
 
         # ---- postgresql recovery group
         pt = sub.add_parser("pgtables", help="list PG databases and tables")
-        pt.add_argument("--pgdata", required=True)
+        pt.add_argument("--pgdata", required=False, default="")
         pt.add_argument("--db", default="", help="database oid")
+        pt.add_argument("--remote", default="",
+                        help="SSH pull: [user@]host[:port]:/pgdata")
+        pt.add_argument("--sshkey", default="", help="SSH private key")
+        pt.add_argument("--maxmb", type=int, default=0,
+                        help="per-file pull limit in MB (0 = 256)")
         pr = sub.add_parser("pgrecover", help="offline PG heap recovery")
         pr.add_argument("file", nargs="?", default="", help="heap file")
         pr.add_argument("--pgdata", default="")
@@ -481,6 +511,12 @@ class CliRunner:
         pr.add_argument("--force", action="store_true",
                         help="attempt recovery even on TDE-encrypted KES "
                              "instances (pages are ciphertext)")
+        pr.add_argument("--remote", default="",
+                        help="SSH pull: [user@]host[:port]:/pgdata "
+                             "(catalog + table heap/TOAST)")
+        pr.add_argument("--sshkey", default="", help="SSH private key")
+        pr.add_argument("--maxmb", type=int, default=0,
+                        help="per-file pull limit in MB (0 = 2048 heap/256 cat)")
         pw = sub.add_parser("pgwal", help="parse a WAL segment")
         pw.add_argument("file")
         pw.add_argument("--cols", default="")
@@ -491,6 +527,11 @@ class CliRunner:
                              "resolution, redo SQL / COPY bundle)")
         pw.add_argument("--db", default="",
                         help="database name or oid (catalog mode)")
+        pw.add_argument("--remote", default="",
+                        help="SSH pull WAL: [user@]host[:port]:/pgdata")
+        pw.add_argument("--sshkey", default="", help="SSH private key")
+        pw.add_argument("--maxmb", type=int, default=0,
+                        help="per-file pull limit in MB (0 = 256)")
         pw.add_argument("--xid", default="0",
                         help="only this transaction")
         pw.add_argument("--start-lsn", default="",
@@ -502,9 +543,18 @@ class CliRunner:
         pw.add_argument("--rnode", default="",
                         help="only rows of this relation: spc,db,rel "
                              "(e.g. 1663,16384,16385)")
+        # KingBase CLI aliases: identical flags, sys_ naming adapted at runtime
+        for _alias, _parent, _label in (
+                ("kbtables", pt, "pgtables"),
+                ("kbrecover", pr, "pgrecover"),
+                ("kbwal", pw, "pgwal")):
+            sub.add_parser(_alias, parents=[_parent], add_help=False,
+                           help="金仓别名 (同 %s)" % _label)
         pc = sub.add_parser("pgcarve", help="carve PG pages from raw device")
         pc.add_argument("file")
-        pc.add_argument("--cols", required=True)
+        pc.add_argument("--cols", default="",
+                        help="COLS=id:int4,name:varchar(50); omit for raw "
+                             "tuple evidence when no layout is known")
         pc.add_argument("--out", default="pgcarved.csv")
         pc.add_argument("--align", type=int, default=512,
                         help="512 = sector grid (default); 1 = byte-level "
@@ -513,10 +563,21 @@ class CliRunner:
         # ---- dameng / kingbase group
         ds = sub.add_parser("dmscan", help="diagnose a DM data file")
         ds.add_argument("file")
+        dt = sub.add_parser("dmtables", help="browse the offline DM "
+                                             "dictionary (SYSTEM.DBF)")
+        dt.add_argument("file")
+        dt.add_argument("--json", action="store_true",
+                        help="also print the catalogue as JSON")
         dr = sub.add_parser("dmrecover", help="recover rows from DM data file")
         dr.add_argument("file")
-        dr.add_argument("--cols", required=True,
+        dr.add_argument("kwargs", nargs="*",
+                        help="KEY=VALUE options (COLS/DICT/TABLE/AUTO/...)")
+        dr.add_argument("--cols", default="",
                         help="COLS=id:int4,name:varchar,salary:float8")
+        dr.add_argument("--dict-file", default="",
+                        help="offline SYSTEM.DBF dictionary (no COLS needed)")
+        dr.add_argument("--auto", action="store_true",
+                        help="attribute each segment to a dictionary table")
         dr.add_argument("--format", default="csv", help="csv|sql")
         dr.add_argument("--out", default="dm_recovered")
         dr.add_argument("--table", default="")
@@ -536,6 +597,32 @@ class CliRunner:
         kb = sub.add_parser("kbdiagnose",
                             help="diagnose a KingBase data directory")
         kb.add_argument("--pgdata", required=True)
+
+        # ---- dual entry (v2.2k): same capability from CLI and Web --------
+        du = sub.add_parser("dual", help="双入口桥: 用 CLI 调用任一注册能力 "
+                            "(与 /api/dual 同一执行器)")
+        du.add_argument("name", nargs="?", default="",
+                        help="能力 id，见 'aidbm dual list'")
+        du.add_argument("kwargs", nargs="*", metavar="KEY=VALUE",
+                        help="FILE=... 及其余能力参数")
+        du.add_argument("--list", action="store_true",
+                        help="列出 Web/CLI 能力对照表并做一致性自检")
+        ad = sub.add_parser("admin", help="Web 管理能力的 CLI 等价入口 "
+                            "(audit/license/instances/jobs/parity)")
+        ad.add_argument("mode", nargs="?", default="audit",
+                        help="audit|license|instances|jobs|parity")
+        ad.add_argument("kwargs", nargs="*", metavar="KEY=VALUE",
+                        help="LIMIT=/ACTION=/ID=/HOST=/... 等参数")
+        wf = sub.add_parser("workflow", help="Oracle 无 SYSTEM 字典工作流 "
+                            "(DDL/COLS/INFER/SEGMENTS/PREVIEW/MATCH/导出)")
+        wf.add_argument("file", nargs="?", default="",
+                        help="数据文件，或用 FILE=<path>")
+        wf.add_argument("kwargs", nargs="*", metavar="KEY=VALUE",
+                        help="OBJ=/ALL=1/DDL=/DDLS=/DDLDIR=/COLS=/TYPES=/"
+                             "CHARSET=/NCHARSET=/BLOBMAX=/NAME=/INFER=1/"
+                             "SEGMENTS=1/SAMPLES=n/MATCH=1/DELETED=1/"
+                             "LIMIT=n/SCN=min-max/FORMAT=json|txt|csv|sqlldr/"
+                             "PREVIEW=1/PREVIEWLIMIT=n/OUTPUT=<path>")
 
         # ---- debug group (hidden unless --debug)
         if debug:
@@ -657,11 +744,11 @@ class CliRunner:
         "fixblock0", "mybinlog", "mypitr", "myscan", "mycheck",
         "mycarve", "myfix", "mysql-recover", "linux-recover", "recover-any",
         "markcorrupt", "undeltab", "undeluser", "undeldict", "undelbootstrap",
-        "scantab", "pgcarve",
+        "scantab", "pgcarve", "dmtables",
     }
     # commands that record their own detailed audit entry (avoid duplicates)
     _AUDITED_SELF = {"myflash", "pgrecover", "pgwal", "pgtables",
-                     "dmscan", "dmrecover", "dmfixredo", "kbdiagnose",
+                     "dmscan", "dmtables", "dmrecover", "dmfixredo", "kbdiagnose",
                      "recover-any", "mysql-recover", "unload"}
 
     def _audit(self, args, code: int) -> None:

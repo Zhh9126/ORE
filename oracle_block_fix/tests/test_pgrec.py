@@ -307,6 +307,109 @@ class WalLayoutTest(unittest.TestCase):
         self.assertEqual("100.50", decode_numeric(good))
         self.assertEqual("100.00", decode_numeric(clipped))   # the symptom
 
+    # ---- 第四轮 (2026-11-07): KES V9R1B30@170 真机字节钉死 ----------------
+
+    @staticmethod
+    def _kes_security_page(wal_tup):
+        """One 8K KES security page (V9R1B30): the KES block shifts the
+        standard header (flags@40, lower@42, upper@44, special@46,
+        version@48=0x2005); one live slot in the swapped itemid order
+        (high16 = lp_off | 0x8000, low16 = lp_len) at 170 页实测."""
+        tup = b"\x00" * 18 + wal_tup
+        page = bytearray(8192)
+        lower = 60                                   # 24B hdr +30 + 1 itemid
+        upper = 8192 - len(tup)
+        struct.pack_into("<H H H H H", page, 40,
+                         0, lower, upper, 8192, 0x2005)
+        struct.pack_into("<H H", page, 56, len(tup), 0x8000 | upper)
+        page[upper:8192] = tup
+        return bytes(page), lower, upper
+
+    def test_kes_security_page_fpi_restore_and_row_recovery(self):
+        """KES V9R1B30 (170) FPI record: legacy bimg_info bits (0x05 =
+        HAS_HOLE|APPLY), KES security page image.  The vanilla pd_special
+        @16 check rejected every real KES FPI ("FPI layout ambiguous"
+        x24 on real seg9); the KES signature validation (special@46/48,
+        version 5) restores it and the FPI row fallback decodes the
+        numeric exactly."""
+        from pgrec.wal import WalReader, extract_rows
+        wal_tup = self._tuple_10050()
+        page, lower, upper = self._kes_security_page(wal_tup)
+        hole_off = lower
+        image = page[:hole_off] + page[upper:]
+        ref = bytes([0, 0x10]) + struct.pack("<H", 0)
+        ref += struct.pack("<H H B", len(image), hole_off, 0x05)
+        ref += struct.pack("<I I I", 1663, 40960, 1259)   # pg_class rel
+        ref += struct.pack("<I", 0)
+        # 14B xl_heap_update {old_xmax, old_off 5, bits/flags, pad,
+        # new_off 1} - offnum_hint reads new_off @12 (real seg9 shape)
+        main = struct.pack("<I H B B", 4131, 5, 0, 0) + bytes(4) + \
+            struct.pack("<H", 1)
+        sections = ref + bytes([255, len(main)])          # DATA_SHORT
+        tail = image + main
+        tot = 24 + len(sections) + len(tail)
+        raw = struct.pack("<I I Q B B H I", tot, 4131, 0, 0x20, 13, 0, 0) \
+            + sections + tail
+        r = WalReader.__new__(WalReader)
+        r.warnings, r.fpis, r.kes, r.stats = [], [], True, {}
+        rec = r._finish_record(raw, 0x100)
+        self.assertIsNotNone(rec)
+        self.assertEqual([], r.warnings)
+        blk = rec.blocks[0]
+        self.assertEqual(8192, len(blk["fpi"]))
+        self.assertEqual(8192, struct.unpack_from("<H", blk["fpi"], 46)[0])
+        self.assertEqual(0x2005,
+                         struct.unpack_from("<H", blk["fpi"], 48)[0] & 0xFFFF)
+        rows = extract_rows(rec, self.COLS, kes=True)
+        self.assertEqual(1, len(rows))
+        self.assertEqual([1, "a", "100.50"], rows[0]["values"])
+
+    def test_kes_rmgr_heap2_is_12_and_btree_skipped(self):
+        """KES rmgr renumber (sys_waldump --rmgr=list, V9R1B30@170):
+        Heap2=12, Heap=13, Btree=14.  The earlier "heap2=14 候选" guess
+        fed Btree records through the heap payload parser (part of the
+        seg9 warning noise); 14 must now be skipped and 12 must bucket
+        as multi_insert."""
+        from pgrec.wal import WalReader, WalRecord
+        r = WalReader.__new__(WalReader)
+        r.warnings, r.fpis, r.kes, r.stats = [], [], True, {}
+        r.records = [WalRecord(1, 1, 12, 0x00),      # KES Heap2 multi_insert
+                     WalRecord(2, 1, 13, 0x00),      # KES Heap insert
+                     WalRecord(3, 1, 14, 0x00)]      # KES Btree INSERT_LEAF
+        s = r._summary()
+        self.assertEqual(1, s.get("multi_insert"))
+        self.assertEqual(1, s.get("insert"))
+        self.assertEqual(1, s.get("rmid_14"))
+        # a Btree record must not run through the heap payload parser
+        raw = struct.pack("<I I Q B B H I", 40, 1, 0, 0x00, 14, 0, 0) + \
+            b"\x00" * 16
+        rec = r._finish_record(raw, 0x10)
+        self.assertIsNotNone(rec)
+        self.assertEqual([], r.warnings)
+
+    def test_kes_plain_insert_keeps_numeric(self):
+        """Non-FPI KES heap INSERT (rmid 13) decodes identically to the
+        PG path - the kes model arbitration only ever touched HAS_IMAGE
+        refs, so the 2026-10-12 kb_del numeric verification (100.50/
+        200.75/300.25/400.00/500.50/600.60 全对) is preserved."""
+        from pgrec.wal import WalReader, extract_rows
+        ref = bytes([0, 0x20]) + struct.pack("<H", len(self._tuple_10050()))
+        ref += struct.pack("<I I I", 1663, 40960, 40966) + struct.pack("<I", 0)
+        main = struct.pack("<HB", 1, 0)
+        sections = ref + bytes([255, len(main)])
+        tail = self._tuple_10050() + main
+        tot = 24 + len(sections) + len(tail)
+        raw = struct.pack("<I I Q B B H I", tot, 925, 0, 0x00, 13, 0, 0) \
+            + sections + tail
+        r = WalReader.__new__(WalReader)
+        r.warnings, r.fpis, r.kes, r.stats = [], [], True, {}
+        rec = r._finish_record(raw, 0x100)
+        self.assertIsNotNone(rec)
+        self.assertEqual([], r.warnings)
+        rows = extract_rows(rec, self.COLS, kes=True)
+        self.assertEqual(1, len(rows))
+        self.assertEqual([1, "a", "100.50"], rows[0]["values"])
+
 
 class StreamStopTest(unittest.TestCase):
     """stream_export stop callback: cancel mid-scan, keep the partial file."""

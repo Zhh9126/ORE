@@ -51,6 +51,42 @@ HEAP_UPDATED = 0x2000
 
 PAGE_LAYOUT_VSN = 4
 
+# ---------------------------------------------------------------------------
+# KingBase V9 security-build page variables (each deployment/generation may
+# differ - detection must be generic, never a list of machine-observed
+# values):
+#   * the KES block between pd_lsn and the standard header has a build-
+#     dependent size (30 bytes on V9R3C011, 32 on V9R1B30 - both 实测;
+#     future builds may differ) -> scan even shifts in a bounded window
+#     and accept the one that passes strict geometry;
+#   * the page version nibble reads 5 on every KES build seen so far
+#     (PG is 4) -> knowledge constant, one line to extend.
+# ---------------------------------------------------------------------------
+KES_SHIFT_SCAN = range(24, 65, 2)       # candidate KES block sizes (even)
+KES_VERSION_NIBBLES = (PAGE_LAYOUT_VSN, 5)
+
+
+def detect_kes_shift(data: bytes) -> int:
+    """Size of the KES header block in a security-build page, 0 if absent.
+
+    Generic by construction: every even shift in :data:`KES_SHIFT_SCAN` is
+    tried against strict geometry (special == page size, lower <= upper <=
+    special, plausible version nibble).  The first shift that validates
+    wins; ambiguity is practically impossible with these constraints."""
+    if len(data) < BLOCKSZ:
+        return 0
+    for shift in KES_SHIFT_SCAN:
+        base = 10 + shift
+        if base + 10 > len(data):
+            break
+        _kflags, klower, kupper, kspecial, kpv = \
+            struct.unpack_from("<H H H H H", data, base)
+        if (kpv & 0xFF) in KES_VERSION_NIBBLES and \
+                kspecial == BLOCKSZ and \
+                PAGE_HEADER_SZ <= klower <= kupper <= kspecial:
+            return shift
+    return 0
+
 
 class PageError(Exception):
     pass
@@ -70,20 +106,18 @@ class Page:
         (_lsn_hi, _lsn_lo, _cks, flags, lower, upper, special, pv,
          _prune) = struct.unpack_from("<I I H H H H H H I", data, 0)
         self.shift = 0
-        if (pv & 0xFF) != PAGE_LAYOUT_VSN and len(data) > 54:
-            # KingBase V9 (BMJ security build): a 30-byte KES block sits
-            # between pd_lsn and the rest of the standard header - every
-            # field shifts by +30 and the page version nibble reads 5.
-            # (verified: lower/upper/special/version at +42/+44/+46/+48 on
-            # global/sys_database and base relations)
-            kflags, klower, kupper, kspecial, kpv = \
-                struct.unpack_from("<H H H H H", data, 40)
-            if (kpv & 0xFF) in (PAGE_LAYOUT_VSN, 5) and \
-                    0 < klower <= kupper <= kspecial <= BLOCKSZ:
-                # KES V9 marks its pages version 5 (PG is 4) - normalise
-                self.shift = 30
+        if (pv & 0xFF) != PAGE_LAYOUT_VSN:
+            # KingBase V9 security builds: detect the KES block size
+            # generically (see detect_kes_shift) - never a hardcoded
+            # per-build list
+            shift = detect_kes_shift(data)
+            if shift:
+                base = 10 + shift
+                _kflags, klower, kupper, kspecial, _kpv = \
+                    struct.unpack_from("<H H H H H", data, base)
+                self.shift = shift
                 flags, lower, upper, special = \
-                    kflags, klower, kupper, kspecial
+                    _kflags, klower, kupper, kspecial
                 pv = (pv & 0xFF00) | PAGE_LAYOUT_VSN
         self.flags = flags
         self.lower = lower
@@ -97,24 +131,40 @@ class Page:
                             % (lower, upper, special))
         hdr = PAGE_HEADER_SZ + self.shift
         if self.shift:
-            # KES V9 line pointers (verified on V009R003C011 heap pages):
-            # the array starts MAXALIGN'd after the 30-byte KES block
-            # (+56) and each entry packs differently from PG -
-            #   low  16 bits: lp_off | 0x8000 (bit15 = slot in use)
-            #   high 16 bits: lp_len << 1 | lp_flags (1 bit)
+            # KES V9 line pointers: the array starts MAXALIGN'd after the
+            # KES block and each entry packs differently from PG.  Two
+            # encodings observed, field order swapped between builds -
+            #   V009R003C011 (137): low 16 = lp_off | 0x8000,
+            #                       high 16 = lp_len << 1 | lp_flags
+            #   V009R001C001B0030 (170 WAL FPI 实测 2026-11-07):
+            #                       high 16 = lp_off | 0x8000,
+            #                       low  16 = lp_len
+            # Decode both and keep the one with more geometry-valid items
+            # (offset inside the tuple region, length within the page).
             hdr = (hdr + 3) & ~3
             n_items = (lower - hdr) // 4
+            cands: List[List[Tuple[int, int, int]]] = ([], [])
             for i in range(n_items):
                 raw = struct.unpack_from("<I", data, hdr + i * 4)[0]
                 lo, hi = raw & 0xFFFF, raw >> 16
-                if not lo & 0x8000:
-                    continue                    # unused slot
-                lp_off = lo & 0x7FFF
-                lp_len = hi >> 1
-                # the single flag bit does not carry the PG LP_DEAD state
-                # (deleted rows keep it 0 - deletion is read from t_xmax),
-                # so every used slot is treated as LP_NORMAL
-                self.items.append((lp_off, lp_len, LP_NORMAL))
+                # keep slot alignment: unused slots are placeholders
+                cands[0].append((lo & 0x7FFF, hi >> 1, LP_NORMAL)
+                                if lo & 0x8000 else (0, 0, LP_UNUSED))
+                cands[1].append((hi & 0x7FFF, lo, LP_NORMAL)
+                                if hi & 0x8000 else (0, 0, LP_UNUSED))
+
+            def _valid(items):
+                n = 0
+                for lp_off, lp_len, _ in items:
+                    if lp_off and lp_len and lp_off >= upper and \
+                            lp_off + lp_len <= BLOCKSZ:
+                        n += 1
+                return n
+
+            self.items = max(cands, key=_valid) if n_items else []
+            # the single flag bit does not carry the PG LP_DEAD state
+            # (deleted rows keep it 0 - deletion is read from t_xmax),
+            # so every used slot is treated as LP_NORMAL
             return
         n_items = (lower - hdr) // 4
         for i in range(n_items):
@@ -209,13 +259,21 @@ class HeapTuple:
         return self.raw[self.hoff:]
 
     def null_bitmap(self) -> Optional[bytes]:
+        """``t_bits`` sits immediately after the 23-byte HeapTupleHeaderData.
+
+        ``t_hoff`` is MAXALIGN'ed *after* the bitmap, so ``hoff - nbytes``
+        lands in the padding instead of the bitmap: on a real PG16.2 tuple
+        with hoff=32 and a 3-byte bitmap the old code read six zero bytes and
+        declared every column NULL.  Byte-verified on ora133 (bitmap
+        ``01 80 06`` for the four present columns id/jb/ip/ip6).
+        """
         if not (self.infomask & HEAP_HASNULL):
             return None
         nbytes = (self.natts + 7) // 8
-        start = self.hoff - nbytes
-        if start < 23:
+        start = 23 + (4 if self.infomask & HEAP_HASOID_OLD else 0)
+        if start + nbytes > len(self.raw):
             return None
-        return self.raw[start:self.hoff]
+        return self.raw[start:start + nbytes]
 
     def is_null(self, idx: int) -> bool:
         """True when attribute ``idx`` (0-based) is NULL.

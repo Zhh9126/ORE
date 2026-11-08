@@ -26,6 +26,15 @@ class ModifyEngine:
     def _resolve(self, field: str):
         resolved = C.resolve_modify_field(field, self.layout)
         if resolved is None:
+            # Some fields are byte-calibrated only for synthetic ("legacy")
+            # headers.  Never guess an offset for a real Oracle file: say so
+            # explicitly instead of reporting a generic "unknown field".
+            other = "legacy" if self.layout == "oracle" else "oracle"
+            if field.lower() in C.modify_fields(other):
+                raise C.ArgError(
+                    "Error: field %s is byte-calibrated only in the %s layout; "
+                    "refusing an unverified write in the %s layout"
+                    % (field, other, self.layout))
             known = ", ".join(sorted(C.modify_fields(self.layout)))
             raise C.ArgError("Error: unknown field: %s (available in %s layout: %s)"
                              % (field, self.layout, known))

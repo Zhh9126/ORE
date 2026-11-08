@@ -478,14 +478,22 @@ def decode_row_real(body: bytes, cols: List[dict],
     return out
 
 
-def decode_row(body: bytes, cols: List[dict]) -> dict:
-    """Decode one row body against a column spec (legacy interface).
+def decode_row(body: bytes, cols: List[dict],
+               charset: str = "utf-8") -> dict:
+    """Decode one row body against a column spec (legacy dmdul interface).
 
     Each column spec: {"name": str, "type": "int|int2|int8|bigint|float4|"
     "float|float8|double|byte|char|varchar|text|raw"}.  ``char`` columns
     carry ``size`` (storage bytes, blank-padded); everything else fixed is
     machine-width.  The first n_fixed columns are the fixed block (storage
     order), the rest the variable block.
+
+    ``charset`` used to be hard-coded to utf-8 here while ``decode_row_v2``
+    honoured CHARSET= (default gbk), so ``LAYOUT=dmdul`` silently mojibake'd
+    real DM8 GBK rows.  The caller now passes the same codec to both paths;
+    the legacy default stays utf-8 so direct callers keep their contract.
+    Character columns are decoded to ``str`` on both paths (dmdul used to
+    return raw bytes for fixed ``char(n)``).
     """
     meta, meta_len = split_metadata(body, len(cols))
     if META_REJECT in meta:
@@ -516,13 +524,14 @@ def decode_row(body: bytes, cols: List[dict]) -> dict:
                 ln = col["size"]
                 if fixed_off + ln > len(value_area):
                     raise DmRowError("fixed char past end: %s" % col["name"])
-                out.append(value_area[fixed_off:fixed_off + ln])
+                out.append(value_area[fixed_off:fixed_off + ln]
+                           .decode(charset, "replace"))
                 fixed_off += ln
             else:
                 payload, used = read_varlen(value_area, var_off)
                 var_off += used
                 if kind in ("varchar", "text"):
-                    out.append(payload.decode("utf-8", "replace"))
+                    out.append(payload.decode(charset, "replace"))
                 else:
                     out.append(payload)
         else:

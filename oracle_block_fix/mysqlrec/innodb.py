@@ -797,7 +797,11 @@ def page_report(pg: bytes, page_size: int = 0) -> Dict[str, Any]:
     page_no = struct.unpack_from(">I", pg, F_PAGE_NO)[0]
     space_id = struct.unpack_from(">I", pg, F_SPACE_ID)[0]
     lsn = struct.unpack_from(">Q", pg, F_LSN)[0]
-    empty = (pg[:F_TRAILER] == b"\x00" * F_TRAILER and lsn == 0)
+    # truly empty = EVERY byte zero.  The old prefix check (header+trailer
+    # area) misjudged a page whose front half was overwritten (its records
+    # in the upper half are still carvable - deep record carving) as
+    # "empty" and silently dropped it.
+    empty = not any(pg)
     if empty:
         return {"empty": True, "ok": True, "type": ptype,
                 "type_name": PAGE_TYPES.get(ptype, "UNKNOWN"), "page_no": -1,

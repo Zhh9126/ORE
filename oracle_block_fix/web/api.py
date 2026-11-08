@@ -28,6 +28,20 @@ from recovery.unloader import Unloader
 from web.jobs import MANAGER as JOBS
 from web.auth import REGISTRY as INSTANCES
 
+# KEY=VALUE whitelists forwarded by the "dedicated endpoint -> CLI handler"
+# bridges.  Module constants (not inline tuples) so
+# core.dual.parameter_report() can diff them against the handler whitelists
+# and turn a silent CLI/Web parameter drift into a failing self-check.
+UNLOAD_FORWARD_KEYS = (
+    "OBJ", "NAME", "SYSTEM", "SCN", "LIMIT", "FORMAT", "OUTPUT",
+    "DELETED", "TYPES", "COLS", "DDL", "CHARSET", "NCHARSET",
+    "BLOBMAX", "SEGMENTS", "ALL", "DIR", "OWNER", "BLOCKS", "SEGHD",
+)
+DM_FORWARD_KEYS = (
+    "COLS", "DICT", "TABLE", "AUTO", "LAYOUT", "CHARSET",
+    "FORMAT", "OUT", "OUTPUT",
+)
+
 
 class ApiHandler:
     """Route table + per-endpoint handlers for /api/* ."""
@@ -106,6 +120,14 @@ class ApiHandler:
         "/api/kb/tables": "handle_pg_tables",
         "/api/kb/recover": "handle_pg_recover",
         "/api/kb/wal": "handle_pg_wal",
+        # v2.2k: Web/CLI dual entry - the same registry drives both sides
+        "/api/dual": "handle_dual",
+        "/api/dual/list": "handle_dual_list",
+        "/api/dual/parity": "handle_dual_parity",
+        "/api/info": "handle_info",
+        "/api/recover-any": "handle_recoverany",
+        "/api/oracle/workflow": "handle_oracle_workflow",
+        "/api/dm/fixredo": "handle_dm_fixredo",
     }
 
     def __init__(self) -> None:
@@ -517,6 +539,22 @@ class ApiHandler:
                               os.path.basename(file), "unload_" + mode)
             form = dict(form)
             form["OUTPUT"] = [os.path.join(run, "rows." + fmt)]
+        # no-SYSTEM options: reuse the CLI handler verbatim so the Web side
+        # honours DDL=/COLS=/CHARSET=/NCHARSET=/BLOBMAX=/SEGMENTS=/ALL=.
+        new_kw = ("DDL", "COLS", "CHARSET", "NCHARSET", "BLOBMAX",
+                  "SEGMENTS", "ALL")
+        if any(self._one(form, k, "") for k in new_kw):
+            from cli import handlers as H
+            keys = UNLOAD_FORWARD_KEYS
+            kwlist = ["%s=%s" % (k, self._one(form, k))
+                      for k in keys if self._one(form, k, "") != ""]
+            if mode == "block":
+                ns = SimpleNamespace(file=file, kwargs=kwlist,
+                                     start=int(self._one(form, "start", "2")),
+                                     end=int(self._one(form, "end", "0") or 0))
+                return self._run_cli(H.cmd_unload_block, ns)
+            return self._run_cli(H.cmd_unload_table,
+                                 SimpleNamespace(file=file, kwargs=kwlist))
         io = self._open(file)
         try:
             u = Unloader(io)
@@ -695,7 +733,90 @@ class ApiHandler:
         info["logfiles"] = info["logfiles"][:100]
         info["tempfiles"] = info["tempfiles"][:50]
         info["tablespaces"] = info["tablespaces"][:200]
+        dir_path = self._one(form, "DIR", "")
+        if dir_path:
+            from core import dual as D
+            res = D.invoke("oracle.ctl.parse",
+                           {"FILE": self._one(form, "file"), "DIR": dir_path})
+            info["dir"] = dir_path
+            info["diff"] = res["output"]
         return info
+
+    # --------------------------------------------- Web/CLI dual entry (v2.2k)
+    def handle_dual(self, form) -> Dict[str, Any]:
+        """Generic bridge: run any registered capability from the Web side.
+
+        The very same ``core.dual.invoke`` backs ``aidbm dual``, so a Web
+        request and a CLI invocation cannot decode differently.
+        """
+        from core import dual as D
+        name = self._one(form, "cmd") or self._one(form, "name")
+        if not name:
+            raise C.ArgError("Error: cmd=<capability id> is required "
+                             "(see /api/dual/list)")
+        params = {}
+        for k, vals in form.items():
+            if k in ("cmd", "name", "args") or not vals:
+                continue
+            v = vals[0] if isinstance(vals, list) else vals
+            if v != "":
+                params[k] = v
+        # free-form "KEY=VALUE" or JSON box on the Web command console
+        params.update(D.parse_args_text(self._one(form, "args", "")))
+        return D.invoke(name, params)
+
+    def handle_dual_list(self, form) -> Dict[str, Any]:
+        from core import dual as D
+        return {"capabilities": D.describe(), "parity": D.parity_report()}
+
+    def handle_dual_parity(self, form) -> Dict[str, Any]:
+        from core import dual as D
+        return D.parity_report()
+
+    def handle_info(self, form) -> Dict[str, Any]:
+        """CLI ``info <目录>`` mirror: inventory by file header, not suffix."""
+        import os
+        from core import dual as D
+        path = self._one(form, "file") or self._one(form, "path")
+        if not path:
+            raise C.ArgError("Error: file=<path> is required")
+        if not os.path.exists(path):
+            raise C.ObfIOError("Error: path not found: %s" % path)
+        if os.path.isdir(path):
+            res = D.invoke("oracle.info", {"FILE": path})
+            return {"path": path, "is_dir": True, "code": res["code"],
+                    "inventory": res["output"]}
+        f = dict(form)
+        f["file"] = [path]
+        return self.handle_load(f)
+
+    def handle_recoverany(self, form) -> Dict[str, Any]:
+        from core import dual as D
+        keys = ("TARGET", "SCENARIO", "OUTDIR", "COLS", "TYPES", "TABLE",
+                "MINUTES", "PROBE_ONLY", "CONFIRM")
+        params = {k: self._one(form, k) for k in keys
+                  if self._one(form, k, "") != ""}
+        if not params.get("TARGET"):
+            raise C.ArgError("Error: TARGET=... is required")
+        return D.invoke("recovery.any", params)
+
+    def handle_oracle_workflow(self, form) -> Dict[str, Any]:
+        from recovery.workflow import run_workflow
+        params = {}
+        for k, vals in form.items():
+            if not vals or k.lower() in ("cmd", "task", "id", "action"):
+                continue
+            params[str(k).upper()] = vals[0] if isinstance(vals, list) else vals
+        return run_workflow(params)
+
+    def handle_dm_fixredo(self, form) -> Dict[str, Any]:
+        from core import dual as D
+        params = {"FILE": self._one(form, "file")}
+        for k in ("APPLY", "DMMDF", "CONFIRM"):
+            v = self._one(form, k, "")
+            if v:
+                params[k] = v
+        return D.invoke("dm.dmfixredo", params)
 
     def _kwlist(self, form: Dict[str, List[str]], keys) -> List[str]:
         """Collect non-empty KEY=VALUE pairs the cli handlers understand."""
@@ -768,7 +889,7 @@ class ApiHandler:
     def handle_mysql_scan(self, form) -> Dict[str, Any]:
         return self._mysql(form, "myscan",
                            ("COLS", "PK", "INDEX", "ALL", "PAGESIZE", "OFFSET",
-                            "END", "LIMIT", "OUT", "CSV", "DICT"))
+                            "END", "LIMIT", "OUT", "CSV", "DICT", "RAW"))
 
     def handle_mysql_carve(self, form) -> Dict[str, Any]:
         return self._mysql(form, "mycarve",
@@ -791,6 +912,17 @@ class ApiHandler:
     def handle_pg_tables(self, form) -> Dict[str, Any]:
         from pgrec.catalog import Catalog
         pgdata = self._one(form, "pgdata")
+        notes: List[str] = []
+        if self._one(form, "remote", ""):
+            # remote mining: SSH-stage the remote catalog for offline browse
+            from cli.handlers import remote_stage_pg
+            try:
+                pgdata, notes = remote_stage_pg(
+                    self._one(form, "remote"),
+                    key=self._one(form, "SSHKEY", ""),
+                    maxmb=int(self._one(form, "MAXMB", "0") or 0))
+            except C.ArgError as e:
+                raise C.ObfError(str(e))
         dbs = Catalog.list_databases(pgdata) if pgdata else []
         dbspec = self._one(form, "db", str(dbs[0]["oid"] if dbs else "")) \
             if dbs else self._one(form, "db", "0")
@@ -815,7 +947,8 @@ class ApiHandler:
                     "relfilenode": t.relfilenode, "kind": t.relkind,
                     "cols": [{"name": c.name, "type": c.sql_type()}
                              for c in t.columns]})
-        return {"databases": dbs, "db": dboid, "tables": tables}
+        return {"databases": dbs, "db": dboid, "tables": tables,
+                "notes": notes}
 
     def _pg_recover_ctx(self, get) -> Dict[str, Any]:
         """Shared resolution for /api/pg/recover and the pg.stream job.
@@ -825,6 +958,21 @@ class ApiHandler:
         from pgrec.catalog import Catalog, toast_file
         from cli.handlers import _pg_columns_from_spec, _pg_match_table
         pgdata = get("pgdata", "")
+        notes: List[str] = []
+        if str(get("remote", "") or ""):
+            # remote mining: SSH-stage catalog + table heap/TOAST, then run
+            # the exact same offline engines against the local mirror
+            from cli.handlers import remote_stage_pg
+            try:
+                pgdata, notes = remote_stage_pg(
+                    str(get("remote")),
+                    key=str(get("SSHKEY", "") or ""),
+                    maxmb=int(str(get("MAXMB", "0") or 0) or 0),
+                    table=str(get("table", "") or ""),
+                    db=str(get("db", "") or ""),
+                    need_heap=not str(get("file", "") or ""))
+            except C.ArgError as e:
+                raise C.ObfError(str(e))
         dbspec = get("db", "0")
         table = get("table", "")
         deleted = str(get("deleted", "1")).lower() in ("1", "yes", "true")
@@ -848,6 +996,16 @@ class ApiHandler:
             tab = _pg_match_table(cat, table)
             if tab is None:
                 raise C.ObfError("Error: table not found: %s" % table)
+            # dropped+recreated tables leave several same-name generations
+            # in the mirror - prefer one whose heap file is really there
+            if tab.file(pgdata, dboid) is None:
+                from cli.handlers import _pg_pick_live
+                live = _pg_pick_live(
+                    cat, table,
+                    lambda rfn: os.path.exists(
+                        os.path.join(pgdata, "base", str(dboid), str(rfn))))
+                if live is not None:
+                    tab = live
             columns = tab.columns
         if not columns:
             raise C.ObfError("Error: need COLS= or pgdata+table")
@@ -860,7 +1018,7 @@ class ApiHandler:
                                                      and pgdata) else None
         return {"path": path, "columns": columns, "tab": tab, "cat": cat,
                 "pgdata": pgdata, "dboid": dboid, "toast": tf,
-                "deleted": deleted}
+                "deleted": deleted, "notes": notes}
 
     def handle_pg_recover(self, form) -> Dict[str, Any]:
         from pgrec.recover import decode_file
@@ -873,6 +1031,7 @@ class ApiHandler:
         dboid = ctx["dboid"]
         tf = ctx["toast"]
         deleted = ctx["deleted"]
+        notes = ctx["notes"]
         table = self._one(form, "table")
         stream = self._one(form, "STREAM")
         if stream:
@@ -891,21 +1050,47 @@ class ApiHandler:
             return {"streamed": True, "file": stream, "written": res["written"],
                     "pages": res["pages"], "live": res["live"],
                     "deleted": res["dead"], "residual": res["residual"],
-                    "table": table, "format": sfmt}
+                    "table": table, "format": sfmt, "notes": notes}
         res = decode_file(path, columns, include_deleted=deleted, toast_path=tf)
         names = [c.name for c in columns]
         res["rows"] = [dict(zip(names, r["values"]),
                             **{"_page": r["page"], "_state": r["state"]})
                        for r in res["rows"]]
+        res["notes"] = notes
         return res
 
     def handle_pg_wal(self, form) -> Dict[str, Any]:
         from pgrec.wal import WalReader, extract_rows
         from cli.handlers import _pg_columns_from_spec
         path = self._one(form, "file")
+        notes: List[str] = []
+        if self._one(form, "remote", ""):
+            # remote WAL: pull the named segment (or latest) over SSH
+            from recovery import remote as R
+            from cli.handlers import _parse_ssh_target
+            try:
+                t, rpath = _parse_ssh_target(self._one(form, "remote"))
+            except C.ArgError as e:
+                raise C.ObfError(str(e))
+            key = self._one(form, "SSHKEY", "")
+            if key and os.path.exists(key):
+                t.key = key
+            wdir, notes = R.stage_remote_wal(
+                t, rpath,
+                segments=[os.path.basename(path)] if path else None,
+                max_bytes=int(self._one(form, "MAXMB", "0") or 0) << 20)
+            if path:
+                local = os.path.join(wdir, os.path.basename(path))
+                if not os.path.exists(local):
+                    cands = sorted(f for f in os.listdir(wdir)
+                                   if len(f) == 24 and f[0] in "0123456789ABCDEF")
+                    if cands:
+                        local = os.path.join(wdir, cands[-1])
+                path = local
         r = WalReader(path)
         stats = r.parse()
-        out: Dict[str, Any] = {"stats": stats, "warnings": r.warnings[:5]}
+        out: Dict[str, Any] = {"stats": stats, "warnings": r.warnings[:5],
+                               "notes": notes}
         spec = self._one(form, "cols")
         if spec:
             columns = _pg_columns_from_spec(spec)
@@ -925,10 +1110,16 @@ class ApiHandler:
         path = self._one(form, "file")
         out = self._one(form, "out", "/tmp/pgcarved.csv")
         cols = _pg_columns_from_spec(self._one(form, "cols"))
+        try:
+            align = int(self._one(form, "align", "512") or 512)
+        except ValueError:
+            raise C.ArgError("Error: invalid align value")
         if not cols:
-            raise C.ObfError("Error: COLS= required")
-        res = carve(path, cols, out)
-        return res
+            # CLI parity: omitting COLS is the raw tuple evidence mode
+            from core import dual as D
+            return D.invoke("pg.pgcarve",
+                            {"FILE": path, "OUT": out, "ALIGN": str(align)})
+        return carve(path, cols, out, align=align)
 
     # ------------------------------------------- dameng / kingbase (pgrec+)
     def handle_dm_scan(self, form) -> Dict[str, Any]:
@@ -970,6 +1161,21 @@ class ApiHandler:
         from dmrec.carve import scan_file, write_csv, write_sql
         from cli.handlers import _dm_cols
         path = self._one(form, "file")
+        # AUTO=1 / DICT= route through the CLI handler; LAYOUT= / CHARSET=
+        # are honoured by BOTH branches.  The direct scan used to call
+        # scan_file(path, cols) with its own defaults (dmdul + no charset),
+        # which disagreed with the CLI defaults (real + gbk).
+        bridge_keys = ("AUTO", "DICT")
+        if any(self._one(form, k, "") for k in bridge_keys):
+            from core import dual as D
+            params = {"FILE": path}
+            for k in DM_FORWARD_KEYS:
+                v = self._one(form, k, "")
+                if v:
+                    params[k] = v
+            if self._one(form, "dict_file", ""):
+                params["DICT"] = self._one(form, "dict_file")
+            return D.invoke("dm.dmrecover", params)
         table = self._one(form, "table")
         cols = _dm_cols(self._one(form, "cols"))
         dict_file = self._one(form, "dict_file")
@@ -988,7 +1194,9 @@ class ApiHandler:
         if not cols:
             raise C.ObfError("Error: need COLS= or 字典(SYSTEM.DBF)+表名")
         try:
-            res = scan_file(path, cols)
+            res = scan_file(path, cols,
+                            layout=self._one(form, "LAYOUT", "") or "real",
+                            charset=self._one(form, "CHARSET", "") or "gbk")
         except ValueError as e:
             raise C.ObfError("Error: %s" % e)
         from core.recovery_store import new_run_dir
@@ -1063,7 +1271,8 @@ class ApiHandler:
             raise C.ObfError("Error: binlog 文件不存在: %s" % path)
         table = self._one(form, "table")
         schema = self._one(form, "schema")
-        reader = BinlogReader(path)
+        reader = BinlogReader(path,
+                              charset=self._one(form, "charset", "") or "utf-8")
         reader.open()
         try:
             events = [ev for ev in reader.events() if ev.is_row_event()]

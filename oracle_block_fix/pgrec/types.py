@@ -9,6 +9,8 @@ time family (2000-01-01 epoch, infinity sentinels), uuid, bytea, json/jsonb
 from __future__ import annotations
 
 import datetime
+import ipaddress
+import json
 import struct
 import uuid as _uuid
 from typing import Any, Optional, Tuple
@@ -37,15 +39,18 @@ T_NAME = 19
 T_INET = 869
 T_MACADDR = 829
 T_TIMETZ = 1266
+T_BPCHAR = 1042           # char(n)/bpchar: varlena, text with blank padding
+T_INT16 = 4659            # KingBaseES int16: 16B, align d, signed 128-bit
 
 TYPE_NAMES = {
-    T_BOOL: "bool", T_BYTEA: "bytea", T_CHAR: "char", T_NAME: "name",
+    T_BPCHAR: "bpchar", T_BOOL: "bool", T_BYTEA: "bytea", T_CHAR: "char", T_NAME: "name",
     T_INT8: "int8", T_INT2: "int2", T_INT4: "int4", T_TEXT: "text",
     T_OID: "oid", T_JSON: "json", T_FLOAT4: "float4", T_FLOAT8: "float8",
     T_VARCHAR: "varchar", T_DATE: "date", T_TIME: "time",
     T_TIMESTAMP: "timestamp", T_TIMESTAMPTZ: "timestamptz",
     T_TIMETZ: "timetz", T_NUMERIC: "numeric", T_UUID: "uuid",
     T_JSONB: "jsonb", T_INET: "inet", T_MACADDR: "macaddr",
+    T_INT16: "int16",
 }
 
 # ---------------------------------------------------------------------------
@@ -245,6 +250,12 @@ def decode_numeric(d: bytes) -> str:
     else:
         int_part = 0
     frac = ""
+    # A negative weight means the first digit starts at 10000**weight, so
+    # (-weight - 1) all-zero base-10000 groups must precede it.  Real PG16.2
+    # bytes for -0.000001 are 7e a3 64 00 (weight=-2, digit=100): without
+    # this padding the value came out as -0.010000.
+    if weight < 0:
+        frac += "0000" * (-weight - 1)
     for i in range(max(weight + 1, 0), ndigits):
         frac += "%04d" % digits[i]
     frac = frac[:dscale].ljust(dscale, "0") if dscale > 0 else ""
@@ -309,10 +320,33 @@ def decode_timestamptz(d: bytes) -> str:
 # ---------------------------------------------------------------------------
 # dispatch
 # ---------------------------------------------------------------------------
+def decode_int16(data: bytes) -> Any:
+    """KingBaseES ``int16`` (oid 4659): 16-byte LE signed 128-bit integer.
+
+    Real bytes from KingBaseES V009R003C011 (192.168.220.171:54321,
+    ``ore_kes_cal (id int, v int16)``), SQL truth -> heap datum::
+
+        0                                  -> 00 * 16
+        1                                  -> 01 00 ... 00
+        -1                                 -> ff * 16
+        170141183460469231731687303715884105727  -> ff * 15 7f
+        -170141183460469231731687303715884105728 -> 00 * 15 80
+        123456789012345678901234567890   -> d20a3f4eeee073c3f60fe98e01000000
+
+    ``pg_attribute``: typlen=16, typalign='d', typbyval=false, typinput=int16in.
+    A short datum is not padded into a plausible number - it stays hex.
+    """
+    if len(data) < 16:
+        return "\\x" + data.hex()
+    return int.from_bytes(data[:16], "little", signed=True)
+
+
 def decode_by_oid(oid: int, data: bytes, typmod: int = 0) -> Any:
     """Decode one datum (already de-varlena'd / fixed-length slice)."""
     if oid == 8100:                       # KES tinyint: 1 byte signed
         return struct.unpack("<b", data[:1])[0]
+    if oid == T_INT16:                    # KES int16: 16B LE signed 128-bit
+        return decode_int16(data)
     if oid == T_BOOL:
         return "t" if data and data[0] else "f"
     if oid == T_INT2:
@@ -325,7 +359,7 @@ def decode_by_oid(oid: int, data: bytes, typmod: int = 0) -> Any:
         return struct.unpack("<f", data[:4])[0]
     if oid == T_FLOAT8:
         return struct.unpack("<d", data[:8])[0]
-    if oid in (T_TEXT, T_VARCHAR):
+    if oid in (T_TEXT, T_VARCHAR, T_BPCHAR):
         return _text(data)
     if oid == T_CHAR:
         return data[:1].decode("utf-8", "replace")
@@ -352,13 +386,37 @@ def decode_by_oid(oid: int, data: bytes, typmod: int = 0) -> Any:
     if oid == T_BYTEA:
         return "\\x" + data.hex()
     if oid == T_INET:
-        if len(data) == 7:
-            return ".".join(str(b) for b in data[4:8][:4]) if False else \
-                "%d.%d.%d.%d/%d" % (data[4], data[5], data[6], data[7],
-                                    data[3] if data[3] != 32 else 32)
-        return "\\x" + data.hex()
+        return decode_inet(data)
     if oid == T_MACADDR:
         return ":".join("%02x" % b for b in data[:6])
+    return "\\x" + data.hex()
+
+
+def decode_inet(data: bytes) -> str:
+    """PG inet datum: ``[family][bits][4 or 16 address bytes]``.
+
+    Real PG16.2 heap bytes, byte-verified against SQL truth on ora133::
+
+        02 18 c0 a8 01 0a          -> 192.168.1.10/24
+        03 40 20 01 0d b8 ... 01  -> 2001:db8::1/64
+        02 20 7f 00 00 01          -> 127.0.0.1   (default /32 omitted)
+
+    The old branch required ``len(data) == 7`` and then indexed ``data[7]``,
+    which can never match a real IPv4 (6-byte) or IPv6 (18-byte) datum.
+    """
+    if len(data) < 2:
+        return "\\x" + data.hex()
+    family, bits = data[0], data[1]
+    addr = data[2:]
+    try:
+        if family == 2 and len(addr) >= 4:
+            ip = ".".join(str(b) for b in addr[:4])
+            return ip if bits == 32 else "%s/%d" % (ip, bits)
+        if family == 3 and len(addr) >= 16:
+            ip = str(ipaddress.IPv6Address(addr[:16]))
+            return ip if bits == 128 else "%s/%d" % (ip, bits)
+    except ValueError:
+        pass
     return "\\x" + data.hex()
 
 
@@ -369,81 +427,129 @@ def _text(d: bytes) -> str:
         return d.decode("utf-8", "replace")
 
 
+# jsonb container / JEntry layout, byte-verified against six real PG16.2
+# jsonb datums on ora133 (object, array, string, numeric, bool, null, nested).
+_JB_FSCALAR = 0x1
+_JB_FOBJECT = 0x2
+_JB_FARRAY = 0x4
+_JB_SCALAR_FLAGS = 0x5         # PG marks scalar containers with 0x5
+_JE_HAS_OFF = 0x8              # low 28 bits are a cumulative end offset
+_JE_TYPE_MASK = 0x7
+
+
+def _jsonb_numeric(raw: bytes) -> str:
+    """A jsonb numeric is a full PG numeric datum, normally preceded by a
+    4-byte varlena header and up to 3 bytes of alignment padding."""
+    for off in range(0, min(4, max(1, len(raw) - 3))):
+        hdr = struct.unpack_from("<I", raw, off)[0]
+        if (hdr & 0x3) == 0 and (hdr >> 2) == len(raw) - off:
+            return decode_numeric(raw[off + 4:])
+    return decode_numeric(raw)
+
+
+def _jsonb_string(raw: bytes) -> str:
+    return json.dumps(_text(raw), ensure_ascii=False)
+
+
+def _jsonb_container(d: bytes) -> str:
+    """Decode one raw JsonbContainer (no varlena header, no version byte).
+
+    Format::
+
+        u32 header = (flags << 28) | count
+        JEntry[count]                 array/scalar
+        JEntry[2 * count]             object: ALL keys first, then ALL values
+        concatenated element data
+
+    JEntry = ``(typ << 28) | (length or cumulative end offset)``.  ``typ``
+    0..5 = string/numeric/false/true/null/container; bit 0x8 means the low
+    bits are a cumulative end offset rather than a length.
+    """
+    if len(d) < 4:
+        raise DecodeError("jsonb short container")
+    header = struct.unpack_from("<I", d, 0)[0]
+    flags = (header >> 28) & 0xF
+    count = header & 0x0FFFFFFF
+    if count > 100000:
+        raise DecodeError("jsonb implausible arity")
+    nentries = count * 2 if flags == _JB_FOBJECT else count
+    data_off = 4 + 4 * nentries
+    if data_off > len(d):
+        raise DecodeError("jsonb entry array past end")
+    entries = [struct.unpack_from("<I", d, 4 + i * 4)[0]
+               for i in range(nentries)]
+    data = d[data_off:]
+
+    lens = []
+    prev = 0
+    for e in entries:
+        typ = (e >> 28) & 0xF
+        val = e & 0x0FFFFFFF
+        if typ & _JE_HAS_OFF:
+            ln = val - prev
+            prev = val
+        else:
+            ln = val
+            prev += ln
+        if ln < 0 or prev > len(data):
+            raise DecodeError("jsonb element past end")
+        lens.append(ln)
+    elems = []
+    off = 0
+    for ln in lens:
+        elems.append(data[off:off + ln])
+        off += ln
+
+    def render(e: int, raw: bytes) -> str:
+        typ = (e >> 28) & _JE_TYPE_MASK
+        if typ == 0:
+            return _jsonb_string(raw)
+        if typ == 1:
+            return _jsonb_numeric(raw)
+        if typ == 2:
+            return "false"
+        if typ == 3:
+            return "true"
+        if typ == 4:
+            return "null"
+        if typ == 5:
+            return _jsonb_container(raw)
+        raise DecodeError("jsonb type %d" % typ)
+
+    if flags == _JB_FOBJECT:
+        pairs = []
+        for i in range(count):
+            pairs.append("%s: %s" % (
+                _jsonb_string(elems[i]),
+                render(entries[count + i], elems[count + i])))
+        return "{" + ", ".join(pairs) + "}"
+    if flags == _JB_FARRAY:
+        return "[" + ", ".join(
+            render(e, r) for e, r in zip(entries, elems)) + "]"
+    if flags in (_JB_FSCALAR, _JB_SCALAR_FLAGS):
+        return render(entries[0], elems[0]) if entries else ""
+    raise DecodeError("jsonb container flags %d" % flags)
+
+
 def decode_jsonb(d: bytes) -> str:
-    """jsonb binary: 1-byte version header then a tree.  We implement the
-    common scalar/object/array layout; on any structural surprise we fall
-    back to extracting printable text so data is never lost."""
+    """Decode a PG jsonb varlena *payload*.
+
+    There is NO 1-byte version header on disk: the payload starts with the
+    4-byte JsonbContainer header.  The old parser skipped one byte, which
+    turned every jsonb value into a mix of binary bytes and text.
+    """
     if not d:
         return ""
-    ver = d[0]
-    if ver != 1:
-        return _text(d)
-    body = d[1:]
     try:
-        val, _ = _jsonb_value(body, 0)
-        return val
-    except Exception:
-        return _text(d)
+        return _jsonb_container(d)
+    except (DecodeError, struct.error, IndexError, ValueError):
+        # Honest raw evidence instead of plausible-looking garbage.
+        return "\\x" + d.hex()
 
 
 def _jsonb_value(b: bytes, off: int) -> Tuple[str, int]:
-    if off + 4 > len(b):
-        raise DecodeError("jsonb short")
-    ja = struct.unpack_from("<I", b, off)[0]
-    typ = ja & 0x0F
-    off += 4
-    if typ == 0x0:                                    # scalar
-        ln = ja >> 4
-        raw = b[off:off + ln]
-        # embedded numeric sub-header adjustment: jsonb scalars store the
-        # payload directly (numeric values carry their own 4B header)
-        q = json_str(raw)
-        return q, off + ln
-    if typ in (0x1, 0x2):                             # object / array
-        n = ja >> 4
-        if n > 100000:
-            raise DecodeError("jsonb implausible arity")
-        entries = [struct.unpack_from("<I", b, off + i * 4)[0]
-                   for i in range(n)]
-        off += 4 * n
-        end_off = off
-        parts = []
-        for i in range(n):
-            e = entries[i]
-            ln = e >> 4
-            if off + ln > len(b):
-                raise DecodeError("jsonb element past end")
-            elem = b[off:off + ln]
-            off += ln
-            if typ == 0x1:                            # object: key : value
-                kv = _jsonb_value(elem, 0)
-                parts.append(json_str(elem) if False else kv)
-                if i % 2 == 0:
-                    parts.append(": ")
-            if typ == 0x2 and i > 0:
-                parts.append(", ")
-        # simpler robust path: decode elements linearly
-        if typ == 0x1:
-            vals = []
-            off2 = end_off
-            for i in range(n):
-                ln = entries[i] >> 4
-                vals.append(b[end_off:end_off + ln])
-                end_off += ln
-            pairs = []
-            for i in range(0, n - 1, 2):
-                k = json_str(vals[i])
-                v, _ = _jsonb_value(vals[i + 1], 0)
-                pairs.append("%s: %s" % (k, v))
-            return "{" + ", ".join(pairs) + "}", off
-        vals = []
-        for i in range(n):
-            ln = entries[i] >> 4
-            v, _ = _jsonb_value(b[off:off + ln], 0)
-            vals.append(v)
-            off += ln
-        return "[" + ", ".join(vals) + "]", off
-    raise DecodeError("jsonb type %d" % typ)
+    """Backward-compatible wrapper: parse the container starting at ``off``."""
+    return _jsonb_container(b[off:]), len(b)
 
 
 def json_str(raw: bytes) -> str:

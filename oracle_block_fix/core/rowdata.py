@@ -23,6 +23,7 @@ length markers are honoured.
 """
 from __future__ import annotations
 
+import codecs
 import struct
 from typing import List, Optional
 
@@ -63,8 +64,65 @@ TYPE_CLOB = 112
 TYPE_BLOB = 113
 TYPE_TIMESTAMP_TZ = 181
 TYPE_TIMESTAMP_LTZ = 231
+# Real 11.2.0.4 DUMP(col,1016) type codes, cross-checked against the bytes
+# actually stored in the row pieces of ore_cal01.dbf.  Note that DUMP on a
+# SQL *literal* reports different (PL/SQL) codes - 187/189/190 - so only the
+# table-column values may be used as evidence for on-disk layouts.
+TYPE_BINARY_FLOAT = 100
+TYPE_BINARY_DOUBLE = 101
+TYPE_INTERVAL_YM = 182
+TYPE_INTERVAL_DS = 183
 
 _ROWID_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+
+# Oracle NLS_CHARACTERSET name -> Python codec.  A wrong charset silently
+# turns every Chinese column into replacement characters, so CHARSET= must
+# be honoured exactly (no auto-fallback) and unknown names must be rejected
+# instead of being quietly ignored.
+ORACLE_CHARSETS = {
+    "ZHS16GBK": "gbk",
+    "ZHS16CGB231280": "gb2312",
+    "ZHS32GB18030": "gb18030",
+    "ZHT16BIG5": "big5",
+    "ZHT16MSWIN950": "cp950",
+    "ZHT32EUC": "euc_tw",
+    "AL32UTF8": "utf-8",
+    "UTF8": "utf-8",
+    # Oracle AL16UTF16 is BIG-endian UCS2 (real 11.2.0.4 NCHAR bytes for
+    # "中文" are 4e 2d 65 87).  Only AL16UTF16LE stores little-endian.
+    "AL16UTF16": "utf-16-be",
+    "AL16UTF16LE": "utf-16-le",
+    "US7ASCII": "ascii",
+    "WE8ISO8859P1": "latin-1",
+    "WE8ISO8859P15": "iso8859-15",
+    "WE8MSWIN1252": "cp1252",
+    "JA16SJIS": "shift_jis",
+    "JA16EUC": "euc_jp",
+    "KO16KSC5601": "euc_kr",
+    "KO16MSWIN949": "cp949",
+    "RU8PC866": "cp866",
+    "CL8ISO8859P5": "iso8859-5",
+}
+
+
+def resolve_charset(name) -> Optional[str]:
+    """Map an Oracle charset name (or an explicit Python codec) to a codec.
+
+    Returns None for an empty value (auto-detection).  Unknown names raise
+    ValueError: guessing here would produce silently wrong business data.
+    """
+    if name is None or str(name).strip() == "":
+        return None
+    key = str(name).strip().upper()
+    if key in ORACLE_CHARSETS:
+        return ORACLE_CHARSETS[key]
+    try:
+        codecs.lookup(key.lower())
+    except LookupError:
+        raise ValueError("unknown charset %r (use e.g. ZHS16GBK / "
+                         "AL32UTF8 / WE8ISO8859P1, or a Python codec name)"
+                         % name)
+    return key.lower()
 
 
 # ---------------------------------------------------------------------------
@@ -168,9 +226,126 @@ def decode_oracle_timestamp(raw: bytes, endian: str = ">") -> str:
     return "%s.%06d" % (base, ns // 1000)
 
 
-def decode_inline_lob(raw: bytes, type_code: int, endian: str = ">") -> str:
-    """Decode an in-row LOB column: [u32 length][u32 csid (CLOB only)][data]."""
+def _ieee_from_oracle(raw: bytes, width: int,
+                      endian: str) -> Optional[float]:
+    """Undo Oracle's order-preserving transform on IEEE754 scalar bytes.
+
+    Real 11.2.0.4 evidence (``DUMP(col,1016)`` == row-piece bytes)::
+
+        1.5     BINARY_FLOAT  -> bf c0 00 00  (3f c0 00 00 | sign bit)
+        -12.25  BINARY_FLOAT  -> 3e bb ff ff  (~c1 44 00 00)
+        0.0     BINARY_DOUBLE -> 80 00 00 00 00 00 00 00
+        3.14159 BINARY_DOUBLE -> c0 09 21 f9 f0 1b 86 6e
+
+    Non-negative values keep the IEEE bits with the top bit forced on;
+    negative values store the bitwise complement of the IEEE bits.
+    """
+    if len(raw) != width:
+        return None
+    bo = "little" if endian == "<" else "big"
+    u = int.from_bytes(raw, bo)
+    top = 1 << (8 * width - 1)
+    bits = (u & ~top) if u & top else ((~u) & ((1 << (8 * width)) - 1))
+    fmt = ">f" if width == 4 else ">d"
+    return struct.unpack(fmt, bits.to_bytes(width, "big"))[0]
+
+
+def _format_ieee(v: Optional[float], raw: bytes) -> str:
+    if v is None:
+        return "0x" + raw.hex()
+    if v != v:
+        return "NaN"
+    if v == float("inf"):
+        return "Inf"
+    if v == float("-inf"):
+        return "-Inf"
+    return repr(v)
+
+
+def decode_binary_float(raw: bytes, endian: str = ">") -> str:
+    """BINARY_FLOAT (type 100): 4-byte Oracle IEEE754 single."""
+    return _format_ieee(_ieee_from_oracle(raw, 4, endian), raw)
+
+
+def decode_binary_double(raw: bytes, endian: str = ">") -> str:
+    """BINARY_DOUBLE (type 101): 8-byte Oracle IEEE754 double."""
+    return _format_ieee(_ieee_from_oracle(raw, 8, endian), raw)
+
+
+def decode_interval_ym(raw: bytes, endian: str = ">") -> str:
+    """INTERVAL YEAR TO MONTH (type 182): 5 bytes.
+
+    Real 11g: ``+01-02`` -> ``80 00 00 01 3e``,
+    ``-03-07`` -> ``7f ff ff fd 35``.  The year is a u32 biased by
+    ``0x80000000`` and the month a byte biased by 60; a negative interval
+    biases every component below its zero point.
+    """
+    if len(raw) != 5:
+        return "0x" + raw.hex()
+    bo = "little" if endian == "<" else "big"
+    year = int.from_bytes(raw[:4], bo) - 0x80000000
+    month = raw[4] - 60
+    sign = "-" if year < 0 or month < 0 else "+"
+    return "%s%02d-%02d" % (sign, abs(year), abs(month))
+
+
+def decode_interval_ds(raw: bytes, endian: str = ">") -> str:
+    """INTERVAL DAY TO SECOND (type 183): 11 bytes.
+
+    Real 11g: ``+01 02:03:04.567890`` ->
+    ``80 00 00 01 3e 3f 40 a1 d9 50 50``.  Day is a u32 biased by
+    ``0x80000000``, hour/minute/second are bytes biased by 60 and the
+    fraction is nanoseconds in a u32 biased by ``0x80000000``.
+    """
+    if len(raw) != 11:
+        return "0x" + raw.hex()
+    bo = "little" if endian == "<" else "big"
+    day = int.from_bytes(raw[:4], bo) - 0x80000000
+    hh, mi, ss = (b - 60 for b in raw[4:7])
+    ns = int.from_bytes(raw[7:11], bo) - 0x80000000
+    sign = "-" if min(day, hh, mi, ss, ns) < 0 else "+"
+    return "%s%02d %02d:%02d:%02d.%06d" % (
+        sign, abs(day), abs(hh), abs(mi), abs(ss), abs(ns) // 1000)
+
+
+def decode_inline_lob(raw: bytes, type_code: int, endian: str = ">",
+                      charset: Optional[str] = None,
+                      blob_limit: int = 0) -> str:
+    """Decode an in-row LOB column.
+
+    Two on-disk shapes are honoured:
+
+    * real 11.2.0.4 BASICFILE in-row locator - a 36-byte header starting
+      with ``00 54``, a big-endian u32 payload length at offset 26 and the
+      payload at offset 36.  CLOB payloads are AL16UTF16 (UCS2) even in a
+      ZHS16GBK database; BLOB payloads are raw bytes.  Verified against
+      four CLOB + four BLOB rows of a real 11g calibration table.
+    * the legacy synthetic ``[u32 length][u32 csid (CLOB only)][data]``
+      shape used by the offline fixtures.
+
+    Anything else falls back to hex instead of producing plausible garbage.
+    """
     if len(raw) < 4:
+        return "0x" + raw.hex()
+    bo = "little" if endian == "<" else "big"
+    if raw[:2] == b"\x00\x54" and len(raw) >= 36:
+        ln = int.from_bytes(raw[26:30], bo)
+        data = raw[36:]
+        if ln != len(data):            # header/data mismatch -> do not guess
+            return "0x" + raw.hex()
+        if type_code == TYPE_BLOB:
+            shown = data[:blob_limit] if blob_limit > 0 else data
+            suffix = ("...(truncated %d/%d bytes)" % (blob_limit, ln)
+                      if blob_limit > 0 and len(data) > blob_limit else "")
+            return "0x" + shown.hex() + suffix
+        if type_code == TYPE_CLOB:
+            try:
+                text = data.decode("utf-16-be")
+            except UnicodeDecodeError:
+                return "0x" + raw.hex()
+            if "\ufffd" in text or "\x00" in text:
+                return "0x" + raw.hex()
+            return text
         return "0x" + raw.hex()
     ln = struct.unpack(endian + "I", raw[:4])[0]
     off = 4
@@ -180,8 +355,46 @@ def decode_inline_lob(raw: bytes, type_code: int, endian: str = ">") -> str:
     if len(data) != ln:
         return "0x" + raw.hex()        # header/length mismatch - raw bytes
     if type_code == TYPE_BLOB:
-        return "0x" + data.hex()
-    return decode_text(data)
+        shown = data[:blob_limit] if blob_limit > 0 else data
+        suffix = ("...(truncated %d/%d bytes)" % (blob_limit, ln)
+                  if blob_limit > 0 and len(data) > blob_limit else "")
+        return "0x" + shown.hex() + suffix
+    return decode_text(data, charset)
+
+
+def decode_outrow_lob(raw: bytes, type_code: int, resolver,
+                      blob_limit: int = 0,
+                      ncharset: Optional[str] = None) -> Optional[str]:
+    """Render a 20-byte out-of-row BASICFILE locator via a ``LobResolver``.
+
+    Calibrated on real 11.2.0.4 BASICFILE blocks (see
+    ``recovery.outrow_lob``).  The resolver uses the LOB index for the exact
+    length and verifies every chunk address/ordinal before returning bytes.
+    ``None`` means "not enough trustworthy evidence": the caller must keep
+    the hex fallback rather than emit a plausible but wrong value.
+    """
+    # Imported lazily: recovery.* depends on core.rowdata, not the reverse.
+    from recovery.outrow_lob import (BLOB_MARK, CLOB_MARK,
+                                     is_outrow_locator)
+    if not is_outrow_locator(raw):
+        return None
+    kind = BLOB_MARK if type_code == TYPE_BLOB else CLOB_MARK
+    data = resolver.resolve(raw, kind)
+    if data is None:
+        return None
+    if type_code == TYPE_BLOB:
+        shown = data[:blob_limit] if blob_limit > 0 else data
+        suffix = ("...(truncated %d/%d bytes)" % (blob_limit, len(data))
+                  if blob_limit > 0 and len(data) > blob_limit else "")
+        return "0x" + shown.hex() + suffix
+    codec = ncharset or "utf-16-be"
+    try:
+        text = data.decode(codec)
+    except (UnicodeDecodeError, LookupError):
+        return None
+    if "\ufffd" in text or "\x00" in text:
+        return None
+    return text
 
 
 def looks_like_number(raw: bytes) -> bool:
@@ -218,17 +431,32 @@ def looks_like_text(raw: bytes) -> bool:
     return any(b != 0x00 for b in raw)
 
 
-def decode_text(raw: bytes) -> str:
-    """Decode Oracle VARCHAR2/CHAR text with charset auto-detection.
+def decode_ntext(raw: bytes, ncharset: str) -> str:
+    """Decode NCHAR / NVARCHAR2 with the *national* character set.
 
-    Real Oracle databases often use ZHS16GBK / ZHT16BIG5 / single-byte
-    western charsets, not UTF-8.  Hard-coding utf-8 turned every GBK Chinese
-    column into U+FFFD replacement characters.  Try UTF-8 strict first
-    (ASCII and UTF-8 data decode cleanly), then GBK strict (the dominant
-    non-UTF-8 Asian charset on 11g Chinese installs), then fall back to a
-    replace-decode so salvage never crashes on a torn column."""
+    Oracle keeps NCHAR data in NLS_NCHAR_CHARACTERSET, which is independent
+    of NLS_CHARACTERSET: a ZHS16GBK database normally stores NCHAR as
+    AL16UTF16.  Using ``CHARSET=`` on those columns yields plausible-looking
+    garbage, so the national codec is a separate, explicit option.
+    """
     if not raw:
         return ""
+    return raw.decode(ncharset, "replace")
+
+
+def decode_text(raw: bytes, charset: Optional[str] = None) -> str:
+    """Decode Oracle VARCHAR2/CHAR text.
+
+    ``charset`` forces one codec (no auto-detection) - this is what the
+    operator picks after inspecting a preview.  Without it, real 11g
+    Chinese installs (ZHS16GBK) would otherwise decode as U+FFFD: try
+    UTF-8 strict, then GBK strict, then a replace-decode so salvage never
+    crashes on a torn column.
+    """
+    if not raw:
+        return ""
+    if charset:
+        return raw.decode(charset, "replace")
     try:
         return raw.decode("utf-8")
     except UnicodeDecodeError:
@@ -241,10 +469,26 @@ def decode_text(raw: bytes) -> str:
 
 
 def decode_column_value(raw: Optional[bytes], type_code: int = 0,
-                        endian: str = ">") -> str:
+                        endian: str = ">", charset: Optional[str] = None,
+                        blob_limit: int = 0,
+                        ncharset: Optional[str] = None,
+                        lob_resolver=None) -> str:
     """Render a raw column value as a display string.
 
     type_code 0 selects auto-detection (NUMBER / DATE / TIMESTAMP / text / hex).
+    ``charset`` forces the database text codec; ``ncharset`` forces the
+    *national* codec used by NCHAR/NVARCHAR2; ``blob_limit`` truncates BLOB hex.
+    ``lob_resolver`` (a ``recovery.outrow_lob.LobResolver``) enables real
+    out-of-row BASICFILE CLOB/BLOB reassembly; without it a 20-byte locator
+    stays hex instead of being guessed.
+
+    When a layout contains N-columns but no ``ncharset`` was supplied we keep
+    the historical behaviour (database charset) instead of guessing - the
+    layout resolver emits an explicit warning in that case.
+
+    Auto-detection deliberately does NOT guess BINARY_FLOAT/BINARY_DOUBLE or
+    INTERVAL: their fixed 4/8/5/11-byte shapes are indistinguishable from
+    RAW, so those types require an explicit ``DDL=`` or ``TYPES=`` layout.
     """
     if raw is None:
         return ""
@@ -252,14 +496,35 @@ def decode_column_value(raw: Optional[bytes], type_code: int = 0,
         return ""                      # explicit NULL (zero-length column)
     if type_code == TYPE_NUMBER:
         return decode_oracle_number_str(raw)
-    if type_code in (TYPE_VARCHAR2, TYPE_CHAR, TYPE_NCHAR, TYPE_NVARCHAR2):
-        return decode_text(raw)
+    if type_code in (TYPE_NCHAR, TYPE_NVARCHAR2):
+        return decode_ntext(raw, ncharset) if ncharset \
+            else decode_text(raw, charset)
+    if type_code in (TYPE_VARCHAR2, TYPE_CHAR):
+        return decode_text(raw, charset)
     if type_code == TYPE_DATE:
         return decode_oracle_date(raw)
+    # Oracle internal scalars are network-order regardless of the platform /
+    # datafile-header byte order; only the LOB length prefix uses the
+    # caller-supplied endian.  decode_oracle_timestamp() keeps its own endian
+    # argument for explicitly byte-swapped images, but a column read must not
+    # inherit the file header's byte order.
     if type_code in (TYPE_TIMESTAMP, TYPE_TIMESTAMP_TZ, TYPE_TIMESTAMP_LTZ):
-        return decode_oracle_timestamp(raw, endian)
+        return decode_oracle_timestamp(raw, ">")
+    if type_code == TYPE_BINARY_FLOAT:
+        return decode_binary_float(raw, ">")
+    if type_code == TYPE_BINARY_DOUBLE:
+        return decode_binary_double(raw, ">")
+    if type_code == TYPE_INTERVAL_YM:
+        return decode_interval_ym(raw, ">")
+    if type_code == TYPE_INTERVAL_DS:
+        return decode_interval_ds(raw, ">")
     if type_code in (TYPE_CLOB, TYPE_BLOB):
-        return decode_inline_lob(raw, type_code, endian)
+        if lob_resolver is not None:
+            out = decode_outrow_lob(raw, type_code, lob_resolver,
+                                    blob_limit, ncharset)
+            if out is not None:
+                return out
+        return decode_inline_lob(raw, type_code, endian, charset, blob_limit)
     if type_code in (TYPE_RAW, TYPE_LONG_RAW, TYPE_LONG):
         return "0x" + raw.hex()
     # ---- auto-detect
@@ -268,9 +533,9 @@ def decode_column_value(raw: Optional[bytes], type_code: int = 0,
     if looks_like_date(raw):
         return decode_oracle_date(raw)
     if len(raw) in (8, 9, 10, 11) and looks_like_date(raw[:7]):
-        return decode_oracle_timestamp(raw, endian)
+        return decode_oracle_timestamp(raw, ">")
     if looks_like_text(raw):
-        return decode_text(raw)
+        return decode_text(raw, charset)
     return "0x" + raw.hex()
 
 

@@ -156,7 +156,11 @@ class CarveTest(unittest.TestCase):
         os.write(fd, data)
         os.close(fd)
         try:
-            res = scan_file(path, COLS)
+            # _mk_row encodes its strings as UTF-8; the DM CLI/Web default
+            # is CHARSET=gbk, so the fixture must say which codec it used.
+            # (Before the dmdul/real alignment this path hard-coded utf-8
+            # and silently ignored CHARSET=.)
+            res = scan_file(path, COLS, charset="utf-8")
             self.assertEqual(8192, res["page_size"])
             self.assertEqual(3, len(res["rows"]))
             self.assertEqual(2, res["live"])
@@ -258,6 +262,153 @@ class DmDictTest(unittest.TestCase):
         finally:
             os.unlink(dic_path)
             os.unlink(data_path)
+
+
+class DmOfflineCliTest(unittest.TestCase):
+    """No instance, no backup, no redo, no SYSTEM tablespace in the target
+    file: only a cold data file plus an offline SYSTEM.DBF dictionary."""
+
+    def setUp(self):
+        import os
+        import tempfile
+        fd, self.dict_path = tempfile.mkstemp(suffix="_SYSTEM.DBF")
+        os.write(fd, _mk_page([_objs_row("EMP", 0x0C05)], page_no=0) +
+                 _mk_page([_cols_row("ID", "INT", 1, 4, 0x0C05),
+                           _cols_row("NAME", "VARCHAR", 2, 50, 0x0C05)],
+                          page_no=1))
+        os.close(fd)
+        fd, self.data_path = tempfile.mkstemp(suffix=".dbf")
+        os.write(fd, _mk_page([_user_row(1, b"zhang"),
+                               _user_row(2, b"wang")], page_no=0) +
+                 _mk_page([_user_row(3, b"zhao")], page_no=1))
+        os.close(fd)
+        self.tmp_out = []
+
+    def tearDown(self):
+        import os
+        for p in [self.dict_path, self.data_path] + self.tmp_out:
+            if os.path.exists(p):
+                os.unlink(p)
+
+    def _run(self, argv):
+        import contextlib
+        import io
+        from cli.commands import CliRunner
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+            code = CliRunner(argv).run()
+        return code, buf.getvalue()
+
+    def test_scan_file_per_segment_spec(self):
+        """One pass, per-segment column specs; unmatched segments are reported."""
+        import os
+        import struct
+        import tempfile
+        p0 = bytearray(_mk_page([_user_row(1, b"zhang")], page_no=0))
+        p1 = bytearray(_mk_page([_user_row(2, b"wang")], page_no=1))
+        struct.pack_into("<I", p0, 0x3A, 7)
+        struct.pack_into("<I", p1, 0x3A, 9)
+        fd, path = tempfile.mkstemp(suffix=".dbf")
+        os.write(fd, bytes(p0) + bytes(p1))
+        os.close(fd)
+        try:
+            from dmrec.dict import load_dictionary, spec_columns
+            spec = spec_columns(load_dictionary(self.dict_path).tables[0])
+            res = scan_file(path, [], layout="dmdul", cols_by_seg={7: spec})
+            self.assertEqual(1, len(res["rows"]))
+            self.assertEqual(7, res["rows"][0]["seg"])
+            self.assertEqual("zhang", res["rows"][0]["values"][1])
+            self.assertEqual([9], res["skipped_segs"])
+        finally:
+            os.unlink(path)
+
+    def test_cli_dmtables_and_dictionary_join(self):
+        """DICT= + TABLE= replaces hand-written COLS in the CLI."""
+        import os
+        code, out = self._run(["dmtables", self.dict_path])
+        self.assertEqual(0, code)
+        self.assertIn("EMP", out)
+        self.assertIn("ID,NAME", out)
+
+        target = self.data_path + ".joined.csv"
+        self.tmp_out.append(target)
+        code, out = self._run(["dmrecover", self.data_path,
+                               "DICT=" + self.dict_path, "TABLE=EMP",
+                               "LAYOUT=dmdul", "OUTPUT=" + target])
+        self.assertEqual(0, code, out)
+        self.assertIn("offline dictionary", out)
+        self.assertTrue(os.path.exists(target))
+        with open(target, encoding="utf-8") as fh:
+            text = fh.read()
+        self.assertIn("zhang", text)
+        self.assertIn("zhao", text)
+
+    def test_cli_auto_attribution(self):
+        """AUTO=1 attributes segments to dictionary tables without COLS."""
+        import glob
+        base = self.data_path + ".auto"
+        code, out = self._run(["dmrecover", self.data_path,
+                               "DICT=" + self.dict_path, "AUTO=1",
+                               "LAYOUT=dmdul", "OUTPUT=" + base])
+        self.assertEqual(0, code, out)
+        self.assertIn("EMP", out)
+        self.assertIn("confidence=", out)
+        # the storage id is part of the filename so reused table names
+        # cannot overwrite each other (171 DM8 regression)
+        matches = glob.glob(base + ".seg*.EMP.csv")
+        self.tmp_out.extend(matches)
+        self.assertEqual(1, len(matches))
+        with open(matches[0], encoding="utf-8") as fh:
+            self.assertIn("zhao", fh.read())
+
+    def test_suspect_dictionary_layout_is_flagged(self):
+        """Heuristic column clusters that are clearly joined noise must be
+        labelled, not silently offered as a reliable table schema."""
+        from dmrec.dict import table_layout_suspect
+        self.assertIsNone(table_layout_suspect(
+            {"cols": [{"name": "ID"}, {"name": "NAME"}]}))
+        self.assertIn("duplicate", table_layout_suspect(
+            {"cols": [{"name": "X"}, {"name": "X"}]}) or "")
+        self.assertIn("too-many", table_layout_suspect(
+            {"cols": [{"name": "C%d" % i} for i in range(40)]}) or "")
+
+    def test_segment_samples_with_cython_parser(self):
+        """Packaged build regression: Cython parse_stream rejects mmap, so
+        AUTO=1's sampler must feed it plain bytes (171 DM8 crash)."""
+        from unittest import mock
+        from cli.handlers import _dm_segment_samples
+        from dmrec.carve import parse_stream as real_parse_stream
+
+        class FakeCython:
+            def __repr__(self):
+                return "<cyfunction parse_stream at 0x1>"
+
+            def __call__(self, data, ps, protected=False):
+                assert isinstance(data, bytes), "cython parser needs bytes"
+                return real_parse_stream(data, ps, protected)
+
+        with mock.patch("dmrec.carve.parse_stream", FakeCython()):
+            samples = _dm_segment_samples(self.data_path)
+        self.assertIn(0, samples)
+        self.assertEqual(3, len(samples[0]))
+
+    def test_cli_without_layout_source_is_rejected(self):
+        """Honest boundary: no COLS and no dictionary -> clear guidance."""
+        code, out = self._run(["dmrecover", self.data_path])
+        self.assertNotEqual(0, code)
+        self.assertIn("DICT=<SYSTEM.DBF>", out)
+
+    def test_cli_legacy_cols_still_works(self):
+        """The original hand-written COLS path is unchanged."""
+        import os
+        target = self.data_path + ".cols.csv"
+        self.tmp_out.append(target)
+        code, out = self._run(["dmrecover", self.data_path,
+                               "COLS=id:int4,name:varchar", "LAYOUT=dmdul",
+                               "OUTPUT=" + target])
+        self.assertEqual(0, code, out)
+        self.assertIn("written:", out)
+        self.assertTrue(os.path.exists(target))
 
 
 if __name__ == "__main__":                             # pragma: no cover

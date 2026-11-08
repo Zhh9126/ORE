@@ -10,7 +10,7 @@ import struct
 import sys
 import time
 from pathlib import Path
-from typing import Tuple
+from typing import Dict, Tuple
 
 from core import constants as C
 from core.blockio import BlockIO
@@ -109,6 +109,13 @@ def cmd_capabilities(args) -> int:
             log = "" if not c["needs_log"] else "  (needs log)"
             print("  %-16s %-7s%s %s" % (c["id"], flag, log, c["desc"]))
             print("  %-26s %s" % ("", c["cmd"]))
+    d = m.get("dual") or {}
+    if d:
+        print("\nWeb/CLI dual entry: %d capabilities "
+              "(%d dedicated Web endpoints, %d via /api/dual)"
+              % (d["total"], d["web_dedicated"], d["web_bridge"]))
+        print("  %-26s %s" % ("", d["cli"]))
+        print("  %-26s %s" % ("", d["parity"]))
     print("\nall capabilities are regression-guarded by tests/test_capabilities.py")
     return C.EXIT_OK
 
@@ -120,7 +127,56 @@ def cmd_version(args) -> int:
     return C.EXIT_OK
 
 
+def _info_directory(dir_path: str) -> int:
+    """Offline inventory of a directory: identify datafiles by their header.
+
+    No extension filtering - a renamed .dbf is still a datafile.  This is the
+    first step when SYSTEM is gone and only business files remain.
+    """
+    import os
+    names = sorted(n for n in os.listdir(dir_path)
+                   if os.path.isfile(os.path.join(dir_path, n)))
+    found = []
+    for name in names:
+        p = os.path.join(dir_path, name)
+        try:
+            io = open_io(p)
+            try:
+                hdr = DatafileHeader(io.read_block(1))
+                if not hdr.is_valid_header():
+                    continue
+                found.append((getattr(hdr, "fno", 0), name,
+                              getattr(hdr, "tnm", "") or
+                              "ts#%s" % getattr(hdr, "tsn", "?"),
+                              p, io.block_size))
+            finally:
+                io.close()
+        except Exception:
+            continue                       # not a datafile / too small / torn
+    print("physical datafile inventory [dir: %s]" % dir_path)
+    print("%-6s %-30s %-22s %-6s %s"
+          % ("file#", "name", "tablespace", "blksz", "path"))
+    for fno, name, ts, p, bs in found:
+        print("%-6s %-30s %-22s %-6s %s" % (fno, name[:30], str(ts)[:22],
+                                             bs, p))
+    print("total: %d file(s) in dir, %d Oracle datafile(s)"
+          % (len(names), len(found)))
+    if not found:
+        print("[WARN] no Oracle datafile identified - header broken / not a "
+              "datafile / wrong directory")
+    elif any("SYSTEM" in str(f[2]).upper() for f in found):
+        print("note: SYSTEM tablespace present -> the dictionary is "
+              "available; use NAME=... SYSTEM=... for the standard path")
+    else:
+        print("note: only business tablespaces -> no-dictionary direct "
+              "unload applies (unload table <file> ALL=1)")
+    return C.EXIT_OK
+
+
 def cmd_info(args) -> int:
+    import os
+    if os.path.isdir(args.file):
+        return _info_directory(args.file)
     io = open_io(args.file)
     try:
         hdr = DatafileHeader(io.read_block(1))
@@ -829,8 +885,10 @@ def cmd_undeldict(args) -> int:
 # ---------------------------------------------------------------------------
 # unload / dict group (row-level recovery)
 # ---------------------------------------------------------------------------
-_UNLOAD_KW = {"TYPES", "COLS", "OUTPUT", "FORMAT", "DELETED", "OBJ", "NAME",
-              "OWNER", "LIMIT", "DIR", "BLOCKS", "SEGHD", "SYSTEM", "SCN"}
+_UNLOAD_KW = {"TYPES", "COLS", "DDL", "CHARSET", "NCHARSET", "BLOBMAX",
+              "OUTPUT", "FORMAT", "DELETED", "OBJ", "NAME", "OWNER",
+              "LIMIT", "DIR", "BLOCKS", "SEGHD", "SYSTEM", "SCN", "ALL",
+              "SEGMENTS"}
 
 
 def _parse_scn(text: str) -> Tuple[int, int]:
@@ -860,6 +918,67 @@ def _parse_types(text: str) -> List[int]:
         raise C.ArgError("Error: invalid TYPES list: %r" % (text,))
 
 
+def _unload_layout(kw):
+    """Resolve (colnames, types, charset, blob_limit) for a cold datafile.
+
+    DDL= is the no-SYSTEM workflow: the original CREATE TABLE becomes column
+    names + Oracle type codes.  COLS=/TYPES= override individual parts.  A
+    forced charset is honoured exactly; an unknown name is rejected because
+    silently decoding GBK bytes as UTF-8 produces plausible-looking garbage.
+    """
+    from core import rowdata as R
+    from core.rowdata import resolve_charset
+    from recovery.ddl import parse_ddl
+    colnames = None
+    types = None
+    if kw.get("DDL"):
+        spec = parse_ddl(kw["DDL"])
+        colnames = list(spec["columns"])
+        types = list(spec["types"])
+        print("ddl: %s (%d columns)" % (spec["name"], len(colnames)))
+        for w in spec["warnings"]:
+            print("warning: %s" % w)
+    if kw.get("COLS"):
+        colnames = [c.strip().strip('"') for c in
+                    str(kw["COLS"]).replace(";", ",").split(",")
+                    if c.strip()]
+    if kw.get("TYPES"):
+        types = _parse_types(kw["TYPES"])
+    if colnames and types and len(colnames) != len(types):
+        print("warning: %d column name(s) vs %d type(s); the first %d "
+              "column(s) use the given types, the rest auto-detect"
+              % (len(colnames), len(types),
+                 min(len(colnames), len(types))))
+    charset = None
+    if kw.get("CHARSET"):
+        try:
+            charset = resolve_charset(kw["CHARSET"])
+        except ValueError as e:
+            raise C.ArgError("Error: %s" % e)
+        print("charset: %s (forced, no auto-detection)" % charset)
+    blob_limit = 0
+    if kw.get("BLOBMAX"):
+        try:
+            blob_limit = int(kw["BLOBMAX"])
+        except ValueError:
+            raise C.ArgError("Error: invalid BLOBMAX: %r" % kw["BLOBMAX"])
+        if blob_limit < 1:
+            raise C.ArgError("Error: BLOBMAX must be >= 1")
+    ncharset = None
+    if kw.get("NCHARSET"):
+        try:
+            ncharset = resolve_charset(kw["NCHARSET"])
+        except ValueError as e:
+            raise C.ArgError("Error: %s" % e)
+        print("ncharset: %s (national charset, forced)" % ncharset)
+    elif types and any(t in (R.TYPE_NCHAR, R.TYPE_NVARCHAR2)
+                       for t in types):
+        print("warning: layout has NCHAR/NVARCHAR2 columns but no NCHARSET=; "
+              "NLS_NCHAR_CHARACTERSET differs from CHARSET= - "
+              "decoded text may be wrong")
+    return colnames, types, charset, blob_limit, ncharset
+
+
 def _print_unload_result(res: dict) -> None:
     print("unloaded %d row(s) from %d/%d table block(s) (deleted skipped: %d)"
           % (res["rows"], res["blocks_hit"], res["blocks_scanned"],
@@ -871,6 +990,11 @@ def _print_unload_result(res: dict) -> None:
         print("WARNING: %d orphan row piece(s) - head piece outside the "
               "scanned block range; re-run over the whole segment"
               % res["orphans"])
+    if res.get("layout_mismatch"):
+        print("WARNING: %d row(s) have a column count different from the "
+              "supplied DDL/COLS layout - short rows were padded, long rows "
+              "kept; verify against the primary key before import"
+              % res["layout_mismatch"])
     if not res.get("blocks_hit"):
         # Hit=0 is easy to misread as "no rows": the blocks may be index
         # leaf blocks (IOT), bitmap/free-space blocks or unformatted blocks.
@@ -889,11 +1013,11 @@ def _print_unload_result(res: dict) -> None:
 
 def cmd_unload_block(args) -> int:
     kw = parse_kwargs(args.kwargs, _UNLOAD_KW)
-    types = _parse_types(kw["TYPES"]) if kw.get("TYPES") else None
+    colnames, types, charset, blob_limit, ncharset = _unload_layout(kw)
     scn_min, scn_max = _parse_scn(kw["SCN"]) if kw.get("SCN") else (0, 0)
     io = open_io(args.file)
     try:
-        u = Unloader(io)
+        u = Unloader(io, ncharset=ncharset)
         objd = _parse_int_arg(kw["OBJ"], "OBJ") if kw.get("OBJ") else None
         res = u.unload_blocks(
             args.start, args.end or 0,
@@ -902,8 +1026,10 @@ def cmd_unload_block(args) -> int:
             output=kw.get("OUTPUT", ""),
             fmt=kw.get("FORMAT", "csv"),
             types=types,
+            colnames=colnames,
             include_deleted=kw.get("DELETED", "").lower() in ("1", "yes", "true"),
             scn_min=scn_min, scn_max=scn_max,
+            charset=charset, blob_limit=blob_limit,
         )
         _print_unload_result(res)
         from core.audit import record as _ar
@@ -922,20 +1048,20 @@ def cmd_unload_block(args) -> int:
 
 def cmd_unload_table(args) -> int:
     kw = parse_kwargs(args.kwargs, _UNLOAD_KW)
-    types = _parse_types(kw["TYPES"]) if kw.get("TYPES") else None
+    colnames, types, charset, blob_limit, ncharset = _unload_layout(kw)
     scn_min, scn_max = _parse_scn(kw["SCN"]) if kw.get("SCN") else (0, 0)
     io = open_io(args.file)
     try:
-        u = Unloader(io)
-        objd: int
-        colnames = None
+        u = Unloader(io, ncharset=ncharset)
+        objd = None
         label = kw.get("NAME", "")
+        all_objects = str(kw.get("ALL", "")).lower() in ("1", "yes", "true")
         if kw.get("OBJ"):
             objd = _parse_int_arg(kw["OBJ"], "OBJ")
         elif kw.get("NAME") and kw.get("SYSTEM"):
             # dictionary from a standalone SYSTEM datafile (offline join)
             with _dict_from_system(kw["SYSTEM"]) as od:
-                rec, colnames = od.find_table(kw["NAME"])
+                rec, dict_cols = od.find_table(kw["NAME"])
                 objd = int(rec["dataobj"])
                 label = "%s.%s" % (rec["owner"], rec["name"])
                 print("offline dictionary: %s" % kw["SYSTEM"])
@@ -945,17 +1071,37 @@ def cmd_unload_table(args) -> int:
                       % (label, rec["obj"], objd,
                          rec["rowcnt"] or "?", rec["ts"] or "?",
                          rec["file#"] or "?"))
-                print("columns: %s" % ", ".join(colnames))
+                if colnames is None:
+                    colnames = dict_cols
+                print("columns: %s" % ", ".join(colnames or dict_cols))
         elif kw.get("NAME"):
-            _, objd, colnames = u.find_object(kw["NAME"])
+            _, objd, dict_cols = u.find_object(kw["NAME"])
+            if colnames is None:
+                colnames = dict_cols
             if colnames:
                 print("columns: %s" % ", ".join(colnames))
+        elif all_objects:
+            # Dictionary-free last resort: only the cold data file remains.
+            # Every table block is unloaded, tagged with its on-disk object
+            # id so the operator can split the rows later.  No table names,
+            # no column names and no type inference are claimed.
+            print("no-dictionary scan: no OBJ/NAME/SYSTEM supplied; "
+                  "unloading every table block with _OBJD")
+            if colnames:
+                print("note: column names/types come from DDL=/COLS=; "
+                      "table names and the SYSTEM dictionary are unavailable")
+            else:
+                print("note: table and column names are unavailable offline; "
+                      "rows are raw column values, IOT/bitmap/unformatted "
+                      "blocks are not decoded")
         else:
             raise C.ArgError("Error: unload table requires OBJ=<dataobj> "
-                             "or NAME=<table>")
-        label = label or "TABLE_%d" % objd
+                             "or NAME=<table> (or ALL=1 for a "
+                             "dictionary-free full scan)")
+        label = label or ("ALL_OBJECTS" if objd is None
+                          else "TABLE_%d" % objd)
         res = u.unload_blocks(
-            2, 0, objd=objd,
+            2, 0, objd=objd, with_objd=(objd is None),
             output=kw.get("OUTPUT", ""),
             fmt=kw.get("FORMAT", "csv"),
             types=types,
@@ -964,9 +1110,27 @@ def cmd_unload_table(args) -> int:
             limit=_parse_int_arg(kw["LIMIT"], "LIMIT") if kw.get("LIMIT") else 0,
             table_label=label.upper(),
             scn_min=scn_min, scn_max=scn_max,
+            charset=charset, blob_limit=blob_limit,
         )
-        print("data object id: %d" % objd)
+        if objd is not None:
+            print("data object id: %d" % objd)
         _print_unload_result(res)
+        if str(kw.get("SEGMENTS", "0")).lower() in ("1", "yes", "true"):
+            base = Path(kw.get("OUTPUT") or (label.lower() + "_rows.csv"))
+            seg_path = base.with_name(base.stem + ".segments.csv")
+            smp_path = base.with_name(base.stem + ".samples.csv")
+            segs, smps = u.scan_segments(
+                2, 0, samples=5, charset=charset, blob_limit=blob_limit)
+            u.write_segments_csv(seg_path, segs, smp_path, smps)
+            print("segments: %d (rows=%d, no-rows=%d)"
+                  % (len(segs), sum(int(s["rows"]) for s in segs),
+                     sum(1 for s in segs if s["status"] == "NO_ROWS")))
+            for s in segs:
+                print("  dataobj# %-8s blocks=%-6s rows=%-8s cols=%-4s %s"
+                      % (s["objd"], s["blocks"], s["rows"],
+                         s["cols"], s["status"]))
+            print("written: %s" % seg_path)
+            print("written: %s" % smp_path)
     finally:
         io.close()
     return C.EXIT_OK
@@ -1104,9 +1268,46 @@ def cmd_dict_tables(args) -> int:
     return C.EXIT_OK
 
 
+def _ctl_diff(cf, dir_path: str) -> None:
+    """Compare the control-file inventory with the files actually on disk."""
+    import os
+    import re
+
+    def base(n):
+        return re.split(r"[\\/]", str(n))[-1].lower()
+
+    expected = {}
+    for fno, name in list(cf.datafiles) + list(cf.tempfiles):
+        expected[base(name)] = (fno, name)
+    present = {}
+    if os.path.isdir(dir_path):
+        for n in sorted(os.listdir(dir_path)):
+            p = os.path.join(dir_path, n)
+            if os.path.isfile(p):
+                present[n.lower()] = p
+    else:
+        print("[WARN] DIR=%s is not a directory - skipped comparison"
+              % dir_path)
+        return
+    missing = sorted((fno, n) for key, (fno, n) in expected.items()
+                     if key not in present)
+    extra = sorted(p for key, p in present.items() if key not in expected)
+    print("control-file inventory vs disk [dir: %s]" % dir_path)
+    print("  recorded: %d  on disk: %d" % (len(expected), len(present)))
+    print("  MISSING (%d) - in control file, absent on disk:" % len(missing))
+    for fno, name in missing:
+        print("    #%d %s" % (fno, name))
+    print("  EXTRA (%d) - on disk, not in control file:" % len(extra))
+    for p in extra:
+        print("    %s" % p)
+    print("  => %d datafile(s) present, %d missing"
+          % (len(expected) - len(missing), len(missing)))
+
+
 def cmd_ctl_parse(args) -> int:
     """ctl parse: read a control file copy offline - list data files /
-    log files / temp files / tablespaces + DBID + db name."""
+    log files / temp files / tablespaces + DBID + db name.  DIR=<path>
+    additionally compares the inventory with the files actually present."""
     from recovery.ctlfile import ControlFile
     cf = ControlFile(args.file)
     print("control file: %s (block size %d)"
@@ -1127,6 +1328,9 @@ def cmd_ctl_parse(args) -> int:
     print("tablespaces (%d):" % len(cf.tablespaces))
     for ts_no, name in cf.tablespaces:
         print("  ts#%d %s" % (ts_no, name))
+    kw = parse_kwargs(getattr(args, "kwargs", None), ("DIR",))
+    if kw.get("DIR"):
+        _ctl_diff(cf, kw["DIR"])
     return C.EXIT_OK
 
 
@@ -1184,7 +1388,7 @@ def cmd_unload_segment(args) -> int:
         raise C.ArgError("Error: unload segment requires SEGHD=<segment "
                          "header block>")
     seghd = _parse_int_arg(kw["SEGHD"], "SEGHD")
-    types = _parse_types(kw["TYPES"]) if kw.get("TYPES") else None
+    colnames, types, charset, blob_limit, ncharset = _unload_layout(kw)
     io = open_io(args.file)
     try:
         from recovery.extent import ExtentScanner
@@ -1194,7 +1398,7 @@ def cmd_unload_segment(args) -> int:
             raise C.ObfIOError("Error: %s" % sh.summary())
         print(sh.summary())
         blocks = sh.extent_blocks()
-        u = Unloader(io)
+        u = Unloader(io, ncharset=ncharset)
         scn_min, scn_max = _parse_scn(kw["SCN"]) if kw.get("SCN") else (0, 0)
         res = u.unload_block_list(
             blocks,
@@ -1202,10 +1406,12 @@ def cmd_unload_segment(args) -> int:
             output=kw.get("OUTPUT", ""),
             fmt=kw.get("FORMAT", "csv"),
             types=types,
+            colnames=colnames,
             include_deleted=kw.get("DELETED", "").lower() in ("1", "yes", "true"),
             limit=_parse_int_arg(kw["LIMIT"], "LIMIT") if kw.get("LIMIT") else 0,
             table_label="SEGMENT_%d" % seghd,
             scn_min=scn_min, scn_max=scn_max,
+            charset=charset, blob_limit=blob_limit,
         )
         print("extent blocks: %d -> table blocks parsed: %d"
               % (res["blocks_requested"], res["blocks_hit"]))
@@ -1382,11 +1588,11 @@ def cmd_mybinlog(args) -> int:
 
     kw = parse_kwargs(getattr(args, "kwargs", None),
                       ("TYPE", "TABLE", "SCHEMA", "LIMIT", "POS", "END",
-                       "ROWS", "OUT"))
+                       "ROWS", "OUT", "CHARSET"))
     only = [t.upper() for t in _split_list(kw.get("TYPE", ""))]
     out_lines: List[str] = []
     try:
-        reader = BinlogReader(args.file)
+        reader = BinlogReader(args.file, charset=kw.get("CHARSET") or "utf-8")
         reader.open()
     except Exception as e:
         print("Error: %s" % e)
@@ -1447,10 +1653,10 @@ def cmd_myflash(args) -> int:
 
     kw = parse_kwargs(getattr(args, "kwargs", None),
                       ("TABLE", "SCHEMA", "COLS", "OUT", "POS", "END",
-                       "MODE"))
+                       "MODE", "CHARSET"))
     events = []
     try:
-        reader = BinlogReader(args.file)
+        reader = BinlogReader(args.file, charset=kw.get("CHARSET") or "utf-8")
         reader.open()
     except Exception as e:
         print("Error: %s" % e)
@@ -1536,13 +1742,97 @@ def cmd_mypitr(args) -> int:
     return C.EXIT_OK
 
 
+_MYSQL_RAW_COLUMNS = ("_page", "_origin", "_heap_no", "_deleted",
+                      "_format", "_length", "_text", "_hex")
+
+
+def _myscan_raw(args, kw) -> int:
+    """No SDI, no COLS: emit raw InnoDB record bytes as evidence.
+
+    Record boundaries come from the on-page heap chain (adjacent origins);
+    the last record of a page uses a bounded window because the chain ends
+    there.  Nothing is decoded into SQL types and no value is guessed.
+    """
+    import csv
+    import re
+    from mysqlrec.innodb import InnodbScanner
+    try:
+        scanner = InnodbScanner(
+            args.file, page_size=int(kw.get("PAGESIZE", "16384")))
+    except Exception as e:
+        print("Error: %s" % e)
+        return C.EXIT_IO
+    try:
+        pages = ([int(x) for x in _split_list(kw["PAGES"])]
+                 if kw.get("PAGES") else None)
+        include_deleted = (str(kw.get("ALL", "0")).lower()
+                           in ("1", "yes", "true"))
+        limit = int(kw.get("LIMIT", "0") or 0)
+        hex_limit = max(32, int(kw.get("HEXBYTES", "512") or 512))
+    except (TypeError, ValueError) as e:
+        print("Error: invalid RAW option: %s" % e)
+        return C.EXIT_ARG
+    out = kw.get("OUT")
+    fh = (open(out, "w", newline="", encoding="utf-8", errors="replace")
+          if out else None)
+    aout = fh if fh is not None else sys.stdout
+    n = 0
+    try:
+        w = csv.writer(aout)
+        if str(kw.get("CSV", "1")).lower() not in ("0", "no", "off"):
+            w.writerow(list(_MYSQL_RAW_COLUMNS))
+        for pn in (pages if pages is not None else scanner.index_pages()):
+            try:
+                if scanner.page_info(pn)["level"] != 0:
+                    continue
+                pg = scanner.view_page(pn)
+                recs = scanner.records(pn)
+            except Exception:
+                continue
+            for i, rec in enumerate(recs):
+                if rec["deleted"] and not include_deleted:
+                    continue
+                start = rec["origin"]
+                hdr = 6 if rec["format"] == "redundant" else 5
+                end = (recs[i + 1]["origin"] - hdr
+                       if i + 1 < len(recs) else start + 512)
+                end = max(start, min(end, len(pg)))
+                raw = pg[start:end]
+                text = "|".join(
+                    m.group().decode("utf-8", "replace") for m in
+                    re.finditer(rb"[\x20-\x7e\x80-\xff]{3,}", raw))[:512]
+                hx = raw[:hex_limit].hex()
+                if len(raw) > hex_limit:
+                    hx += "...(%d bytes total)" % len(raw)
+                w.writerow([pn, start, rec["heap_no"], rec["deleted"],
+                            rec["format"], len(raw), text, hx])
+                n += 1
+                if limit and n >= limit:
+                    break
+            if limit and n >= limit:
+                break
+    finally:
+        if fh is not None:
+            fh.close()
+    print("index pages: %d, raw records: %d"
+          % (len(scanner.index_pages()), n))
+    print("note: no column decoding; _hex is evidence, _text is a finding "
+          "aid; the last record of each page uses a bounded window")
+    if out:
+        print("written: %s" % out)
+    from core.audit import record as _ar
+    _ar(action="myscan-raw", source="cli", user=_cli_user(),
+        target=args.file, ok=True, detail={"records": n, "out": out or ""})
+    return C.EXIT_OK
+
+
 def cmd_myscan(args) -> int:
     """Salvage rows straight from InnoDB pages (no dictionary, no backup)."""
     from mysqlrec.innodb import InnodbScanner, parse_columns
 
     kw = parse_kwargs(getattr(args, "kwargs", None),
                       ("COLS", "PK", "PAGESIZE", "LIMIT", "OUT", "ALL", "UNIQ",
-                       "PAGES", "CSV", "DICT"))
+                       "PAGES", "CSV", "DICT", "RAW", "HEXBYTES"))
     dict_pk = int(kw.get("PK", "1") or 1)
     cols = None
     if kw.get("DICT", "0").lower() in ("1", "yes", "true") and not kw.get("COLS"):
@@ -1567,9 +1857,11 @@ def cmd_myscan(args) -> int:
             print("Error: %s" % e)
             return C.EXIT_ARG
     if not cols:
+        if str(kw.get("RAW", "0")).lower() in ("1", "yes", "true"):
+            return _myscan_raw(args, kw)
         print("Error: COLS=<name:type,...> is required, e.g. "
               "COLS=id:int4!,name:varchar(20) (or DICT=1 to use the "
-              "embedded dictionary)")
+              "embedded dictionary, or RAW=1 when neither is available)")
         return C.EXIT_ARG
     try:
         scanner = InnodbScanner(args.file,
@@ -1713,13 +2005,14 @@ def cmd_mycarve(args) -> int:
 
     kw = parse_kwargs(getattr(args, "kwargs", None),
                       ("PAGESIZE", "STEP", "OFFSET", "END", "LIMIT", "COLS",
-                       "PK", "INDEX", "ALL", "OUT", "CSV"))
+                       "PK", "INDEX", "ALL", "OUT", "CSV", "DEEP"))
     ps = int(kw.get("PAGESIZE", "16384"))
+    deep = str(kw.get("DEEP", "0")).lower() in ("1", "yes", "true")
     res = carve(args.file, page_size=ps,
                 step=int(kw.get("STEP", "512")),
                 start=int(kw.get("OFFSET", "0") or 0),
                 end=(int(kw["END"]) if kw.get("END") else None),
-                limit=int(kw.get("LIMIT", "0") or 0))
+                limit=int(kw.get("LIMIT", "0") or 0), deep=deep)
     lines = [describe(res)]
     cols = parse_columns(kw.get("COLS", "")) if kw.get("COLS") else []
     if cols:
@@ -1727,7 +2020,8 @@ def cmd_mycarve(args) -> int:
         rows = recover_rows(
             res, cols, pk_count=int(kw.get("PK", "1") or 1), index_id=idx,
             include_deleted=str(kw.get("ALL", "0")).lower() in ("1", "yes",
-                                                                "true"))
+                                                                "true"),
+            deep=deep)
         lines.append("rows recovered: %d" % len(rows))
         names = [c.name for c in cols] + ["_offset"]
         if str(kw.get("CSV", "1")).lower() not in ("0", "no", "off"):
@@ -2466,11 +2760,93 @@ def _cli_user() -> str:
 # ---------------------------------------------------------------------------
 # postgresql recovery group (pgrec)
 # ---------------------------------------------------------------------------
+def _parse_ssh_target(s: str) -> tuple:
+    """``[user@]host[:port]:/path`` (or ``ssh://`` prefix) ->
+    (RemoteTarget, remote_path)."""
+    from recovery.orchestrator import RemoteTarget, FileTarget
+    s = (s or "").strip()
+    if s.startswith("ssh://"):
+        s = s[len("ssh://"):]
+    creds, _, path = s.partition(":/")
+    if not path:
+        raise C.ArgError("Error: remote target must be "
+                         "[user@]host[:port]:/path - got %r" % (s or ""))
+    if "@" in creds:
+        user, _, hostport = creds.partition("@")
+    else:
+        user, hostport = "", creds
+    host, _, port = hostport.partition(":")
+    t = RemoteTarget(host or "127.0.0.1", user or "root",
+                     int(port) if port.isdigit() else 22,
+                     FileTarget("/" + path))
+    return t, "/" + path
+
+
+def remote_stage_pg(target: str, key: str = "", maxmb: int = 0,
+                    table: str = "", db: str = "",
+                    need_heap: bool = False) -> tuple:
+    """SSH-stage a remote PGDATA for offline analysis.
+
+    Pulls the catalog mirror (filenode maps + catalog relations) and, when
+    ``need_heap`` and a table is named, that table's heap + TOAST files.
+    Returns (local_pgdata, notes); already-staged files are reused."""
+    from recovery import remote as R
+    from pgrec.catalog import Catalog
+    t, rpath = _parse_ssh_target(target)
+    if key and os.path.exists(key):
+        t.key = key
+    cap = maxmb << 20 if maxmb else 0
+    pgdata, notes = R.stage_remote_pg_catalog(t, rpath, max_bytes=cap)
+    if need_heap and table:
+        dbs = Catalog.list_databases(pgdata)
+        dboid = int(db) if str(db).isdigit() else 0
+        if not dboid and db:
+            m = [d for d in dbs if d["name"] == db]
+            if m:
+                dboid = m[0]["oid"]
+        cands = ([d for d in dbs if d["oid"] == dboid] if dboid else
+                 [d for d in dbs if not d["name"].startswith("template")])
+        tab = cat = None
+        used_db = 0
+        for d in cands:
+            c = Catalog(pgdata, d["oid"])
+            c.bootstrap()
+            # a dropped+recreated table leaves multiple pg_class
+            # generations in the mirror - prefer the one whose heap file
+            # actually exists on the remote host (real fixture case:
+            # t3 oid 16386 dropped, 16395 live)
+            hit = _pg_pick_live(
+                c, table,
+                lambda rfn: R.remote_stat(
+                    t, os.path.join(rpath, "base", str(d["oid"]),
+                                    str(rfn)))[0])
+            if hit is not None:
+                cat, used_db, tab = c, d["oid"], hit
+                break
+        if tab is None:
+            notes.append("table not found in remote catalog: %s" % table)
+            return pgdata, notes
+        rfns = [tab.relfilenode]
+        tt = cat.tables.get(tab.toast_oid) if cat else None
+        if tt:
+            rfns.append(tt.relfilenode)
+        pgdata, n2 = R.stage_remote_table_files(
+            t, rpath, used_db, rfns, local_pgdata=pgdata, max_bytes=cap)
+        notes += n2
+    return pgdata, notes
+
+
 def cmd_pgtables(args) -> int:
     """List databases and user tables of a PGDATA directory."""
     from pgrec.catalog import Catalog
     from pgrec.kingbase import detect_kingbase, kb_version
     pgdata = getattr(args, "pgdata", "")
+    if getattr(args, "remote", ""):
+        pgdata, notes = remote_stage_pg(
+            args.remote, key=str(getattr(args, "sshkey", "") or ""),
+            maxmb=int(getattr(args, "maxmb", "0") or 0))
+        for n in notes:
+            print(n)
     if not os.path.isdir(pgdata):
         print("Error: not a directory: %s" % pgdata)
         return C.EXIT_IO
@@ -2587,12 +2963,45 @@ def _pg_match_table(cat, table: str):
     return hit
 
 
+def _pg_pick_live(cat, table: str, exists) -> Optional[object]:
+    """``_pg_match_table`` with dropped-generation awareness: a
+    dropped+recreated table leaves several same-name pg_class rows in the
+    catalog mirror; prefer the first whose heap file (``exists(relfilenode)``)
+    is really there, fall back to the plain first match."""
+    spec = str(table or "").strip()
+    if not spec:
+        return None
+    if spec.isdigit():
+        return cat.tables.get(int(spec))
+    cands = [t for t in cat.tables.values()
+             if t.qname == spec or t.name == spec]
+    if not cands:
+        return None
+    for t in cands:
+        rfn = t.relfilenode or t.oid
+        try:
+            if exists(rfn):
+                return t
+        except Exception:
+            pass
+    return cands[0]
+
+
 def cmd_pgrecover(args) -> int:
     """Offline recovery of one PG heap file (dictionary or COLS driven)."""
     from pgrec.catalog import Catalog, toast_file
     from pgrec.recover import decode_file, write_csv, write_sql, write_json
     from pgrec.kingbase import detect_kingbase, kb_encryption, kb_version
     pgdata = getattr(args, "pgdata", "") or ""
+    if getattr(args, "remote", ""):
+        pgdata, notes = remote_stage_pg(
+            args.remote, key=str(getattr(args, "sshkey", "") or ""),
+            maxmb=int(getattr(args, "maxmb", "0") or 0),
+            table=str(getattr(args, "table", "") or ""),
+            db=str(getattr(args, "db", "") or ""),
+            need_heap=not str(getattr(args, "file", "") or ""))
+        for n in notes:
+            print(n)
     if pgdata and detect_kingbase(pgdata):
         print("engine        : KingBase (%s) -> PG-compatible engine" %
               (kb_version(pgdata) or "unknown version"))
@@ -2737,6 +3146,24 @@ def cmd_pgwal(args) -> int:
                             table_map_from_catalog, write_copy_bundle,
                             write_sql_redo)
     path = getattr(args, "file", "")
+    if getattr(args, "remote", ""):
+        from recovery import remote as R
+        t, rpath = _parse_ssh_target(args.remote)
+        key = str(getattr(args, "sshkey", "") or "")
+        if key and os.path.exists(key):
+            t.key = key
+        wdir, notes = R.stage_remote_wal(
+            t, rpath, segments=[os.path.basename(path)] if path else None,
+            max_bytes=int(getattr(args, "maxmb", "0") or 0) << 20)
+        for n in notes:
+            print(n)
+        if path:
+            local = os.path.join(wdir, os.path.basename(path))
+            if not os.path.exists(local) and notes:
+                cand = [f for f in os.listdir(wdir)
+                        if f[0] in "0123456789ABCDEF" and len(f) == 24]
+                local = os.path.join(wdir, cand[0]) if cand else local
+            path = local
     r = WalReader(path)
     stats = r.parse()
     print("records: %(records)d" % stats)
@@ -2930,24 +3357,40 @@ def cmd_pgwal(args) -> int:
 
 
 def cmd_pgcarve(args) -> int:
-    """Carve PG heap pages from a raw device / orphaned file (no dictionary)."""
+    """Carve PG heap pages from a raw device / orphaned file.
+
+    With ``--cols`` the tuples are decoded against a hand-written layout.
+    Without it the tool emits raw tuple evidence: the last-resort path when
+    the catalog, the backup and the WAL are all gone.
+    """
     from pgrec.carve import carve
     path = getattr(args, "file", "")
     out = getattr(args, "out", "pgcarved.csv")
-    cols = _pg_columns_from_spec(getattr(args, "cols", ""))
-    if not cols:
-        print("Error: COLS= is required (e.g. COLS=id:int4,name:varchar(50))")
+    spec = getattr(args, "cols", "")
+    cols = _pg_columns_from_spec(spec)
+    if spec and not cols:
+        print("Error: invalid COLS= (e.g. COLS=id:int4,name:varchar(50))")
         return C.EXIT_ARG
+    if not cols:
+        print("note: no COLS supplied -> raw tuple evidence mode "
+              "(no catalog, no type inference)")
     align = 512
     if getattr(args, "align", None):
         try:
             align = int(args.align)
         except (TypeError, ValueError):
             align = 512
-    res = carve(path, cols, out, align=align)
+    try:
+        res = carve(path, cols, out, align=align)
+    except OSError as e:
+        print("Error: %s" % e)
+        return C.EXIT_IO
     print("pages_seen=%(pages_seen)d pages_hit=%(pages_hit)d rows=%(rows)d"
           % res)
     print("written: %s" % res["out"])
+    if res.get("raw"):
+        print("note: _hex holds the tuple body; decode with --cols once the "
+              "column layout is known. No values were guessed.")
     return C.EXIT_OK
 
 
@@ -3014,22 +3457,243 @@ def cmd_dmscan(args) -> int:
     return C.EXIT_OK
 
 
-def cmd_dmrecover(args) -> int:
-    """Recover rows from a DM data file (COLS-driven, incl. deleted)."""
-    from dmrec.carve import scan_file, write_csv, write_csv_grouped, write_sql
+# KEY=VALUE arguments accepted after the positional file (Go-style CLI).
+_DM_KW = ("COLS", "DICT", "TABLE", "FORMAT", "OUT", "OUTPUT", "LAYOUT",
+          "CHARSET", "AUTO")
+
+
+def cmd_dmtables(args) -> int:
+    """Browse the table catalogue rebuilt from an offline DM SYSTEM.DBF."""
+    import json
+    from dmrec.dict import (load_dictionary, spec_columns,
+                            table_layout_suspect)
     path = getattr(args, "file", "")
-    out = getattr(args, "out", "") or "dm_recovered"
-    fmt = getattr(args, "format", "csv")
-    cols = _dm_cols(getattr(args, "cols", ""))
-    if not cols:
-        print("Error: COLS= is required "
-              "(e.g. COLS=id:int4,name:varchar,salary:float8)")
+    try:
+        dic = load_dictionary(path)
+    except (OSError, ValueError) as e:
+        print("Error: %s" % e)
+        return C.EXIT_IO
+    print("file      : %s" % path)
+    print("objects   : %d" % len(dic.objects))
+    print("tables    : %d" % len(dic.tables))
+    for t in dic.tables:
+        names = [c["name"] for c in spec_columns(t)]
+        suspect = table_layout_suspect(t)
+        shown = ",".join(names)
+        if len(shown) > 160:
+            shown = shown[:157] + "..."
+        print("  %-28s id=%-6s confidence=%-16s cols=%d %s%s"
+              % (t["name"], t.get("id"), t.get("confidence", "?"),
+                 len(names), shown,
+                 ("  SUSPECT=%s" % suspect) if suspect else ""))
+    for w in dic.warnings:
+        print("warning   : %s" % w)
+    if getattr(args, "json", False):
+        print(json.dumps(dic.to_json(), ensure_ascii=False, indent=2))
+    from core.audit import record as _ar
+    _ar(action="dmtables", source="cli", user=_cli_user(), target=path,
+        ok=True, detail={"tables": len(dic.tables),
+                         "objects": len(dic.objects)})
+    return C.EXIT_OK
+
+
+def _dm_segment_samples(path: str, samples: int = 8):
+    """Sample raw row bodies per page-header storage id.
+
+    Only the bodies are needed to score dictionary candidates; no column
+    layout is applied here, so this works before any dictionary is known.
+    """
+    import mmap
+    from dmrec import carve as _carve_mod
+    from dmrec.carve import PROBE_WINDOW, parse_stream, probe_page_size
+    out: Dict[int, list] = {}
+    # The Cython build declares parse_page/parse_stream's data parameter as
+    # bytes and rejects mmap; the pure-Python build accepts it.  scan_file
+    # already switches on this, so the sampler must use the same rule or
+    # AUTO=1 crashes only in the packaged binary (171 DM8 regression).
+    is_cython = ("cyfunction" in repr(_carve_mod.parse_stream)
+                 or "built-in" in repr(_carve_mod.parse_stream))
+    with open(path, "rb") as fh:
+        if is_cython:
+            data = fh.read()
+        else:
+            try:
+                data = mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ)
+            except ValueError:
+                return out
+        try:
+            ps = probe_page_size(data[:PROBE_WINDOW])
+            if ps is None:
+                raise ValueError("not a DM data file (no valid pages): %s"
+                                 % path)
+            for _i, pg in parse_stream(data, ps, ps in (16384, 32768)):
+                if not pg.is_data_page:
+                    continue
+                bucket = out.setdefault(pg.storage_id, [])
+                for r in pg.rows:
+                    if len(bucket) >= samples:
+                        break
+                    bucket.append(bytes(r["body"]))
+        finally:
+            if hasattr(data, "close"):
+                data.close()
+    return out
+
+
+def _dmrecover_auto(path: str, dic, out: str, fmt: str,
+                    layout: str, charset: str) -> int:
+    """Offline dictionary join with automatic per-segment table attribution.
+
+    The attribution is a heuristic (row decoding scores), so every result
+    carries its confidence and a low-confidence warning; nothing is silently
+    relabelled as a known table.
+    """
+    from dmrec.auto import attribute_file
+    from dmrec.carve import scan_file, write_csv, write_sql
+    from dmrec.dict import spec_columns, table_layout_suspect
+    candidates = []
+    skipped = 0
+    for t in dic.tables:
+        spec = spec_columns(t)
+        if not spec or table_layout_suspect(t):
+            skipped += 1
+            continue
+        candidates.append({"name": t["name"], "id": t.get("id"),
+                           "spec": spec, "cols": t.get("cols") or []})
+    if skipped:
+        print("note: %d dictionary table(s) skipped as unreliable heuristic "
+              "layouts (browse with: aidbm dmtables <SYSTEM.DBF>)" % skipped)
+    if not candidates:
+        print("Error: no reliable dictionary table to attribute "
+              "(all %d candidate(s) look like joined column noise)"
+              % len(dic.tables))
         return C.EXIT_ARG
     try:
-        res = scan_file(path, cols,
-                        layout=getattr(args, "layout", "real"),
-                        charset=getattr(args, "charset", "gbk"))
+        samples = _dm_segment_samples(path)
+    except (OSError, ValueError) as e:
+        print("Error: %s" % e)
+        return C.EXIT_IO
+    if not samples:
+        print("Error: no data rows available for attribution")
+        return C.EXIT_IO
+    attributed = attribute_file(samples, candidates, charset)
+    if not attributed:
+        print("Error: no segment could be attributed to a dictionary table")
+        return C.EXIT_ARG
+    specs = {seg: a["spec"] for seg, a in attributed.items()}
+    try:
+        res = scan_file(path, [], layout=layout, charset=charset,
+                        cols_by_seg=specs)
     except ValueError as e:
+        print("Error: %s" % e)
+        return C.EXIT_IO
+    groups: Dict[int, list] = {}
+    for r in res["rows"]:
+        groups.setdefault(r.get("seg", 0), []).append(r)
+    print("page_size=%(page_size)d pages=%(pages_seen)d rows=%(live)d "
+          "deleted=%(deleted)d bad=%(bad_rows)d" % res)
+    print("note: confidence measures row/layout fit only, not whether the "
+          "table name is correct; a table may be reused for several segments")
+    ext = "sql" if fmt == "sql" else "csv"
+    written = []
+    for seg, rows in sorted(groups.items()):
+        att = attributed[seg]
+        name = att["name"]
+        safe = "".join(ch if ch.isalnum() or ch in "_-$" else "_"
+                       for ch in name)
+        # several segments can be attributed to the same dictionary table;
+        # the storage id MUST be in the filename or the later segment
+        # silently overwrites the earlier one (171 DM8 regression)
+        fname = "%s.seg%s.%s.%s" % (out, seg, safe, ext)
+        if fmt == "sql":
+            write_sql(fname, name, specs[seg], rows)
+        else:
+            write_csv(fname, specs[seg], rows)
+        written.append(fname)
+        print("segment %-6s -> %-24s confidence=%3d%% rows=%d -> %s"
+              % (seg, name, att["confidence"], len(rows), fname))
+        if att["confidence"] < 60:
+            print("  warning: low-confidence heuristic attribution; "
+                  "verify the column layout before importing")
+    for seg in res.get("skipped_segs") or []:
+        print("segment %-6s -> (no dictionary match; rows skipped)" % seg)
+    for w in dic.warnings:
+        print("dictionary warning: %s" % w)
+    from core.audit import record as _ar
+    _ar(action="dmrecover-auto", source="cli", user=_cli_user(),
+        target=path, ok=True,
+        detail={"rows": len(res["rows"]), "segments": len(written),
+                "files": written, "dict_tables": len(dic.tables)})
+    return C.EXIT_OK
+
+
+def cmd_dmrecover(args) -> int:
+    """Recover rows from a DM data file (incl. deleted), fully offline.
+
+    Column layout sources, in priority order: hand-written ``COLS=``, an
+    offline ``SYSTEM.DBF`` dictionary joined by ``TABLE=``, or automatic
+    per-segment attribution from that dictionary (``AUTO=1``).  No running
+    instance, no backup and no redo log are needed.
+    """
+    from dmrec.carve import scan_file, write_csv, write_csv_grouped, write_sql
+    from dmrec.dict import (load_dictionary, spec_columns,
+                            table_layout_suspect)
+    kw = parse_kwargs(getattr(args, "kwargs", None), _DM_KW)
+    path = getattr(args, "file", "")
+    cols_spec = kw.get("COLS") or getattr(args, "cols", "") or ""
+    dict_file = kw.get("DICT") or getattr(args, "dict_file", "") or ""
+    table = kw.get("TABLE") or getattr(args, "table", "") or ""
+    out = (kw.get("OUTPUT") or kw.get("OUT") or getattr(args, "out", "")
+           or "dm_recovered")
+    fmt = kw.get("FORMAT") or getattr(args, "format", "csv") or "csv"
+    layout = kw.get("LAYOUT") or getattr(args, "layout", "real") or "real"
+    charset = kw.get("CHARSET") or getattr(args, "charset", "gbk") or "gbk"
+    auto = (str(kw.get("AUTO", "")).lower() in ("1", "yes", "true")
+            or bool(getattr(args, "auto", False)))
+    if layout not in ("real", "dmdul"):
+        print("Error: LAYOUT must be real|dmdul")
+        return C.EXIT_ARG
+    cols = _dm_cols(cols_spec)
+
+    if not cols and dict_file:
+        try:
+            dic = load_dictionary(dict_file)
+        except (OSError, ValueError) as e:
+            print("Error: cannot read offline dictionary: %s" % e)
+            return C.EXIT_IO
+        print("offline dictionary: %s (%d tables)"
+              % (dict_file, len(dic.tables)))
+        if auto:
+            return _dmrecover_auto(path, dic, out, fmt, layout, charset)
+        if table:
+            rec = dic.find_table(table)
+            if rec is None:
+                print("Error: table not found in dictionary: %s" % table)
+                print("available tables: %s"
+                      % ", ".join(dic.table_names()[:40]))
+                return C.EXIT_ARG
+            cols = spec_columns(rec)
+            print("table: %s (id=%s confidence=%s) cols=%s"
+                  % (rec["name"], rec.get("id"),
+                     rec.get("confidence", "?"),
+                     ",".join(c["name"] for c in cols)))
+            suspect = table_layout_suspect(rec)
+            if suspect:
+                print("warning: dictionary layout for %s looks unreliable "
+                      "(%s); decoded rows need manual verification"
+                      % (rec["name"], suspect))
+        if not cols:
+            print("Error: no column layout. Use TABLE=<name>, AUTO=1, or "
+                  "COLS=... (browse with: aidbm dmtables %s)" % dict_file)
+            return C.EXIT_ARG
+    if not cols:
+        print("Error: COLS= is required "
+              "(e.g. COLS=id:int4,name:varchar,salary:float8), or "
+              "DICT=<SYSTEM.DBF> TABLE=<name> / AUTO=1 works without COLS")
+        return C.EXIT_ARG
+    try:
+        res = scan_file(path, cols, layout=layout, charset=charset)
+    except (OSError, ValueError) as e:
         print("Error: %s" % e)
         return C.EXIT_IO
     print("page_size=%(page_size)d pages=%(pages_seen)d rows=%(live)d "
@@ -3041,8 +3705,7 @@ def cmd_dmrecover(args) -> int:
         print("note: multiple segments = rows from different tables (D1); "
               "split by page-header storage id (@0x3A)")
     if fmt == "sql":
-        p = write_sql(out, getattr(args, "table", "") or
-                      "recovered_table", cols, res["rows"])
+        p = write_sql(out, table or "recovered_table", cols, res["rows"])
     else:
         _rt = write_csv_grouped(out, cols, res["rows"])
         p = _rt[0]
@@ -3146,5 +3809,200 @@ def cmd_kbdiagnose(args) -> int:
         target=res["pgdata"], ok=True,
         detail={"engine": res["engine"],
                 "version": res.get("kb_version") or res.get("pg_version")})
+    return C.EXIT_OK
+
+
+# ---------------------------------------------------------------------------
+# dual entry bridge (v2.2k): every capability is reachable from CLI *and* Web
+# ---------------------------------------------------------------------------
+def _kv_tokens(tokens) -> Dict[str, str]:
+    """Parse KEY=VALUE tokens; a bare leading token is the FILE positional."""
+    out: Dict[str, str] = {}
+    for t in tokens or []:
+        if "=" in t:
+            k, v = t.split("=", 1)
+            out[k.upper()] = v
+        elif not out.get("FILE"):
+            out["FILE"] = t
+        else:
+            raise C.ArgError("Error: unexpected argument: %s" % t)
+    return out
+
+
+def cmd_dual(args) -> int:
+    """``aidbm dual <name> [FILE=... KEY=VALUE ...]`` - the CLI half of the
+    Web/CLI parity bridge.  ``aidbm dual list`` prints the parity table."""
+    from core import dual as D
+
+    name = (getattr(args, "name", "") or "").strip()
+    if getattr(args, "list", False) or name in ("", "list"):
+        rep = D.parity_report()
+        print("AIDBM dual-entry capabilities: %d "
+              "(dedicated Web endpoints=%d, generic bridge=%d)"
+              % (rep["total"], rep["web_dedicated"], rep["web_bridge"]))
+        print("parity: %s" % ("OK" if rep["ok"] else "INCOMPLETE"))
+        for m in rep["missing"]:
+            print("  MISSING: %s" % m)
+        print("%-26s %-10s %-28s %s"
+              % ("id", "engine", "cli", "web"))
+        for row in D.describe():
+            print("%-26s %-10s %-28s %s"
+                  % (row["id"], row["engine"], row["cli"], row["web"]))
+        return C.EXIT_OK if rep["ok"] else C.EXIT_IO
+    params = _kv_tokens(getattr(args, "kwargs", []))
+    if getattr(args, "file", ""):
+        params["FILE"] = args.file
+    res = D.invoke(name, params)
+    print(res["output"], end="")
+    if res["code"] not in (C.EXIT_OK, 0, None):
+        print("Error: %s exited with code %s" % (name, res["code"]),
+              file=sys.stderr)
+    return int(res["code"] or 0)
+
+
+def cmd_admin(args) -> int:
+    """CLI mirror of the Web-only management capabilities.
+
+    Reads the very same shared modules the Web handlers use (core.audit,
+    licensing.guard, web.auth.REGISTRY, web.jobs.MANAGER), so a CLI query
+    and a Web query cannot report different state.
+    """
+    import json
+
+    mode = (getattr(args, "mode", "") or "audit").lower()
+    kw = _kv_tokens(getattr(args, "kwargs", []))
+    if mode in ("parity", "dual"):
+        from core import dual as D
+        result: Dict[str, object] = D.parity_report()
+    elif mode in ("audit", "logs"):
+        from core.audit import tail
+        try:
+            n = max(1, min(int(kw.get("LIMIT", "100")), 500))
+        except ValueError:
+            n = 100
+        okv = kw.get("OK", "")
+        ok = None if okv == "" else okv.lower() in ("1", "true", "yes")
+        result = {"entries": tail(n, action=kw.get("ACTION", ""), ok=ok)}
+    elif mode in ("license", "licence"):
+        from licensing.guard import status
+        result = status()
+    elif mode in ("instances", "instance"):
+        from web.auth import REGISTRY as INSTANCES
+        action = kw.get("ACTION", "list").lower()
+        if action == "test":
+            result = INSTANCES.test(kw.get("ID", ""))
+        elif action == "del":
+            result = {"instances": [],
+                      "removed": INSTANCES.remove(kw.get("ID", ""))}
+            if result["removed"]:
+                result["instances"] = INSTANCES.list()
+        elif action == "add":
+            host = kw.get("HOST", "")
+            if not host:
+                raise C.ArgError("Error: instances add requires HOST=")
+            try:
+                port = int(kw.get("PORT", "0"))
+            except ValueError:
+                raise C.ArgError("Error: invalid PORT")
+            inst = INSTANCES.add(kw.get("NAME", "") or
+                                 "%s@%s:%d" % (kw.get("ENGINE", "mysql"),
+                                               host, port),
+                                 kw.get("ENGINE", "mysql"), host, port,
+                                 kw.get("SERVICE", ""), kw.get("USER", ""),
+                                 kw.get("PASSWORD", ""),
+                                 datadir=kw.get("DATADIR", ""),
+                                 binlogdir=kw.get("BINLOGDIR", ""),
+                                 oradata=kw.get("ORADATA", ""))
+            result = {"instance": inst, "instances": INSTANCES.list()}
+        else:
+            result = {"instances": INSTANCES.list()}
+    elif mode in ("jobs", "job"):
+        from web.jobs import MANAGER as JOBS
+        try:
+            n = int(kw.get("LIMIT", "30"))
+        except ValueError:
+            n = 30
+        result = {"jobs": [j.to_dict(with_log=False)
+                           for j in JOBS.list(n)]}
+    elif mode == "web":
+        # reverse bridge: exercise the Web API from the CLI (same process,
+        # same JSON envelope) - useful for parity checks on headless hosts
+        from core import dual as D
+        from web.api import ApiHandler
+        path = kw.get("PATH", "")
+        if not path.startswith("/api/"):
+            raise C.ArgError("Error: admin web requires PATH=/api/... ")
+        form = {k: [v] for k, v in
+                D.parse_args_text(kw.get("ARGS", "")).items()}
+        result = ApiHandler().handle(path, form)
+    else:
+        raise C.ArgError("Error: unknown admin mode: %s "
+                         "(use audit|license|instances|jobs|parity|web)" % mode)
+    print(json.dumps(result, ensure_ascii=False, indent=2, default=str))
+    return C.EXIT_OK
+
+
+def cmd_workflow(args) -> int:
+    """Oracle no-SYSTEM workflow, shared verbatim with /api/oracle/workflow."""
+    import json
+    from recovery.workflow import run_workflow
+
+    params = _kv_tokens(getattr(args, "kwargs", []))
+    f = getattr(args, "file", "") or ""
+    if f:
+        if "=" in f:                 # argparse took FILE=x.dbf as positional
+            k, v = f.split("=", 1)
+            params[k.upper()] = v
+        else:
+            params["FILE"] = f
+    res = run_workflow(params)
+    print("workflow  : %s / %s" % (res["mode"], res.get("format", "-")))
+    print("file      : %s" % res["file"])
+    if res["mode"] != "inspect":
+        print("rows      : %d (blocks %s/%s, deleted skipped %s)"
+              % (res["rows"], res["blocks_hit"], res["blocks_scanned"],
+                 res["deleted_skipped"]))
+        if res.get("layout_mismatch"):
+            print("WARNING   : %d row(s) have a column count different from "
+                  "the supplied layout" % res["layout_mismatch"])
+        print("header    : %s" % ",".join(res["header"]))
+    for w in res.get("warnings", []):
+        print("warning   : %s" % w)
+    if res.get("segments"):
+        print("segments  : %d" % len(res["segments"]))
+        for s in res["segments"]:
+            print("  dataobj# %-8s blocks=%-6s rows=%-8s cols=%-4s %s"
+                  % (s["objd"], s["blocks"], s["rows"], s["cols"],
+                     s["status"]))
+    if res.get("inferred_layout"):
+        from recovery.layout_infer import format_layout
+        print("inferred layout (%d segment(s) inspected; byte shapes only, "
+              "not a dictionary):" % res.get("inferred_segments", 0))
+        print(format_layout(res["inferred_layout"]))
+    if res.get("matches"):
+        print("ddl matches (column count is a suggestion, not a proof):")
+        for m in res["matches"]:
+            label = m["table"] or ",".join(m["candidates"]) or "-"
+            extra = ""
+            if m.get("type_agreement"):
+                extra = " type_agree=%.2f" % float(m["type_agreement"])
+            if m.get("preferred"):
+                extra += " [best byte-shape match]"
+            print("  dataobj# %-8s cols=%-4s %-9s %-16s %s%s"
+                  % (m["objd"], m["cols"], m["status"], label,
+                     m.get("reason", ""), extra))
+    if res.get("preview") is not None:
+        print("preview   : %d row(s) (PREVIEW=1, nothing written)%s"
+              % (len(res["preview"]),
+                 " [truncated at %d]" % res["preview_limit"]
+                 if res.get("preview_truncated") else ""))
+        for row in res["preview"][:20]:
+            print("  " + json.dumps(row, ensure_ascii=False))
+    if res.get("written"):
+        print("output    : %s" % res["output"])
+        if res.get("ctl"):
+            print("control   : %s" % res["ctl"])
+    elif res["mode"] != "inspect":
+        print("output    : (none - PREVIEW=1)")
     return C.EXIT_OK
 

@@ -456,16 +456,30 @@ def charset_for_collation(collation_id: int) -> str:
     return _PY_CODEC.get(cs, cs)
 
 
-def decode_text(raw: bytes, charset: str = "utf-8") -> str:
-    """Decode bytes with a MySQL charset name or python codec name."""
+def decode_text_strict(raw: bytes, charset: str = "utf-8") -> Optional[str]:
+    """Strict variant: return ``None`` instead of replacement characters.
+
+    InnoDB's ``decode_text`` is free to degrade to utf-8/replace because a
+    page image is evidence.  Binlog row images used to keep the raw bytes on
+    a decode error; that contract is preserved here so both consumers share
+    exactly one charset-name -> python-codec table.
+    """
     cs = _PY_CODEC.get(charset, charset)
     try:
         return raw.decode(cs)
     except (UnicodeDecodeError, LookupError):
-        try:
-            return raw.decode("utf-8", "replace")
-        except Exception:
-            return "0x" + raw.hex()
+        return None
+
+
+def decode_text(raw: bytes, charset: str = "utf-8") -> str:
+    """Decode bytes with a MySQL charset name or python codec name."""
+    text = decode_text_strict(raw, charset)
+    if text is not None:
+        return text
+    try:
+        return raw.decode("utf-8", "replace")
+    except Exception:
+        return "0x" + raw.hex()
 
 
 __all__ = [
@@ -475,5 +489,5 @@ __all__ = [
     "decode_datetime_old", "decode_timestamp2", "decode_year",
     "decode_bit", "decode_enum", "decode_set",
     "decode_geometry", "decode_json",
-    "charset_for_collation", "decode_text",
+    "charset_for_collation", "decode_text", "decode_text_strict",
 ]

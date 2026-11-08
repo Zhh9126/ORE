@@ -88,6 +88,15 @@ _ACTION_LABELS = {
     "/api/kb/diagnose": "金仓 · 数据目录诊断",
     "/api/license/activate": "授权激活",
     "/api/license/deactivate": "授权取消",
+    # v2.2k Web/CLI 双入口
+    "/api/dual": "双入口 · 通用命令台",
+    "/api/dual/list": "双入口 · 能力对照表",
+    "/api/dual/parity": "双入口 · 一致性自检",
+    "/api/info": "Oracle · 目录/文件盘点",
+    "/api/ctl": "Oracle · 控制文件解析/目录对照",
+    "/api/recover-any": "统一恢复调度",
+    "/api/oracle/workflow": "Oracle · 无 SYSTEM 字典直挖工作流",
+    "/api/dm/fixredo": "达梦 · redo 头诊断修复",
 }
 
 

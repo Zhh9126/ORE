@@ -3,7 +3,8 @@
 Used when the filesystem is gone (rm, reformatted volume, ransomware-mangled
 directory): scans a byte stream for plausible PostgreSQL heap pages -
 pd_pagesize_version == 4, sane pd_lower/pd_upper - then extracts tuples with
-the brute scanner (no dictionary needed; provide COLS= like the MySQL path).
+the brute scanner (no dictionary needed; provide COLS= to decode types, or
+leave COLS out for raw tuple evidence when even the catalogue is gone).
 
 Two scan modes:
 
@@ -18,14 +19,27 @@ Two scan modes:
 from __future__ import annotations
 
 import os
-from typing import Any, Dict, List
+import re
+from typing import Any, Dict, List, Optional
 
-from pgrec.pages import BLOCKSZ, PAGE_HEADER_SZ, HeapTuple, PAGE_LAYOUT_VSN, Page
+from pgrec.pages import (BLOCKSZ, PAGE_HEADER_SZ, HeapTuple,
+                         PAGE_LAYOUT_VSN, KES_VERSION_NIBBLES, Page,
+                         detect_kes_shift)
 from pgrec.recover import RowDecoder
 
 # pd_pagesize_version lives at header offset 18 (uint16 LE): low byte is the
 # layout version, constant for every page -> perfect byte-scan prefilter.
 _PV_OFF = 18
+
+
+def _geometry_ok(lower: int, upper: int, special: int, hdr: int) -> bool:
+    if not (hdr <= lower <= BLOCKSZ):
+        return False
+    if not (lower <= upper <= special):          # line pointers grow down,
+        return False                             # tuples pushed from the top
+    if special > BLOCKSZ:
+        return False
+    return (lower - hdr) >= 4                    # >=1 (ItemPointer=4B)
 
 
 def _plausible_page(blk: bytes) -> bool:
@@ -38,15 +52,21 @@ def _plausible_page(blk: bytes) -> bool:
     (_lsn_lo, _lsn_hi, _cks, _flags, lower, upper, special,
      pv, _prune) = __import__("struct").unpack_from(
         "<I I H H H H H H I", blk, 0)
-    if (pv & 0xFF) != PAGE_LAYOUT_VSN:
+    if (pv & 0xFF) == PAGE_LAYOUT_VSN:
+        return _geometry_ok(lower, upper, special, PAGE_HEADER_SZ)
+    # KingBase V9 security builds prefix the standard header with an
+    # even-sized KES block (30/32 bytes seen on real V9R1/V9R3 files).
+    # Page() already decodes that layout; the candidate filter must not
+    # reject it up front (171 KES heap: pages_hit=0 before this fix).
+    shift = detect_kes_shift(blk)
+    if not shift:
         return False
-    if not (PAGE_HEADER_SZ <= lower <= BLOCKSZ):
+    _kflags, klower, kupper, kspecial, kpv = \
+        __import__("struct").unpack_from("<H H H H H", blk, 10 + shift)
+    if (kpv & 0xFF) not in KES_VERSION_NIBBLES:
         return False
-    if not (lower <= upper <= special):          # line pointers grow down,
-        return False                             # tuples pushed from the top
-    if special > BLOCKSZ:
-        return False
-    return (lower - PAGE_HEADER_SZ) >= 4         # >=1 (ItemPointer=4B)
+    hdr = (PAGE_HEADER_SZ + shift + 3) & ~3
+    return _geometry_ok(klower, kupper, kspecial, hdr)
 
 
 def _iter_candidates(fh, size: int, step: int, align: int):
@@ -86,19 +106,51 @@ def _iter_candidates(fh, size: int, step: int, align: int):
         pos += chunk
 
 
-def carve(source: str, columns: List, out_path: str,
+#: Columns emitted when no layout at all is available (no catalog, no COLS).
+RAW_COLUMNS = ("_page", "_page_offset", "_offset", "_state", "_natts",
+               "_length", "_text", "_hex")
+
+
+def _raw_evidence(tup: HeapTuple, page: int, page_offset: int,
+                  offset: int, state: str,
+                  hex_limit: int = 512) -> List[Any]:
+    """Preserve one tuple without inventing column boundaries or types.
+
+    ``_text`` is a finding aid (printable runs, UTF-8 tolerant), ``_hex`` is
+    the evidence that can be decoded later once the layout is known.  Nothing
+    here claims a recovered value is a specific SQL type.
+    """
+    body = tup.body()
+    runs = [m.group().decode("utf-8", "replace") for m in
+            re.finditer(rb"[\x20-\x7e\x80-\xff]{3,}", body)]
+    text = "|".join(runs)[:512]
+    shown = body[:max(0, hex_limit)]
+    hx = shown.hex()
+    if len(body) > len(shown):
+        hx += "...(%d bytes total)" % len(body)
+    return [page, page_offset, offset, state, tup.natts, len(body), text, hx]
+
+
+def carve(source: str, columns: Optional[List], out_path: str,
           step: int = BLOCKSZ, max_pages: int = 0,
-          align: int = 512) -> Dict[str, Any]:
+          align: int = 512, hex_limit: int = 512) -> Dict[str, Any]:
     """Scan ``source`` (file or device), decode candidate pages, write CSV.
 
     ``align=512`` (default): 512-byte grid - fast, correct for every intact
     tablespace layout.  ``align=1``: byte-level scan that also recovers pages
     sitting at non-sector-aligned offsets (carved/reassembled blobs).
-    Returns stats; zero dictionary needed (user-supplied COLS)."""
+
+    With ``columns`` the tuples are decoded against a user-supplied layout
+    (no catalog needed).  With ``columns`` empty the tool falls back to
+    *raw evidence* mode: every surviving tuple is emitted with its page
+    offset, attribute count and bytes, without guessing types.  This is the
+    last-resort path when the data file is all that remains.
+    """
     if step < 512:
         step = 512
     align = 1 if int(align) == 1 else 512
-    dec = RowDecoder(columns)
+    raw_mode = not columns
+    dec = None if raw_mode else RowDecoder(columns)
     rows: List[Dict[str, Any]] = []
     pages_hit = 0
     pages_seen = 0
@@ -122,6 +174,12 @@ def carve(source: str, columns: List, out_path: str,
                 items = pg.brute_scan()
             for item in items:
                 tup: HeapTuple = item["tuple"]
+                state = "deleted" if tup.deleted else "live"
+                if raw_mode:
+                    rows.append({"values": _raw_evidence(
+                        tup, off // BLOCKSZ, off, item["offset"], state,
+                        hex_limit)})
+                    continue
                 try:
                     vals = dec.decode(tup)
                 except Exception:
@@ -129,16 +187,21 @@ def carve(source: str, columns: List, out_path: str,
                 rows.append({"page": off // BLOCKSZ,
                              "page_offset": off,
                              "offset": item["offset"],
-                             "state": "deleted" if tup.deleted else "live",
+                             "state": state,
                              "values": vals})
     if out_path:
         import csv
         with open(out_path, "w", newline="", encoding="utf-8") as fh:
             w = csv.writer(fh)
-            w.writerow([c.name for c in columns]
-                       + ["_page", "_page_offset", "_state"])
-            for r in rows:
-                w.writerow([("" if v is None else v) for v in r["values"]] +
-                           [r["page"], r["page_offset"], r["state"]])
+            if raw_mode:
+                w.writerow(list(RAW_COLUMNS))
+                for r in rows:
+                    w.writerow(r["values"])
+            else:
+                w.writerow([c.name for c in columns]
+                           + ["_page", "_page_offset", "_state"])
+                for r in rows:
+                    w.writerow([("" if v is None else v) for v in r["values"]]
+                               + [r["page"], r["page_offset"], r["state"]])
     return {"pages_seen": pages_seen, "pages_hit": pages_hit,
-            "rows": len(rows), "out": out_path}
+            "rows": len(rows), "out": out_path, "raw": raw_mode}

@@ -331,6 +331,75 @@ class PgCarveDeepTest(unittest.TestCase):
         pages = {int(r["_page"]) for r in rows}
         self.assertTrue(pages <= {0, 4}, "bad page numbering: %r" % pages)
 
+    @staticmethod
+    def _kes_page(name: bytes, shift: int = 30) -> bytes:
+        """KingBase V9 security page: standard header prefixed by a KES block."""
+        import struct as st
+        pg = bytearray(8192)
+        hdr = (24 + shift + 3) & ~3
+        klower = hdr + 4
+        kupper = 8000
+        st.pack_into("<H H H H H", pg, 10 + shift,
+                     0, klower, kupper, 8192, 0x2004)
+        vl = bytes([(len(name) + 1) << 1 | 0x01]) + name
+        tup = st.pack("<I I I H H H H H B", 1000, 0, 0, 0, 0, 1,
+                      2, 0x0002, 24)
+        tup += b"\x00" * (24 - len(tup)) + st.pack("<i", 1) + vl
+        pg[8000:8000 + len(tup)] = tup
+        lo = (8000 & 0x7FFF) | 0x8000
+        hi = len(tup) << 1
+        st.pack_into("<I", pg, hdr, lo | (hi << 16))
+        return bytes(pg)
+
+    def test_raw_evidence_kes_shifted_page(self):
+        """171 KES V9: a 30-byte header prefix must not reject the page."""
+        import csv
+        from pgrec.carve import _plausible_page
+        page = self._kes_page(b"kesrow")
+        path = os.path.join(self.tmp, "kes.pg")
+        with open(path, "wb") as fh:
+            fh.write(page)
+        self.assertTrue(_plausible_page(page))
+        out = os.path.join(self.tmp, "kes_raw.csv")
+        res = pgcarve(path, None, out, align=512)
+        self.assertEqual(1, res["pages_hit"])
+        self.assertEqual(1, res["rows"])
+        with open(out, encoding="utf-8", newline="") as fh:
+            rows = list(csv.DictReader(fh))
+        self.assertIn("kesrow", rows[0]["_text"])
+
+    def test_raw_evidence_without_cols(self):
+        """No catalog, no COLS: preserve tuple bytes instead of refusing."""
+        import csv
+        from pgrec.carve import RAW_COLUMNS
+        out = os.path.join(self.tmp, "raw.csv")
+        res = pgcarve(self.src, None, out, align=512)
+        self.assertTrue(res["raw"])
+        self.assertEqual(2, res["rows"])
+        with open(out, encoding="utf-8", newline="") as fh:
+            reader = csv.DictReader(fh)
+            self.assertEqual(list(RAW_COLUMNS), reader.fieldnames)
+            rows = list(reader)
+        texts = " ".join(r["_text"] for r in rows)
+        self.assertIn("alice", texts)
+        self.assertIn("carol", texts)
+        for r in rows:
+            self.assertTrue(r["_hex"])
+            self.assertEqual("2", r["_natts"])
+
+    def test_cli_pgcarve_raw_mode(self):
+        """CLI no longer aborts when --cols is absent."""
+        import contextlib
+        import io
+        from cli.commands import CliRunner
+        out = os.path.join(self.tmp, "raw_cli.csv")
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+            code = CliRunner(["pgcarve", self.src, "--out", out]).run()
+        self.assertEqual(0, code, buf.getvalue())
+        self.assertIn("raw tuple evidence", buf.getvalue())
+        self.assertTrue(os.path.exists(out))
+
 
 def _pg_cols():
     """id int4 + name text 的 RowDecoder 列。"""

@@ -28,6 +28,7 @@ import zlib
 from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
 
 from core.constants import LOG
+from mysqlrec.decoders import decode_text, decode_text_strict
 
 MAGIC = b"\xfebin"
 
@@ -260,7 +261,7 @@ def _unpack_datetime(v: int) -> Optional[str]:
         timepart % 100)
 
 
-def _json_scalar(raw: bytes):
+def _json_scalar(raw: bytes, charset: str = "utf-8"):
     """Decode a *top-level* MySQL binary-JSON scalar (last-resort path)."""
     if not raw:
         return None
@@ -269,7 +270,7 @@ def _json_scalar(raw: bytes):
         ln, p = _read_lenenc(raw, 1)
         if ln is None:
             return None
-        return raw[p:p + ln].decode("utf-8", "replace")
+        return decode_text(raw[p:p + ln], charset)
     if t == 0x04:                                   # literal null/true/false
         return {0: None, 1: True, 2: False}.get(raw[1] if len(raw) > 1 else 0)
     if t in (0x05, 0x06):
@@ -381,12 +382,14 @@ def _decimal(raw: bytes, precision: int, scale: int) -> str:
 # ---------------------------------------------------------------------------
 # value decoder
 # ---------------------------------------------------------------------------
-def decode_value(ctype: int, meta: bytes, buf: bytes, pos: int
-                 ) -> Tuple[Any, int]:
+def decode_value(ctype: int, meta: bytes, buf: bytes, pos: int,
+                 charset: str = "utf-8") -> Tuple[Any, int]:
     """Decode one column value.  Returns (value, new_pos).
 
     Uncommon / ambiguous types degrade to a hex string instead of raising, so a
-    single odd column never aborts a whole recovery run.
+    single odd column never aborts a whole recovery run.  ``charset`` is the
+    same codec name used by ``mysqlrec.innodb`` (CHARSET=); binlog row images
+    carry no per-column collation, so one reader-wide codec is the analogue.
     """
     n = len(buf)
     if ctype in (TYPE_TINY,):
@@ -457,7 +460,7 @@ def decode_value(ctype: int, meta: bytes, buf: bytes, pos: int
         if isinstance(val, str) and val.startswith("0x"):
             # decoders._json_value only understands objects/arrays; fall back
             # to a top-level scalar (string / literal / int / double).
-            scalar = _json_scalar(raw)
+            scalar = _json_scalar(raw, charset)
             if scalar is not None or raw[:1] in (b"\x04", b"\x0c"):
                 val = scalar
         import json as _json
@@ -471,14 +474,14 @@ def decode_value(ctype: int, meta: bytes, buf: bytes, pos: int
         nbytes = 2 if maxlen > 255 else 1
         ln = _u16(buf, pos) if nbytes == 2 else buf[pos]
         pos += nbytes
-        return _as_text(buf[pos:pos + ln]), pos + ln
+        return _as_text(buf[pos:pos + ln], charset), pos + ln
     if ctype in (TYPE_TINY_BLOB, TYPE_MEDIUM_BLOB, TYPE_LONG_BLOB, TYPE_BLOB,
                  TYPE_GEOMETRY):
         nbytes = meta[0] if meta else 1
         nbytes = min(max(nbytes, 1), 4)
         ln = int.from_bytes(buf[pos:pos + nbytes], "little")
         pos += nbytes
-        return _as_text(buf[pos:pos + ln]), pos + ln
+        return _as_text(buf[pos:pos + ln], charset), pos + ln
     if ctype == TYPE_STRING:
         # metadata = (real type, packed length).  ENUM/SET are transmitted as
         # STRING with the real type in meta[0] and are *integer indexes* in
@@ -495,7 +498,7 @@ def decode_value(ctype: int, meta: bytes, buf: bytes, pos: int
             nbytes = 1 if nbytes == 2 else 2
             ln = _u16(buf, pos) if nbytes == 2 else buf[pos]
         pos += nbytes
-        return _as_text(buf[pos:pos + ln]), pos + ln
+        return _as_text(buf[pos:pos + ln], charset), pos + ln
     if ctype in (TYPE_ENUM, TYPE_SET):
         size = meta[1] if len(meta) >= 2 else 1
         v = int.from_bytes(buf[pos:pos + size], "little")
@@ -510,11 +513,9 @@ def decode_value(ctype: int, meta: bytes, buf: bytes, pos: int
     return "0x" + buf[pos:pos + 8].hex(), pos + 8
 
 
-def _as_text(raw: bytes) -> Any:
-    try:
-        return raw.decode("utf-8")
-    except UnicodeDecodeError:
-        return raw
+def _as_text(raw: bytes, charset: str = "utf-8") -> Any:
+    text = decode_text_strict(raw, charset)
+    return raw if text is None else text
 
 
 # ---------------------------------------------------------------------------
@@ -569,8 +570,9 @@ class BinlogEvent:
 class BinlogReader:
     """Streaming reader for one binlog file."""
 
-    def __init__(self, path: str):
+    def __init__(self, path: str, charset: str = "utf-8"):
         self.path = str(path)
+        self.charset = charset or "utf-8"
         self.fh = None
         self.binlog_version = 4
         self.server_version = ""
@@ -707,8 +709,7 @@ class BinlogReader:
         elif code == XID_EVENT:
             ev.xid = struct.unpack_from("<Q", body, 0)[0]
 
-    @staticmethod
-    def _decode_query(ev: BinlogEvent, body: bytes) -> None:
+    def _decode_query(self, ev: BinlogEvent, body: bytes) -> None:
         # post-header: slave_proxy_id(4) exec_time(4) schema_len(1)
         #              error_code(2) status_vars_len(2)
         if len(body) < 13:
@@ -716,18 +717,18 @@ class BinlogReader:
         schema_len = body[8]
         status_len = _u16(body, 11)
         pos = 13 + status_len
-        ev.schema = body[pos:pos + schema_len].decode("utf-8", "replace")
+        ev.schema = decode_text(body[pos:pos + schema_len], self.charset)
         pos += schema_len + 1
-        ev.statement = body[pos:].decode("utf-8", "replace")
+        ev.statement = decode_text(body[pos:], self.charset)
         ev.query_type = "ddl" if _looks_like_ddl(ev.statement) else "dml"
 
     def _decode_table_map(self, ev: BinlogEvent, body: bytes) -> None:
         pos = 8                       # table_id(6) + flags(2)
         schema_len = body[pos]; pos += 1
-        schema = body[pos:pos + schema_len].decode("utf-8", "replace")
+        schema = decode_text(body[pos:pos + schema_len], self.charset)
         pos += schema_len + 1
         table_len = body[pos]; pos += 1
-        table = body[pos:pos + table_len].decode("utf-8", "replace")
+        table = decode_text(body[pos:pos + table_len], self.charset)
         pos += table_len + 1
         ncol, pos = _read_lenenc(body, pos)
         if ncol is None:
@@ -757,8 +758,8 @@ class BinlogReader:
             pos += n
         return out
 
-    @staticmethod
-    def _optional_column_names(body: bytes, pos: int, ncol: int) -> List[str]:
+    def _optional_column_names(self, body: bytes, pos: int,
+                               ncol: int) -> List[str]:
         """Parse the 8.0 optional metadata section (binlog_row_metadata=FULL).
 
         Best effort: any parse problem simply yields no column names.
@@ -778,7 +779,8 @@ class BinlogReader:
                         slen, p = _read_lenenc(data, p)
                         if slen is None:
                             break
-                        names.append(data[p:p + slen].decode("utf-8", "replace"))
+                        names.append(decode_text(data[p:p + slen],
+                                                 self.charset))
                         p += slen
         except Exception:
             return []
@@ -830,8 +832,7 @@ class BinlogReader:
             if pos >= len(body):
                 break
 
-    @staticmethod
-    def _decode_image(buf: bytes, pos: int, present: Sequence[bool],
+    def _decode_image(self, buf: bytes, pos: int, present: Sequence[bool],
                       metas: Sequence[bytes], types: Sequence[int]
                       ) -> Tuple[List[Any], int]:
         n = len(present)
@@ -847,7 +848,7 @@ class BinlogReader:
                 values.append(None)
                 continue
             meta = metas[i] if i < len(metas) else b""
-            v, pos = decode_value(types[i], meta, buf, pos)
+            v, pos = decode_value(types[i], meta, buf, pos, self.charset)
             values.append(v)
         return values, pos
 

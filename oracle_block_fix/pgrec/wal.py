@@ -50,6 +50,14 @@ RM_XACT_ID = 1
 RM_HEAP2_ID = 9          # 5 is TABLESPACE - heap2 is 9 (regression fix)
 RM_HEAP_ID = 10
 
+# KingBase V9 renumbers resource managers (sys_waldump --rmgr=list,
+# V009R001C001B0030@170 byte-verified 2026-11-07): Heap2=12, Heap=13,
+# Btree=14.  The earlier "heap2=14 候选" guess was wrong - 14 is Btree,
+# whose records must never run through the heap payload parser.
+RM_XACT_ID_KES = 1
+RM_HEAP2_ID_KES = 12
+RM_HEAP_ID_KES = 13
+
 XLOG_HEAP_INSERT = 0x00
 XLOG_HEAP_DELETE = 0x10
 XLOG_HEAP_UPDATE = 0x20
@@ -215,39 +223,53 @@ class WalReader:
         # e.g. KES info=0xB0 housekeeping records observed on a live V9R3)
         # through the block-ref parser raises "past end" and DROPS the
         # neighbouring heap records' statistics - skip them instead.
-        heap_id = 13 if self.kes else RM_HEAP_ID
-        heap2_id = 14 if self.kes else RM_HEAP2_ID
+        heap_id = RM_HEAP_ID_KES if self.kes else RM_HEAP_ID
+        heap2_id = RM_HEAP2_ID_KES if self.kes else RM_HEAP2_ID
         if rmid not in (heap_id, heap2_id):
             rec = WalRecord(lsn, xid, rmid, info_b)
             rec.main_data = raw[SIZEOF_XLOG_RECORD:]
             return rec
         err = ""
-        # modern (PG15+/PG16) layout first; legacy (PG<=14 / PG12-based)
-        # first for KES, whose V9 records were verified live against the
-        # older field set - the exact-fit + page validation arbitrates
+        # model arbitration, exact-fit decided (任务2 第三轮+第四轮):
+        # the block-ref FIELD ORDER is identical across generations (FPI
+        # triplet before rnode, xlogrecord.h standard); what drifts is
+        #   "modern" - PG15+/PG16: hole_length field GONE (derived at
+        #     restore), bimg_info renumbered (0x02=APPLY, 0x04=COMPRESSED)
+        #   "legacy" - PG<=14 / KES V9 (PG12.1 kernel): 2-byte hole_length
+        #     stored behind bimg_info of compressed+hole refs, old bits
+        #     (0x02=IS_COMPRESSED, 0x04=APPLY)
+        # KES V9R1B30 (170 实测 2026-11-07) parses cleanly under legacy
+        # semantics - the real blocker was the PAGE SIGNATURE: KES
+        # security pages (version 5, shifted header) failed the vanilla
+        # pd_special@16 check, so every restored FPI was rejected and the
+        # exact-fit fell through ("FPI layout ambiguous" x24 on seg9).
+        # _splice_hole now validates the KES signature (30/32-byte header
+        # block, special@46/48, version@48/50) and the arbitration closes.
         models = (True, False) if self.kes else (False, True)
-        for legacy in models:
-            rec, fpis, exact, e = self._parse_heap_body(raw, lsn, legacy)
+        for hole_len_stored in models:
+            rec, fpis, exact, e = self._parse_heap_body(raw, lsn,
+                                                        hole_len_stored)
             if exact:
                 self.fpis.extend(fpis)
                 return rec
             if e:
                 err = e
-        # neither model accounts for the record exactly - keep the modern
+        # neither model accounts for the record exactly - keep the first
         # parse (clamped to what the record carries) and flag it honestly
         self.warnings.append("record at lsn %d: %s" % (lsn, err or
                                                        "FPI layout ambiguous"))
-        rec, fpis, _, _ = self._parse_heap_body(raw, lsn, False)
+        rec, fpis, _, _ = self._parse_heap_body(raw, lsn, models[0])
         self.fpis.extend(fpis)
         return rec
 
     def _parse_heap_body(self, raw: bytes, lsn: int,
                          hole_len_stored: bool):
         """Parse one heap/heap2 record body under one FPI hole-length
-        model.  Returns (WalRecord, fpis, exact_fit, error).  ``exact_fit``
-        is True only when the header walk reached the main-data marker and
-        the packed tail (FPIs + block data + main) accounts for every byte
-        of the record."""
+        model (legacy=stored / modern=derived - see _finish_record).
+        Returns (WalRecord, fpis, exact_fit, error).  ``exact_fit`` is
+        True only when the header walk reached the main-data marker and
+        the packed tail (FPIs + block data + main) accounts for every
+        byte of the record."""
         tot_len, xid, prev, info_b, rmid = struct.unpack_from(
             "<I I Q B B", raw, 0)
         rec = WalRecord(lsn, xid, rmid, info_b)
@@ -291,6 +313,11 @@ class WalReader:
                     bimg_len = hole_off = 0
                     bimg_info = 0
                     if has_image:
+                        # XLogRecordBlockImageHeader sits between the block
+                        # header and the rnode in EVERY generation (the
+                        # earlier "KES moves the triplet" reading was a
+                        # misparse - sys_waldump -b + the standard layout
+                        # agree byte-for-byte)
                         bimg_len, hole_off = struct.unpack_from(
                             "<H H", raw, p)
                         p += 4
@@ -355,7 +382,8 @@ class WalReader:
                     img = r.get("fpi_raw", b"")
                     restored = self._restore_fpi(img, r["bimg_info"],
                                                  r["hole_off"], r["blkno"],
-                                                 legacy=hole_len_stored)
+                                                 legacy=hole_len_stored,
+                                                 kes=self.kes)
                     block["fpi"] = restored
                     if restored is None:
                         exact = False      # wrong-model parse ruins the FPI
@@ -369,11 +397,12 @@ class WalReader:
         return rec, fpis, exact, ""
 
     def _restore_fpi(self, img: bytes, bimg_info: int, hole_off: int,
-                     blkno: int, legacy: bool = False) -> Optional[bytes]:
+                     blkno: int, legacy: bool = False,
+                     kes: bool = False) -> Optional[bytes]:
         """Splice a full-page image back into a whole block.
 
-        ``legacy`` selects the engine-generation layout, decided per record
-        by the exact-fit check (see _finish_record):
+        ``legacy``/``kes`` select the engine-generation layout, decided per
+        record by the exact-fit check (see _finish_record):
 
         * legacy (PG <= 14 / vanilla PG12-based): BKPIMAGE_HAS_HOLE=0x01,
           BKPIMAGE_IS_COMPRESSED=0x02, BKPIMAGE_APPLY=0x04, and a
@@ -384,14 +413,22 @@ class WalReader:
           hole_length field is GONE (length = BLCKSZ - stored size for
           plain images) and a compressed image is a bare pglz stream (no
           rawsize prefix).
+        * kes (KES V9, 170 实测 2026-11-07): legacy bit semantics apply
+          (0x02=IS_COMPRESSED, 0x04=APPLY) and the page image is a KES
+          security page - a 30/32-byte header block shifts the standard
+          header (V9R3 special@46/version@48, V9R1B30 special@48/
+          version@50, page version 5); the vanilla pd_special@16 check
+          rejected EVERY real KES FPI, which was the actual seg9
+          "FPI layout ambiguous" root cause.
 
         The restored page is validated (pd_special == BLCKSZ and layout
-        version 4) so a wrong model can never leak a corrupt page into
-        row recovery - it falls through to the other model instead.
+        version 4 - or the KES equivalent) so a wrong model can never leak
+        a corrupt page into row recovery - it falls through to the other
+        model instead.
         """
         if not img:
             return None
-        if legacy:
+        if legacy or kes:
             is_comp = bool(bimg_info & BKPIMAGE_IS_COMPRESSED)
         else:
             is_comp = bool(bimg_info & 0x04)      # BKPIMAGE_IS_COMPRESSED
@@ -409,7 +446,7 @@ class WalReader:
                 # stream (PG15+ stores no prefix); the page validation
                 # decides which one is real
                 candidates = []
-                if legacy:
+                if legacy or kes:
                     rawsize = struct.unpack_from("<I", img, 0)[0] \
                         if len(img) >= 4 else 0
                     candidates.append(img[4:] if 0 < rawsize <= BLOCKSZ
@@ -455,19 +492,28 @@ class WalReader:
                 len(frag) + hole_length != BLOCKSZ:
             return None
         page = frag[:hole_off] + b"\x00" * hole_length + frag[hole_off:]
-        # validate: pd_special == BLCKSZ and layout version 4
+        # validate: pd_special == BLCKSZ and layout version 4 - or the
+        # KES security-page equivalent.  The KES block size is a
+        # per-build VARIABLE (30 on V9R3, 32 on V9R1B30, future builds
+        # may differ) - use the same generic shift detection as the page
+        # parser, never a hardcoded list of observed builds.
         if len(page) == BLOCKSZ and len(page) >= 24:
             special, pv = struct.unpack_from("<H H", page, 16)
             if special == BLOCKSZ and (pv & 0xFF) == 4:
                 return page
+            from pgrec.pages import detect_kes_shift
+            if detect_kes_shift(page):
+                return page
         return None
 
     def _summary(self) -> Dict[str, int]:
+        heap_id = RM_HEAP_ID_KES if self.kes else RM_HEAP_ID
+        heap2_id = RM_HEAP2_ID_KES if self.kes else RM_HEAP2_ID
         for r in self.records:
-            if r.rmid == RM_HEAP_ID:
+            if r.rmid == heap_id:
                 key = {0x00: "insert", 0x10: "delete", 0x20: "update",
                        0x40: "hot_update", 0x50: "truncate"}.get(r.op, "heap")
-            elif r.rmid == RM_HEAP2_ID:
+            elif r.rmid == heap2_id:
                 key = {0x00: "multi_insert"}.get(r.op, "heap2")
             elif r.rmid == RM_XACT_ID:
                 key = "xact"
@@ -506,15 +552,16 @@ def extract_rows(rec: WalRecord, columns: List,
                  kes: bool = False) -> List[Dict[str, Any]]:
     """Decode RM_HEAP / RM_HEAP2 payloads into row dicts against columns.
 
-    ``kes``: KingBase V9 renumbers resource managers (heap 10->13, heap2
-    9->14 candidates) while keeping the record payload layout identical -
-    verified against a live KES V009R003C011 instance.
+    ``kes``: KingBase V9 renumbers resource managers (Heap2=12, Heap=13,
+    Btree=14 - sys_waldump --rmgr=list verified on V009R001C001B0030;
+    the earlier "heap2=14 候选" guess was wrong) while keeping the record
+    payload layout identical - verified against live KES instances.
     """
     from pgrec.recover import RowDecoder
     out = []
     dec = RowDecoder(columns)
-    heap_id = 13 if kes else RM_HEAP_ID
-    heap2_id = 14 if kes else RM_HEAP2_ID
+    heap_id = RM_HEAP_ID_KES if kes else RM_HEAP_ID
+    heap2_id = RM_HEAP2_ID_KES if kes else RM_HEAP2_ID
     if rec.rmid == heap_id:
         # xl_info carries the op in bits 0x70; XLOG_HEAP_INIT_PAGE (0x80) may
         # be ORed on top for the first tuple of a fresh page (regression: a

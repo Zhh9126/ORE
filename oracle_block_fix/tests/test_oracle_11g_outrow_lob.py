@@ -1,0 +1,264 @@
+"""Real Oracle 11.2.0.4 out-of-row BASICFILE LOB evidence + structural tests.
+
+Real bytes below come from ora133 (11.2.0.4, ZHS16GBK / AL16UTF16),
+tablespace ORE_CAL_LOB_TS, table ORE_CAL_LOB_OUT (data object 87983)::
+
+    create table ORE_CAL_LOB_OUT (id number, cl clob, cb blob)
+      lob (cl, cb) store as (disable storage in row chunk 8192);
+    -- row 1: rpad('X',5000,'X'), rpad('Y',5000,'Y') as raw
+    -- row 2: rpad('Z',3000,'Z'), empty_blob()
+    -- commit + checkpoint -> copy ore_cal_lob01.dbf
+
+SQL truth (queried on the live instance) is::
+
+    ID=1 CL_LEN=5000 CL_HEAD=XXXXXXXXXXXX CL_TAIL=XXXXXXXXXXXX
+         CB_LEN=5000 CB_HEAD=595959595959595959595959
+    ID=2 CL_LEN=3000 CL_HEAD=ZZZZZZZZZZZZ CL_TAIL=ZZZZZZZZZZZZ
+         CB_LEN=0
+
+The synthetic blocks in ``_FakeIO`` are NOT evidence - they only lock the
+byte layout learned from the real file so a future refactor cannot silently
+start trimming padding or reordering chunks.  The real-file check is the
+env-gated ``RealOutRowWorkflowTest``.
+"""
+from __future__ import annotations
+
+import os
+import struct
+import tempfile
+import unittest
+from pathlib import Path
+
+from core import rowdata as R
+from recovery.outrow_lob import (BLOB_MARK, CLOB_MARK, LobResolver,
+                                 is_outrow_locator, parse_locator)
+
+CL1 = "005400010208800000020000000100000024d5e3"   # 'X' * 5000
+CB1 = "005400010108000000010000000100000024d5e4"   # 0x59 * 5000
+CL2 = "005400010208800000020000000100000024d5e5"   # 'Z' * 3000
+CB2 = "005400010108000000010000000100000024d5e6"   # empty blob
+
+OUT_DDL = "CREATE TABLE ORE_CAL_LOB_OUT (ID NUMBER, CL CLOB, CB BLOB)"
+BS = 8192
+CHUNK_BYTES = BS - 56 - 4          # 8132 payload bytes per LOB data block
+
+# A 36+ byte in-row locator from the sibling calibration table, for contrast.
+INROW_CLOB = ("00540001020c800000020000000100000024d54d002a0900"
+              "00000000001a0000000000010069006e006c0069006e0065"
+              "002d0063006c006f0062002d0031")
+
+
+class _FakeIO:
+    """Minimal BlockIO stand-in with explicitly constructed 8K blocks."""
+
+    block_size = BS
+    endian = "<"
+
+    def __init__(self, blocks):
+        self.blocks = [b""] * 2 + list(blocks)
+
+    def num_blocks(self):
+        return len(self.blocks)
+
+    def read_raw(self, n):
+        return self.blocks[n] if 0 <= n < len(self.blocks) else b""
+
+
+def _data_block(lob_id: int, seq: int, rdba: int, payload: bytes) -> bytes:
+    d = bytearray(BS)
+    d[0] = 0x28
+    struct.pack_into("<I", d, 4, rdba)
+    d[20:24] = struct.pack("<I", 87984)
+    d[30:34] = lob_id.to_bytes(4, "big")
+    struct.pack_into("<I", d, 44, seq)
+    d[48:52] = struct.pack("<I", 0x02c00088)
+    d[56:56 + len(payload)] = payload
+    d[-4:] = b"\x02\x28\x80\x3f"
+    return bytes(d)
+
+
+def _index_block(entries) -> bytes:
+    """entries: [(lob_id, last_len, [rdba, ...])], 50 bytes each."""
+    d = bytearray(BS)
+    d[0] = 0x06
+    d[20] = 0x02                      # ktbbh.typ = index block
+    for i, (lob_id, last_len, rdbas) in enumerate(entries):
+        p = 8000 + i * 50 + 40        # offset of the 4-byte BE LOB id
+        struct.pack_into(">H", d, p - 31, last_len)
+        for j, rdba in enumerate(rdbas):
+            d[p - 23 + j * 4:p - 19 + j * 4] = rdba.to_bytes(4, "big")
+        d[p:p + 4] = lob_id.to_bytes(4, "big")
+    d[-4:] = b"\x01\x06\x82\x3f"
+    return bytes(d)
+
+
+def _padded(data: bytes, clob: bool) -> bytes:
+    pad = b"\x00\x20" if clob else b"\x00"
+    tail = pad * ((CHUNK_BYTES - len(data)) // len(pad))
+    return data + tail
+
+
+def _locator(lob_id: int, kind: int) -> bytes:
+    return bytes.fromhex("0054000102088000000200000001000000"
+                         if kind == CLOB_MARK else
+                         "0054000101080000000100000001000000")[:16] + \
+        lob_id.to_bytes(4, "big")
+
+
+class RealLocatorShapeTest(unittest.TestCase):
+    def test_kind_and_lob_id(self):
+        for hx, lid, mark in ((CL1, 0x24d5e3, CLOB_MARK),
+                              (CB1, 0x24d5e4, BLOB_MARK),
+                              (CL2, 0x24d5e5, CLOB_MARK),
+                              (CB2, 0x24d5e6, BLOB_MARK)):
+            with self.subTest(hx=hx):
+                raw = bytes.fromhex(hx)
+                self.assertTrue(is_outrow_locator(raw))
+                self.assertEqual((lid, mark), parse_locator(raw))
+
+    def test_inrow_locator_is_not_outrow(self):
+        raw = bytes.fromhex(INROW_CLOB)
+        self.assertFalse(is_outrow_locator(raw))
+        self.assertIsNone(parse_locator(raw))
+
+    def test_truncated_and_flagged_shapes_are_rejected(self):
+        raw = bytes.fromhex(CL1)
+        self.assertFalse(is_outrow_locator(raw[:19]))
+        flagged = bytearray(raw)
+        flagged[5] |= 0x04
+        self.assertFalse(is_outrow_locator(bytes(flagged)))
+
+
+class OutRowLayoutTest(unittest.TestCase):
+    """Synthetic blocks built from the real 11g layout (not evidence)."""
+
+    def _two_chunks(self):
+        lob_id = 0x0024d5e3
+        r1, r2 = 0x02c0008c, 0x02c0008d
+        first = b"A" * CHUNK_BYTES
+        last = b"B" * 100 + b"C" * (CHUNK_BYTES - 100)
+        return lob_id, r1, r2, first, last
+
+    def test_index_length_cuts_padding(self):
+        lob_id, r1, r2, first, last = self._two_chunks()
+        io = _FakeIO([_data_block(lob_id, 0, r1, first),
+                      _data_block(lob_id, 1, r2, last),
+                      _index_block([(lob_id, 100, [r1, r2])])])
+        res = LobResolver(io)
+        data = res.resolve(_locator(lob_id, CLOB_MARK), CLOB_MARK)
+        self.assertIsNotNone(data, res.last_error)
+        self.assertEqual(CHUNK_BYTES + 100, len(data))
+        self.assertEqual(b"A" * CHUNK_BYTES + b"B" * 100, data)
+
+    def test_index_and_ordinal_disagreement_falls_back(self):
+        lob_id, r1, r2, first, last = self._two_chunks()
+        # Index lists r2 first; on-disk ordinals stay 0/1 as on the real file.
+        io = _FakeIO([_data_block(lob_id, 0, r1, first),
+                      _data_block(lob_id, 1, r2, last),
+                      _index_block([(lob_id, 100, [r2, r1])])])
+        self.assertIsNone(LobResolver(io).resolve(
+            _locator(lob_id, CLOB_MARK), CLOB_MARK))
+
+    def test_missing_chunk_falls_back(self):
+        lob_id, r1, r2, first, _last = self._two_chunks()
+        io = _FakeIO([_data_block(lob_id, 0, r1, first),
+                      _index_block([(lob_id, 100, [r1, r2])])])
+        res = LobResolver(io)
+        self.assertIsNone(res.resolve(_locator(lob_id, CLOB_MARK)))
+        self.assertIn("found 1 blocks", res.last_error)
+
+    def test_non_contiguous_ordinals_fall_back(self):
+        lob_id, r1, r2, first, last = self._two_chunks()
+        io = _FakeIO([_data_block(lob_id, 3, r1, first),
+                      _data_block(lob_id, 4, r2, last),
+                      _index_block([(lob_id, 100, [r1, r2])])])
+        res = LobResolver(io)
+        self.assertIsNone(res.resolve(_locator(lob_id, CLOB_MARK)))
+        self.assertIn("contiguous", res.last_error)
+
+    def test_empty_lob(self):
+        lob_id = 0x0024d5e6
+        io = _FakeIO([_index_block([(lob_id, 0, [])])])
+        res = LobResolver(io)
+        self.assertEqual(b"", res.resolve(_locator(lob_id, BLOB_MARK),
+                                          BLOB_MARK))
+
+    def test_kind_mismatch_is_not_guessed(self):
+        lob_id, r1, r2, first, last = self._two_chunks()
+        io = _FakeIO([_data_block(lob_id, 0, r1, first),
+                      _data_block(lob_id, 1, r2, last),
+                      _index_block([(lob_id, 100, [r1, r2])])])
+        res = LobResolver(io)
+        self.assertIsNone(res.resolve(_locator(lob_id, CLOB_MARK),
+                                      BLOB_MARK))
+
+    def test_decode_column_value_keeps_hex_without_evidence(self):
+        lob_id = 0x0024d5e3
+        io = _FakeIO([_index_block([])])
+        raw = _locator(lob_id, CLOB_MARK)
+        out = R.decode_column_value(raw, R.TYPE_CLOB, ">", None, 0,
+                                    None, lob_resolver=LobResolver(io))
+        self.assertEqual("0x" + raw.hex(), out)
+        # Without a resolver the 20-byte locator is never interpreted.
+        self.assertEqual("0x" + raw.hex(),
+                         R.decode_column_value(raw, R.TYPE_CLOB))
+
+    def test_blob_limit_and_bad_utf16(self):
+        lob_id = 0x0024d5e4
+        rdba = 0x02c0009c
+        # 21 bytes: valid BLOB, but an odd length cannot be UTF-16 BE.
+        io = _FakeIO([_data_block(lob_id, 0, rdba,
+                                  _padded(b"\x59" * 21, False)),
+                      _index_block([(lob_id, 21, [rdba])])])
+        res = LobResolver(io)
+        blob_raw = _locator(lob_id, BLOB_MARK)
+        self.assertIn("truncated 2/21 bytes", R.decode_column_value(
+            blob_raw, R.TYPE_BLOB, ">", None, 2, None, lob_resolver=res))
+        clob_raw = _locator(lob_id, CLOB_MARK)
+        self.assertIsNone(R.decode_outrow_lob(clob_raw, R.TYPE_CLOB,
+                                              res, 0, "utf-16-be"))
+        self.assertEqual("0x" + clob_raw.hex(), R.decode_column_value(
+            clob_raw, R.TYPE_CLOB, ">", None, 0, "utf-16-be",
+            lob_resolver=res))
+
+    def test_clob_round_trip(self):
+        lob_id = 0x0024d5e5
+        rdba = 0x02c0008e
+        text = "数据恢复" * 3
+        payload = text.encode("utf-16-be")
+        io = _FakeIO([_data_block(lob_id, 0, rdba, _padded(payload, True)),
+                      _index_block([(lob_id, len(payload), [rdba])])])
+        out = R.decode_column_value(_locator(lob_id, CLOB_MARK),
+                                    R.TYPE_CLOB, ">", None, 0,
+                                    "utf-16-be", lob_resolver=LobResolver(io))
+        self.assertEqual(text, out)
+
+
+@unittest.skipUnless(os.environ.get("ORE_ORA11G_OUTROW_DBF"),
+                     "set ORE_ORA11G_OUTROW_DBF to the real 11g LOB .dbf")
+class RealOutRowWorkflowTest(unittest.TestCase):
+    """Full chain: real .dbf -> workflow -> SQL truth for all 4 LOB values."""
+
+    def test_workflow_reassembles_out_of_row_lobs(self):
+        from web.api import ApiHandler
+        path = os.environ["ORE_ORA11G_OUTROW_DBF"]
+        with tempfile.TemporaryDirectory() as d:
+            ddl = Path(d) / "lob.sql"
+            ddl.write_text(OUT_DDL, encoding="utf-8")
+            res = ApiHandler().handle("/api/oracle/workflow", {
+                "FILE": [path], "OBJ": ["87983"], "DDL": [str(ddl)],
+                "CHARSET": ["ZHS16GBK"], "NCHARSET": ["AL16UTF16"],
+                "PREVIEW": ["1"], "PREVIEWLIMIT": ["10"]})
+            self.assertTrue(res["ok"], res)
+            rows = res["data"]["preview"]
+            self.assertEqual(2, len(rows))
+            self.assertEqual("1", rows[0]["ID"])
+            self.assertEqual("X" * 5000, rows[0]["CL"])
+            self.assertEqual("0x" + "59" * 5000, rows[0]["CB"])
+            self.assertEqual("2", rows[1]["ID"])
+            self.assertEqual("Z" * 3000, rows[1]["CL"])
+            self.assertEqual("0x", rows[1]["CB"])
+
+
+if __name__ == "__main__":
+    unittest.main()

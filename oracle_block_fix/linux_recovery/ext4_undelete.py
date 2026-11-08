@@ -476,7 +476,7 @@ class Ext4Undelete:
             # skip ext4 reserved inodes (1..10) - the journal / resize inodes
             # are regular files but are system-owned and never deleted
             if ino.number <= 10 or ino.mode == 0 or ino.size <= 0 \
-                    or ino.i_blocks <= 0:
+                    or ino.i_blocks <= 0 or ino.size >= self._fs_bytes():
                 continue
             if regular_only and not ino.is_regular:
                 continue
@@ -634,21 +634,29 @@ class Ext4Undelete:
     JFS_DESCRIPTOR = 1
     JFS_COMMIT = 2
     JFS_REVOKE = 4
-    # JBD2 superblock (journal_superblock_t) field offsets - byte-calibrated
-    # against fs/jbd2/journal.h.  The previous code read s_blocksize at @12
-    # (actually s_maxlen), s_maxlen at @16 (actually s_first) and s_first at
-    # @20 (actually s_sequence) - every field off by 4 bytes, which made the
-    # journal walk land on the wrong blocks and is why the journal test was
-    # marked @expectedFailure.
-    JBD2_SB_BLOCKSIZE = 8
-    JBD2_SB_MAXLEN = 12
-    JBD2_SB_FIRST = 16
-    JBD2_SB_FEATURE_INCOMPAT = 36
-    JBD2_FEATURE_INCOMPAT_64BIT = 0x4   # set -> v2 12-byte tags, else v1 8-byte
-    JBD2_FLAG_LAST = 0x1
-    JBD2_FLAG_ESCAPE = 0x2
-    JBD2_FLAG_SAME_UUID = 0x4
-    JBD2_FLAG_DELETED = 0x8
+    # JBD2 superblock (journal_superblock_t) field offsets - the struct is
+    # journal_header_t (12B: magic/blocktype/sequence) followed by
+    #   s_blocksize@12, s_maxlen@16, s_first@20, s_sequence@24, s_start@28,
+    #   s_errno@32, s_feature_compat@36, s_feature_incompat@40,
+    #   s_feature_ro_compat@44, s_uuid@48.
+    # Byte-verified against real mkfs.ext4 journals (blocksize=1024,
+    # maxlen=4096, first=1, sequence matching debugfs logdump output).
+    JBD2_SB_BLOCKSIZE = 12
+    JBD2_SB_MAXLEN = 16
+    JBD2_SB_FIRST = 20
+    JBD2_SB_FEATURE_INCOMPAT = 40
+    JBD2_FEATURE_INCOMPAT_64BIT = 0x2    # +4B tag (t_blocknr_high)
+    JBD2_FEATURE_INCOMPAT_CSUM_V2 = 0x8  # +4B tag (t_checksum)
+    JBD2_FEATURE_INCOMPAT_CSUM_V3 = 0x10  # +4B tag (t_checksum)
+    # JBD2 tag flags (include/linux/jbd2.h, e2fsprogs journal.h).  These are
+    # engine constants, not per-machine observations.  Bit values matter: the
+    # UUID layout and the "last tag" terminator are derived from them.
+    JBD2_FLAG_ESCAPE = 0x1     # data block's first 4 bytes were escaped
+    JBD2_FLAG_SAME_UUID = 0x2  # UUID omitted, same as the previous tag
+    JBD2_FLAG_DELETED = 0x4    # block deleted from this transaction
+    JBD2_FLAG_LAST = 0x8       # last tag in this descriptor block
+    JBD2_TAG_KNOWN_FLAGS = 0xF  # union of the four defined tag flags
+    JBD2_UUID_BYTES = 16
     JFS_SUPERBLOCK = 3
     JFS_REVOKE = 4
 
@@ -690,47 +698,118 @@ class Ext4Undelete:
                 s.add(itb + b)
         return s
 
-    def _parse_desc_tags(self, buf, tag_size, tag_off=12):
-        """Parse descriptor block tags starting at ``tag_off``.
+    @staticmethod
+    def _tag_at(buf, tag_size, off):
+        """One ``journal_block_tag_t`` (8/12/16B depending on features)."""
+        if tag_size < 8 or off + tag_size > len(buf):
+            return None
+        low, flags = struct.unpack_from(">II", buf, off)
+        high = (struct.unpack_from(">I", buf, off + 8)[0]
+                if tag_size >= 12 else 0)
+        return ((high << 32) | low, flags)
 
-        A descriptor block is ``journal_header_t`` (12B) optionally followed by
-        a 16-byte UUID (when the preceding commit did not set SAME_UUID), then
-        the tag array.  We try both 12 and 28 and keep whichever yields tags
-        whose block numbers land inside the filesystem."""
+    def _tags_walk(self, buf, tag_size, start, uuid_after_tag):
+        """Walk a tag array from ``start``.
+
+        In the classic (non-checksummed) JBD2 layout a 16B journal UUID follows
+        every tag that lacks JBD2_FLAG_SAME_UUID - usually only the transaction's
+        first tag.  Checksummed journals carry no UUID at all.  Both variants
+        are probed by :meth:`_parse_desc_tags`; the choice is an environment
+        variable (kernel / mkfs / feature flags), never hardcoded.
+        """
         tags = []
-        n = len(buf)
-        off = tag_off
-        while off + tag_size <= n and tag_size >= 8:
-            low, flags = struct.unpack_from(">II", buf, off)
-            if tag_size >= 12:
-                high = struct.unpack_from(">I", buf, off + 8)[0]
-            else:
-                high = 0
-            blocknr = (high << 32) | low
-            tags.append((blocknr, flags))
+        off = start
+        while True:
+            t = self._tag_at(buf, tag_size, off)
+            if t is None:
+                break
+            bn, flags = t
+            if flags & ~self.JBD2_TAG_KNOWN_FLAGS:
+                break
+            if bn == 0 and flags == 0:
+                break                      # zero padding after the array
+            tags.append(t)
             if flags & self.JBD2_FLAG_LAST:
                 break
             off += tag_size
+            if uuid_after_tag and not (flags & self.JBD2_FLAG_SAME_UUID):
+                off += self.JBD2_UUID_BYTES
         return tags
 
-    def _detect_tag_size(self, phys_list, it_blocks, s_first, s_maxlen):
-        """Determine the descriptor tag size (8 for v1, 12 for v2 64-bit).
+    def _desc_tag_score(self, tags):
+        """Rate a tag-array parse using only geometry that holds on every ext4
+        build: block numbers inside the filesystem, no undefined flag bits, and
+        a complete array terminated by JBD2_FLAG_LAST.  Nothing here depends on
+        any particular journal image or block number."""
+        if not tags:
+            return -10 ** 6
+        fs_blocks = getattr(self, "s_blocks_count", 0) or 0
+        score = 0
+        for bn, flags in tags:
+            if flags & ~self.JBD2_TAG_KNOWN_FLAGS:
+                score -= 6
+            if bn == 0 or (fs_blocks and bn >= fs_blocks):
+                score -= 10
+            else:
+                score += 3
+        score += 8 if tags[-1][1] & self.JBD2_FLAG_LAST else -8
+        if len(tags) > self.block_size // 8:
+            score -= 20
+        return score
 
-        Primary path: read ``JBD2_FEATURE_INCOMPAT_64BIT`` straight from the
-        JBD2 superblock - deterministic and correct.  The old heuristic that
-        counted inode-table-block matches was unreliable and is kept only as a
-        fallback for images whose JBD2 superblock is damaged."""
+    def _parse_desc_tags(self, buf, tag_size, tag_off=None):
+        """Parse a JBD2 descriptor block's tag array.
+
+        ``journal_header_t`` is 12B.  The 16B journal UUID can be absent
+        (checksummed journals), sit right after the header, or follow the first
+        tag (classic JBD2).  All three layouts are probed and the geometrically
+        valid parse wins, so the code adapts to any kernel/mkfs combination
+        without tuning to a particular image.  A caller that already knows the
+        array start may pin ``tag_off``.
+        """
+        if tag_off is not None:
+            candidates = (self._tags_walk(buf, tag_size, tag_off, False),
+                          self._tags_walk(buf, tag_size, tag_off, True))
+        else:
+            candidates = (self._tags_walk(buf, tag_size, 12, False),
+                          self._tags_walk(buf, tag_size, 28, False),
+                          self._tags_walk(buf, tag_size, 12, True))
+        best, best_score = [], None
+        for tags in candidates:
+            score = self._desc_tag_score(tags)
+            if best_score is None or score > best_score:
+                best, best_score = tags, score
+        return best
+
+    def _detect_tag_size(self, phys_list, it_blocks, s_first, s_maxlen):
+        """Determine the descriptor tag size (8 v1, 12 v2 64-bit,
+        16 v3 checksummed).
+
+        Primary path: read the JBD2 incompat feature flags straight from the
+        JBD2 superblock - deterministic and correct.  Tag size follows the
+        kernel's journal_tag_bytes(): 8B base, +4B when CSUM_V2/V3
+        (t_checksum), +4B when 64BIT (t_blocknr_high) - so 16B only when
+        both features are present, 12B when either one is set alone.  The
+        old heuristic that counted inode-table-block matches is kept only
+        as a fallback for images whose JBD2 superblock is damaged."""
         try:
             jsb = self.read_block(phys_list[0])
             if struct.unpack_from(">I", jsb, 0)[0] == self.JBD2_MAGIC:
-                feat = struct.unpack_from(">I", jsb, self.JBD2_SB_FEATURE_INCOMPAT)[0]
-                return 12 if (feat & self.JBD2_FEATURE_INCOMPAT_64BIT) else 8
+                feat = struct.unpack_from(
+                    ">I", jsb, self.JBD2_SB_FEATURE_INCOMPAT)[0]
+                tag_bytes = 8
+                if feat & (self.JBD2_FEATURE_INCOMPAT_CSUM_V3
+                           | self.JBD2_FEATURE_INCOMPAT_CSUM_V2):
+                    tag_bytes += 4
+                if feat & self.JBD2_FEATURE_INCOMPAT_64BIT:
+                    tag_bytes += 4
+                return tag_bytes
         except Exception:
             pass
         # fallback heuristic (legacy)
         best = None
         best_cnt = 0
-        for ts in (8, 12):
+        for ts in (8, 12, 16):
             cnt = 0
             pending = []
             for jb in range(s_maxlen):
@@ -762,9 +841,7 @@ class Ext4Undelete:
         jsb = self.read_block(phys_list[0])
         if struct.unpack_from(">I", jsb, 0)[0] != self.JBD2_MAGIC:
             return None
-        # JBD2 superblock fields (journal_superblock_t) - the old code read
-        # every field 4 bytes too high (s_blocksize@12 instead of @8 ...),
-        # which made the whole journal walk land on wrong blocks.
+        # JBD2 superblock fields (journal_superblock_t)
         js_blocksize = struct.unpack_from(">I", jsb, self.JBD2_SB_BLOCKSIZE)[0]
         s_maxlen = struct.unpack_from(">I", jsb, self.JBD2_SB_MAXLEN)[0]
         s_first = struct.unpack_from(">I", jsb, self.JBD2_SB_FIRST)[0]
@@ -858,8 +935,8 @@ class Ext4Undelete:
         jsb = self.read_block(phys_list[0])
         if struct.unpack_from(">I", jsb, 0)[0] != self.JBD2_MAGIC:
             return []
-        maxlen = struct.unpack_from(">I", jsb, 16)[0]
-        first = struct.unpack_from(">I", jsb, 20)[0]
+        maxlen = struct.unpack_from(">I", jsb, self.JBD2_SB_MAXLEN)[0]
+        first = struct.unpack_from(">I", jsb, self.JBD2_SB_FIRST)[0]
         payload: List[bytes] = []
         in_payload = False
         for jb in range(maxlen):
@@ -905,6 +982,7 @@ class Ext4Undelete:
                     ino = self._parse_inode_bytes(variant, -1, slot)
                     if (ino and ino.is_regular and ino.size > 0
                             and ino.i_blocks > 0
+                            and ino.size < self._fs_bytes()
                             and self._inode_points_at_free_blocks(ino)):
                         out.append(ino)
                         block_hits += 1
@@ -936,10 +1014,18 @@ class Ext4Undelete:
                 cand = self._parse_inode_bytes(variant, ino_number, local_idx)
                 if (cand and cand.is_regular and cand.links_count > 0
                         and cand.size > 0 and cand.i_blocks > 0
+                        and cand.size < self._fs_bytes()
                         and self._inode_points_at_free_blocks(cand)):
                     if best is None or cand.size > best.size:
                         best = cand
         return best
+
+    def _fs_bytes(self) -> int:
+        """Total filesystem size in bytes - the upper bound any real file
+        size must respect.  Journal copies of inode-table blocks can be
+        stale/garbage; a "size" beyond the fs itself is bogus (e.g. the
+        0xFFFFFFFFFFFFFFFF = -1 seen on a real 171 loop-fs test)."""
+        return self.s_blocks_count * self.block_size
 
     def _inode_points_at_free_blocks(self, inode: Inode) -> bool:
         """True when the inode's first data block is free in the block bitmap.
@@ -1047,6 +1133,7 @@ class Ext4Undelete:
                 for c in journal_blocks.get(b, []):
                     cand = self._parse_inode_bytes(c, ino.number, local_idx)
                     if (cand and cand.links_count > 0 and cand.size > 0
+                            and cand.size < self._fs_bytes()
                             and (best is None or cand.size > best.size)):
                         best = cand
             if best is None:

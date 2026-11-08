@@ -20,36 +20,48 @@ KES_FLAGS = 0x0005          # CONTRECORD | BKP_REMOVABLE (typical full page)
 DB_MAGIC_AREA = bytearray(30)
 
 
-def _kes_page(tuples: list) -> bytes:
-    """Build a KES v9 heap page: tuples is [(payload, deleted)]."""
+def _kes_page(tuples: list, shift: int = 30, swap_itemid: bool = False
+              ) -> bytes:
+    """Build a KES v9 heap page: tuples is [(payload, deleted)].
+
+    ``shift`` parametrises the KES block size - the product must detect it
+    generically, so tests build pages with shifts NO test machine ever
+    showed.  ``swap_itemid`` writes the V9R1B30 itemid order (170 实测)
+    instead of the V9R3 order (137 实测) - the parser must pick the
+    geometry-valid encoding either way."""
     page = bytearray(8192)
-    # pd_lsn(8) + 30-byte KES block: fields at +40.. flag/lower/upper/
-    # special read from +40, version 5 at +48
     struct.pack_into("<H", page, 8, KES_FLAGS)
-    struct.pack_into("<H", page, 40, 0)            # kflags
-    # tuples grow from the page tail; line pointers from +56
+    base = 10 + shift
+    struct.pack_into("<H", page, base, 0)              # kflags
+    # tuples grow from the page tail; line pointers after the KES block
     off = 8192
     items = []
     for payload, deleted in tuples:
         off -= len(payload)
         page[off:off + len(payload)] = payload
         items.append((off, len(payload)))
-    lp_start = 56
+    lp_start = (24 + shift + 3) & ~3
     lower = lp_start + 4 * len(items)
-    struct.pack_into("<H", page, 42, lower)        # lower
-    struct.pack_into("<H", page, 44, off)          # upper
-    struct.pack_into("<H", page, 46, 8192)         # special
-    struct.pack_into("<H", page, 48, 0x2005)       # version 5 (+flags)
+    struct.pack_into("<H", page, base + 2, lower)      # lower
+    struct.pack_into("<H", page, base + 4, off)        # upper
+    struct.pack_into("<H", page, base + 6, 8192)       # special
+    struct.pack_into("<H", page, base + 8, 0x2005)     # version 5 (+flags)
     for i, (toff, tlen) in enumerate(items):
-        hi = (tlen << 1) | 0                       # len<<1 | flag
-        lo = toff | 0x8000                         # off | in-use
-        struct.pack_into("<I", page, lp_start + i * 4, (hi << 16) | lo)
+        if not swap_itemid:
+            hi = (tlen << 1) | 0                       # len<<1 | flag
+            lo = toff | 0x8000                         # off | in-use
+            struct.pack_into("<I", page, lp_start + i * 4, (hi << 16) | lo)
+        else:
+            lo = toff | 0x8000
+            hi = tlen
+            struct.pack_into("<I", page, lp_start + i * 4, (lo << 16) | hi)
     return bytes(page)
 
 
 def _tuple(xmin: int, xmax: int, t_hoff: int, data: bytes) -> bytes:
     """Minimal PG-compatible heap tuple header (23B) + payload."""
-    head = struct.pack("<I I I I H H B", xmin, xmax, 0, 0, 0, 0, t_hoff)
+    head = struct.pack("<I I I 6s H H B", xmin, xmax, 0, b"\0" * 6,
+                       0, 0, t_hoff)
     return head + data
 
 
@@ -102,6 +114,40 @@ class KesPageTest(unittest.TestCase):
     def test_garbage_rejected(self):
         with self.assertRaises(PageError):
             Page(b"\x00" * 8192)
+
+    # ---- 变量变化测试：引擎代际/构建是变量，探测必须通用 -----------------
+
+    def test_kes_block_shift_is_scanned_not_enumerated(self):
+        """The KES block size is a per-build VARIABLE (30=V9R3, 32=V9R1B30
+        observed) - a page built with a shift NO test machine ever showed
+        (e.g. 28 or 40, standing in for a future build) must still parse,
+        while geometry-invalid garbage must be rejected."""
+        rows = [(_row(1, b"alpha"), False), (_row(2, b"beta"), False)]
+        for shift in (28, 40):                     # never-observed values
+            page = _kes_page(rows, shift=shift)
+            p = Page(page)
+            self.assertEqual(shift, p.shift)
+            self.assertEqual(2, len(p.items))
+            self.assertEqual(2, len(p.tuples(include_deleted=True)))
+        # a block-sized garbage field that fails geometry must not be
+        # mistaken for a KES header
+        page = bytearray(_kes_page(rows, shift=30))
+        struct.pack_into("<H", page, 42, 8300)     # lower > upper
+        with self.assertRaises(PageError):
+            Page(bytes(page))
+
+    def test_kes_itemid_encoding_is_chosen_per_page(self):
+        """The itemid field order swapped between builds - the parser must
+        pick the geometry-valid encoding per page, not per build list."""
+        rows = [(_row(1, b"one"), False), (_row(2, b"two"), False)]
+        p_v9r3 = Page(_kes_page(rows, shift=30))
+        p_v9r1 = Page(_kes_page(rows, shift=32, swap_itemid=True))
+        for p in (p_v9r3, p_v9r1):
+            live = p.tuples(include_deleted=True)
+            self.assertEqual(2, len(live))
+            ids = {struct.unpack_from("<i", t["tuple"].raw, 23)[0]
+                   for t in live}
+            self.assertEqual({1, 2}, ids)
 
 
 if __name__ == "__main__":                             # pragma: no cover

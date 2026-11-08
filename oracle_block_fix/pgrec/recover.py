@@ -17,22 +17,10 @@ from typing import Any, Dict, List, Optional
 
 from pgrec import types as T
 from pgrec.catalog import Catalog, Table
-from pgrec.pages import (BLOCKSZ, PAGE_HEADER_SZ, HeapTuple, Page,
-                         PageError)
-from pgrec.pages import (BLOCKSZ, HEAP_HASEXTERNAL, Page, PageError,
-                         iter_pages)
+from pgrec.pages import (BLOCKSZ, HEAP_HASEXTERNAL, PAGE_HEADER_SZ,
+                         HeapTuple, Page, PageError, iter_pages)
 
 TOAST_MAX_CHUNK_DATA = 1996          # (8192 - 176) / 4 rounded per src
-
-
-def _align_up(off: int, align: str) -> int:
-    if align == "i":
-        return (off + 3) & ~3
-    if align == "d":
-        return (off + 7) & ~7
-    if align == "s":
-        return (off + 1) & ~1
-    return off
 
 
 class RowDecoder:
@@ -81,7 +69,8 @@ class RowDecoder:
         typid = T.semantic_oid(col.typid)
         if typid == T.T_NUMERIC:
             return T.decode_numeric(payload)
-        if typid in (T.T_TEXT, T.T_VARCHAR, T.T_JSON, T.T_NAME, T.T_CHAR):
+        if typid in (T.T_TEXT, T.T_VARCHAR, T.T_JSON, T.T_NAME, T.T_CHAR,
+                     T.T_BPCHAR):
             return T._text(payload)
         if typid == T.T_BYTEA:
             return "\\x" + payload.hex()

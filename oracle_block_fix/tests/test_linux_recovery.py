@@ -408,5 +408,57 @@ class TestSafety(unittest.TestCase):
             shutil.rmtree(d, ignore_errors=True)
 
 
+class TestJbd2DescriptorLayout(unittest.TestCase):
+    """JBD2 descriptor tags: the engine flag bits and the UUID placement are
+    environment variables (kernel / mkfs / checksum features).  Parsing must
+    be geometry-driven and work for every layout, not tuned to one image."""
+
+    TAGS = [(276, 0), (2, 2), (293, 2), (292, 2), (4388, 2), (261, 10)]
+
+    def setUp(self):
+        # no real image needed: only filesystem geometry is consulted
+        self.u = object.__new__(Ext4Undelete)
+        self.u.s_blocks_count = 163840
+        self.u.block_size = 1024
+
+    @staticmethod
+    def _descriptor(tags, tag_size, layout):
+        import struct
+        buf = bytearray(1024)
+        struct.pack_into(">III", buf, 0, Ext4Undelete.JBD2_MAGIC,
+                         Ext4Undelete.JFS_DESCRIPTOR, 7)
+        off = 12
+        if layout == "after_header":
+            off += Ext4Undelete.JBD2_UUID_BYTES
+        for i, (bn, flags) in enumerate(tags):
+            struct.pack_into(">II", buf, off, bn, flags)
+            off += tag_size
+            if (layout == "after_first_tag" and i == 0
+                    and not (flags & Ext4Undelete.JBD2_FLAG_SAME_UUID)):
+                off += Ext4Undelete.JBD2_UUID_BYTES
+        return bytes(buf)
+
+    def test_flag_bits_match_kernel(self):
+        self.assertEqual(Ext4Undelete.JBD2_FLAG_ESCAPE, 0x1)
+        self.assertEqual(Ext4Undelete.JBD2_FLAG_SAME_UUID, 0x2)
+        self.assertEqual(Ext4Undelete.JBD2_FLAG_DELETED, 0x4)
+        self.assertEqual(Ext4Undelete.JBD2_FLAG_LAST, 0x8)
+
+    def test_uuid_layouts_and_tag_sizes(self):
+        for tag_size in (8, 12, 16):
+            for layout in ("none", "after_header", "after_first_tag"):
+                with self.subTest(tag_size=tag_size, layout=layout):
+                    parsed = self.u._parse_desc_tags(
+                        self._descriptor(self.TAGS, tag_size, layout),
+                        tag_size)
+                    self.assertEqual(parsed, self.TAGS)
+
+    def test_last_tag_terminates(self):
+        buf = bytearray(self._descriptor(self.TAGS, 12, "after_first_tag"))
+        # trailing bytes that merely look like tags must be ignored
+        buf[200:212] = b"\x01\x02\x03\x04" + b"\x00" * 8
+        self.assertEqual(self.u._parse_desc_tags(bytes(buf), 12), self.TAGS)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

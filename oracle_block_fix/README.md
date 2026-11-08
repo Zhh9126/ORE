@@ -9,19 +9,17 @@
 > （工程目录沿用历史名 `oracle_block_fix`，产品名 **AIDBM**，CLI 入口 `aidbm`）
 
 | 项 | 说明 |
-|
+|---|---|
+| 产品 | **AIDBM 多引擎数据恢复平台**（oracle_block_fix 引擎集） |
+| 版本 | **v2.2.3**（`python oracle_block_fix.py version` 查看） |
+| 形态 | CLI 命令行 + Web 界面（同一套内核）；离线可构建自包含**单文件** `dist/aidbm` |
+| 依赖 | 运行时**仅标准库、零第三方依赖**；源码已在 Python 3.9 / 3.11 / 3.14 完成全量回归，自包含包内置 Python 3.14.3 |
+| 平台 | Linux 实测 **CentOS 7 / Oracle Linux 8.8 / 麒麟 V10** 全量通过；Windows 本轮未真机验证，且 ext4/XFS 恢复为 Linux 专用 |
+| 支持对象 | Oracle（9i–23ai，4K/8K/16K/32K，大小端）、MySQL/InnoDB（5.6–8.x）、PostgreSQL（9.5–17）、达梦 DM8、金仓 KingBase V9、ext4 + XFS 文件系统；**代码声明的支持面不等于已实测**，真机版本见 §18 与 `docs/recovery_report.md` |
+| 质量基线 | **580 个自动化测试全绿**（skipped=10 环境项；含真实实例 e2e，见 §18） |
+| 取证特性 | 分析/雕刻过程对源介质**只读**（已用镜像 md5 前后比对验证） |
 
 > 📖 **授权激活操作手册**（机器码获取 / 激活 / 签发 / 续期 / 特性矩阵 / 故障排查）：见 [`docs/LICENSING_GUIDE.md`](docs/LICENSING_GUIDE.md)
-
----|---|
-| 产品 | **AIDBM 多引擎数据恢复平台**（oracle_block_fix 引擎集） |
-| 版本 | **v2.1**（`python oracle_block_fix.py version` 查看） |
-| 形态 | CLI 命令行 + Web 界面（同一套内核），可打包为**单文件** |
-| 依赖 | **仅 Python 3.8+ 标准库**，零第三方运行时依赖，现场无需联网/装包 |
-| 平台 | Windows / Linux 行为一致；Linux 实测 **CentOS 7 / RHEL 8.8 / 麒麟 V10** 全量通过 |
-| 支持对象 | Oracle（9i–23ai，4K/8K/16K/32K，大小端）、MySQL/InnoDB（5.6–8.4）、PostgreSQL（9.5–17）、达梦 DM8/DM9、（预览）金仓 KingBase V9、ext4 + XFS 文件系统 |
-| 质量基线 | **438 个自动化测试全绿**（1 skip 环境项；含真实实例 e2e，见 §18） |
-| 取证特性 | 分析/雕刻过程对源介质**只读**（已用镜像 md5 前后比对验证） |
 
 ---
 
@@ -67,12 +65,16 @@ AIDBM 针对上述两个现实约束设计：
 
 - **零备份恢复**：不依赖 RMAN / 全备 / 归档。直接从损坏的数据文件、残存的数据块、extent 映射、
   InnoDB 页面或裸磁盘镜像中重建数据。
-- **事后投送**：零第三方依赖，可打成 **0.56 MB 单文件**，拷入 U 盘即可运行；工具、输出均置于
-  **外部介质**，对故障盘只读取证（已验证雕刻前后故障盘 md5 不变）。
+- **事后投送**：零第三方运行时依赖，两种单文件形态 —— stdlib `zipapp` `.pyz` **0.56 MB**
+  （需目标机已有 Python，见 §9；早期实测，本轮未重新构建复验）；离线构建的 PyInstaller
+  自包含 `dist/aidbm` **68 MB**（内置 Python 3.14.3，授权/审计/DM 核心经 Cython 编译，
+  目标机免装 Python；本轮已 scp 到 170/171 实测）。拷入 U 盘或 scp 到内网主机即可运行；
+  工具、输出均置于 **外部介质**，对故障盘只读取证（真机复验源文件 md5 前后未变）。
 - **离线 + 在线**：既支持卸载/冷拷贝后的离线取证，也支持**不卸载盘直接在线扫描块设备**恢复。
 
-本文所有能力声明均附**可复现的实测证据**：15 项故障演练（注入真实故障 → 执行恢复 → 校验数据）
-与 438 项自动化测试，全部通过（v2.2 基线）。
+标注为「实测」的能力均附**可复现的实测证据**：故障演练（注入真实故障 → 执行恢复 → 校验数据）、
+170/171 内网逐能力矩阵与 **612 项自动化测试**（skipped=10），全部通过（v2.2k+++++++ 基线）；
+未测项（真实 ASM 盘、需外网的 `kb update`）在 §19 明确标注。
 
 ## 2. 行业现实：没有备份才是常态
 
@@ -205,14 +207,15 @@ KES 专属适配（对上层命令完全透明）：WAL magic `0xD101`、heap rm
 | **误删（DELETE）行恢复**（被删行原值 + DELETE 事件标记，含 numeric/中文） | `pgwal --rnode 1663,<db>,<rel>` | ✅ 真机 7/7 字节精确 |
 | **TRUNCATE 恢复**（TRUNCATE 换 relfilenode，按旧 rnode 提取） | `pgwal --rnode <旧rnode>` | ✅ 真机 3/3 字节精确 |
 | **DROP 恢复**（表删除后字典无记录 → 全段扫描按值定位） | `pgwal`（不带 --rnode） | ✅ 真机 3/3 字节精确 |
-| 目录诊断 / 版本识别（V8=PG12 / V9=PG14 档） | `pgtables` `kbdiagnose` | ✅ |
+| 目录诊断 / 版本精确识别（V9R3=PG12.1，按真实例 `pg_type` 校准） | `pgtables` `kbdiagnose` | ✅ 真机 |
 | 数据目录离线恢复（复用 PG 引擎） | `pgrecover --pgdata <KES data>` | ✅（标准页） |
-| 页级离线恢复（BMJ 安全版页头） | `kbrecover` | ⚠️ 页头逆向中 |
+| 页级离线恢复（KES 安全页 30/32 字节头位移、itemid 双编码自适应） | `kbrecover` / `pgcarve` | ✅ 真机 FPI 8/8、离线页×WAL 交叉 5/5；`pgcarve` 位移页 raw 取证 38 页 / 851 行 |
 | Web 界面（kbdiagnose/kbtables/kbrecover/kbwal 页面） | `aidbm web` | ✅ |
 
-实测基线：真机 V009R003C011（麒麟 V10）。
+实测基线：真机 V009R003C011（137/171，WAL 挖掘 + COPY 行提取 + numeric 逐分精确）、
+V9R1C1B30（170，FPI 8/8、离线页×WAL 交叉 5/5 含中文）；SM4 整库 TDE 实例如实拒绝。
 
-### 4.5 达梦 DM8 / DM9
+### 4.5 达梦 DM8（DM9 未验证）
 
 | 能力 | 命令 | 无备份可用 |
 |---|---|---|
@@ -222,10 +225,15 @@ KES 专属适配（对上层命令完全透明）：WAL magic `0xD101`、heap rm
 | 删除行恢复（数据物理保留，trx roll 指针判删除） | `dmrecover ... ALL` | ✅ 5/5 含删除行 |
 | LOB 页识别 / 大字段 | `dmscan` | ✅ |
 | CSV / SQL 导出 | `dmrecover --format sql` | ✅ |
+| **离线 SYSTEM.DBF 字典表目录**（可疑布局标 `SUSPECT`） | `dmtables <SYSTEM.DBF>` | ✅ 171 真机 259 objects / 15 tables |
+| **字典联表恢复**（免手写 `COLS=`） | `dmrecover ... DICT=<SYSTEM.DBF> TABLE=<T>` | ✅ 真机 |
+| **按段自动归属字典表**（置信度 + `seg<id>` 分段文件） | `dmrecover ... DICT=... AUTO=1` | ✅ 171 真机 1675 行 / 28 个分段文件 |
 | Cython 编译引擎（防反编译，随离线包分发） | 打包内置 | ✅ |
 
-实测基线：真机 DM8（麒麟 V10，32K 页 MAIN.DBF）——活行 3/3 字节精确 + 快照 5/5 含删除行。
-GaussDB / openGauss（PG 内核衍生）：设计支持，复用 PostgreSQL 引擎，待真机验证（预览）。
+实测基线：真机 DM8（麒麟 V10，32K 页 MAIN.DBF）——活行 3/3 字节精确 + 快照 5/5 含删除行；
+170/171 真实 SYSTEM.DBF 32768B / 2368 页 / 30275 行含 211 删除。字典为字节启发式重建，
+误归属布局见 §19。
+GaussDB / openGauss（PG 内核衍生）：仅设计层面复用 PostgreSQL 引擎，**未真机验证，不列为实现能力**。
 
 ### 4.6 文件系统层（Linux ext4 + XFS 误删）
 
@@ -391,11 +399,14 @@ GaussDB / openGauss（PG 内核衍生）：设计支持，复用 PostgreSQL 引�
 
 ### 9.1 三种形态
 
+本轮 170/171 内网真机部署采用的是 `build_offline.sh` 生成的 **68 MB 自包含包**；
+`zipapp` 与源码目录的体积为早期实测，本轮未重新构建复验，据此只作形态说明。
+
 | 形态 | 体积 | 目标机需 Python | 现场装包 | 适用 |
 |---|---|---|---|---|
-| 源码目录 | 0.6 MB / 43 文件 | 是 | 否 | 常规投送 |
-| **`zipapp` 单文件 `.pyz`** | **0.56 MB / 1 文件** | 是 | **否（stdlib 现场打包）** | **推荐，最快** |
-| PyInstaller 单文件 | ~10 MB | **否** | 否（须**提前**构建） | 目标机没有 Python |
+| 源码目录 | 8.8 MB / 223 文件（本轮源码包实测） | 是（3.9 / 3.11 / 3.14 已回归） | 否 | 常规投送 |
+| `zipapp` 单文件 `.pyz` | 0.56 MB / 1 文件（早期实测，本轮未复验） | 是 | 否（stdlib 现场打包） | 有 Python 的轻量投送 |
+| **PyInstaller 自包含 `dist/aidbm`** | **68 MB / 1 文件（本轮实测）** | **否（内置 Python 3.14.3）** | 否（须离线提前构建） | **内网无 Python 主机；本轮 170/171 实测即此形态** |
 
 ### 9.2 现场打包单文件（无需联网、无需 pip）
 
@@ -780,9 +791,375 @@ python oracle_block_fix.py kb export --out x.json   # 导出内置签名作样�
 | 2 | 参数错误 |
 | 3 | 保护拒绝（未 FORCE / 交互取消） |
 
+### 13.17 离线无字典命令补充（v2.2i）
+
+只剩冷数据文件 / 磁盘残片（无实例、无备份、无日志、无字典）时的降级路径，全部只读，
+输出写到 `OUTPUT=` / `--out` 指定位置。`aidbm` 即 `python oracle_block_fix.py` 或
+自包含包 `./dist/aidbm` 的 CLI 入口。**原始取证模式不推断列边界与类型，产出不可直接导入**。
+
+```bash
+# DM8：离线 SYSTEM.DBF 字典
+aidbm dmtables SYSTEM.DBF [--json]                       # 表目录，可疑布局标 SUSPECT
+aidbm dmrecover MAIN.DBF DICT=SYSTEM.DBF TABLE=EMP OUTPUT=out.csv
+aidbm dmrecover MAIN.DBF DICT=SYSTEM.DBF AUTO=1 OUTPUT=out
+#   AUTO=1 按页头 storage id 归属字典表，输出 out.seg<id>.<表名>.csv + 置信度
+#   既无 COLS 也无 DICT -> rc=2 并给出指引（保护路径）
+
+# PG / KES：无 catalog、无 COLS 的原始元组取证
+aidbm pgcarve <dev|img> --out raw.csv [--align 1]
+#   CSV: _page,_page_offset,_offset,_state,_natts,_length,_text,_hex
+
+# MySQL：无 SDI、无 COLS 的原始记录取证
+aidbm myscan <t.ibd> RAW=1 OUT=raw.csv [ALL=1]
+#   CSV: _page,_origin,_heap_no,_deleted,_format,_length,_text,_hex
+
+# Oracle：无 SYSTEM.dbf / 无 OBJ / 无 NAME 的全表块卸载
+aidbm unload table <file.dbf> ALL=1 OUTPUT=all.csv
+#   CSV: ROWID,COL_0..COL_n,_OBJD（不声称表名/列名/类型）
+```
+
+171 内网真机五库复验（源文件 md5 全程未变）：DM `AUTO=1` 1675 行 / 28 个独立分段文件、
+PG raw 413 行、KES raw 851 行（修复前 `pages_hit=0`）、MySQL `RAW=1` 10000 条、
+Oracle `ALL=1` 267 行；全量回归 481/481（v2.2i 时点）。证据与缺陷修复记录见
+`docs/recovery_report.md` v2.2i 章节；边界见 §19。
+
+### 13.18 Oracle 无 SYSTEM 字典工作流参数（v2.2j）
+
+SYSTEM 全丢、只剩业务 `.dbf` + 建表语句时的完整链路。全部只读，输出写到
+`OUTPUT=` / `OUT=` 指定位置。
+
+```bash
+# 1. 目录盘点：按文件头 kcvfh 识别，不按扩展名
+aidbm info <镜像目录>
+#    file# / name / tablespace / blksz / path；出现 SYSTEM 会提示改走字典路径
+
+# 2.（可选）控制文件清单 vs 磁盘实存
+aidbm ctl parse <control01.ctl> DIR=<镜像目录>
+#    MISSING（清单有、磁盘无）/ EXTRA（磁盘有、清单无）
+
+# 3. 盲扫分段：按 dataobj# 登记 段号/块数/行数/列数/样本/NO_ROWS
+aidbm unload table <file.dbf> ALL=1 SEGMENTS=1 OUTPUT=all.csv
+#    -> all.segments.csv + all.samples.csv（每段 5 行样本）
+
+# 4. 用建表语句精确解码某一段（填数字 dataobj#，不填表名）
+aidbm unload table <file.dbf> OBJ=90751 DDL=<table.sql> \
+       CHARSET=ZHS16GBK BLOBMAX=64 OUTPUT=t.csv
+#    或手写列名：COLS=ID,CUR_ADDR,SCHOOL
+#    或手工类型码（Oracle 内部码）：TYPES=2,1,1,12
+
+# 5. 全量导出 + 回灌
+aidbm unload table <file.dbf> OBJ=90751 DDL=<table.sql> \
+       FORMAT=sqlldr OUTPUT=t.csv      # .dat + .ctl，含 TRAILING NULLCOLS
+```
+
+`DDL=` 解析标准 `CREATE TABLE`（引号列名、schema 前缀、`VARCHAR2(400)` /
+`NUMBER(19,2)` / `TIMESTAMP WITH LOCAL TIME ZONE`、表级约束跳过），把列名映射到
+Oracle 内部类型码：NUMBER=2、VARCHAR2=1、CHAR=96、DATE=12、TIMESTAMP=180/181/231、
+CLOB=112、BLOB=113、RAW=23、LONG RAW=24、BINARY_FLOAT=100、BINARY_DOUBLE=101、
+INTERVAL YM=182、INTERVAL DS=183（后四类由 133 真机 11g 校准，见 §13.21）。
+XMLTYPE 等仍不支持的类型回落自动探测并逐列警告，不声称精确。`COLS=` / `TYPES=` 可分别覆盖
+列名与类型码；`DDL` 中无列定义或 `CHARSET=` 未知名都会明确报错而不是静默继续。
+
+行内列数与 DDL 列数不一致时会打印 `WARNING: ... column count different`，
+短行补空、长行保留，必须用主键/样本人工复核后才能导入。
+
+171 真机 `users01.dbf` 复验：`info <目录>` 在 11 个混合文件中按头识别 1 个业务
+`.dbf`；`SEGMENTS=1` 登记 **19 个段 / 267 行**（含 78 列段）；`OBJ=63385` 用 4 列
+DDL 精确解码；`CHARSET=ZHS16GBK` 强制生效、未知字符集 rc=2 拒绝；`.ctl` 含
+`TRAILING NULLCOLS`；源文件 md5 未变。证据 `171:/opt/aidbm_test/out/v22j_run.log`。
+171 无控制文件，`ctl parse DIR=` 只有合成回归用例覆盖。全量回归 496/496（skipped=10）。
+
+### 13.19 Web/CLI 双入口与工作流补齐（v2.2k）
+
+**架构**：`core/dual.py` 的 `DUAL` 注册表是唯一契约，每条能力登记
+`(id, engine, cli, web, func)`；CLI `aidbm dual` 与 Web `POST /api/dual`
+都调用 `core.dual.invoke()` —— 它构造一个 `SimpleNamespace`、执行
+`cli.handlers.<func>` 并捕获 stdout。两侧共用同一个函数，因此不可能出现
+「Web 有、CLI 没有」或「同一参数两边解码不同」。`aidbm dual list` /
+`POST /api/dual/list` 输出对照表；`aidbm admin parity` /
+`POST /api/dual/parity` 校验两侧都真实存在，要求 `missing=[]`。
+当前 **94 项能力：74 个专用 Web 端点 + 20 个经通用桥可达**。
+
+```bash
+# CLI 侧
+aidbm dual list                                   # 对照表 + 一致性自检
+aidbm dual oracle.unload.table FILE=u.dbf OBJ=90751 DDL=t.sql CHARSET=ZHS16GBK
+aidbm admin audit|license|instances|jobs|parity  # Web 管理能力的 CLI 镜像
+aidbm admin web PATH=/api/oracle/workflow "ARGS=FILE=u.dbf OBJ=90751 PREVIEW=1"
+aidbm workflow FILE=u.dbf OBJ=90751 DDL=t.sql PREVIEW=1     # 纯预览，不写盘
+aidbm workflow FILE=u.dbf MATCH=1 DDLS=t1.sql,t2.sql         # 按列数建议表名
+aidbm workflow FILE=u.dbf OBJ=90751 FORMAT=json OUTPUT=r.csv # JSON 证据导出
+aidbm kbtables --pgdata /opt/Kingbase/ES/V9/data  # 金仓 CLI 别名（对齐 /api/kb/*）
+
+# Web 侧（POST，x-www-form-urlencoded）
+POST /api/dual            cmd=fs.carve&file=/dev/sdb1&OUT=/rec
+POST /api/dual/list       能力对照表
+POST /api/dual/parity     一致性自检
+POST /api/info            file=<目录或文件>        目录按 kcvfh 盘点
+POST /api/recover-any     TARGET=...&PROBE_ONLY=1  统一调度探针
+POST /api/oracle/workflow FILE=...&OBJ=...&PREVIEW=1
+POST /api/dm/fixredo      file=...&APPLY=1
+```
+
+**Web 侧补齐的既有能力参数**（之前被硬挡或缺失）：
+
+| 端点 | 补齐内容 |
+|---|---|
+| `/api/unload` | `DDL= / COLS= / CHARSET= / BLOBMAX= / SEGMENTS= / ALL=`（走 `cmd_unload_*`，与 CLI 同一 handler） |
+| `/api/ctl` | `DIR=` 控制文件清单 vs 磁盘实存 MISSING/EXTRA |
+| `/api/mysql/scan` | `RAW=1` 原始记录字节取证 |
+| `/api/pg/carve` | 省略 `cols` = 原始元组取证模式，新增 `align` |
+| `/api/dm/recover` | `AUTO=1 / DICT= / LAYOUT= / CHARSET=`（走 `cmd_dmrecover`） |
+
+**Web UI** 新增「双入口」导航组 6 张卡片：能力对照表、一致性自检、通用命令台、
+目录盘点、统一恢复调度、Oracle 无字典直挖工作流；原有控制文件/MySQL 预览/
+PG 雕刻/达梦挖掘卡片补齐上述参数。
+
+**对照 pgder 文章剩余三项缺口，均做成双入口**：
+
+- `FORMAT=json|txt`：`Unloader.FORMATS` 扩为 `csv/sqlldr/json/txt`；
+  `workflow FORMAT=json` 或 `unload ... FORMAT=json` 均可导出（JSON 数组，
+  每行 header→value；TXT 为 tab 分隔并转义）。
+- `PREVIEW=1`：`Unloader.collect()` 只收集行不写盘，`workflow PREVIEW=1`
+  返回结构化 `preview`，输出 `written=false`。
+- `MATCH=1`：`workflow` 把每个段的 `cols` 与多个 DDL 的列数比对，输出
+  `UNIQUE` / `AMBIGUOUS` / `NO_MATCH` 与候选表名。**列数相等只是建议，
+  不证明表名归属**，须按主键/样本复核。
+
+`recovery/workflow.py` 为共享引擎，`cmd_workflow` 与 `handle_oracle_workflow`
+调用同一个 `run_workflow()`。全部操作对源 `.dbf` 只读。
+
+**171 真机复验**：投送包 `dist/aidbm`（68 MB，本地/远端 md5 同为 `2463f572…`）
+在 171 上由 CLI 与 Web 后端跑同一个 `users01.dbf`：`OBJ=63385` + 4 列 DDL 解出
+17 行真实数据，`PREVIEW=1` 不写盘，`SEGMENTS=1` 登记 19 段，`MATCH=1` 输出
+UNIQUE/NO_MATCH 候选；CLI 与 Web 的 JSON 产物 md5 同为 `8bb97168…`、CSV 产物
+md5 同为 `8e744dfe…`；`md5sum -c` 源文件 `OK`。Web 侧由 `aidbm admin web` 在
+同一进程内驱动 `ApiHandler`，验证 handler 语义一致，**未做浏览器登录→授权→POST
+的 HTTP 会话端到端**。逐项证据见 `docs/recovery_report.md` v2.2k 章节。
+
+### 13.19.1 持续优化（v2.2k+）
+
+「parity `ok=true`」只证明两侧都存在，不证明语义一致；下列是复验与对照输出的
+实测结果暴露出来的真实问题，均已修并配回归用例：
+
+| 发现的问题 | 处置 |
+|---|---|
+| `admin jobs` / `admin instances` / `linux-recover types` 等模式分发能力经通用桥静默跑成默认模式（前者全跑成 audit） | `invoke()` 从注册表的 CLI 命令把子命令 token 注入 `args.mode`；新增「CLI 原生 vs 桥」逐能力一致性测试，以及 argparse 全部 76 个 dest 的默认值覆盖测试防漂移 |
+| `POST /api/dual` 可绕过专用卡片的 danger 确认执行写操作 | 32 项写/破坏性能力要求 `CONFIRM=1`，`PROBE_ONLY=1` 只读探针豁免；`describe()` 暴露 `danger`，能力对照表标注并支持按 id/CLI/Web/引擎过滤 |
+| `PREVIEW=1` 会把整表序列化进 Web JSON 响应 | 默认采样 20 行，`PREVIEWLIMIT=` 可调，`preview_truncated` / `note` 如实标注 |
+| `FORMAT=json` 先构造全量 list[dict] 再 dump | 改逐行流式写，与 `json.dump(indent=2)` 字节兼容；`_collect_rows` 去掉 `final` 二次全表复制 |
+| 真机 3 个 4 列段都报 `UNIQUE → MIME_TYPES`（误导） | 同一 DDL 被多个段命中时全部降级 `AMBIGUOUS`，输出 `reason` / `shared_segments` |
+| `ARGS=` 按空格切分会切断含空格的路径 | `core.dual.parse_args_text()` 统一支持 `K=V` 与 JSON 对象，Web 通用命令台与 `aidbm admin web` 共用 |
+
+危险清单是人工保守维护：`dmfixredo` / `mypitr` / `myflash` 的写动作由显式 `APPLY`
+或执行参数开启，故不在清单内；专用 Web 端点仍靠授权 + UI 确认。清单不是完整
+安全模型，详见 §19。
+
+171 真机复验（`171:/opt/aidbm_test/out/v22k_opt/`，包 md5 `d7c7a57b…`）：修正后
+`linux-recover types` / `admin jobs` 的 CLI 原生与通用桥输出 `diff` 一致；写类能力
+经桥 rc=2 要求 `CONFIRM=1`、`PROBE_ONLY=1` 探针放行；`PREVIEWLIMIT=5` 只出 5 行并标注
+截断；流式 JSON 与改造前 md5 同为 `8bb97168…`；`MATCH=1` 由 3 个误报 UNIQUE 变为
+`5 AMBIGUOUS / 0 UNIQUE`；JSON 形式 `ARGS` 无损处理 `my ddl/` 与 `spaced path.csv`；
+源文件 md5 未变。逐项证据见 `docs/recovery_report.md` v2.2k+ 章节。
+
+### 13.20 无字典恢复能力补齐（v2.2k++）
+
+「SYSTEM 全丢、连建表语句也没有」是比 §13.18 更坏的事故现场。本轮补三处
+此前只能靠人工试错的解码能力，全部为 Web + CLI 双入口。
+
+| 能力 | 之前 | 现在 | CLI | Web |
+|---|---|---|---|---|
+| 国家字符集 | `NCHAR`/`NVARCHAR2` 被 `CHARSET=`（数据库字符集）解码，ZHS16GBK 库里的 AL16UTF16 中文变乱码 | `NCHARSET=AL16UTF16` 独立 codec；布局含 N 列而未指定时**打印警告**，保持历史行为而不猜测 | `unload table ... NCHARSET=` | `/api/unload`、`/api/oracle/workflow` 的 `NCHARSET` |
+| 无 DDL 列布局 | 必须手写 `TYPES=2,1,...` 才能读出可读值 | `INFER=1` 从**原始列字节**推断 NUMBER / DATE / TIMESTAMP / VARCHAR2 / RAW，逐列给置信度与理由，并据此解码导出 | `workflow ... INFER=1` | `/api/oracle/workflow` 的 `INFER` |
+| 段→表归属 | 只比列数；共享 DDL 时全部 `AMBIGUOUS`，无任何区分信息 | 增加「推断类型 vs DDL 类型」吻合度 `type_agreement`；同一 DDL 的多个竞争段中若只有一个严格最高分，标 `preferred`（状态仍 AMBIGUOUS） | `workflow MATCH=1 INFER=1` | 同参数 |
+
+```bash
+# 连 DDL 都没有：按字节形状推断列类型并直接导出
+aidbm workflow FILE=u.dbf OBJ=63385 INFER=1 PREVIEW=1
+aidbm workflow FILE=u.dbf OBJ=63385 INFER=1 FORMAT=json OUTPUT=r.csv
+# 有 DDL、库里有 NCHAR/NVARCHAR2
+aidbm unload table u.dbf OBJ=63385 DDL=t.sql \
+       CHARSET=ZHS16GBK NCHARSET=AL16UTF16 OUTPUT=t.csv
+# 段归属：列数 + 类型形状双重证据
+aidbm workflow FILE=u.dbf MATCH=1 INFER=1 DDLS=t1.sql,t2.sql
+```
+
+推断规则（`recovery/layout_infer.py`）刻意保守：可打印 ASCII 优先判文本
+（避免把 `b"123"` 当成负数 NUMBER 的指数）；7 字节 DATE 与 7+4 字节 TIMESTAMP
+按结构优先；inline LOB 形状与混合二进制留在 AUTO，不猜 CLOB/BLOB；NULL 不参与
+计数；每列输出 `confidence` 与 `reason`。样本取单块行片，**链式行不重组**，
+显式 `DDL=` / `TYPES=` 永远优先于推断。BINARY_FLOAT/BINARY_DOUBLE/INTERVAL 当时
+缺真机字节证据，已在 §13.21 用 133 的 11.2.0.4 校准；`INFER=1` 仍不猜固定宽度
+二进制（保持 RAW hex），须显式 `DDL=` / `TYPES=` 才能精确解码。
+
+171 真机复验（`171:/opt/aidbm_test/out/v22k_recover/`，包 md5 `b2826904…`）：
+`INFER=1` 一次扫描 19 段，`OBJ=63385` 的 4 列全部推为 VARCHAR2（0.85），与已知
+DDL 一致；无 DDL 导出与显式 DDL 导出去掉表头后 `diff` 为 `VALUES_SAME`；标准 DDL
+路径 JSON md5 与改造前同为 `8bb97168…`（零回归）；`MATCH=1 INFER=1` 对 3 个 4 列段
+给出 `1.00 / 0.75 / 0.50`，1.00 的 63385 正是真机已确认归属的段；`NCHARSET=` 的
+CLI/Web CSV md5 同为 `8e744dfe…`；源文件 md5 未变。逐项证据见
+`docs/recovery_report.md` v2.2k++ 章节。
+
+### 13.21 133 真机 11g 字节校准（v2.2k+++）
+
+此前 BINARY_FLOAT / BINARY_DOUBLE / INTERVAL 不敢实现，理由是「没有真机字节证据」。
+核对 `/etc/hosts` 后发现**本机就是 133**（`ora133` = `192.168.220.133`），运行着
+11.2.0.4 `ORCL11G`（`ZHS16GBK` + `AL16UTF16`，1521 在听），无需绕到 171 的 19c。
+在隔离表空间 `ORE_CAL_TS` 建 `ORE_CAL_TYPES` 写入 4 行可控值，checkpoint 后拷出
+`ore_cal01.dbf`，用 `DUMP(col,1016)` 与块 132 的 row piece 三方对照。**SQL 真值 ↔
+DUMP ↔ 块内字节逐字节一致。**
+
+| 类型 | 磁盘 type# | 长度 | 真机字节（例） | 编码 |
+|---|---|---|---|---|
+| `BINARY_FLOAT` | 100 | 4 | `bf c0 00 00` = 1.5 | 非负：IEEE754 最高位置 1；负：按位取反 |
+| `BINARY_DOUBLE` | 101 | 8 | `c0 09 21 f9 f0 1b 86 6e` = 3.14159 | 同上（64 位） |
+| `INTERVAL YEAR TO MONTH` | 182 | 5 | `80 00 00 01 3e` = `+01-02` | u32 年加 `0x80000000` 偏移，月加 60 |
+| `INTERVAL DAY TO SECOND` | 183 | 11 | `80 00 00 01 3e 3f 40 a1 d9 50 50` = `+01 02:03:04.567890` | 日同上；时/分/秒加 60；纳秒加 `0x80000000` |
+| `NCHAR` / `NVARCHAR2` | 109 / 119 | 变长 | `4e 2d 65 87` = 中文 | **AL16UTF16 是大端**；NCHAR 空格补齐定长 |
+| in-row `CLOB` / `BLOB` | 112 / 113 | 36 + n | `00 54 ...` | 36 字节 locator，offset 26 大端 u32 长度，offset 36 载荷；CLOB 为 AL16UTF16 |
+
+> `DUMP` 对 SQL **字面量**报的是 PL/SQL 码（TIMESTAMP=187、IYM=189、IDS=190），
+> 与磁盘 type# 不同；只有**表列**的 DUMP 才能作证据（另：DUMP 的 DATE=13 / 磁盘=12）。
+
+**本轮修掉的四个真实缺陷**
+
+1. `ddl.py` 把 `BINARY_FLOAT`/`BINARY_DOUBLE` 映射为 `0`（AUTO），且未识别下划线
+   的真实写法以及 `INTERVAL ... TO ...` 的两个精度括号。
+2. `ORACLE_CHARSETS["AL16UTF16"]` 错为 `utf-16-le`；v2.2k++ 用合成的 LE 字节
+   自测，把错误假设固化进了测试。真机是 BE，另补 `AL16UTF16LE` → LE。
+3. `decode_column_value()` 把**文件头字节序**传给 TIMESTAMP 小数秒；Linux 11g
+   文件探测为 `<`，`.123456` 被解成 `.013261`。Oracle 内部标量是固定网络序。
+4. `decode_inline_lob()` 只认合成的 `[u32 len][u32 csid][data]`；真实 11g 是
+   36 字节 BASICFILE locator，此前整列回退 hex。
+
+**保守边界**：`INFER=1` 对固定 4/8/5/11 字节仍给 `RAW` + hex，并在 reason 里
+提示「可能是 BINARY_FLOAT/…，需 `DDL=`/`TYPES=`」；固定宽度二进制无法与 RAW
+可靠区分，绝不凭形状猜业务数据。out-of-row LOB 已在 §13.23 于单文件 11g BASICFILE
+范围内支持，XMLTYPE 仍未支持。
+
+**验证**：`tests/test_oracle_11g_type_bytes.py` 15 个用例（真机字节常量 + 可选
+`ORE_ORA11G_CAL_DBF` 端到端）；设置该变量后 `workflow OBJ=87970 CHARSET=ZHS16GBK
+NCHARSET=AL16UTF16 PREVIEW=1` 解出 4 行全列，与 SQL 真值逐项一致。全量 571/571 OK（v2.2k+++ 当时基线）。
+
+---
+
+### 13.22 PG16 真机字节校准（v2.2k++++）
+
+上一轮只校准了 Oracle；核对后发现**本机 133 就跑着 PG16.2 / MySQL 8 / Redis /
+MongoDB**。本节把 Oracle 那套「SQL 真值 → 元数据 → 真实页字节 → 项目自己的解码器」
+证据链复用到 PG：隔离表 `ore_pg_cal`（20 列、6 行），CHECKPOINT 后拷出堆页
+`base/5/49152`，逐列与 `psql` 真值对照。
+
+| 缺陷 | 真机字节 | 症状 → 修复 |
+|---|---|---|
+| `HeapTuple.null_bitmap()` 偏移 | `hoff=32`、真实 bitmap 在 offset 23 = `01 80 06` | 旧代码读 `hoff-nbytes` 命中对齐 padding，含 NULL 的元组**整行被判 NULL**；改为固定 offset 23（`HEAP_HASOID_OLD` 时 +4） |
+| `decode_numeric` 负 weight | `7e a3 64 00` = `-0.000001`（weight=-2） | 少补 `(-weight-1)` 组零 → `-0.010000`；已补 |
+| `char(n)` / bpchar | `61 62 20 20` = `ab  ` | OID 1042 无分支 → hex；登记 `T_BPCHAR` 并按文本解 |
+| `inet` | `02 18 c0 a8 01 0a` = `192.168.1.10/24`、`03 40 20 01 0d b8 ...` = `2001:db8::1/64` | 旧分支要求 `len==7` 且索引 `data[7]`（必越界）→ 全部 hex；按 `[family][bits][4/16 地址]` 重写，默认掩码省略 |
+| `jsonb` | 6 个真实容器，如 `01 00 00 20 \| 01 00 00 80 \| 03 00 00 00 \| 6b e5 80 bc` | 磁盘**没有 1 字节版本头**，旧解析起点偏移 1 字节产出乱码；按 4 字节容器头 `flags<<28\|count` + JEntry（对象所有 key 在前、value 在后，`typ&0x8` 表示累计结束偏移）重写，结构异常如实回退 hex |
+
+`tests/test_pg_real_bytes.py` 用上述真机字节常量 + `ORE_PG16_CAL_HEAP` 端到端
+钉死 6 行全类型解码；全量 580/580 OK。
+
+**本轮未完成**（已在 `docs/recovery_report.md` 逐项列出）：MySQL 字符集方向映射
+无字节级回归（本机实例缺 SQL 凭据）、DM `_dm_number` 无真机夹具且两条解码路径
+`utf-8`/`gbk` 不一致、KES 专属类型的其他字节路径仍待校准。Oracle out-of-row
+LOB 段页重组已在 §13.23 完成、KES `int16`(4659) 已在 §13.24 完成，均不再列为
+未完成项。
+
+---
+
+### 13.23 11g out-of-row BASICFILE LOB 真机重组（v2.2k+++++）
+
+承接 §13.22 启动的下一步。校准表 `ORE_CAL_LOB_OUT`（dataobj# 87983，
+`lob(...) store as (disable storage in row)`、chunk 8192），SQL 真值
+`CL = 5000 个 X / 3000 个 Z`、`CB = 5000 个 0x59 / 空`；副本
+`ore_cal_lob01.dbf` md5 `92fbc32a4aab4c45c4021d92b0ec1350`。
+
+| 结构 | 真机字节 | 含义 |
+|---|---|---|
+| 20 字节 locator | `005400010208800000020000000100000024d5e3` | offset 4 = `0x02` CLOB / `0x01` BLOB；offset 5 = `0x08` out-of-row（in-row 为 `0x0c`）；offset 16..19 = 4 字节 BE LOB id。**无长度、无载荷** |
+| LOB 数据块 | kcbh type `0x28`，如 block 140/141/142/156 | offset 30 = LOB id（BE u32）、offset 44 = 片序号（native u32）、offset 56 起为载荷至 `block_size-4`（8K 页 = 8132 字节/片）；CLOB 为 UTF-16 BE，末片补 `00 20`，BLOB 补 `00` |
+| LOB 索引块 | kcbh type `0x06`、ktbbh.typ=2，如 block 147/163 | 相对 4 字节 LOB id `p`：`p-31` = 末片有效字节数（u16 BE）、`p-23` 起 = 片 rdba 列表（u32 BE，`0` 结束）。总长 = `(片数-1)*8132 + 末片字节数` |
+
+`recovery/outrow_lob.py` 的 `LobResolver` 惰性扫描当前数据文件，按 LOB id
+收集 `0x28` 块、从索引取长度与片顺序，并交叉校验每个 rdba 与片序号；
+任一不一致即返回 `None`，`decode_column_value(..., lob_resolver=)` 保持
+`0x…` hex，**不靠填充猜长度**（真实值可能就以空格/NUL 结尾）。`Unloader`
+一次卸载只扫描一遍，非 LOB 表零开销。
+
+`tests/test_oracle_11g_outrow_lob.py`（13 用例）：真机 locator 常量、
+结构回归（片序/缺片/空 LOB/坏 UTF-16/`BLOBMAX`/kind 不符），以及
+`ORE_ORA11G_OUTROW_DBF` 端到端 4 个 LOB 与 SQL 真值逐项一致。
+全量 593/593 OK（本阶段基线；§13.24 后为 598/598）。
+
+**边界**：仅单数据文件、11.2.0.4 BASICFILE、LOB 索引与全部数据片在同一
+文件且完整；SECUREFILE、跨文件 LOB、索引损坏、无 `DDL=`/`TYPES=`（20 字节
+locator 不会被自动探测当业务值）仍回退 hex。
+
+---
+
+### 13.24 KES `int16`(4659) 真机字节校准（v2.2k++++++）
+
+按 §13.22 的未完成清单继续推进非 Oracle 库。171 的 KingBaseES V009R003C011
+（:54321）可经 PG 协议登录；建隔离表 `ore_kes_cal(id int, v int16)` 插入 6 行
+可控值，`pg_attribute` 元数据 `attlen=16 / attalign=d / attbyval=f / atttypid=4659`，
+`CHECKPOINT` 后只读复制堆页 `base/12896/122980`（md5
+`de59f191bc8ff25ef1062b65b203f890`）。
+
+| SQL 真值 | 真机 16 字节 datum（LE 十六进制） |
+|---|---|
+| `0` | `00000000000000000000000000000000` |
+| `1` | `01000000000000000000000000000000` |
+| `-1` | `ffffffffffffffffffffffffffffffff` |
+| `170141183460469231731687303715884105727` | `ffffffffffffffffffffffffffffff7f` |
+| `-170141183460469231731687303715884105728` | `00000000000000000000000000000080` |
+| `123456789012345678901234567890` | `d20a3f4eeee073c3f60fe98e01000000` |
+
+结论：`int16` 是 **16 字节小端有符号 128 位整数**（不是 numeric、不是 varlena）。
+此前 `KES_TYPE_NAMES` 只登记了名字，`decode_by_oid()` 没有分支，整列回退
+`\\x…` hex。新增 `T_INT16` / `decode_int16()` 与 OID 分派；短于 16 字节的
+datum 不补零凑数、保持 hex。`RowDecoder` 用真实 `align='d'` 元数据解 6 行，
+与 SQL 真值逐项一致。`tests/test_kes_int16_real_bytes.py`（5 用例，含
+`ORE_KES_INT16_HEAP` 真机堆页端到端）；全量 598/598 OK。
+
+**边界**：仅在 KES V9R3C011 的 `int16` 上校准；其他 KES 专属类型（tinyint 等）
+沿用既有路径，未逐一真机复验。MySQL / DM / Redis / MongoDB 仍未完成真机字节校准。
+
+---
+
+### 13.25 对齐专项：实现 / 文档 / 双入口一致性（v2.2k+++++++）
+
+「功能已做、但描述或入口没跟上」比缺功能更危险：使用者按文档传参却静默
+失效。本轮用只读盘点逐项定位后收敛，并把每一类漂移写成可失败的回归。
+
+| # | 不对齐点 | 修复 |
+|---|---|---|
+| 1 | `core/capabilities.py` 自称 single source of truth，却只写到 in-row LOB、KES int16 仍回退 hex、DM 示例写 `--charset utf8` 而 CLI 默认 `gbk` | 补齐 out-of-row BASICFILE LOB（含边界）、KES int16、workflow 全套参数；DM 示例改为 `CHARSET=gbk` |
+| 2 | `parity_report()` 只校验 CLI 命令 / Web 端点 / handler **是否存在**，`ok=true` 看不见参数丢失；`/api/unload` 少转发 `BLOCKS`/`SEGHD` | 转发键提为 `web.api.UNLOAD_FORWARD_KEYS` / `DM_FORWARD_KEYS` 常量并补齐；新增 `core.dual.parameter_report()`，把 `parameter_drift` / `parameters_ok` 并入 `parity_report()` |
+| 3 | DM `LAYOUT=dmdul` 的 `decode_row()` 硬编码 utf-8、无 charset 参数，而 `decode_row_real()` 用 `CHARSET=`（默认 gbk）；Web 直接扫描默认 `dmdul`，CLI 默认 `real` | `decode_row(body, cols, charset)`；`carve.py` 把同一 charset 传给两条路径；Web 直接扫描显式传 `layout=real` / `charset=gbk`；固定 `char(n)` 也统一解码为文本 |
+| 4 | MySQL `innodb.py` 按 collation 走 `decoders.decode_text`，`binlog.py` 7 处硬编码 `.decode("utf-8")`；无 `CHARSET=` 入口 | 新增 `decode_text_strict()` 共用同一 codec 表；binlog 文本/列名/JSON 标量全部改走该入口；`CHARSET=` 贯通 `binlog` / `myflash` / Web |
+| 5 | `workflow --help` 只列 8 个参数（实际 23 个）；`pgrec/recover.py` 留着与 `att_align_pointer` 语义不同的死 `_align_up` | 帮助补齐全部 `WORKFLOW_KW`；删除死函数并合并重复 import；历史报告中的「边界不变」加「该版本时点」限定 |
+
+`tests/test_alignment.py`（14 用例）覆盖：能力矩阵关键字、CLI 帮助覆盖
+`WORKFLOW_KW` 全键、参数漂移自检（含故意删掉 `NCHARSET` 后必须报错）、
+DM 两条布局 / Web 直接扫描的 gbk 中文一致、MySQL 严格与宽松解码共用
+codec 表、utf16/utf16le 字节序方向、binlog 列值按 `CHARSET=gbk` 解出中文。
+全量 612/612 OK（skipped=10）。
+
+**边界**：`parameter_report()` 目前只覆盖两条「专用 Web 端点 → CLI handler」
+桥（oracle.unload / dm.dmrecover），其余能力的参数一致性仍靠各 handler
+白名单与端点测试；MySQL binlog 的 `CHARSET=` 是 reader 级全局 codec
+（ROW 镜像不带列级 collation），不能替代 SDI/collation 推断；DM 的
+`decode_row()` 直接调用时仍保留 utf-8 默认以兼容 legacy 契约。
+
+---
+
 ## 14. Web 界面与 API
 
 统一 JSON 壳：`{"ok": bool, "code": int, "data": ..., "message": str}`。
+v2.2k 起的全部新端点、Web/CLI 双入口注册表与通用命令台见 §13.19；
+所有 `POST /api/*` 自动获得认证 + 授权 + 审计（审计中文名在 `web/server.py`）。
 
 ### 14.1 界面
 
@@ -925,7 +1302,7 @@ python oracle_block_fix.py dbv ORCL01.dbf
 ```bash
 cd oracle_block_fix
 python -m unittest discover -s tests -v
-# Ran 412 tests → OK (skipped=1)
+# Ran 580 tests → OK (skipped=10)
 ```
 
 样例数据由测试代码程序化构造，无需真实 Oracle 文件；MySQL 用例在真实 8.0 实例上运行。
@@ -961,7 +1338,7 @@ oracle_block_fix/
 ├── linux_recovery/         ext4 恢复（ext4_undelete / carve / lsof_recover / safety）
 ├── cli/                    命令行（commands / handlers / bbed）
 ├── web/                    Web（server / api / static_index）
-├── tests/                  自动化测试（438 用例，含真机 e2e）
+├── tests/                  自动化测试（580 用例，含真机 e2e）
 └── build/                  PyInstaller 双平台 spec
 ```
 
@@ -978,6 +1355,45 @@ oracle_block_fix/
 - **未落盘即删除**（无 fsync）物理上无法恢复。
 - **`info` 对损坏头**会打印 `Error:` 但退出码为 0（脚本判失败需注意）。
 - **长任务**：TB 级扫描暂不支持断点续跑（见路线图）。
+- **无字典降级**（`pgcarve` 省略 `--cols`、`myscan RAW=1`、`unload table ALL=1` 不带 `DDL=`）：
+  只输出原始行/元组字节、页偏移与属性数，**不推断列边界和类型**，产出不可
+  直接导入；拿到列布局后须用 `--cols` / `COLS=` / `DDL=` 重跑。MySQL 每页最后一条
+  记录因堆链终止使用有界字节窗口，输出列已如实标注。
+- **DM 离线字典**（`dmtables` / `DICT=`）：从 SYSTEM.DBF 字节启发式重建，
+  相邻 cluster 链可能合并成 78 列这类 `SUSPECT` 布局；`AUTO=1` 会跳过可疑
+  候选，`TABLE=` 会打印警告。`confidence` 只代表行与布局的拟合度，不代表
+  表名归属正确；生产库字典仍可能需按版本校准。
+- **KES V9 安全页**：`pgcarve` 默认 8K 网格扫描支持 30/32 字节头位移页；
+  `--align 1` 字节级预过滤按标准 PG 布局版本字节定位，对位移页不保证。
+- **PG/DM 碎片重装**：页内无全局页号，只能按偏移雕刻 + 行级 brute scan；
+  按块内标识符重装仍仅支持 Oracle rdba 与 InnoDB `FIL_PAGE_OFFSET`。
+- **Oracle DDL 绑定**（`DDL=` / `COLS=`）：DDL 不是最终版时列数不匹配会告警并
+  补空/保留长行，但工具**不判断哪一列属于哪一段**，须按 `dataobj#` + 主键/样本
+  人工复核后导入；XMLTYPE 等仍不支持的类型回落自动探测并逐列警告，不声称精确；
+  out-of-row LOB 仅在单文件 11.2.0.4 BASICFILE 且 LOB 索引完整时重组
+  （见 §13.23；SECUREFILE / 跨文件 / 索引损坏仍回退 hex）。
+- **国家字符集 / 推断布局（§13.20–13.21）**：`NCHARSET=` 不自动猜测，未给时保留
+  历史行为并告警；`AL16UTF16` 在真机是 **UTF-16 大端**，NCLOB 与 CLOB 共用类型码，
+  真实 11g in-row CLOB 载荷按 AL16UTF16 解。`INFER=1` 只按字节形状给出带置信度的
+  建议，样本取单块行片、链式行不重组，inline LOB 与混合二进制留 AUTO；固定
+  4/8/5/11 字节虽提示可能是 BINARY_FLOAT/INTERVAL，仍保持 RAW hex 不猜；
+  `MATCH=1` 的 `preferred` 只是形状提示，不证明段归属。
+- **控制文件对照**（`ctl parse DIR=`）：171 无控制文件，只有合成回归用例；
+  `info <目录>` 目录盘点已在 171 用 11 个混合文件真机验证。
+- **对照 pgder 文章剩余未实现**：SQL Server / openGauss 引擎、Oracle 归档日志挖掘、
+  原生桌面 GUI（当前是 HTTP 单页 Web 控制台）。JSON/TXT 导出、纯预览不写盘、
+  按「段列数 == DDL 列数」建议表名已在 v2.2k 补齐为 Web + CLI 双入口（§13.19），
+  列数相等只给候选，不证明表名归属。
+- **双入口边界**：94 项能力中 74 个有专用 Web 端点、20 个经 `POST /api/dual` 通用桥；
+  `--debug` 破坏性钩子（`damage1`/`damage2`/`testmarkdel`）与 `dual` 桥自身刻意不暴露
+  到 Web；`session/login/logout/upload` 是 HTTP 协议层能力，无 CLI 等价；Web 的会话/
+  授权/上传/异步任务/实例纳管/审计由 `aidbm admin` 给出 CLI 镜像。`admin web` 是同进程
+  反向桥，用于无浏览器环境校验 Web handler，**不等于** 通过 HTTP 的端到端会话测试。
+- **桥确认清单与采样边界（§13.19.1）**：32 项写/破坏性能力经通用桥需 `CONFIRM=1`
+  （`PROBE_ONLY=1` 只读探针豁免）；清单为人工保守维护，`dmfixredo`/`mypitr`/`myflash`
+  由显式 `APPLY` 把关故不在其中，专用端点仍靠授权 + UI 确认。`PREVIEW=1` 默认只采样
+  20 行（`PREVIEWLIMIT=` 可调），不是全量；`MATCH=1` 的 `UNIQUE` 只表示列数层面的
+  唯一候选，同一 DDL 被多段命中会降级 `AMBIGUOUS`。
 
 ---
 

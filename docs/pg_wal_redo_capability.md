@@ -170,3 +170,53 @@ UPDATE 如实注释带 FPI 新行。回归：test_pgrec 等 442 用例，pgrec �
 自动仲裁 PG12 系（legacy）与 PG15+ 系（modern）字段布局。金仓真机复验
 （137/170 可达时）只需重跑既有 kb_* 场景即可确认。
 
+## 第四轮：金仓真机复验（任务2 收尾，2026-11-07，170 实测）
+
+### 环境
+ora170（192.168.220.170）KES V009R001C001B0030，`-D /data/kingbase`，
+WAL 目录 `sys_wal/`，段 000000010000000000000005..09 共 5 段拉回本地。
+（137 本轮不可达；ksql 口令已轮换无法登录，复验走纯 WAL 路径。）
+
+### 真机字节发现（sys_waldump/-b 地面真值逐条钉死）
+1. **FPI 恢复从未成功过**：seg9 188 条记录 24 条 "FPI layout ambiguous"，
+   全部 FPI（pg_class×4、6999×4）restore=0。根因**不是**块引用字段序
+   （FPI 三元组本就按 xlogrecord.h 标准位于 rnode 之前，此前"KES 前置
+   三元组"系误判），而是**页签名**：KES 安全页带 30/32 字节头块，页版本
+   5，`pd_special@46/48、version@48/50`（V9R3 与 V9R1B30 间漂移 2 字节），
+   vanilla `special@16==8192` 校验拒绝每一张真实 KES 页 → exact-fit 永不
+   闭合。真值锚点：lsn 0/09000190（rec/tot 65/1797，hole 244/6460）。
+2. **rmgr 编号钉死**：`sys_waldump --rmgr=list`——Heap2=**12**、Heap=13、
+   Btree=14。旧代码 "heap2=14 候选" 是错的：14 是 Btree，其 72 条
+   INSERT_LEAF 记录曾被喂进堆载荷解析器（警告噪声来源之一）。
+3. 记录布局本身完全标准：块引用 → DATA_SHORT 标记（ff 0e）→ 打包尾
+   （图像 + 14B xl_heap_update），legacy 位语义（0x02=IS_COMPRESSED）。
+
+### 修复（pgrec/wal.py、pgrec/pages.py）
+- `_splice_hole`：页签名校验增加 KES 等价（扫描 30/32 字节头块位移，
+  special==BLCKSZ 且 version 低字节=5）——一张错误模型页永远进不了
+  行恢复。
+- `pages.py Page`：KES 位移探测 30/32 自适应（base=10+shift）；itemid
+  双编码自适应（V9R3：低16=lp_off|0x8000；V9R1B30：高16=lp_off|0x8000），
+  按几何校验（offset≥upper、off+len≤BLCKSZ）择优，槽位对齐保序。
+- KES rmgr：heap2_id 12（`_finish_record`/`_summary`/`extract_rows`
+  三处同步），Btree 记录不再进堆解析。
+
+### 端到端验收（第四轮，170 真机段）
+seg5–seg9 全量：**warnings 24→0**，FPI 恢复 **0→8/8**，rmgr 分类正确
+（insert 16 / update 16 / hot_update 4 / xact 4，Btree 不再误入）；
+pg_class FPI 页 8 元组（natts=33）变形收割 4 个 rel——用户表 t
+（oid 49171，filenode 49188 与 Storage CREATE 记录互洽）、pg_toast_49171
+及两个索引；本窗口无 pg_attribute/pg_type FPI，table_specs=0 属如实。
+回归：test_pgrec + test_kes_compat + test_kes_pages 26 用例全绿，新增
+3 用例锁定（KES 安全页 FPI 恢复+行提取、rmgr 编号、非 FPI INSERT
+numeric 等价）；全量 460 用例仅余 test_remote_mine 2 失败（另一任务
+未提交改动，与本轮无关）。2026-10-12 金仓 kb_del numeric 真值
+（100.50/200.75/300.25/400.00/500.50/600.60 全对）所依赖的非 FPI 路径
+本轮未动，等价性由 test_kes_plain_insert_keeps_numeric 锁定。
+
+### 对任务2 的结论
+numeric 小数丢失（100.50→100.00）根因链至此闭环：RowDecoder typmod/scale
+证伪（第三轮）→ PG16 记录布局漂移修复（第三轮）→ KES 真机 FPI 页签名
++ rmgr 编号收尾（本轮）。WAL 路径与离线页路径在同值上行为一致，
+"同值离线对、WAL 错"的表观差异不再存在。
+
