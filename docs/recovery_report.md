@@ -927,3 +927,170 @@ SQL 真值。
 - **DM8** `_dm_number` 无真机夹具；**KES** 除 int16 外的专属类型未复验；
   **Redis / MongoDB** 无解码模块。
 - **Oracle** SECUREFILE / 跨文件 LOB / XMLTYPE / ASM / 归档日志仍未支持。
+
+## v2.2k++++++++ 恢复结果详细台账 + 页面入口收敛
+
+### 缺陷与根因
+
+用户反馈「成功利用平台恢复的数据系统没有详细的记录」。只读盘点确认：
+`core/recovery_store.py` 只有 `base_dir()` / `new_run_dir()` / `write_text()`，
+且全仓仅 `web/api.py` 5 处调用；`cli/handlers.py` 完全不走标准化运行目录，
+靠 `OUTPUT=` 直接写盘；`core/audit.py` 的 JSONL 是**操作审计**（谁在何时做了
+什么），不含恢复数据的业务明细；`web/jobs.py` 的 `Job` 只在内存，超过 50 条
+被 `prune()` 且重启即失。因此结果文件产出后，源文件、行数、输出校验值、
+参数、任务 ID 之间没有持久关联。
+
+### 修复
+
+- `core/recovery_store.py` 升级为单一台账模块：`record_recovery()` 写
+  `<run_dir>/manifest.json` + `manifest.txt` + `<base>/ledger.jsonl`；
+  `list_records()` / `get_record()` / `summary()` 供查询；`file_info()` 采
+  path/size/mtime/行数/md5。**大证据保护**：≤64 MiB 输出全量 md5，更大只取
+  首 1 MiB 且 `md5_scope=head-1MiB`，>256 MiB 不统计行数；`_mask()` 对
+  password/passwd/pwd/token/secret/api_key/private_key/credential 打码。
+- 三条统一落账入口：CLI `run()` 的 `finally`（namespace + `KEY=VALUE`
+  展开为结构化参数）、Web `ApiHandler.handle()` 成功后的唯一钩子
+  （`LEDGER_ROUTES` 白名单，响应注入 `recovery_id` / `manifest`）、
+  `JobManager.submit()` 成功分支（在 `status=done` 之前落账，消除轮询竞态，
+  带 `job_id`）。成功才记；`PREVIEW=1` / `PROBE_ONLY=1` 记 `status=preview`
+  且不伪造输出；落盘失败只写 `ledger_error`，不中断恢复。
+- 查询与展示：`aidbm recoveries`（表格 / `--format json` / `--id` 完整明细）、
+  `POST /api/recoveries`（含 `SUMMARY=1`）、Web「总览 → 恢复记录」面板
+  （累计摘要、过滤、单笔明细弹窗、JSON 导出）与工作台首屏最近 5 条。
+- 对齐：`platform.recoveries` 登记进 `core/capabilities.py` 与 `core.dual`
+  （95 项 / 75 专用端点 + 20 通用桥）；`/api/dual` 桥接对 `ID`/`ENGINE`/
+  `ACTION` 例外放行 meta 过滤，使「注册的能力」参数真实生效；
+  `_DEFAULT_ATTRS` 补 `engine`/`status`，满足「新增 argparse dest 必须有
+  桥接默认值」的自检；`web/server.py` 审计豁免加入 `/api/recoveries`。
+
+### 页面功能项探索结论
+
+用户反馈「这个功能项在页面展示，我没看懂是什么意思，底层支持就行」。
+`web/static_index.py` 的 `双入口 · v2.2k` 是版本化的内部术语，6 个面板混入
+了两类完全不同的东西：
+
+| 分类 | 面板 | 处理 |
+|---|---|---|
+| 内部自检（用户无业务动作可做） | ① Web/CLI 能力对照表、② 双入口一致性自检、③ 通用命令台 | **从工作台导航移除**；底层 `/api/dual`、`/api/dual/list`、`/api/dual/parity` 与 `aidbm dual list` / `aidbm admin parity` 全部保留 |
+| 真实业务能力 | ④ 目录盘点、⑤ 统一恢复调度、⑥ 无字典直挖工作流 | 改名为「数据文件目录盘点 / 自动探测并规划恢复 / Oracle 无字典直挖导出」，归入新的「恢复调度」分组，端点不变 |
+
+即「底层支持就行」：不删 API、不删 CLI、不删能力注册，只移除用户看不懂的
+工作台入口，并把业务能力按动作重命名。
+
+### 验证
+
+- 新增 `tests/test_recovery_ledger.py` 14 用例：manifest 字段/校验值/脱敏、
+  大文件 head-hash、`list/get/summary` 过滤、结果提取器不把源文件当输出、
+  CLI/Web/Job 三入口落账、预览与失败不污染、`aidbm recoveries` 与
+  `/api/recoveries`、`/api/dual` 桥接过滤生效、UI 分组移除而底层路由保留。
+- 全量 `unittest discover -s tests`：**626/626 OK（skipped=14）**；
+  `aidbm admin parity`：`parity.ok=true`、`parameter_drift=[]`；
+  `read_lints` 0。
+
+### 历史回溯补录
+
+只读盘点还发现 `~/aidbm/recovery/` 下有 **153 个历史运行目录**（2026-09/10
+起，共 158 文件 / 648 KiB），都是台账功能建立之前真实恢复留下的结果，
+当时没有明细。新增 `aidbm recoveries --backfill` /
+`core.recovery_store.backfill_run_dirs()`：识别标准化目录名
+`<ts>_<engine>_...`，跳过已有 `manifest.json` 的目录与空目录，按现存文件
+登记 size / 行数 / md5，并写 `status=legacy`、`origin=backfill`、
+`rows=null`、`source_files=[]`、`params={}`；`manifest.txt` 明确说明
+「当时平台未记录源文件与参数；恢复行数未推断」。不把猜测包装成事实，
+且幂等可重复执行（`dry_run` 参数支持先看不改）。
+
+### 边界
+
+台账白名单只覆盖「产生恢复数据」的端点，诊断/授权/轮询不记；CLI handler
+只打印 stdout，CLI 记录的 `rows` 可能为空，精确行数以输出文件 `lines` 为准；
+`manifest.json` 只在标准化运行目录（或输出落在该目录下）时生成，用户显式
+`OUTPUT=/tmp/x.csv` 时仍有全局 `ledger.jsonl` 记录。
+
+---
+
+## 五库「无日志 / 无闪回 / 无备份」极端矩阵（2026-11-09）
+
+本轮按「高危操作逐一造现场 → 只留冷数据文件 → 离线恢复 → 与 SQL 真值逐行
+比对」重测。现场生成与矩阵脚本在 `testrun/extreme/`（`*_extreme.sh` +
+`run_*_matrix.py`），冷镜像在 `testrun/extreme/{pg,kes,mysql,ora,dm}/`。
+**每个现场显式排除 WAL / sys_wal / binlog / 归档 / UNDO / 备份，恢复过程不连
+实例**；MySQL 用独立隔离实例并 `skip-log-bin` 启动，171 生产库未动。
+
+| 库（真机） | 极端场景 | 结果（真值比对） |
+|---|---|---|
+| PG 16.9 | DELETE 10 + UPDATE 20 后冷堆 | 111/111 活 + 10/10 删，中文/numeric/时间戳精确 |
+| PG 16.9 | 页头毁 + 2KB 清零 | 93 行幸存（清零区物理消失，0 错行） |
+| PG 16.9 | 4K 偏移残留块 / 字节级雕刻 | 121/121（`--align 512` 与 `1` 均一致） |
+| PG 16.9 | DROP 后从 catalog 死元组重建列定义 + 残留块雕刻 | 121 行可导入 CSV，无需人工写 `COLS=` |
+| KES V9R3C011 | DELETE 10 + UPDATE 20（安全页 30B 位移） | 90/90 活 + 10/10 删 + **20/20 UPDATE 旧值** |
+| KES V9R3C011 | TRUNCATE 前镜像 / DROP 后死元组字典 / 残留块 | 120 行全对（含中文） |
+| Oracle 19c CDB | 冷 .dbf，含中文 | 100/100 |
+| Oracle 19c CDB | DELETE 后 | 90/90 活 + 10/10 删 |
+| Oracle 19c CDB | **TRUNCATE 后 / DROP PURGE 后**（旧块仍在） | 90/90 活 + 10/10 删，各 100 行 |
+| Oracle 19c CDB | 无 OBJ 盲扫 | 90/90 活（原始列值 + `_OBJD`） |
+| MySQL 8.0.46（binlog 关） | 完好 / DELETE / `mysql-recover recover` | 100/100；90/90 活 + 10/10 删 |
+| MySQL 8.0.46 | TRUNCATE 后当前 .ibd | 0 行（页被重建，如实报告）；事故前镜像 100/100 |
+| DM8 | 真实 MAIN.DBF 离线（无 rlog） | `dmscan` 10240 页 / 1,244,590 行（含 77 删除行） |
+
+### 本轮修复（均有真机字节证据）
+
+1. `pgrec/pages.py`：新增 `Page.residual_tuples()` 扫描 `[pd_lower, pd_special)`，
+   找回被 prune 清掉 line pointer 的 HOT 旧版本；`HeapTuple.lp_dead` 让
+   `LP_DEAD` 槽位在 xmax 提示位未写时仍判定为旧版本。
+2. `pgrec/recover.py`：残留行按值去重（页内搬移副本不是新行），并修正
+   `include_deleted` 语义。
+3. `pgrec/carve.py`：默认网格从 8192 真正改为 512（4K 偏移残留页由 0 → 121 行）；
+   支持目录扫描；改为「候选收集 → 按 natts 匹配数贪心选互不重叠页 → 解码」两阶段，
+   消除 KES 字节级扫描的假页遮蔽与 PG 的重复/错行；KES 位移页的版本字节
+   预过滤覆盖 nibble 4/5 与 24..64 位移。
+4. `pgrec/catalog.py`：`load_tuples(include_deleted=)` /
+   `Catalog.bootstrap(include_deleted=)` / `recover_table_layout()`，
+   **DROP TABLE 后从 pg_class/pg_attribute 死元组重建列定义**（真机 5/5 列）。
+5. `cli/handlers.py` + `cli/commands.py`：`pgrecover --carve <设备|镜像|目录>`、
+   `pgcarve --pgdata/--db/--table`，无字典也能直接产出可导入 CSV。
+6. `recovery/orchestrator.py`：`detect_file_type` 识别 `pg-heap` / `kes-heap` /
+   `dm-datafile`（DM 用 1MiB 窗口 + page_kind 预筛，32K 页 64KB 窗口不足）；
+   `recover-any` 为 PG/KES/DM 生成物理路径并分派到 `_exec_pg` / `_exec_dm`；
+   逻辑路径返回 `{"error":...}` 或 0 行时正确降级，不再把失败记为 `ok=True`；
+   `_to_file` 不再伪造 `<db-down>` 路径；修复远程探测把函数对象塞进 `file_type`。
+7. `dmrec/dict.py`：`_u16/_u32` 与截断行边界保护——真实 74MB `SYSTEM.DBF`
+   上曾 `struct.error` 直接崩溃，修复后 `dmrecover AUTO=1` 正常产出分段 CSV。
+8. `core/dual.py`：新增 CLI 参数同步进 Web 桥默认 namespace。
+9. `tests/test_extreme_no_log.py`：新增 9 个离线回归用例（LP_DEAD、残留元组、
+   512 网格、两阶段去重、natts 门控、类型识别、降级、DM 越界）。
+
+### 诚实边界（本轮再次实测）
+
+- **已覆写 / 物理不存在的字节不可恢复**。工具恢复的是「仍在盘上但断链」的数据，
+  不虚报、不猜列类型。
+- **UPDATE 前旧值**：KES V9R3 冷镜像 20/20 全对；PG16.9、Oracle 19c、
+  MySQL 8.0.46 的同一份冷镜像里旧版本已被 prune / 页内搬移复用，实测 0/20——
+  这是引擎物理行为，不是解码失败，工具如实不产出。
+- **MySQL TRUNCATE / DROP** 后当前 .ibd 为 0 行；只有事故前镜像、或文件系统层
+  残留块可用（`mycarve` / `mysql-recover droptab`）。
+- **DM8**：170 无可用 SQL 凭据，未能新造 TRUNCATE/DROP 现场；本轮只验证离线
+  `MAIN.DBF` 页/行扫描与 `SYSTEM.DBF` 字典恢复。`AUTO=1` 的 `SUSPECT` 归属
+  （confidence 不代表表名正确）仍是已知启发式边界。
+- 无字典降级（`pgcarve` 省略布局、`myscan RAW=1`、`unload ALL=1`）仍是
+  原始字节取证，产出不可直接导入。
+
+### 复现
+
+```bash
+cd /opt/ORE-master/oracle_block_fix
+python3 -m unittest discover -s tests          # 全量回归
+cd /opt/ORE-master/testrun/extreme
+python3 run_pg_matrix.py && python3 run_kes_matrix.py
+python3 run_mysql_matrix.py && python3 run_ora_matrix.py
+```
+
+现场重建：把对应 `*_extreme.sh` scp 到 171（DM 为 170）以数据库属主执行，
+再拉回 `testrun/extreme/<db>/`；脚本头部注明被排除的日志/备份目录。
+KES 脚本不内置口令，需先 `export AIDBM_TEST_PGPASSWORD=<测试机 KES 口令>`；
+Oracle 矩阵用的建表 DDL 在 `testrun/extreme/ora_t_ext.sql`（大镜像目录已被
+`.gitignore` 排除，脚本与 DDL 仍入库）。
+
+`testrun/verify_all.py` 是打包/上传前的逐项门禁：反射 CLI 全部 95+ 命令逐个
+`--help`、20 项标准能力字段与 CLI/Web 双清单、71 个 Web 路由的方法绑定与
+只读端点真实调用、五库真机矩阵、双入口一致性、授权/台账、全量 unittest，
+任一项 FAIL 即退出非零。有副作用的端点只做注册检查，绝不盲发请求。

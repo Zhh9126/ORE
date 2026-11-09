@@ -261,8 +261,10 @@ def _probe_file(t: FileTarget) -> ProbeResult:
         return r
     r.file_size = os.path.getsize(t.path)
     r.file_type = detect_file_type(t.path, t.db_kind)
-    r.db_kind = t.db_kind or ("oracle" if "oracle" in r.file_type else
-                              "mysql" if "mysql" in r.file_type else "")
+    r.db_kind = t.db_kind or {
+        "oracle-datafile": "oracle", "mysql-ibd": "mysql",
+        "pg-heap": "pg", "kes-heap": "kes",
+        "dm-datafile": "dm"}.get(r.file_type, "")
     r.detail = "%s (%d bytes, %s)" % (t.path, r.file_size, r.file_type)
     return r
 
@@ -272,25 +274,106 @@ def detect_file_type(path: str, hint: str = "") -> str:
 
     Oracle data files carry the kcvfh header at **block 1** (offset =
     block_size), not block 0 - block 0 is the OS header.  MySQL .ibd puts the
-    FSP_HDR at page 0 (offset 0).  We check both offsets."""
+    FSP_HDR at page 0 (offset 0).  PG/KES heap pages start with an 8K
+    PageHeaderData, DM data files with their own page header.  One 64 KiB
+    window covers all of these offsets (never the whole file)."""
     try:
         with open(path, "rb") as fh:
-            head = fh.read(512)
-            fh.seek(8192)
-            blk1_8k = fh.read(64)
-            fh.seek(16384)
-            blk1_16k = fh.read(64)
+            head = fh.read(65536)
     except OSError:
         return "unknown"
+    blk1_8k = head[8192:8256]
+    blk1_16k = head[16384:16448]
     if hint == "oracle" or _is_oracle_datafile(blk1_8k) or _is_oracle_datafile(blk1_16k):
         return "oracle-datafile"
     if hint == "mysql" or _is_mysql_ibd(head):
         return "mysql-ibd"
+    pg = _pg_heap_kind(head)
+    if pg:
+        return pg
     if len(head) > 1082 and head[1080:1082] == b"\x53\xEF":   # ext magic @1080
         return "ext4"
     if head[:8] == b"\x89PNG\r\n\x1a\n":
         return "png"
+    if len(head) >= 65536 and _is_dm_datafile(path):
+        return "dm-datafile"
+    # residual images / dd captures: the first surviving heap page may sit
+    # at a 4K or sector offset, behind unrelated bytes
+    if len(head) >= 8192:
+        pg = _pg_heap_kind(head, scan_offsets=True)
+        if pg:
+            return pg
     return "unknown"
+
+
+def _pg_heap_kind(head: bytes, scan_offsets: bool = False) -> str:
+    """Return 'pg-heap' / 'kes-heap' / '' from an 8K page header.
+
+    ``scan_offsets`` walks the 64 KiB window on a 512-byte grid; it runs
+    only after every other format has been ruled out, so a filesystem image
+    is never misrouted to the PG engine by a chance byte pattern.
+    """
+    import struct
+
+    def at(off: int) -> str:
+        if off + 24 > len(head):
+            return ""
+        try:
+            lower, upper, special, pv = struct.unpack_from(
+                "<H H H H", head, off + 12)
+        except struct.error:
+            return ""
+        if (pv & 0xFF) == 4 and 24 <= lower <= upper <= special <= 8192 \
+                and (upper - lower) >= 4:
+            return "pg-heap"
+        try:
+            from pgrec.pages import detect_kes_shift
+            if detect_kes_shift(head[off:off + 8192]):
+                return "kes-heap"
+        except Exception:
+            pass
+        return ""
+
+    hit = at(0)
+    if hit or not scan_offsets:
+        return hit
+    for off in range(512, min(len(head), 65536) - 8192 + 1, 512):
+        hit = at(off)
+        if hit:
+            return hit
+    return ""
+
+
+def _is_dm_datafile(path: str) -> bool:
+    """DM8 uses 32K pages, so a 64 KiB sniff window holds at most two pages -
+    too little for probe_page_size's monotonicity check.  Read a bounded 1 MiB
+    window, pre-filter on the known page_kind field at +0x14, then let the
+    real page parser arbitrate the page size (never guess from one header)."""
+    import struct
+    try:
+        from dmrec.carve import probe_page_size
+        with open(path, "rb") as fh:
+            win = fh.read(1 << 20)
+    except OSError:
+        return False
+    if len(win) < 65536:
+        return False
+    kinds = {0x14, 0x15, 0x16, 0x20, 0x22}
+    for ps in (4096, 8192, 16384, 32768):
+        hit = 0
+        for off in range(ps, len(win) - 24, ps):
+            if struct.unpack_from("<I", win, off + 0x14)[0] in kinds:
+                hit += 1
+                if hit >= 3:
+                    break
+        if hit >= 3:
+            break
+    else:
+        return False
+    try:
+        return probe_page_size(win) is not None
+    except Exception:
+        return False
 
 
 def _is_oracle_datafile(head: bytes) -> bool:
@@ -338,7 +421,7 @@ def _probe_remote(t: RemoteTarget) -> ProbeResult:
                 if st.returncode == 0:
                     r.file_exists = True
                     r.file_size = int(st.stdout.decode().strip() or 0)
-                    r.file_type = detect_file_type  # caller may pull image
+                    r.file_type = ""  # unknown until the image is pulled
         else:
             r.errors.append(out.stderr.decode("utf-8", "replace").strip()[:200])
     except (subprocess.TimeoutExpired, FileNotFoundError) as e:
@@ -402,8 +485,10 @@ def _plan_logical(t: DBConn, s: str, pr: ProbeResult) -> RecoveryPlan:
 def _plan_physical(t, s: str, pr: ProbeResult) -> RecoveryPlan:
     p = RecoveryPlan(strategy="physical")
     kind = getattr(t, "db_kind", "") or pr.db_kind
-    if not kind and isinstance(t, FileTarget):
-        kind = "oracle" if "oracle" in pr.file_type else "mysql" if "mysql" in pr.file_type else ""
+    if not kind:
+        kind = {"oracle-datafile": "oracle", "mysql-ibd": "mysql",
+                "pg-heap": "pg", "kes-heap": "kes",
+                "dm-datafile": "dm"}.get(pr.file_type, "")
     if kind == "oracle":
         if s == SCENARIO_DELETE:
             p.steps = ["unload block DELETED=yes", "dict scan (if SYS dictionary)"]
@@ -432,6 +517,21 @@ def _plan_physical(t, s: str, pr: ProbeResult) -> RecoveryPlan:
         else:
             p.steps = ["mysql-recover unload"]
         p.rationale = "mysql offline -> .ibd page-level salvage"
+    elif kind in ("pg", "kes"):
+        if s in (SCENARIO_TRUNCATE, SCENARIO_DROP, SCENARIO_WHOLE_DB):
+            p.steps = ["pgcarve (residual 8K heap pages, no WAL / no backup)",
+                       "rebuild column layout from dead catalog tuples",
+                       "decode to importable CSV (pgrecover --carve if the "
+                       "heap file was unlinked)"]
+        elif s == SCENARIO_DELETE:
+            p.steps = ["pgrecover (live + dead + residual tuples)"]
+        else:
+            p.steps = ["pgcarve (byte-level heap page salvage)"]
+        p.rationale = "%s offline -> heap page salvage (WAL not required)" % kind
+    elif kind == "dm":
+        p.steps = ["dmscan (offline page/row survey)",
+                   "dmrecover (row decode from data pages)"]
+        p.rationale = "DM offline -> data page salvage (rlog not required)"
     else:
         # filesystem / raw device
         if s in (SCENARIO_FS_UNDELETE, SCENARIO_RAW_CARVE, SCENARIO_WHOLE_DB):
@@ -479,14 +579,34 @@ def execute(target, scenario: str, outdir: str = "recovered",
         "outdir": outdir, "executed": False, "result": None,
     }
     if pl.strategy == "logical" and isinstance(target, DBConn):
-        summary["result"] = _exec_logical(target, scenario, outdir, columns, kw)
+        r = _exec_logical(target, scenario, outdir, columns, kw)
+        summary["result"] = r
         summary["executed"] = True
-        if summary["result"] is None and pl.fallback:
-            summary["fallback_used"] = True
-            summary["result"] = _exec_physical(_to_file(target), scenario, outdir, columns, kw)
+        # A logical path that returns {"error": ...} or 0 rows (no binlog,
+        # UNDO expired, no backup) is a FAILURE, not a success: fall back to
+        # physical salvage instead of silently reporting "recovered".
+        failed = r is None or (isinstance(r, dict) and
+                               bool(r.get("error") or r.get("rows") == 0))
+        if failed and pl.fallback:
+            ft = _to_file(target)
+            if ft is None:
+                summary["fallback_error"] = (
+                    "logical path unavailable and no datafile path derivable "
+                    "from a connection string; pass the .dbf/.ibd/heap file "
+                    "as the target for physical salvage")
+            else:
+                summary["fallback_used"] = True
+                summary["result"] = _exec_physical(
+                    ft, scenario, outdir, columns, kw)
     elif pl.strategy == "physical":
         ft = target if isinstance(target, FileTarget) else _to_file(target)
-        summary["result"] = _exec_physical(ft, scenario, outdir, columns, kw)
+        if ft is None:
+            summary["result"] = {"error":
+                                 "physical salvage needs the datafile path; "
+                                 "a DB connection string is not a file"}
+        else:
+            summary["result"] = _exec_physical(
+                ft, scenario, outdir, columns, kw)
         summary["executed"] = True
     elif pl.strategy == "remote-image":
         summary["result"] = _exec_remote(target, scenario, outdir, columns, kw)
@@ -494,10 +614,16 @@ def execute(target, scenario: str, outdir: str = "recovered",
     return summary
 
 
-def _to_file(t) -> FileTarget:
+def _to_file(t) -> Optional[FileTarget]:
+    """A DB connection string does NOT contain a datafile path.
+
+    Inventing ``<db-down>`` used to make the physical fallback fail in a
+    confusing way (and the caller still logged ok=True).  Return None so the
+    orchestrator can say exactly what the operator must supply.
+    """
     if isinstance(t, FileTarget):
         return t
-    return FileTarget(path="<db-down>", kind=KIND_FILE)
+    return None
 
 
 def _exec_logical(t: DBConn, s: str, out: str, cols: str, kw) -> Optional[Dict]:
@@ -717,6 +843,11 @@ def _exec_physical(ft: FileTarget, s: str, out: str, cols: str, kw) -> Optional[
             return _exec_oracle(ft, s, out, cols, kw)
         if "mysql" in ftype:
             return _exec_mysql(ft, s, out, cols, kw)
+        if ftype in ("pg-heap", "kes-heap") or \
+                str(ft.db_kind) in ("pg", "kes"):
+            return _exec_pg(ft, s, out, cols, kw)
+        if ftype == "dm-datafile" or str(ft.db_kind) == "dm":
+            return _exec_dm(ft, s, out, cols, kw)
         return _exec_carve(ft, s, out, kw)
     except Exception as e:
         return {"error": str(e)}
@@ -752,6 +883,75 @@ def _exec_mysql(ft: FileTarget, s: str, out: str, cols: str, kw) -> Dict:
     else:
         mr.unload(p, cols_spec=cols or "")
     return {"path": p, "type": "mysql-%s" % mode}
+
+
+def _exec_pg(ft: FileTarget, s: str, out: str, cols: str, kw) -> Dict:
+    """Offline PG/KES heap salvage - never consults WAL, UNDO or an instance."""
+    from pgrec.carve import carve
+    columns = []
+    layout = ""
+    if cols:
+        try:
+            from cli.handlers import _pg_columns_from_spec
+            columns = _pg_columns_from_spec(cols) or []
+            layout = "COLS"
+        except Exception:
+            columns = []
+    if not columns and kw.get("pgdata"):
+        try:
+            from pgrec.catalog import Catalog, recover_table_layout
+            pgdata = str(kw["pgdata"])
+            table = str(kw.get("table") or "")
+            db = str(kw.get("db") or "")
+            dbs = Catalog.list_databases(pgdata)
+            if db.isdigit():
+                cands = [{"oid": int(db)}]
+            elif db:
+                cands = [d for d in dbs if d["name"] == db]
+            else:
+                cands = [d for d in dbs
+                         if not d["name"].startswith("template")]
+            for d in cands:
+                t, dropped = recover_table_layout(pgdata, d["oid"], table)
+                if t is not None:
+                    columns = t.columns
+                    layout = "dead-catalog-tuples" if dropped else "catalog"
+                    break
+        except Exception:
+            pass
+    p = os.path.join(out, "pg_rows.csv")
+    align = 1 if s in (SCENARIO_WHOLE_DB, SCENARIO_RAW_CARVE) else 512
+    res = carve(ft.path, columns, p, align=align)
+    return {"path": p, "rows": res["rows"],
+            "pages_hit": res["pages_hit"],
+            "type": "pg-carve" if columns else "pg-raw-evidence",
+            "columns": len(columns), "layout": layout or "none",
+            "raw": res["raw"],
+            "note": ("no column layout supplied - raw byte evidence only; "
+                     "pass --pgdata/--table or --cols for importable CSV"
+                     if not columns else "")}
+
+
+def _exec_dm(ft: FileTarget, s: str, out: str, cols: str, kw) -> Dict:
+    """Offline DM8 page salvage (no rlog / no instance)."""
+    from dmrec.carve import scan_file, write_csv
+    specs = []
+    if cols:
+        try:
+            from cli.handlers import _dm_cols
+            specs = _dm_cols(cols)
+        except Exception:
+            specs = []
+    if not specs:
+        return {"type": "dm-needs-layout", "rows": 0,
+                "note": "DM row decoding needs --cols or an offline "
+                        "SYSTEM.DBF dictionary (dmrecover DICT=); no rows "
+                        "were invented"}
+    res = scan_file(ft.path, specs, layout="real",
+                    charset=str(kw.get("charset") or "gbk"))
+    p = os.path.join(out, "dm_rows.csv")
+    write_csv(p, specs, res["rows"])
+    return {"path": p, "rows": len(res["rows"]), "type": "dm-recover"}
 
 
 def _exec_carve(ft: FileTarget, s: str, out: str, kw) -> Dict:

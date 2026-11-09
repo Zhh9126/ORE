@@ -288,7 +288,9 @@ def decode_file(path: str, columns: List, include_deleted: bool = True,
                 continue
             stats["pages"] += 1
             n_before = len(rows)
+            pointed = set()
             for item in pg.tuples(include_deleted=True):
+                pointed.add(item["offset"])
                 tup = item["tuple"]
                 try:
                     vals = dec.decode(tup)
@@ -303,19 +305,38 @@ def decode_file(path: str, columns: List, include_deleted: bool = True,
                              "xmin": tup.xmin, "xmax": tup.xmax,
                              "values": vals})
             if include_residual:
-                for item in pg.brute_scan():
+                # Pruned HOT roots (UPDATE old versions) and deleted rows whose
+                # line pointer was zeroed live BELOW pd_upper.  brute_scan only
+                # covers [pd_upper, special), so add the unpointed residue.
+                residues = pg.residual_tuples(expected_natts=len(columns))
+                residues += pg.brute_scan()
+                page_offsets = {r["offset"] for r in rows[n_before:]}
+                # PG page pruning may *move* live tuples toward the page tail
+                # and leave an unpointed copy behind in the freed area.  Such
+                # copies are evidence, not extra rows: de-duplicate by value
+                # so a damaged line-pointer array never produces duplicates.
+                page_values = {tuple(str(v) for v in r["values"])
+                               for r in rows[n_before:]}
+                for item in residues:
                     tup = item["tuple"]
-                    if not tup.deleted:
+                    if tup.deleted and not include_deleted:
                         continue
                     # only residue not already found via line pointers
-                    if any(r["page"] == pno and r["offset"] == item["offset"]
-                           for r in rows):
+                    if item["offset"] in pointed or \
+                            item["offset"] in page_offsets:
                         continue
                     try:
                         vals = dec.decode(tup)
                     except Exception:
                         continue
+                    if not any(v is not None and v != '' for v in vals):
+                        continue
+                    vkey = tuple(str(v) for v in vals)
+                    if vkey in page_values:
+                        continue
+                    page_values.add(vkey)
                     stats["residual"] += 1
+                    page_offsets.add(item["offset"])
                     rows.append({"page": pno, "offset": item["offset"],
                                  "state": "residual", "xmin": tup.xmin,
                                  "xmax": tup.xmax, "values": vals})

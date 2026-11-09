@@ -11,9 +11,10 @@ import os
 import shutil
 import struct as _struct
 import tempfile
+import time
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 from core import constants as C
 from core.constants import LOG
@@ -104,8 +105,9 @@ class ApiHandler:
         "/api/capabilities": "handle_capabilities",
         "/api/license/activate": "handle_license_activate",
         "/api/license/deactivate": "handle_license_deactivate",
-        # operation audit trail
+        # operation audit trail + detailed recovery ledger
         "/api/audit": "handle_audit",
+        "/api/recoveries": "handle_recoveries",
         # postgresql recovery (pgrec)
         "/api/pg/tables": "handle_pg_tables",
         "/api/pg/recover": "handle_pg_recover",
@@ -130,6 +132,27 @@ class ApiHandler:
         "/api/dm/fixredo": "handle_dm_fixredo",
     }
 
+    # Endpoints whose *successful* result is recovered data.  Diagnostics,
+    # licensing, job polling and the ledger query itself are deliberately not
+    # here: the ledger records recovered rows/artifacts, not every HTTP call.
+    LEDGER_ROUTES: Dict[str, str] = {
+        "/api/unload": "oracle",
+        "/api/scandev": "oracle", "/api/recoverdev": "oracle",
+        "/api/oracle/workflow": "oracle",
+        "/api/online/oracle/unload": "oracle",
+        "/api/dm/scan": "dm", "/api/dm/recover": "dm",
+        "/api/pg/recover": "pg", "/api/pg/carve": "pg",
+        "/api/kb/recover": "kingbase", "/api/kb/wal": "kingbase",
+        "/api/mysql/scan": "mysql", "/api/mysql/carve": "mysql",
+        "/api/mysql/recover": "mysql", "/api/mysql/flash": "mysql",
+        "/api/mysql/pitr": "mysql",
+        "/api/online/mysql/flash": "mysql",
+        "/api/online/mysql/recover": "mysql",
+        "/api/linux/scan": "fs", "/api/linux/carve": "fs",
+        "/api/linux/image": "fs", "/api/linux/lsof": "fs",
+        "/api/recover-any": "mixed", "/api/dual": "mixed",
+    }
+
     def __init__(self) -> None:
         self.last_error: str = ""
 
@@ -139,15 +162,87 @@ class ApiHandler:
         if method is None:
             return {"ok": False, "code": C.EXIT_ARG,
                     "message": "unknown api: %s" % path, "data": None}
+        t0 = time.time()
         try:
             handler = getattr(self, method)
             data = handler(form)
-            return {"ok": True, "code": C.EXIT_OK, "data": data, "message": ""}
         except C.ObfError as e:
             return {"ok": False, "code": e.code, "message": e.message, "data": None}
         except Exception as e:  # never leak a traceback to the browser
             return {"ok": False, "code": C.EXIT_IO,
                     "message": "Error: %s" % e, "data": None}
+        # one central hook covers every recovery endpoint (including the ones
+        # that bridge to a CLI handler), so no endpoint can silently ship
+        # recovered data without a detailed record.
+        rec = self._record_recovery(path, form, data, t0)
+        if rec and isinstance(data, dict):
+            data = dict(data)
+            data["recovery_id"] = rec["id"]
+            data["manifest"] = rec.get("manifest", "")
+        return {"ok": True, "code": C.EXIT_OK, "data": data, "message": ""}
+
+    def _record_recovery(self, path: str, form: Dict[str, List[str]],
+                         data: Any, t0: float) -> Optional[Dict[str, Any]]:
+        engine = self.LEDGER_ROUTES.get(path)
+        if not engine:
+            return None
+        try:
+            from core import recovery_store as RS
+            params = {k: (v[0] if isinstance(v, (list, tuple)) and v else v)
+                      for k, v in (form or {}).items()}
+            src = []
+            for k in ("file", "TARGET", "path", "paths", "binlog",
+                      "pgdata", "source"):
+                src.extend(RS.as_paths(params.get(k)))
+            outputs = RS.outputs_from_result(data, params)
+            if isinstance(data, dict) and data.get("run_dir"):
+                outputs = RS.unique_paths(outputs +
+                                          RS.as_paths(data["run_dir"]))
+            preview = any(str(params.get(k, "")).lower()
+                          in ("1", "true", "yes", "on")
+                          for k in ("PREVIEW", "PROBE_ONLY"))
+            action = path
+            if path == "/api/dual":
+                action = "dual:" + str(params.get("cmd")
+                                       or params.get("name") or "?")
+            return RS.record_recovery(
+                engine, action, origin="web",
+                db=str(params.get("DB") or params.get("db") or ""),
+                table=str(params.get("TABLE") or params.get("table")
+                          or params.get("NAME") or ""),
+                source_files=src, outputs=outputs,
+                rows=RS.rows_from_result(data), params=params,
+                detail=RS.result_stats(data),
+                run_dir=(data.get("run_dir") if isinstance(data, dict)
+                         else "") or "",
+                status="preview" if preview else "success", started=t0)
+        except Exception:                     # ledger never breaks a recovery
+            return None
+
+    # ------------------------------------------------------ recovery ledger
+    def handle_recoveries(self, form) -> Dict[str, Any]:
+        """Query the detailed recovery ledger (or one full record by ID)."""
+        from core import recovery_store as RS
+        rid = self._one(form, "ID")
+        if rid:
+            rec = RS.get_record(rid)
+            if rec is None:
+                raise C.ArgError("Error: unknown recovery id: %s" % rid)
+            return {"record": rec, "manifest": RS.manifest_text(rec)}
+        try:
+            limit = min(max(int(self._one(form, "LIMIT", "100")), 1), 500)
+        except ValueError:
+            limit = 100
+        all_records = RS.list_records(500)
+        s = RS.summary(all_records)
+        if self._one(form, "SUMMARY", "") in ("1", "true", "yes"):
+            return {"summary": s}
+        records = RS.list_records(
+            limit, engine=self._one(form, "ENGINE", ""),
+            action=self._one(form, "ACTION", ""),
+            status=self._one(form, "STATUS", ""))
+        return {"records": records, "count": len(records), "summary": s,
+                "ledger": RS.ledger_path()}
 
     # ---------------------------------------------------------------- helpers
     @staticmethod

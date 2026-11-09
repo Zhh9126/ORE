@@ -179,17 +179,35 @@ class Page:
         vacuumed dead ones (t_xmax set, data still on page) are included."""
         out: List[Dict[str, Any]] = []
         for lp_off, lp_len, lp_flags in self.items:
-            if lp_flags != LP_NORMAL or lp_len == 0:
+            # A HOT-updated chain leaves the PRE-UPDATE version behind with
+            # its line pointer marked LP_DEAD (lp_off/lp_len still point at
+            # the surviving bytes until VACUUM reuses the space).  Reading
+            # only LP_NORMAL silently loses every old value of an UPDATE -
+            # a real no-WAL/no-UNDO recovery gap measured on PG16.9.
+            is_dead_item = lp_flags == LP_DEAD
+            if lp_flags != LP_NORMAL and not (include_deleted and is_dead_item):
+                continue
+            if lp_len == 0:
                 continue
             if lp_off < self.upper or lp_off + lp_len > BLOCKSZ:
                 continue
             raw = self.data[lp_off:lp_off + lp_len]
             if len(raw) < 23:
                 continue
-            t = HeapTuple(raw, lp_off)
+            t = HeapTuple(raw, lp_off, lp_dead=is_dead_item)
+            if is_dead_item:
+                # The slot may already have been recycled: require a real
+                # tuple header before trusting those bytes as evidence.
+                if not (23 <= t.hoff <= 130 and 1 <= t.natts <= 200):
+                    continue
+                if raw[:4] == b"\x00\x00\x00\x00":
+                    continue
             if not include_deleted and t.deleted:
                 continue
-            out.append({"offset": lp_off, "len": lp_len, "tuple": t})
+            item = {"offset": lp_off, "len": lp_len, "tuple": t}
+            if is_dead_item:
+                item["lp_state"] = "dead"
+            out.append(item)
         return out
 
     def brute_scan(self, min_natts: int = 1, max_natts: int = 200
@@ -222,16 +240,67 @@ class Page:
             pos += 1
         return out
 
+    def residual_tuples(self, expected_natts: int = 0,
+                        min_natts: int = 1, max_natts: int = 200
+                        ) -> List[Dict[str, Any]]:
+        """Unpointed tuples left in [pd_lower, pd_special).
+
+        Page pruning zeroes a HOT chain root's line pointer (LP_DEAD with
+        lp_off=lp_len=0) and advances pd_upper, but it does NOT erase the
+        bytes.  On PG16.9 a 20-row UPDATE left all 20 pre-UPDATE versions in
+        [pd_lower, pd_upper), recoverable without WAL / UNDO / flashback.
+        Tuple starts are MAXALIGN(8) aligned, so boundaries can be found from
+        the page bytes alone; ``expected_natts`` (column count) suppresses
+        false positives when the caller knows the layout.
+        """
+        data = self.data
+        n = len(data)
+        end = n
+        try:
+            special = struct.unpack_from("<H", data, 16 + self.shift)[0]
+            if 0 < special < n:
+                end = special
+        except struct.error:
+            pass
+        start = max(self.lower, PAGE_HEADER_SZ + self.shift)
+        start = (start + 7) & ~7
+        starts: List[int] = []
+        pos = start
+        while pos + 23 <= end:
+            hoff = data[pos + 22]
+            infomask2 = struct.unpack_from("<H", data, pos + 18)[0]
+            natts = infomask2 & HEAP_NATTS_MASK
+            xmin = struct.unpack_from("<I", data, pos)[0]
+            infomask = struct.unpack_from("<H", data, pos + 20)[0]
+            if (24 <= hoff <= 64 and hoff % 8 == 0 and
+                    min_natts <= natts <= max_natts and
+                    (not expected_natts or natts == expected_natts) and
+                    0 < xmin < 0xFFFFFFF0 and
+                    not (infomask & 0xC000)):
+                starts.append(pos)
+            pos += 8
+        out: List[Dict[str, Any]] = []
+        for i, p in enumerate(starts):
+            stop = starts[i + 1] if i + 1 < len(starts) else end
+            if stop - p < 24:
+                continue
+            t = HeapTuple(data[p:stop], p)
+            out.append({"offset": p, "len": stop - p, "tuple": t,
+                        "lp_state": "residual"})
+        return out
+
 
 class HeapTuple:
     """One heap tuple (header + body)."""
 
     __slots__ = ("raw", "offset", "xmin", "xmax", "cid", "ctid_block",
-                 "ctid_off", "infomask2", "infomask", "hoff", "natts")
+                 "ctid_off", "infomask2", "infomask", "hoff", "natts",
+                 "lp_dead")
 
-    def __init__(self, raw: bytes, offset: int = 0):
+    def __init__(self, raw: bytes, offset: int = 0, lp_dead: bool = False):
         self.raw = raw
         self.offset = offset
+        self.lp_dead = lp_dead
         (self.xmin, self.xmax, self.cid,
          self.ctid_block, _split, self.ctid_off,
          self.infomask2, self.infomask) = struct.unpack_from("<I I I H H H H H",
@@ -242,7 +311,11 @@ class HeapTuple:
     @property
     def deleted(self) -> bool:
         """True = deleted (xmax set and not invalidated).  Rolled-back deletes
-        (HEAP_XMAX_INVALID) and lock-only rows stay alive."""
+        (HEAP_XMAX_INVALID) and lock-only rows stay alive.  An LP_DEAD line
+        pointer is authoritative even when the xmax hint bits were never
+        written (e.g. the page was checkpointed before the first hint update)."""
+        if self.lp_dead:
+            return True
         if self.xmax == 0:
             return False
         if self.infomask & (HEAP_XMAX_INVALID | HEAP_XMAX_LOCK_ONLY):

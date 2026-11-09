@@ -85,8 +85,14 @@ def catalog_file(pgdata: str, dboid: int, cat_oid: int) -> Optional[str]:
     return None
 
 
-def load_tuples(path: str) -> List:
-    """All LP_NORMAL live tuples of a (possibly segmented) heap file."""
+def load_tuples(path: str, include_deleted: bool = False) -> List:
+    """Tuples of a (possibly segmented) heap file.
+
+    ``include_deleted=True`` is needed after DROP TABLE: the pg_class row and
+    all pg_attribute rows of the dropped table are dead tuples, but their
+    bytes survive until VACUUM reuses the catalog page.  Without them a
+    no-WAL / no-backup recovery has no column layout to decode against.
+    """
     out = []
     segs = [path]
     i = 1
@@ -100,7 +106,7 @@ def load_tuples(path: str) -> List:
         except OSError:
             continue
         for _pn, pg in iter_pages(data):
-            for item in pg.tuples(include_deleted=False):
+            for item in pg.tuples(include_deleted=include_deleted):
                 out.append(item["tuple"])
     return out
 
@@ -200,10 +206,10 @@ class Catalog:
                 out.append({"oid": oid, "name": _name(blob)})
         return out
 
-    def bootstrap(self) -> None:
+    def bootstrap(self, include_deleted: bool = False) -> None:
         self._load_namespaces()
-        self._load_classes()
-        self._load_attributes()
+        self._load_classes(include_deleted)
+        self._load_attributes(include_deleted)
 
     # ----------------------------------------------------------- namespaces
     def _load_namespaces(self) -> None:
@@ -223,11 +229,11 @@ class Catalog:
                 self.namespaces[oid] = _name(blob)
 
     # -------------------------------------------------------------- classes
-    def _load_classes(self) -> None:
+    def _load_classes(self, include_deleted: bool = False) -> None:
         f = catalog_file(self.pgdata, self.dboid, OID_PG_CLASS)
         if not f:
             return
-        for tup in load_tuples(f):
+        for tup in load_tuples(f, include_deleted):
             t = self._parse_pg_class(tup)
             if t is not None:
                 self.tables[t.oid] = t
@@ -268,13 +274,13 @@ class Catalog:
                      relfilenode, toast, natts, kind)
 
     # ----------------------------------------------------------- attributes
-    def _load_attributes(self) -> None:
+    def _load_attributes(self, include_deleted: bool = False) -> None:
         f = catalog_file(self.pgdata, self.dboid, OID_PG_ATTRIBUTE)
         if not f:
             return
         votes: Dict[str, int] = {}
         parsed: List[tuple] = []
-        for tup in load_tuples(f):
+        for tup in load_tuples(f, include_deleted):
             got = self._parse_pg_attribute(tup)
             if not got:
                 continue
@@ -284,17 +290,20 @@ class Catalog:
         if not votes:
             return
         best = max(votes, key=votes.get)
-        per_rel: Dict[int, List[Column]] = {}
+        # include_deleted=True also returns every historical version of an
+        # attribute row (ALTER TABLE, DROP): keep one column per attnum so
+        # the layout stays usable and never duplicates values.
+        per_rel: Dict[int, Dict[int, Column]] = {}
         for layout, relid, col in parsed:
             if layout != best:
                 continue
-            per_rel.setdefault(relid, []).append(col)
-        for relid, clist in per_rel.items():
+            per_rel.setdefault(relid, {})[col.attnum] = col
+        for relid, cmap in per_rel.items():
             tab = self.tables.get(relid)
             if not tab:
                 continue
-            tab.columns = sorted((c for c in clist if not c.dropped),
-                                 key=lambda c: c.attnum)
+            tab.columns = [c for _n, c in sorted(cmap.items())
+                           if not c.dropped]
 
     def _parse_pg_attribute(self, tup) -> Optional[tuple]:
         h = tup.hoff
@@ -358,3 +367,25 @@ class Catalog:
                 _name(blob), atttypid, attlen, attnum, typmod, align,
                 dropped, notnull)
         return None
+
+
+def recover_table_layout(pgdata: str, dboid: int, name: str):
+    """Find a table's column layout offline, even after DROP TABLE.
+
+    Returns ``(Table, dropped)``; ``dropped=True`` means the definition was
+    rebuilt from *dead* pg_class/pg_attribute tuples because the table no
+    longer exists in the live dictionary.  No instance, WAL, backup or
+    flashback is involved - only the residual catalog pages on disk.
+    """
+    wanted = (name or "").strip().lower()
+    if not wanted:
+        return None, False
+    for with_dead in (False, True):
+        cat = Catalog(pgdata, dboid)
+        cat.bootstrap(include_deleted=with_dead)
+        for t in cat.tables.values():
+            if not t.columns:
+                continue
+            if wanted in (t.name.lower(), t.qname.lower()):
+                return t, with_dead
+    return None, False

@@ -358,6 +358,7 @@ const PANELS=[
  {id:'jobs',grp:'总览',name:'任务中心',kind:'custom'},
  {id:'activate',grp:'总览',name:'激活授权',kind:'custom'},
  {id:'audit',grp:'总览',name:'审计日志',kind:'custom'},
+ {id:'recoveries',grp:'总览',name:'恢复记录',kind:'custom'},
 
  {id:'live',grp:'在线纳管',name:'实例纳管',kind:'custom'},
 
@@ -647,23 +648,13 @@ const PANELS=[
           {n:'cols',l:'列定义（提取行时）',t:'text'}],
   hint:'统计与行提取；V9 的 WAL 目录为 sys_wal/'},
 
-/* ---- v2.2k: 同一能力 Web + CLI 双入口 ---- */
-{id:'dualist',grp:'双入口 · v2.2k',name:'① Web/CLI 能力对照表',kind:'sync',ep:'/api/dual/list',
- fields:[],
- hint:'每条能力都登记 CLI 命令、Web 端点与同一个执行函数；两侧共用 core.dual.invoke'},
-{id:'dualparity',grp:'双入口 · v2.2k',name:'② 双入口一致性自检',kind:'sync',ep:'/api/dual/parity',
- fields:[],
- hint:'校验每个 CLI handler 与 Web 端点都真实存在；missing 必须为空才算双入口完整'},
-{id:'dualrun',grp:'双入口 · v2.2k',name:'③ 通用命令台（任一注册能力）',kind:'sync',ep:'/api/dual',
- fields:[{n:'cmd',l:'能力 id',ph:'oracle.unload.table / fs.carve / dm.dmfixredo'},
-         {n:'file',l:'目标文件',t:'file'},
-         {n:'args',l:'其余参数',t:'text',ph:'OBJ=90751 DDL=/tmp/t.sql OUTPUT=/tmp/r.csv'},
-         {n:'CONFIRM',l:'危险能力确认（CONFIRM=1）',t:'check'}],
- hint:'与 aidbm dual <id> KEY=VALUE ... 等价；能力 id 先在①查。参数框也接受 JSON 对象以处理含空格的路径；写类能力必须勾确认'},
-{id:'odir',grp:'双入口 · v2.2k',name:'④ 目录盘点（无 SYSTEM 第一步）',kind:'sync',ep:'/api/info',
+/* ---- 恢复调度：以业务动作命名，不再暴露「双入口 · v2.2k」内部术语。
+   能力对照表 / 一致性自检 / 通用命令台只在底层保留：
+   /api/dual* 与 aidbm dual list | aidbm admin parity ---- */
+{id:'odir',grp:'恢复调度',name:'数据文件目录盘点',kind:'sync',ep:'/api/info',
  fields:[{n:'file',l:'镜像/数据文件目录',t:'file'}],
- hint:'按 kcvfh 文件头识别数据文件，不按扩展名过滤；传单个文件则显示文件头信息'},
-{id:'recoverany',grp:'双入口 · v2.2k',name:'⑤ 统一恢复调度 (recover-any)',kind:'sync',ep:'/api/recover-any',
+ hint:'没有 SYSTEM 字典时的第一步：按 kcvfh 文件头识别数据文件，不按扩展名过滤；传单个文件则显示文件头信息'},
+{id:'recoverany',grp:'恢复调度',name:'自动探测并规划恢复',kind:'sync',ep:'/api/recover-any',
  fields:[{n:'TARGET',l:'目标',ph:'/path/users01.dbf 或 oracle://user:pwd@host:1521/sid'},
          {n:'SCENARIO',l:'场景',t:'sel',o:['delete','truncate','drop','corrupt','whole_db','fs_undelete','raw_carve'],d:'delete'},
          {n:'PROBE_ONLY',l:'只探测不执行',t:'check',d:'1'},
@@ -672,7 +663,7 @@ const PANELS=[
          {n:'COLS',l:'列定义',t:'text'},
          {n:'TABLE',l:'在线表名'}],danger:true,
  hint:'自动探测在线/离线/远程并规划恢复路径；只探测不写任何文件。取消「只探测」后必须同时勾确认'},
-{id:'oworkflow',grp:'双入口 · v2.2k',name:'⑥ Oracle 无字典直挖工作流',kind:'sync',ep:'/api/oracle/workflow',
+{id:'oworkflow',grp:'恢复调度',name:'Oracle 无字典直挖导出',kind:'sync',ep:'/api/oracle/workflow',
  fields:[{n:'file',l:'业务数据文件',t:'file'},
          {n:'OBJ',l:'data_object_id（精确挖单段）'},
          {n:'ALL',l:'ALL=1 全块扫描（无 OBJ 时）',t:'check'},
@@ -694,7 +685,7 @@ const PANELS=[
 ];
 
 /* ============================ nav ============================ */
-const GRP_ENG={'双入口 · v2.2k':'DUAL','Oracle · 诊断':'ORA','Oracle · 修复':'ORA','Oracle · 数据挖掘':'ORA','Oracle · 数据抢救（高级）':'ORA','Oracle · 磁盘/勒索':'ORA','MySQL · 数据挖掘':'MY','MySQL · 表空间':'MY','MySQL · 高级':'MY','MySQL · binlog':'MY','Linux · 文件系统':'FS','PostgreSQL':'PG','达梦 DM':'DM','金仓 KingBase':'KB','在线纳管':'LIVE'};
+const GRP_ENG={'恢复调度':'FLOW','Oracle · 诊断':'ORA','Oracle · 修复':'ORA','Oracle · 数据挖掘':'ORA','Oracle · 数据抢救（高级）':'ORA','Oracle · 磁盘/勒索':'ORA','MySQL · 数据挖掘':'MY','MySQL · 表空间':'MY','MySQL · 高级':'MY','MySQL · binlog':'MY','Linux · 文件系统':'FS','PostgreSQL':'PG','达梦 DM':'DM','金仓 KingBase':'KB','在线纳管':'LIVE'};
 
 /* two-level navigation: top-level categories, collapsible sub-menus */
 const ICONS={
@@ -712,14 +703,14 @@ function ico(n){return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColo
 const CHEV='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 9l6 6 6-6"/></svg>';
 
 const NAV=[
-  {n:'总览',key:'ov',icon:'home',items:['home','jobs']},
+  {n:'总览',key:'ov',icon:'home',items:['home','jobs','recoveries']},
   {n:'Oracle',key:'ora',icon:'ora',eng:'ORA',grps:['Oracle · 诊断','Oracle · 修复','Oracle · 数据抢救','Oracle · 磁盘/勒索']},
   {n:'MySQL',key:'my',icon:'my',eng:'MY',grps:['MySQL · 表空间','MySQL · binlog']},
   {n:'PostgreSQL',key:'pg',icon:'pg',eng:'PG',grps:['PostgreSQL']},
   {n:'达梦 DM',key:'dm',icon:'dm',eng:'DM',grps:['达梦 DM']},
   {n:'金仓 KingBase',key:'kb',icon:'kb',eng:'KB',grps:['金仓 KingBase']},
   {n:'Linux 文件',key:'fs',icon:'fs',eng:'FS',grps:['Linux · 文件系统']},
-  {n:'双入口',key:'dual',icon:'sys',eng:'DUAL',items:['dualist','dualparity','dualrun','odir','recoverany','oworkflow']},
+  {n:'恢复调度',key:'flow',icon:'sys',eng:'FLOW',items:['odir','recoverany','oworkflow']},
   {n:'系统管理',key:'sys',icon:'sys',items:['live','activate']},
   {n:'日志审计',key:'aud',icon:'aud',items:['audit']},
 ];
@@ -783,7 +774,7 @@ function go(id){
   state.navOpen[navGroupOf(id)]=true;
   renderNav();
   const p=PANELS.find(x=>x.id===id)||PANELS[0];
-  if(p.kind==='custom'){ if(id==='home')return renderHome(); if(id==='live')return renderLive(); if(id==='activate')return renderActivate(); if(id==='audit')return renderAudit(); return renderJobs(); }
+  if(p.kind==='custom'){ if(id==='home')return renderHome(); if(id==='live')return renderLive(); if(id==='activate')return renderActivate(); if(id==='audit')return renderAudit(); if(id==='recoveries')return renderRecoveries(); return renderJobs(); }
   renderPanel(p);
 }
 
@@ -991,7 +982,123 @@ function renderHome(){
      '<tr><td>MySQL 坏页</td><td>mycheck → mysql-recover RECOVER_CORRUPT=1</td></tr>'+
      '<tr><td>MySQL 有 binlog</td><td>myflash 闪回</td></tr>'+
      '</table></div>';
+  h+='<div class="card"><h3>最近恢复记录</h3><div id="home_rec"><span class="hint">加载中…</span></div>'+
+     '<div class="row" style="margin-top:10px"><button onclick="go(\'recoveries\')">查看全部恢复台账</button></div></div>';
   $('#view').innerHTML=h;
+  loadHomeRec();
+}
+
+/* ============================ recovery ledger ============================ */
+/* 每次成功恢复的可追溯明细：源文件 / 输出文件(大小·行数·MD5) / 行数 / 参数 */
+function fmtBytes(n){
+  n=Number(n)||0;
+  if(n<1024)return n+' B';
+  if(n<1048576)return (n/1024).toFixed(1)+' KB';
+  if(n<1073741824)return (n/1048576).toFixed(1)+' MB';
+  return (n/1073741824).toFixed(2)+' GB';
+}
+let rcLast=[];
+async function renderRecoveries(){
+  let h='<h2>恢复记录</h2><div class="sub">平台成功恢复的数据逐笔留痕 —— 源文件 · 输出文件(大小 / 行数 / MD5) · 引擎 / 动作 · 库表 · 恢复行数 · 参数 · 耗时 · 记录 ID · 任务 ID</div>';
+  h+='<div class="card"><div class="grid g3" id="rc_sum"><span class="hint">加载中…</span></div></div>';
+  h+='<div class="card"><div class="row" style="margin-top:0">'+
+     '<select id="rc_engine" style="width:auto"><option value="">全部引擎</option><option value="oracle">Oracle</option><option value="mysql">MySQL</option><option value="pg">PostgreSQL</option><option value="kingbase">金仓</option><option value="dm">达梦</option><option value="fs">文件系统</option><option value="mixed">混合调度</option></select>'+
+     '<select id="rc_status" style="width:auto"><option value="">全部状态</option><option value="success">成功</option><option value="preview">仅预览（未落盘）</option></select>'+
+     '<input id="rc_action" placeholder="按动作过滤，如 unload / workflow" style="width:auto;min-width:210px">'+
+     '<button class="primary" onclick="loadRecoveries()">刷新</button>'+
+     '<button onclick="exportRecoveries()">导出 JSON</button>'+
+     '<span class="hint" id="rc_path"></span></div></div>';
+  h+='<div class="card"><div id="rc_list"><span class="hint">加载中…</span></div></div>';
+  $('#view').innerHTML=h;
+  $('#rc_engine').onchange=loadRecoveries;
+  $('#rc_status').onchange=loadRecoveries;
+  await loadRecoveries();
+}
+async function loadRecoveries(){
+  const box=document.getElementById('rc_list');
+  if(!box)return;
+  box.innerHTML='<span class="hint">加载中…</span>';
+  const eng=document.getElementById('rc_engine').value;
+  const st=document.getElementById('rc_status').value;
+  const act=document.getElementById('rc_action').value.trim();
+  const res=await api('/api/recoveries',{LIMIT:'200',ENGINE:eng,STATUS:st,ACTION:act}).catch(e=>null);
+  if(!res||!res.ok){box.innerHTML='<span class="err">'+esc((res&&res.message)||'加载失败')+'</span>';return;}
+  const s=res.data.summary||{};
+  const sum=document.getElementById('rc_sum');
+  if(sum)sum.innerHTML=
+    '<div class="stat"><b>'+esc(s.total||0)+'</b><span>恢复记录（成功 '+esc(s.success||0)+'）</span></div>'+
+    '<div class="stat"><b>'+esc(s.rows||0)+'</b><span>累计恢复行数</span></div>'+
+    '<div class="stat"><b>'+esc(fmtBytes(s.bytes||0))+'</b><span>累计输出大小</span></div>';
+  const p=document.getElementById('rc_path');
+  if(p)p.textContent='台账：'+(res.data.ledger||'');
+  rcLast=res.data.records||[];
+  if(!rcLast.length){
+    box.innerHTML='<span class="hint">暂无恢复记录。执行一次卸载 / 直挖 / 扫描并导出后，这里会列出源文件、输出文件、行数与校验值。</span>';
+    return;
+  }
+  let t='<table><tr><th>时间</th><th>状态</th><th>引擎</th><th>动作</th><th>入口 / 任务</th><th>库 / 表</th><th>行数</th><th>输出文件 · MD5</th><th>明细</th></tr>';
+  rcLast.forEach(r=>{
+    const outs=r.outputs||[], o=outs[0]||{};
+    const cls=r.status==='success'?'ok':'warn';
+    t+='<tr><td>'+esc(r.ts)+'</td>'+
+       '<td><span class="pill '+cls+'">'+esc(r.status)+'</span></td>'+
+       '<td><span class="pill">'+esc(r.engine)+'</span></td>'+
+       '<td>'+esc(r.action)+'</td>'+
+       '<td>'+esc(r.origin)+(r.job_id?' <span class="hint">job '+esc(String(r.job_id).slice(0,8))+'</span>':'')+'</td>'+
+       '<td>'+esc((r.db||'-')+' / '+(r.table||'-'))+'</td>'+
+       '<td>'+(r.rows==null?'<span class="hint">-</span>':esc(r.rows))+'</td>'+
+       '<td title="'+esc(o.path||'')+'">'+esc(shortPath(o.path))+
+         (outs.length>1?' <span class="hint">+'+esc(outs.length-1)+' 个</span>':'')+
+         '<br><span class="hint">'+esc(String(o.md5||o.head_md5||'-').slice(0,12))+' · '+esc(fmtBytes(o.size||0))+'</span></td>'+
+       '<td><button onclick="showRecovery(\''+esc(r.id)+'\')">查看</button></td></tr>';
+  });
+  box.innerHTML=t+'</table>';
+}
+async function showRecovery(id){
+  const res=await api('/api/recoveries',{ID:id}).catch(e=>null);
+  if(!res||!res.ok){toast((res&&res.message)||'加载失败','err');return;}
+  const r=res.data.record||{};
+  let t='<h3>恢复明细 · '+esc(r.id)+'</h3>';
+  t+='<div class="hint">'+esc(r.ts)+' · '+esc(r.engine)+' / '+esc(r.action)+' · '+esc(r.origin)+' · '+esc(r.status)+'</div>';
+  t+='<div class="grid g3" style="margin:10px 0">'+
+     '<div class="stat"><b>'+esc(r.rows==null?'-':r.rows)+'</b><span>恢复行数</span></div>'+
+     '<div class="stat"><b>'+esc(fmtBytes(r.bytes||0))+'</b><span>输出字节</span></div>'+
+     '<div class="stat"><b>'+esc(r.elapsed==null?'-':r.elapsed+'s')+'</b><span>耗时</span></div></div>';
+  t+='<pre class="log" style="max-height:46vh;overflow:auto;white-space:pre-wrap">'+esc(res.data.manifest||'')+'</pre>';
+  t+='<div class="row"><button onclick="closeMask()">关闭</button></div>';
+  $('#modal').innerHTML=t;
+  $('#mask').classList.add('on');
+}
+function exportRecoveries(){
+  const blob=new Blob([JSON.stringify(rcLast,null,2)],{type:'application/json'});
+  const a=document.createElement('a');
+  a.href=URL.createObjectURL(blob);
+  a.download='aidbm_recoveries_'+new Date().toISOString().slice(0,10)+'.json';
+  a.click();
+  setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+}
+async function loadHomeRec(){
+  const box=document.getElementById('home_rec');
+  if(!box)return;
+  const res=await api('/api/recoveries',{LIMIT:'5'}).catch(e=>null);
+  if(!res||!res.ok){box.innerHTML='<span class="hint">恢复台账暂不可用</span>';return;}
+  const s=res.data.summary||{}, rs=res.data.records||[];
+  if(!rs.length){
+    box.innerHTML='<span class="hint">暂无恢复记录。每次成功恢复会自动登记源文件、输出文件、恢复行数与校验值。</span>';
+    return;
+  }
+  let t='<div class="grid g3" style="margin-bottom:10px">'+
+    '<div class="stat"><b>'+esc(s.total||0)+'</b><span>恢复记录</span></div>'+
+    '<div class="stat"><b>'+esc(s.rows||0)+'</b><span>累计恢复行数</span></div>'+
+    '<div class="stat"><b>'+esc(fmtBytes(s.bytes||0))+'</b><span>累计输出</span></div></div>';
+  t+='<table><tr><th>时间</th><th>引擎 / 动作</th><th>行数</th><th>输出文件</th></tr>';
+  rs.forEach(r=>{
+    const o=(r.outputs||[])[0]||{};
+    t+='<tr><td>'+esc(r.ts)+'</td><td>'+esc(r.engine)+' / '+esc(r.action)+'</td>'+
+       '<td>'+(r.rows==null?'-':esc(r.rows))+'</td>'+
+       '<td title="'+esc(o.path||'')+'">'+esc(shortPath(o.path))+'</td></tr>';
+  });
+  box.innerHTML=t+'</table>';
 }
 
 /* ============================ audit trail ============================ */

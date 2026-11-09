@@ -111,12 +111,20 @@ def _row_marker(buf: bytes) -> int:
 
 
 def _u16(buf: bytes, off: int) -> int:
-    """Big-endian u16 (DM catalogue fields are big-endian)."""
+    """Big-endian u16 (DM catalogue fields are big-endian).
+
+    A damaged / truncated SYSTEM.DBF row must be skipped, never crash the
+    whole offline dictionary rebuild (measured on a real 74 MB SYSTEM.DBF).
+    """
+    if off < 0 or off + 2 > len(buf):
+        return 0
     return struct.unpack_from(">H", buf, off)[0]
 
 
 def _u32(buf: bytes, off: int) -> int:
     """Big-endian u32 (DM catalogue fields are big-endian)."""
+    if off < 0 or off + 4 > len(buf):
+        return 0
     return struct.unpack_from(">I", buf, off)[0]
 
 
@@ -221,8 +229,8 @@ def load_dictionary(path: str) -> DmDictionary:
 
         # --- SYSCOLUMNS row: NAME, TYPE$ (a type word)
         if names[1].split("(")[0].upper() in TYPE_WORDS:
-            if mark < 0:
-                continue
+            if mark < 0 or mark + 10 > len(body):
+                continue          # truncated row: not dictionary evidence
             colid = _u16(body, mark + 2)
             length = _u16(body, mark + 4)
             scale = _u16(body, mark + 8)

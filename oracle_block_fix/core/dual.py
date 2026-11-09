@@ -42,6 +42,7 @@ _ROWS = (
     ("platform.licgen", "platform", "licgen", "/api/dual", "cmd_licgen"),
     ("platform.licverify", "platform", "licverify", "/api/license", "cmd_licverify"),
     ("platform.kbpack", "platform", "kb", "/api/dual", "cmd_kb"),
+    ("platform.recoveries", "platform", "recoveries", "/api/recoveries", "cmd_recoveries"),
     # --- Oracle: diagnostics / repair ------------------------------------
     ("oracle.info", "oracle", "info", "/api/info", "cmd_info"),
     ("oracle.hexdump", "oracle", "hexdump", "/api/load", "cmd_hexdump"),
@@ -179,6 +180,7 @@ _DEFAULT_ATTRS: Dict[str, Any] = {
     "yes": False, "verbose": False, "json": False, "auto": False,
     "apply": False, "probe_only": False,
     "cols": "", "out": "", "align": 512, "pgdata": "", "db": "",
+    "carve": "",
     "table": "", "format": "csv", "deleted": "1", "stream": "",
     "remote": "", "sshkey": "", "maxmb": 0, "xid": "0", "start_lsn": "",
     "end_lsn": "", "rnode": "", "scenario": "delete", "outdir": "recovered",
@@ -187,6 +189,7 @@ _DEFAULT_ATTRS: Dict[str, Any] = {
     "bits": 2048, "product": "", "licensee": "", "machine": "", "days": 0,
     "expiry": "", "features": "", "limit": "", "action": "", "id": "",
     "cmd": "", "list": False, "name": "", "output": "", "version": False,
+    "engine": "", "status": "", "backfill": False,
 }
 
 _BOOL_KEYS = {"force", "yes", "verbose", "debug", "json", "auto", "apply",
@@ -365,9 +368,14 @@ def invoke(name: str, params: Dict[str, Any]) -> Dict[str, Any]:
         ns["mode"] = tokens[1]
         ns["kbmode"] = tokens[1]
     kwlist: List[str] = []
+    # ID/ENGINE/ACTION are protocol meta keys for every recovery capability,
+    # but they are real query filters for the ledger itself.  Without this
+    # exception a registered capability would silently ignore its own args.
+    meta = (_META_KEYS - {"id", "engine", "action"}
+            if name == "platform.recoveries" else _META_KEYS)
     for k, v in p.items():
         low = k.lower()
-        if low in _META_KEYS or v == "":
+        if low in meta or v == "":
             continue
         upper = k.upper()
         if low in ("file", "path", "target"):

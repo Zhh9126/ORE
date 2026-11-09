@@ -33,6 +33,12 @@ _PV_OFF = 18
 
 
 def _geometry_ok(lower: int, upper: int, special: int, hdr: int) -> bool:
+    # Heap pages have no special space: pd_special == BLCKSZ.  A random byte
+    # pattern that happens to pass lower/upper bounds almost never hits 8192,
+    # so this single check removes most false-positive pages in byte-level
+    # scans without touching any legitimate heap page.
+    if special != BLOCKSZ:
+        return False
     if not (hdr <= lower <= BLOCKSZ):
         return False
     if not (lower <= upper <= special):          # line pointers grow down,
@@ -88,7 +94,26 @@ def _iter_candidates(fh, size: int, step: int, align: int):
             yield off, blk
             off += step
         return
-    # byte-level prefilter scan
+    # byte-level prefilter scan.  Standard PG puts the layout version byte
+    # at header offset 18; KingBase V9 security pages shift the header by
+    # 24..64 bytes and use version nibble 5.  Without those extra needles a
+    # KES page in a residual image is invisible to align=1 (measured on
+    # KES V9R3C011: pages_hit=0 while the 512 grid found the page).
+    # Standard PG keeps the layout version at header offset 18; KES security
+    # pages shift the header by 24..64 bytes and use version nibble 5.  The
+    # high byte of their pd_pagesize_version is NOT 0x20 (build dependent),
+    # so match the version byte only and let _plausible_page geometry + the
+    # natts gate reject the resulting false-positive candidates.
+    needles = [(bytes([PAGE_LAYOUT_VSN]), _PV_OFF)]
+    try:
+        from pgrec.pages import KES_VERSION_NIBBLES, KES_SHIFT_SCAN
+        # KES security pages may carry EITHER version nibble (4 or 5) after
+        # the build-dependent shift, so every combination is a candidate.
+        for vsn in KES_VERSION_NIBBLES:
+            for shift in KES_SHIFT_SCAN:
+                needles.append((bytes([vsn]), _PV_OFF + shift))
+    except Exception:
+        pass
     pos = 0
     while pos < size:
         fh.seek(pos)
@@ -96,13 +121,16 @@ def _iter_candidates(fh, size: int, step: int, align: int):
         if len(buf) < BLOCKSZ:
             return
         max_start = len(buf) - BLOCKSZ        # inclusive: block must fit
-        needle = bytes([PAGE_LAYOUT_VSN])
-        idx = buf.find(needle, _PV_OFF)
-        while 0 <= idx:
-            start = idx - _PV_OFF
-            if 0 <= start <= max_start:
-                yield pos + start, buf[start:start + BLOCKSZ]
-            idx = buf.find(needle, idx + 1)
+        starts = set()
+        for needle, poff in needles:
+            idx = buf.find(needle, poff)
+            while 0 <= idx:
+                start = idx - poff
+                if 0 <= start <= max_start:
+                    starts.add(start)
+                idx = buf.find(needle, idx + 1)
+        for start in sorted(starts):
+            yield pos + start, buf[start:start + BLOCKSZ]
         pos += chunk
 
 
@@ -132,13 +160,15 @@ def _raw_evidence(tup: HeapTuple, page: int, page_offset: int,
 
 
 def carve(source: str, columns: Optional[List], out_path: str,
-          step: int = BLOCKSZ, max_pages: int = 0,
+          step: int = 0, max_pages: int = 0,
           align: int = 512, hex_limit: int = 512) -> Dict[str, Any]:
-    """Scan ``source`` (file or device), decode candidate pages, write CSV.
+    """Scan ``source`` (file, raw device, or directory), decode heap pages,
+    write CSV.
 
-    ``align=512`` (default): 512-byte grid - fast, correct for every intact
-    tablespace layout.  ``align=1``: byte-level scan that also recovers pages
-    sitting at non-sector-aligned offsets (carved/reassembled blobs).
+    ``align=512`` (default) really scans a 512-byte grid: unlinked pages
+    rarely sit on an 8K boundary (a real PG16.9 unlink left the heap at a
+    4K offset in the residual stream).  ``align=1`` uses the byte-level
+    prefiltered scan for pages that lost even sector alignment.
 
     With ``columns`` the tuples are decoded against a user-supplied layout
     (no catalog needed).  With ``columns`` empty the tool falls back to
@@ -146,49 +176,127 @@ def carve(source: str, columns: Optional[List], out_path: str,
     offset, attribute count and bytes, without guessing types.  This is the
     last-resort path when the data file is all that remains.
     """
+    align = 1 if int(align) == 1 else 512
+    if step <= 0:
+        step = BLOCKSZ if align == 1 else 512
     if step < 512:
         step = 512
-    align = 1 if int(align) == 1 else 512
     raw_mode = not columns
     dec = None if raw_mode else RowDecoder(columns)
     rows: List[Dict[str, Any]] = []
     pages_hit = 0
     pages_seen = 0
-    size = os.path.getsize(source)
-    with open(source, "rb") as fh:
-        seen_pages = set()
-        for off, blk in _iter_candidates(fh, size, step, align):
-            pages_seen += 1
-            if max_pages and pages_seen > max_pages:
-                break
-            if off in seen_pages or not _plausible_page(blk):
+    sources: List[str] = []
+    if os.path.isdir(source):
+        # DROP/TRUNCATE unlinks the heap file: scan everything left in the
+        # tablespace directory (and any raw residual stream) for heap pages.
+        for root, _dirs, files in os.walk(source):
+            for fn in sorted(files):
+                p = os.path.join(root, fn)
+                if os.path.isfile(p):
+                    sources.append(p)
+    else:
+        sources = [source]
+    for src in sources:
+        try:
+            size = os.path.getsize(src)
+            if size < BLOCKSZ:
                 continue
-            seen_pages.add(off)
-            try:
-                pg = Page(blk)
-            except Exception:
-                continue          # header plausible, body unparseable
-            pages_hit += 1
-            items = list(pg.tuples(include_deleted=True))
-            if not items:
-                items = pg.brute_scan()
-            for item in items:
-                tup: HeapTuple = item["tuple"]
-                state = "deleted" if tup.deleted else "live"
-                if raw_mode:
-                    rows.append({"values": _raw_evidence(
-                        tup, off // BLOCKSZ, off, item["offset"], state,
-                        hex_limit)})
+            fh = open(src, "rb")
+        except OSError:
+            continue
+        with fh:
+            # Phase 1 - collect plausible page starts.  A byte-level scan
+            # yields many overlapping candidates inside ONE real page; a
+            # streaming "suppress everything after the first hit" approach
+            # lets a chance header hide the genuine page.  Only offsets and
+            # line-pointer counts are kept, so this stays cheap.
+            candidates: List[tuple] = []
+            stopped = False
+            for off, blk in _iter_candidates(fh, size, step, align):
+                pages_seen += 1
+                if max_pages and pages_seen > max_pages:
+                    stopped = True
+                    break
+                if not _plausible_page(blk):
                     continue
                 try:
-                    vals = dec.decode(tup)
+                    pg = Page(blk)
                 except Exception:
                     continue
-                rows.append({"page": off // BLOCKSZ,
-                             "page_offset": off,
-                             "offset": item["offset"],
-                             "state": state,
-                             "values": vals})
+                # Score by tuples that actually match the supplied layout.
+                # A chance header can fake a large line-pointer array, but
+                # its "tuples" almost never carry the right attribute count.
+                tups = pg.tuples(include_deleted=True)
+                if columns:
+                    score = sum(1 for it in tups
+                                if it["tuple"].natts == len(columns) and
+                                24 <= it["tuple"].hoff <= 64)
+                else:
+                    score = len(tups)
+                candidates.append((off, score))
+            # Phase 2 - greedy non-overlapping selection, real pages (many
+            # matching tuples) win over chance byte patterns; legitimate tiny
+            # synthetic pages survive because they do not overlap anything.
+            chosen: List[int] = []
+            for off, _n in sorted(candidates, key=lambda x: (-x[1], x[0])):
+                if all(abs(off - c) >= BLOCKSZ for c in chosen):
+                    chosen.append(off)
+            for off in sorted(chosen):
+                fh.seek(off)
+                blk = fh.read(BLOCKSZ)
+                if len(blk) < BLOCKSZ:
+                    continue
+                try:
+                    pg = Page(blk)
+                except Exception:
+                    continue
+                items = list(pg.tuples(include_deleted=True))
+                if not items:
+                    items = pg.brute_scan()
+                elif columns:
+                    # line-pointer array partly destroyed / pruned: add the
+                    # unpointed tuples that still sit in the page free area
+                    have = {i["offset"] for i in items}
+                    for r in pg.residual_tuples(
+                            expected_natts=len(columns)):
+                        if r["offset"] not in have:
+                            items.append(r)
+                if not items:
+                    continue
+                pages_hit += 1
+                page_values = set()
+                for item in items:
+                    tup: HeapTuple = item["tuple"]
+                    # catalog pages are valid heap pages too, and a bogus
+                    # byte-scan candidate can masquerade as a tuple: both
+                    # are rejected by the exact attribute count of the
+                    # supplied layout (no guessing, no invented rows)
+                    if columns and tup.natts != len(columns):
+                        continue
+                    state = "deleted" if tup.deleted else "live"
+                    if raw_mode:
+                        rows.append({"values": _raw_evidence(
+                            tup, off // BLOCKSZ, off, item["offset"], state,
+                            hex_limit)})
+                        continue
+                    try:
+                        vals = dec.decode(tup)
+                    except Exception:
+                        continue
+                    # in-page moved copies must not become duplicate rows
+                    vkey = tuple(str(v) for v in vals)
+                    if vkey in page_values:
+                        continue
+                    page_values.add(vkey)
+                    rows.append({"page": off // BLOCKSZ,
+                                 "page_offset": off,
+                                 "offset": item["offset"],
+                                 "state": state,
+                                 "source": os.path.basename(src),
+                                 "values": vals})
+            if stopped:
+                break
     if out_path:
         import csv
         with open(out_path, "w", newline="", encoding="utf-8") as fh:

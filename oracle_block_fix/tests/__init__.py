@@ -7,6 +7,7 @@ implementation.
 """
 from __future__ import annotations
 
+import os
 import struct
 import sys
 import tempfile
@@ -15,6 +16,18 @@ from pathlib import Path
 _ROOT = Path(__file__).resolve().parent.parent
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
+
+# CLI / Web / job hooks persist a recovery-ledger entry for every successful
+# run.  A full regression exercises hundreds of them on synthetic fixtures,
+# so redirect the ledger to a throwaway directory unless the caller explicitly
+# chose one - otherwise the operator's real ~/aidbm/recovery/ledger.jsonl
+# fills up with fake "recovered data" records.
+if "AIDBM_RECOVERY_LEDGER" not in os.environ:
+    _TEST_LEDGER_ROOT = tempfile.mkdtemp(prefix="aidbm-test-recovery-")
+    os.environ["AIDBM_RECOVERY_DIR"] = os.path.join(_TEST_LEDGER_ROOT,
+                                                    "recovery")
+    os.environ["AIDBM_RECOVERY_LEDGER"] = os.path.join(
+        os.environ["AIDBM_RECOVERY_DIR"], "ledger.jsonl")
 
 from core import constants as C  # noqa: E402
 from core.oracle import OracleBlock  # noqa: E402

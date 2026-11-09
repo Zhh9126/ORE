@@ -103,9 +103,13 @@ CAPABILITIES: List[Dict[str, Any]] = [
      "cmd": "aidbm web  (0.0.0.0:8080)",
      "std_out": "HTTP"},
     {"id": "platform.dual", "engine": "platform", "offline": True, "needs_log": False,
-     "desc": "同一能力 Web + CLI 双入口：core.dual 注册表登记 CLI 命令 / Web 端点 / 同一个 handlers 函数，两侧共用 invoke；Web 管理类能力由 admin 命令镜像；FORMAT=json|txt 证据导出、PREVIEW=1 不写盘、MATCH=1 按列数建议表名",
+     "desc": "同一能力 Web + CLI 双入口：core.dual 注册表登记 CLI 命令 / Web 端点 / 同一个 handlers 函数，两侧共用 invoke；Web 管理类能力由 admin 命令镜像；FORMAT=json|txt 证据导出、PREVIEW=1 不写盘、MATCH=1 按列数建议表名。能力对照表 / 一致性自检 / 通用命令台属于内部自检，仅保留 /api/dual* 与 aidbm dual|admin parity 底层入口，不在工作台导航暴露；业务侧的目录盘点 / 统一恢复调度 / 无字典直挖归入「恢复调度」分组",
      "cmd": "aidbm dual list | aidbm dual <id> FILE=... KEY=VALUE | aidbm admin audit|license|instances|jobs|parity | aidbm workflow FILE=... [PREVIEW=1] [MATCH=1] [FORMAT=json]",
      "std_out": "CLI stdout / Web JSON 封装 (同一 handler 输出)"},
+    {"id": "platform.recoveries", "engine": "platform", "offline": True, "needs_log": False,
+     "desc": "恢复结果详细台账：CLI / Web / 后台任务每次成功恢复自动写 <run_dir>/manifest.json + manifest.txt 与 ledger.jsonl，逐笔登记源文件(path/size/mtime/head_md5)、每个输出文件(path/size/行数/md5)、引擎/动作/入口/库表/恢复行数/参数(敏感项打码)/耗时/任务ID/稳定记录ID；成功响应回带 recovery_id 与 manifest 路径，支持按引擎/动作/状态检索与单笔完整明细；aidbm recoveries --backfill 可把台账建立前的历史运行目录回溯补录(status=legacy / origin=backfill，只登记仍存在文件的大小/行数/md5，不编造源文件/参数/行数)",
+     "cmd": "aidbm recoveries [--engine oracle] [--action unload] [--status success] [--limit 100] [--format json] | aidbm recoveries --id <ID> | aidbm recoveries --backfill | POST /api/recoveries [ID= | ENGINE= | ACTION= | STATUS= | SUMMARY=1]",
+     "std_out": "台账表(时间/id/状态/引擎/动作/行数/输出路径) + manifest.json / manifest.txt / ledger.jsonl"},
 ]
 
 

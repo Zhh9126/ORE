@@ -73,7 +73,7 @@ AIDBM 针对上述两个现实约束设计：
 - **离线 + 在线**：既支持卸载/冷拷贝后的离线取证，也支持**不卸载盘直接在线扫描块设备**恢复。
 
 标注为「实测」的能力均附**可复现的实测证据**：故障演练（注入真实故障 → 执行恢复 → 校验数据）、
-170/171 内网逐能力矩阵与 **612 项自动化测试**（skipped=10），全部通过（v2.2k+++++++ 基线）；
+170/171 内网逐能力矩阵与 **626 项自动化测试**（skipped=14），全部通过（v2.2k++++++++ 基线）；
 未测项（真实 ASM 盘、需外网的 `kb update`）在 §19 明确标注。
 
 ## 2. 行业现实：没有备份才是常态
@@ -1153,6 +1153,64 @@ codec 表、utf16/utf16le 字节序方向、binlog 列值按 `CHARSET=gbk` 解�
 （ROW 镜像不带列级 collation），不能替代 SDI/collation 推断；DM 的
 `decode_row()` 直接调用时仍保留 utf-8 默认以兼容 legacy 契约。
 
+### 13.26 恢复结果详细台账与页面入口收敛（v2.2k++++++++）
+
+**缺陷**：平台成功恢复数据后，只留下结果文件和内存中的 `Job`，没有可追溯的
+详细记录 —— 事后无法回答「哪份证据恢复了哪张表、多少行、输出文件校验值是
+多少、当时传了什么参数」。`core/recovery_store.py` 原有能力仅 `new_run_dir()`
+与 `write_text()`，且只有 Web 的 5 个端点使用；CLI 完全不走标准化运行目录。
+
+**统一落账三入口**（避免某个端点悄悄漏记）：
+
+| 入口 | 位置 | 采集方式 |
+|---|---|---|
+| CLI | `cli/commands.py::CliRunner.run()` 的 `finally: _ledger()` | 从 argparse namespace + `KEY=VALUE` tokens 取源文件与输出；`KEY=VALUE` 展开成可检索参数 |
+| Web | `web/api.py::ApiHandler.handle()` 成功后唯一钩子 | `LEDGER_ROUTES` 白名单；从结果 dict 与 form 提取 `rows` / `output` / `ctl` / `run_dir`，成功响应注入 `recovery_id` + `manifest` |
+| 后台任务 | `web/jobs.py::JobManager.submit()` 成功分支 | 在发布 `status=done` **之前**落账（消除轮询竞态），带 `job_id`；纯诊断任务不记 |
+
+**记录内容**：`<run_dir>/manifest.json`（结构化）+ `manifest.txt`（人读）+
+`<base>/ledger.jsonl`（全局索引）。字段含稳定记录 ID、时间、状态
+（success / preview）、引擎、动作、入口、库/表、源文件 path/size/mtime/
+head_md5、每个输出文件 path/size/行数/全量 md5、恢复行数、输出字节、脱敏
+参数、引擎统计、耗时、任务 ID。为避免大数据文件阻塞恢复，≤64 MiB 输出做
+全量 md5，更大文件只取首 1 MiB 并在 `md5_scope` 明确标注；>256 MiB 不统计
+行数。落盘失败只写 `ledger_error`，**绝不中断恢复本身**。
+
+**查询与展示**：`aidbm recoveries [--engine ... --action ... --status ...]
+[--format json]` / `aidbm recoveries --id <ID>`；`POST /api/recoveries`
+（`ID=` / `ENGINE=` / `ACTION=` / `STATUS=` / `SUMMARY=1`）；Web「总览 →
+恢复记录」面板含累计摘要、过滤表格、单笔完整明细弹窗、JSON 导出，工作台
+首屏显示最近 5 条。能力登记为 `platform.recoveries` 并同步进 `core.dual`
+注册表（95 项 / 75 专用端点 + 20 桥），`/api/dual` 桥接的 `ID`/`ENGINE`/
+`ACTION` 从 meta 过滤中例外放行，保证「注册了就真的能用」。
+
+**页面功能项探索结论**：`双入口 · v2.2k` 是内部版本化术语，用户无法理解。
+① 能力对照表、② 一致性自检、③ 通用命令台属于内部自检，从工作台导航移除，
+**底层 `GET/POST /api/dual*` 与 `aidbm dual list` / `aidbm admin parity`
+全部保留**；④ 目录盘点、⑤ 统一恢复调度、⑥ 无字典直挖是真实业务能力，
+改名为「数据文件目录盘点 / 自动探测并规划恢复 / Oracle 无字典直挖导出」
+并归入「恢复调度」分组。`web/server.py` 的审计豁免同步加入 `/api/recoveries`，
+避免查询台账本身产生审计噪声。
+
+`tests/test_recovery_ledger.py`（14 用例）覆盖 manifest/JSONL 字段与 md5、
+参数脱敏、大文件 head-hash、结果提取器不把源文件当输出、CLI/Web/Job 三条
+入口自动落账、预览不伪造输出、失败与查询不污染台账、CLI 命令与桥接查询
+过滤真实生效、底层 API 保留而 UI 分组移除。全量 **626/626 OK
+（skipped=14）**。
+
+**历史回溯**：台账建立前平台已经产出过大量标准化运行目录，但没有明细。
+`aidbm recoveries --backfill`（`core.recovery_store.backfill_run_dirs()`）扫描
+`~/aidbm/recovery/<ts>_<engine>_...`、跳过已有 `manifest.json` 的目录、为空目录
+跳过，按**现存文件**登记 size/行数/md5，并明确写 `status=legacy`、
+`origin=backfill`、`rows=null`、`source_files=[]`、`params={}` 与
+「当时平台未记录源文件与参数；恢复行数未推断」的说明 —— 不把猜测包装成
+事实。幂等，可重复执行；`--dry-run` 由函数参数 `dry_run` 提供。
+
+**边界**：台账只记录「产生恢复数据」的白名单端点，诊断/授权/轮询不记；
+CLI handler 只打印 stdout 不返回结构化结果，故 CLI 记录的 `rows` 可能为空，
+精确行数以输出文件的 `lines` 为准；`PREVIEW=1` / `PROBE_ONLY=1` 记为
+`status=preview` 且不带输出文件。
+
 ---
 
 ## 14. Web 界面与 API
@@ -1167,7 +1225,8 @@ v2.2k 起的全部新端点、Web/CLI 双入口注册表与通用命令台见 §
 
 | 区域 | 说明 |
 |---|---|
-| **工作台** | 事故现场标准流程（止血→镜像→恢复）一键跳转、能力总览、**恢复路径速查表** |
+| **工作台** | 事故现场标准流程（止血→镜像→恢复）一键跳转、能力总览、**恢复路径速查表**、最近恢复记录摘要 |
+| **恢复记录** | 成功恢复的逐笔台账：累计行数/字节、按引擎/状态/动作过滤、输出文件 MD5、单笔完整明细（源文件·参数·耗时·任务 ID）、JSON 导出 |
 | **侧边栏** | 按能力分组：诊断 / 修复 / 数据抢救 / 磁盘与文件 / MySQL |
 | **文件栏** | 全局目标文件路径 + 目录浏览选择（`/api/listdir`）+ 一键载入信息 |
 | **面板区** | 每个能力一个表单面板，参数带提示；危险操作（写盘）二次确认 + FORCE 开关 |

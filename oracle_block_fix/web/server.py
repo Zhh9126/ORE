@@ -97,6 +97,7 @@ _ACTION_LABELS = {
     "/api/recover-any": "统一恢复调度",
     "/api/oracle/workflow": "Oracle · 无 SYSTEM 字典直挖工作流",
     "/api/dm/fixredo": "达梦 · redo 头诊断修复",
+    "/api/recoveries": "恢复记录 · 台账查询",
 }
 
 
@@ -213,7 +214,8 @@ class _RequestHandler(BaseHTTPRequestHandler):
         result = self.api.handle(parsed.path, form)
         # audit every authenticated operation (params masked, result recorded)
         if parsed.path not in ("/api/job/status", "/api/job/list",
-                               "/api/instances", "/api/audit"):
+                               "/api/instances", "/api/audit",
+                               "/api/recoveries"):
             detail = _detail(parsed.path, form, result)
             detail["_ep"] = parsed.path
             tgt = (form.get("file") or [""])[0] \

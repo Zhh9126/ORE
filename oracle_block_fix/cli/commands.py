@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import os
 import sys
+import time
 from typing import Dict, List, Optional
 
 from core import constants as C
@@ -24,6 +25,7 @@ class CliRunner:
         # info
         "version": H.cmd_version,
         "capabilities": H.cmd_capabilities,
+        "recoveries": H.cmd_recoveries,
         "info": H.cmd_info,
         "hexdump": H.cmd_hexdump,
         "rdba": H.cmd_rdba,
@@ -186,8 +188,15 @@ class CliRunner:
                 "  aidbm recover-any /path/users01.dbf --probe-only  只探测不执行\n"
                 "  aidbm kbtables --pgdata /opt/Kingbase/ES/V9/data  金仓 CLI 别名\n"
                 "\n"
+                "恢复记录 示例:\n"
+                "  aidbm recoveries                            最近恢复台账（引擎/动作/行数/输出/md5）\n"
+                "  aidbm recoveries --id <ID>                 单笔完整明细（源文件/输出/参数/校验值）\n"
+                "  aidbm recoveries --format json             机读台账，供审计系统对接\n"
+                "  aidbm recoveries --backfill                回溯补录台账建立前的历史运行目录\n"
+                "\n"
                 "全局选项: --verbose 详细日志 · --force 允许写原文件 · --yes 自动确认\n"
-                "所有恢复操作自动记录审计日志: ~/aidbm/recovery/ 与 ~/.tianshu/audit.jsonl"))
+                "每次成功恢复自动写入 ~/aidbm/recovery/<run>/manifest.json|txt 与 ledger.jsonl；\n"
+                "操作审计另外记录于 ~/.tianshu/audit.jsonl"))
         p.add_argument("--debug", action="store_true",
                        help="show hidden debug/test commands")
         p.add_argument("--version", action="store_true",
@@ -205,6 +214,16 @@ class CliRunner:
         sub.add_parser("version", help="show version")
         sub.add_parser("capabilities",
                        help="standardized capability matrix (self-check)")
+        sp = sub.add_parser("recoveries",
+                            help="detailed recovery ledger (what/where/how many)")
+        sp.add_argument("--id", default="", help="show one full record")
+        sp.add_argument("--limit", type=int, default=100)
+        sp.add_argument("--engine", default="")
+        sp.add_argument("--action", default="")
+        sp.add_argument("--status", default="")
+        sp.add_argument("--format", choices=("table", "json"), default="table")
+        sp.add_argument("--backfill", action="store_true",
+                        help="index historical run dirs that predate the ledger")
         sub.add_parser("help", help="show help")
         sp = sub.add_parser("info", help="show file/block information")
         sp.add_argument("file")
@@ -384,6 +403,11 @@ class CliRunner:
                         help="在线 Oracle 闪回查询的目标表 schema.table")
         sp.add_argument("--minutes", default="5",
                         help="在线 Oracle 闪回回溯的分钟数 (默认 5)")
+        sp.add_argument("--pgdata", default="",
+                        help="离线 PGDATA: PG/KES 物理路径自动重建列布局"
+                             "（含 DROP 后的死元组）")
+        sp.add_argument("--db", default="",
+                        help="--pgdata 对应的库名或 oid")
         sp.add_argument("--probe-only", action="store_true", help="只探测不执行")
 
         sp = sub.add_parser("markcorrupt", help="mark a block corrupt (test)")
@@ -517,6 +541,12 @@ class CliRunner:
         pr.add_argument("--sshkey", default="", help="SSH private key")
         pr.add_argument("--maxmb", type=int, default=0,
                         help="per-file pull limit in MB (0 = 2048 heap/256 cat)")
+        pr.add_argument("--carve", default="",
+                        help="when the heap was unlinked by TRUNCATE/DROP, "
+                             "carve residual pages from this raw device, "
+                             "image or tablespace directory")
+        pr.add_argument("--align", type=int, default=512,
+                        help="carve grid: 512 (default) or 1 (byte-level)")
         pw = sub.add_parser("pgwal", help="parse a WAL segment")
         pw.add_argument("file")
         pw.add_argument("--cols", default="")
@@ -559,6 +589,11 @@ class CliRunner:
         pc.add_argument("--align", type=int, default=512,
                         help="512 = sector grid (default); 1 = byte-level "
                              "scan for non-sector-aligned pages")
+        pc.add_argument("--pgdata", default="",
+                        help="offline PGDATA: rebuild the column layout from "
+                             "its catalog (dead tuples included after DROP)")
+        pc.add_argument("--db", default="", help="database oid or name")
+        pc.add_argument("--table", default="", help="table name")
 
         # ---- dameng / kingbase group
         ds = sub.add_parser("dmscan", help="diagnose a DM data file")
@@ -638,6 +673,7 @@ class CliRunner:
 
     # ---------------------------------------------------------------- run
     def run(self) -> int:
+        self._t0 = time.time()
         debug, version, verbose, force, yes, argv = self._extract_globals(self.argv)
         self.debug = debug
         self.force = force
@@ -680,6 +716,7 @@ class CliRunner:
             return C.EXIT_IO
         finally:
             self._audit(args, code)
+            self._ledger(args, code)
 
     def _dispatch(self, args, parser: argparse.ArgumentParser) -> int:
         cmd = args.cmd
@@ -771,6 +808,84 @@ class CliRunner:
                    target=str(getattr(args, "file", "")
                               or getattr(args, "path", "")
                               or getattr(args, "paths", "")))
+        except Exception:                                  # pragma: no cover
+            pass
+
+    # ------------------------------------------------------- recovery ledger
+    # Commands that actually produce recovered rows / artifacts.  Diagnostics,
+    # licensing, dictionary browsing and pure queries are intentionally out:
+    # the ledger is about recovered data, not about every invocation.
+    _LEDGER_CMDS: Dict[str, str] = {
+        "unload": "oracle", "scandev": "oracle", "recoverdev": "oracle",
+        "scantab": "oracle", "undeltab": "oracle", "undeluser": "oracle",
+        "workflow": "oracle", "recover-any": "mixed", "dual": "mixed",
+        "myscan": "mysql", "mycarve": "mysql", "mysql-recover": "mysql",
+        "myflash": "mysql", "mypitr": "mysql",
+        "pgrecover": "pg", "pgwal": "pg", "pgcarve": "pg",
+        "kbrecover": "kingbase", "kbwal": "kingbase",
+        "dmscan": "dm", "dmrecover": "dm",
+        "linux-recover": "fs",
+    }
+
+    def _ledger(self, args, code: int) -> None:
+        """Append one detailed record for every *successful* CLI recovery.
+
+        CLI handlers do not return a structured result (they print to stdout),
+        so the ledger is built from the parsed namespace + the artifacts that
+        appeared on disk: source evidence, output paths, sizes, line counts
+        and md5.  Best-effort - never fails the command.
+        """
+        try:
+            if code != C.EXIT_OK:
+                return
+            cmd = getattr(args, "cmd", "")
+            engine = self._LEDGER_CMDS.get(cmd)
+            if not engine:
+                return
+            from core import recovery_store as RS
+            ns = {k: v for k, v in vars(args).items()
+                  if k not in ("cmd", "force", "yes") and v not in ("", None)
+                  and not isinstance(v, argparse.Namespace)}
+            outputs = RS.outputs_from_result(ns)
+            src = []
+            for k in ("file", "path", "paths", "binlog", "pgdata", "target"):
+                src.extend(RS.as_paths(ns.get(k)))
+            tokens = [str(t) for t in (ns.get("kwargs") or [])]
+            kv: Dict[str, str] = {}
+            for tok in tokens:
+                if "=" not in tok:
+                    continue
+                key, val = tok.split("=", 1)
+                ku = key.upper()
+                kv[ku] = val                 # structured, searchable params
+                if ku in ("FILE", "TARGET", "BINLOG", "PGDATA", "PATH"):
+                    src.extend(RS.as_paths(val))
+                elif ku in ("OUTPUT", "OUT", "OUTDIR", "STREAM", "DIR",
+                            "CTL", "SEGMENTS", "SAMPLES"):
+                    outputs.extend(RS.as_paths(val))
+            params = dict(ns)
+            params.update(kv)
+            mode = (getattr(args, "mode", None)
+                    or getattr(args, "dmode", None) or "")
+            action = cmd + ((" " + str(mode)) if mode else "")
+            if cmd == "dual":
+                bare = [t for t in tokens if "=" not in t]
+                action = "dual:" + str(ns.get("name") or
+                                       (bare[0] if bare else "?"))
+            upper = [t.upper() for t in tokens]
+            preview = (any(t.startswith("PREVIEW=1")
+                           or t.startswith("PROBE_ONLY=1") for t in upper)
+                       or bool(getattr(args, "probe_only", False)))
+            RS.record_recovery(
+                engine, action, origin="cli",
+                user=os.environ.get("USER", ""),
+                db=str(ns.get("db") or ns.get("DB") or ""),
+                table=str(ns.get("table") or ns.get("TABLE")
+                          or ns.get("name") or ""),
+                source_files=RS.unique_paths(src),
+                outputs=RS.unique_paths(outputs), params=params,
+                status="preview" if preview else "success",
+                started=getattr(self, "_t0", None))
         except Exception:                                  # pragma: no cover
             pass
 

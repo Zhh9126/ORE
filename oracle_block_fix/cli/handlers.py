@@ -120,6 +120,82 @@ def cmd_capabilities(args) -> int:
     return C.EXIT_OK
 
 
+def cmd_recoveries(args) -> int:
+    """Detailed recovery ledger - CLI mirror of ``POST /api/recoveries``.
+
+    Reads the exact same JSONL the Web "恢复记录" panel renders, so a CLI
+    query and a Web query can never disagree about what was recovered.
+    """
+    import json
+
+    from core import recovery_store as RS
+
+    # argparse-style attributes (native CLI) and KEY=VALUE tokens (the
+    # /api/dual bridge) must resolve to the same query - no entry drift.
+    kw = {k.upper(): v for k, v in
+          _kv_tokens(getattr(args, "kwargs", [])).items()}
+
+    def opt(attr: str, key: str, default: str = "") -> str:
+        v = getattr(args, attr, "")
+        return v if v not in ("", None) else kw.get(key, default)
+
+    fmt = str(opt("format", "FORMAT", "table") or "table").lower()
+    if fmt not in ("table", "json"):
+        fmt = "table"
+    if (getattr(args, "backfill", False)
+            or str(kw.get("BACKFILL", "")).lower() in ("1", "true", "yes", "on")):
+        res = RS.backfill_run_dirs()
+        print("AIDBM recovery ledger backfill: %d run dir(s) scanned, "
+              "%d added, %d skipped"
+              % (res["scanned"], len(res["added"]), res["skipped"]))
+        print("legacy entries record only what still exists on disk "
+              "(size / lines / md5); source evidence, params and row counts "
+              "were not recorded at the time and stay unknown.")
+        for rid_ in res["added"][:20]:
+            print("  + " + rid_)
+        for err in res["errors"][:10]:
+            print("  ! " + err, file=sys.stderr)
+        return C.EXIT_OK
+    rid = opt("id", "ID")
+    if rid:
+        rec = RS.get_record(rid)
+        if rec is None:
+            print("Error: unknown recovery id: %s" % rid, file=sys.stderr)
+            return C.EXIT_ARG
+        if fmt == "json":
+            print(json.dumps(rec, ensure_ascii=False, indent=2))
+        else:
+            print(RS.manifest_text(rec))
+        return C.EXIT_OK
+    try:
+        limit = min(max(int(opt("limit", "LIMIT", 100) or 100), 1), 500)
+    except (TypeError, ValueError):
+        limit = 100
+    records = RS.list_records(limit,
+                             engine=opt("engine", "ENGINE"),
+                             action=opt("action", "ACTION"),
+                             status=opt("status", "STATUS"))
+    if fmt == "json":
+        print(json.dumps({"records": records, "summary": RS.summary()},
+                         ensure_ascii=False, indent=2))
+        return C.EXIT_OK
+    s = RS.summary()
+    print("AIDBM recovery ledger: %d run(s) / %d success / %d row(s) / "
+          "%d byte(s)" % (s["total"], s["success"], s["rows"], s["bytes"]))
+    print("ledger: %s" % s["ledger"])
+    print("%-19s %-21s %-9s %-9s %-24s %-9s %s"
+          % ("time", "id", "status", "engine", "action", "rows", "output"))
+    for r in records:
+        out = (r.get("outputs") or [{}])[0]
+        print("%-19s %-21s %-9s %-9s %-24s %-9s %s"
+              % (r.get("ts", ""), r.get("id", ""), r.get("status", ""),
+                 r.get("engine", ""), str(r.get("action", ""))[:24],
+                 "-" if r.get("rows") is None else r.get("rows"),
+                 out.get("path", "(no file)")))
+    print("\ndetail: aidbm recoveries --id <ID> [--format json]")
+    return C.EXIT_OK
+
+
 def cmd_version(args) -> int:
     print("%s v%s" % (C.PROG, C.VERSION))
     print(C.COPYRIGHT)
@@ -2462,9 +2538,15 @@ def cmd_recoverany(args) -> int:
     kw = {"types": [t.strip() for t in types.split(",") if t.strip()]} if types else {}
     kw["table"] = getattr(args, "table", "")
     kw["minutes"] = getattr(args, "minutes", 5)
+    kw["pgdata"] = getattr(args, "pgdata", "")
+    kw["db"] = getattr(args, "db", "")
     res = execute(target, scenario, outdir, cols, **kw)
     print("executed    : %s" % res.get("executed"))
     print("outdir      : %s" % res.get("outdir"))
+    if res.get("fallback_error"):
+        print("fallback    : %s" % res["fallback_error"])
+    if res.get("fallback_used"):
+        print("fallback    : physical salvage was used")
     r = res.get("result")
     if isinstance(r, dict):
         for k, v in r.items():
@@ -2486,8 +2568,10 @@ def cmd_recoverany(args) -> int:
         if "columns" in r:
             detail["columns"] = r["columns"]
     _ar(action="recover-any", source="cli", user=_cli_user(),
-        target=getattr(args, "target", ""), ok=True, detail=detail,
-        message="probe_only" if probe_only else "")
+        target=getattr(args, "target", ""),
+        ok=not (isinstance(r, dict) and r.get("error"))
+        and not res.get("fallback_error"),
+        detail=detail, message="probe_only" if probe_only else "")
     return 0
 
 
@@ -2963,6 +3047,30 @@ def _pg_match_table(cat, table: str):
     return hit
 
 
+def _pg_layout_from_pgdata(pgdata: str, db: str, table: str):
+    """Column layout from an offline PGDATA, including dropped tables.
+
+    Returns ``(columns, dropped)``; ``dropped`` means the definition came
+    from dead catalog tuples.  Lets ``pgcarve`` produce importable CSV from
+    a raw residual image without any hand-written COLS= or a live instance.
+    """
+    if not (pgdata and table):
+        return None, False
+    from pgrec.catalog import Catalog, recover_table_layout
+    dbs = Catalog.list_databases(pgdata)
+    spec = str(db or "").strip()
+    if spec:
+        cands = ([{"oid": int(spec)}] if spec.isdigit() else
+                 [d for d in dbs if d["name"] == spec])
+    else:
+        cands = [d for d in dbs if not d["name"].startswith("template")]
+    for d in cands:
+        t, dropped = recover_table_layout(pgdata, d["oid"], table)
+        if t is not None:
+            return t.columns, dropped
+    return None, False
+
+
 def _pg_pick_live(cat, table: str, exists) -> Optional[object]:
     """``_pg_match_table`` with dropped-generation awareness: a
     dropped+recreated table leaves several same-name pg_class rows in the
@@ -2989,7 +3097,7 @@ def _pg_pick_live(cat, table: str, exists) -> Optional[object]:
 
 def cmd_pgrecover(args) -> int:
     """Offline recovery of one PG heap file (dictionary or COLS driven)."""
-    from pgrec.catalog import Catalog, toast_file
+    from pgrec.catalog import Catalog, toast_file, recover_table_layout
     from pgrec.recover import decode_file, write_csv, write_sql, write_json
     from pgrec.kingbase import detect_kingbase, kb_encryption, kb_version
     pgdata = getattr(args, "pgdata", "") or ""
@@ -3038,6 +3146,7 @@ def cmd_pgrecover(args) -> int:
     columns = _pg_columns_from_spec(spec)
     tab = None
     cat = None
+    dropped_def = False
     if pgdata and table and not columns:
         dbs = Catalog.list_databases(pgdata)
         if dboid:
@@ -3053,20 +3162,54 @@ def cmd_pgrecover(args) -> int:
                 cat, dboid, tab = c, d["oid"], hit
                 break
         if tab is None:
+            # DROP TABLE removes the live pg_class/pg_attribute rows but the
+            # dead tuples stay on the catalog pages until VACUUM.  Rebuild
+            # the layout from them - without WAL, backup or an instance.
+            for d in candidates:
+                t, was_dropped = recover_table_layout(pgdata, d["oid"], table)
+                if t is not None:
+                    tab, dboid, dropped_def = t, d["oid"], was_dropped
+                    break
+        if tab is None:
             print("Error: table not found in dictionary: %s" % table)
             return C.EXIT_ARG
         columns = tab.columns
+        if dropped_def:
+            print("note: table %s is DROPPED - rebuilt %d column(s) from "
+                  "dead catalog tuples (no WAL / no backup)" %
+                  (table, len(columns)))
     if not columns:
         print("Error: need COLS= or --pgdata with --table")
         return C.EXIT_ARG
     path = getattr(args, "file", "")
     if not path and tab is not None:
         path = tab.file(pgdata, dboid) or ""
+    carve_src = str(getattr(args, "carve", "") or "")
+    if (not path or not os.path.exists(path)) and carve_src:
+        # TRUNCATE/DROP unlink the heap file.  The only surviving rows are
+        # residual 8K pages on the device / recovered image / tablespace.
+        from pgrec.carve import carve
+        res = carve(carve_src, columns, out,
+                    align=int(getattr(args, "align", 512) or 512))
+        print("carved: pages_hit=%(pages_hit)d rows=%(rows)d -> %(out)s"
+              % res)
+        from core.audit import record as _ar
+        _ar(action="pgrecover", source="cli", user=_cli_user(),
+            target=carve_src, ok=True,
+            detail={"db": dboid or None, "table": table or None,
+                    "mode": "carve", "dropped_def": dropped_def,
+                    "rows_total": res["rows"]})
+        return C.EXIT_OK
     if not path or not os.path.exists(path):
-        print("Error: heap file not found: %s" % path)
+        if dropped_def:
+            print("Error: heap file was unlinked by DROP/TRUNCATE: %s" % path)
+            print("       rows can only come from residual pages - pass "
+                  "--carve <raw-device|image|tablespace-dir>")
+        else:
+            print("Error: heap file not found: %s" % path)
         return C.EXIT_IO
-    tf = toast_file(cat, pgdata, dboid, tab) if (tab is not None and pgdata) \
-        else None
+    tf = toast_file(cat, pgdata, dboid, tab) \
+        if (cat is not None and tab is not None and pgdata) else None
     stream = str(getattr(args, "stream", "") or "")
     if stream:
         # pgder-style real-time export: flat memory, rows land on disk
@@ -3371,6 +3514,16 @@ def cmd_pgcarve(args) -> int:
     if spec and not cols:
         print("Error: invalid COLS= (e.g. COLS=id:int4,name:varchar(50))")
         return C.EXIT_ARG
+    if not cols:
+        cols, dropped = _pg_layout_from_pgdata(
+            str(getattr(args, "pgdata", "") or ""),
+            str(getattr(args, "db", "") or ""),
+            str(getattr(args, "table", "") or ""))
+        if cols:
+            print("note: column layout rebuilt from offline catalog%s "
+                  "(%d columns, no WAL / no instance)" %
+                  (" (table is DROPPED, dead tuples used)" if dropped else "",
+                   len(cols)))
     if not cols:
         print("note: no COLS supplied -> raw tuple evidence mode "
               "(no catalog, no type inference)")

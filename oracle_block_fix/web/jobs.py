@@ -224,6 +224,10 @@ class JobManager:
             job.note("started: %s" % name)
             try:
                 res = func(job)
+                # Persist the detailed record *before* publishing "done":
+                # a poller seeing status=done must always find its ledger
+                # entry (no race between the two).
+                self._ledger(job, res)
                 job.status = "done"
                 job.progress = 1.0
                 job.result = res
@@ -245,6 +249,41 @@ class JobManager:
         t = threading.Thread(target=runner, name="job-" + job.id, daemon=True)
         t.start()
         return job
+
+    @staticmethod
+    def _ledger(job: Job, res: Any) -> None:
+        """Mirror a finished background recovery into the persistent ledger.
+
+        In-memory jobs are pruned after 50 entries and lost on restart; the
+        recovered data must still have a durable, detailed record.  Jobs that
+        produced neither an artifact nor a row count (pure diagnostics) are
+        deliberately skipped.
+        """
+        try:
+            from core import recovery_store as RS
+            outputs = RS.outputs_from_result(res, job.params)
+            rows = RS.rows_from_result(res)
+            if not outputs and rows is None:
+                return
+            src: List[str] = []
+            for k in ("file", "path", "paths", "TARGET", "image"):
+                src.extend(RS.as_paths(job.params.get(k)))
+            n = job.name.lower()
+            if n.startswith(("linux.", "scandev", "recoverdev")):
+                engine = "fs"
+            elif n.startswith("pg."):
+                engine = "pg"
+            elif n.startswith(("unload", "oracle.")):
+                engine = "oracle"
+            else:
+                engine = "mixed"
+            RS.record_recovery(
+                engine, "job:" + job.name, origin="job", job_id=job.id,
+                outputs=outputs, source_files=RS.unique_paths(src), rows=rows,
+                params=job.params, detail=RS.result_stats(res),
+                status="success", started=job.started)
+        except Exception:                       # ledger never breaks a job
+            pass
 
     def get(self, job_id: str) -> Optional[Job]:
         with self._lock:
