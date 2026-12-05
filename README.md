@@ -26,7 +26,7 @@ scp 到内网主机即可运行，目标机无需预装 Python。
 | **达梦 DM** | DM8 数据文件（4/8/16/32K 页）；实测 DM8；DM9 未验证 | 页大小自动探测 / 数据页·LOB 识别 / 行级恢复 / CSV·SQL 导出；**离线 SYSTEM.DBF 字典：`dmtables` 表目录、`DICT=+TABLE=` 联表、`AUTO=1` 按段自动归属** | ✅ 真机 DM8 逐行真值（17 live + 3 deleted）；170/171 真实 SYSTEM.DBF 32768B / 2368 页 / 30275 行含 211 删除；171 `AUTO=1` 1675 行、28 个独立分段文件；字典启发式 `SUSPECT` 如实标注 |
 | **金仓 KingBase** | V9（PG 内核衍生）；实测 V9R3C011、V9R1C1B30；V6–V8 未验证 | 目录诊断与版本识别 / 复用 PG 引擎 / WAL 挖掘（FPI、安全页、rmgr 重编号）/ KES 页头 30/32 字节位移与 itemid 双编码 / **位移页 raw 取证** | ✅ V9R3C011（137/171）WAL+COPY+numeric 逐分精确；V9R1C1B30（170）FPI 8/8、离线页×WAL 交叉 5/5 含中文；171 `pgcarve` 38 页 / 851 行（修复前 0）；SM4 整库 TDE 如实拒绝 |
 | **Linux ext4 + XFS** | ext4 / XFS 镜像与裸设备；实测 ext4、XFS 真实镜像 | inode 扫描 / JBD2 回放（flag 位 1/2/4/8 根修、UUID 三布局择优）/ 删除文件原名与父目录重建 / 备份超级块+GDT 回退 / XFS 日志挖矿（尽力而为）/ 30 种签名雕刻（Oracle rdba、InnoDB 页号分片重装）/ lsof / 只读镜像 | ✅ 171 ext4 真删 5/5 md5+原名（含中文）、170 ext4 3/3、170 XFS freed inode 如实 0/3 且雕刻 PNG 1/1 精确；早期 ext4 21/21、超级块/GDT 毁注入恢复 |
-| **统一调度 / 平台** | 在线 DB / 离线文件 / 远程主机 | `recover-any` 自动选逻辑/物理/远程路径、`--probe-only`；`capabilities` 自检（20 个标准化能力）、Web `/api/capabilities`；**同一能力 Web + CLI 双入口**（`core.dual` 注册表 95 项 / 75 个专用 Web 端点 + 20 项通用桥，`aidbm dual` 与 `POST /api/dual` 共用执行器，`aidbm admin` 镜像 Web 管理、`aidbm admin web` 反向驱动 Web 端点）；**恢复结果详细台账**：每次成功恢复自动写 `manifest.json` / `manifest.txt` / `ledger.jsonl`，`aidbm recoveries` 与 Web「恢复记录」面板可查源文件、输出文件 md5、行数与参数 | ✅ 19c 在线+离线双路径；171 三轮 **121 次执行 / 110 个独立能力 / 94 次 rc=0**；全量回归 **626/626（skipped=14）** |
+| **统一调度 / 平台** | 在线 DB / 离线文件 / 远程主机 | `recover-any` 自动选逻辑/物理/远程路径、`--probe-only`；`capabilities` 自检（22 个标准化能力）、Web `/api/capabilities`；**同一能力 Web + CLI 双入口**（`core.dual` 注册表 95 项 / 75 个专用 Web 端点 + 20 项通用桥，`aidbm dual` 与 `POST /api/dual` 共用执行器，`aidbm admin` 镜像 Web 管理、`aidbm admin web` 反向驱动 Web 端点）；**恢复结果详细台账**：每次成功恢复自动写 `manifest.json` / `manifest.txt` / `ledger.jsonl`，`aidbm recoveries` 与 Web「恢复记录」面板可查源文件、输出文件 md5、行数与参数 | ✅ 19c 在线+离线双路径；171 三轮 **121 次执行 / 110 个独立能力 / 94 次 rc=0**；全量回归 **626/626（skipped=14）** |
 | **内网离线投送** | 自包含单文件 / 源码包 | `build_offline.sh` 离线构建 `dist/aidbm`（68 MB，内置 Python 3.14.3），scp 到 170/171，零外网运行 | ✅ 171/170 部署成功；写类命令只对私有副本加 `--yes --force`，三轮 **TRUTH_UNCHANGED=True**（真值 md5 未变） |
 | **联网学习** | 文件签名/规则知识库 | `kb update` 在线拉取签名包 | **未测**：170/171 均为内网、无外网，依赖外网签名包，内网环境明确不测 |
 
@@ -36,9 +36,11 @@ scp 到内网主机即可运行，目标机无需预装 Python。
 cd oracle_block_fix
 python oracle_block_fix.py web                    # Web UI（默认 8080）
 python oracle_block_fix.py help                   # CLI 帮助（93 个命令/子命令入口）
-python oracle_block_fix.py capabilities          # 18 个标准化能力自检
+python oracle_block_fix.py capabilities          # 22 个标准化能力自检
+python oracle_block_fix.py mcp                   # MCP 服务（stdio，供 AI 客户端）
+python oracle_block_fix.py mcp --list-tools      # 98 个 MCP 工具目录（JSON）
 python oracle_block_fix.py recover-any <target>   # 统一恢复调度
-python -m unittest discover -s tests              # 496 个测试（skipped=10，含真机 e2e）
+python -m unittest discover -s tests              # 668 个测试（skipped=14，含真机 e2e）
 
 # 内网无 Python 环境：直接用自包含单文件
 ./dist/aidbm --version
@@ -48,6 +50,29 @@ python -m unittest discover -s tests              # 496 个测试（skipped=10�
 
 > 运行环境：运行时零第三方依赖；源码已在 Python 3.9（Oracle Linux 8.8）、
 > 3.11（CentOS 7 便携构建）、3.14 完成全量回归。CentOS 7 自带 3.6 不受支持。
+
+## 生态分发：MCP 服务 + Skills 技能（v2.3）
+
+同一个内核，四种调用入口（CLI / Web / MCP / 技能），全部由 `core.dual` 注册表驱动，
+不会各写一套：
+
+```bash
+python oracle_block_fix.py mcp                                  # stdio：桌面 MCP 客户端
+python oracle_block_fix.py mcp --transport http --port 8765     # HTTP+SSE：托管连接器
+python oracle_block_fix.py mcp --selftest                       # 协议自检
+python tools/gen_skills.py                                      # 生成 23 个技能包
+python tools/pack_assets.py                                     # 产出上架 zip + 清单
+```
+
+- **MCP**：95 个已注册能力各对应一个 `aidbm_*` 工具（另加 `aidbm_capabilities` /
+  `aidbm_tool_schema` / `aidbm_parity` 三个自描述元工具），纯标准库实现 JSON-RPC 2.0，
+  支持 streamable HTTP、旧版 SSE、Bearer 鉴权与 `/healthz`；写类工具需显式 `confirm="1"`。
+- **Skills**：`core.capabilities` 的每个标准化能力生成一个技能包
+  （`SKILL.md` + `scripts/aidbm_call.py` + `references/params.md`），
+  `tools/gen_skills.py --check` 在 CI 里拦截"能力改了、技能没跟"的漂移。
+- **上架**：WorkBuddy 开放平台提交材料（连接器模板、23 个技能 zip、能力↔工具对照）
+  由 `tools/pack_assets.py` 一键产出，完整流程见
+  [`docs/AIDBM_WorkBuddy_上架指导.md`](docs/AIDBM_WorkBuddy_上架指导.md)。
 
 ## 软件授权（v2.0 亮点）
 
@@ -140,17 +165,23 @@ python oracle_block_fix.py recover-any <target> --probe-only   # 只看路径规
 | v2.2k++++++ | **KES `int16` 真机字节校准（其他数据库继续推进）**：171 的 KingBaseES V009R003C011 可经 PG 协议登录，建 `ore_kes_cal(id int, v int16)` 6 行（0/1/-1/±2^127/30 位十进制），`pg_attribute` 确认 oid 4659 为 `typlen=16, align=d, byval=false`，CHECKPOINT 后只读复制堆页 `base/12896/122980`（md5 `de59f191bc8ff25ef1062b65b203f890`）。对照 SQL 真值确认磁盘是 **16 字节小端有符号 128 位整数**；此前 `KES_TYPE_NAMES` 只有名字、`decode_by_oid` 无分支，整列回退 hex；新增 `T_INT16`/`decode_int16` 与分派，`RowDecoder` 6 行全部精确解出。`tests/test_kes_int16_real_bytes.py` 5 用例含真机堆页端到端。MySQL/DM/Redis/Mongo 真机字节校准仍未完成。598 测试全绿（skipped=10） |
 | v2.2k+++++++ | **对齐专项（实现 / 文档 / 双入口一致性）**：把「功能已做但描述或入口没跟上」的漂移逐项收口。① `core/capabilities.py`（自称 single source of truth）补齐 out-of-row BASICFILE LOB、KES `int16`(4659)、workflow 全套参数，修正 DM `--charset` 示例与默认 gbk 不符。② 新增 `core.dual.parameter_report()` 并并入 `parity_report()`：`/api/unload`、`/api/dm/recover` 的转发键常量化（补 `BLOCKS`/`SEGHD`），CLI 白名单与 Web 转发键一旦不等即产生 `parameter_drift`，原来 `ok=true` 只看两端是否存在、看不见参数丢失。③ DM 两条解码路径对齐：`LAYOUT=dmdul` 曾硬编码 utf-8 且忽略 `CHARSET=`，Web 直接扫描还用 `dmdul` 默认而 CLI 默认 `real`；现在两条布局、CLI/Web 两端共用同一 charset/layout，固定 `char(n)` 也统一返回文本。④ MySQL 字符集入口对齐：binlog 原先 7 处硬编码 utf-8，改走 `mysqlrec.decoders.decode_text`/`decode_text_strict` 的单一 codec 表，`CHARSET=` 贯通 `binlog`/`myflash`/Web。⑤ workflow CLI 帮助补齐全部 23 个 KEY、删除 `pgrec/recover.py` 中与 `att_align_pointer` 语义不一致的死 `_align_up`、历史报告加「该版本时点」限定。`tests/test_alignment.py` 14 用例把上述漂移变成可失败的回归。612 测试全绿（skipped=10） |
 | v2.2k++++++++ | **恢复结果详细台账 + 页面入口收敛**：修复「平台成功恢复的数据没有详细记录」。`core/recovery_store.py` 升级为持久化台账，CLI `run()` 的 `finally`、Web `ApiHandler.handle()` 统一钩子、后台 `JobManager` 成功分支三处入口自动落账，成功响应回带 `recovery_id`；每次写 `<run_dir>/manifest.json` + 人类可读 `manifest.txt` 与全局 `ledger.jsonl`，逐笔登记源文件（path/size/mtime/head_md5）、每个输出文件（path/size/行数/全量或首 1MiB md5）、引擎/动作/入口/库表/恢复行数/脱敏参数/耗时/任务 ID。新增 `aidbm recoveries [--id ... --format json]`、`POST /api/recoveries`、Web「恢复记录」面板与工作台摘要，并登记为 `platform.recoveries` 能力同步进 `core.dual`（`/api/dual` 桥接的 `ID`/`ENGINE`/`ACTION` 过滤真实生效）。同时处理「页面上看不懂的功能项」：`双入口 · v2.2k` 分组的能力对照表 / 一致性自检 / 通用命令台从工作台导航移除，仅保留 `/api/dual*` 与 `aidbm dual|admin parity` 底层能力；业务侧的目录盘点 / 统一恢复调度 / 无字典直挖改名为「恢复调度」分组。`tests/test_recovery_ledger.py` 14 用例覆盖三条入口落账、脱敏、大文件 head-hash、manifest、CLI/Web/桥接查询、UI 与底层对齐。`aidbm recoveries --backfill` 可回溯补录台账建立前的历史运行目录（`status=legacy` / `origin=backfill`，明确标注当时未记录的源文件/参数/行数，不编造）。626 测试全绿（skipped=14） |
+| v2.3 | **生态分发（MCP + Skills 上架）**：新增 `mcp/` 包，把 `core.dual` 的 95 个能力逐个映射为 MCP 工具（`aidbm_<capability>`，另加 `aidbm_capabilities` / `aidbm_tool_schema` / `aidbm_parity` 三个自描述元工具），纯标准库实现 JSON-RPC 2.0，支持 stdio / streamable HTTP / 旧版 SSE / Bearer 鉴权 / `/healthz`，写类能力保留 `confirm="1"`；`tools/gen_skills.py` 按 `core.capabilities` 生成 22 个能力技能 + 1 个路由技能（`SKILL.md` + 统一执行器 + 参数全表），`--check` 在 CI 拦截"能力改了技能没跟"的漂移；`tools/pack_assets.py` 一键产出 WorkBuddy 上架包（23 个 zip + 连接器模板 + 能力↔工具清单）。修 `core.dual.invoke` 把 `NAME=` 当协议元键丢弃的真实缺口（三端参数透传对齐）、`aidbm mcp` 子命令与 CLI/Web 双入口自检同步。**真机验证（171：Oracle 19c PDB / KES V9R3C011 / PostgreSQL 16.9 / MySQL 8.0.46 / DM8；170：Oracle 19c / KES V9R1C001B0030 / DM8 双实例 / MySQL 双实例，文件级 + MCP 端到端）**：Oracle 1200 活行+300 删除行（字典/OBJ/DDL 三路）、KES 858 活+142 删除、PG 1091 活+109 删除、MySQL SDI 3 行、DM 545 对象全部与 SQL 真值逐项一致；过程中修掉两个真实缺口——`pgrec/wal.py` 缺 PG16 页 magic 0xD118（真机段曾报 0 记录，补后单段解出 1303 插入/1200 行）、`kbdiagnose`/`pgrecover` 仅凭 initdb.conf 判定 TDE 且漏认 `sys_wal`（V9R3C011 声明 sm4 但页可解，改为页探针取证后再拒绝）。170 补充验证：Oracle 20 MB 表空间三路解出 90 活行/100 行且 OBJ 与 ALL=1 逐值一致、dbv 0 错误，KES 活跃 WAL 段 3097 条记录，DM 1,784,476 行、MySQL SDI 2 列↔恢复 6 行，MCP 在 170 上 98 工具全通。170 根分区已 100% 满（Oracle SYSDBA 连接报 OS error 28），SQL 真值对照待清理后补测。668 测试全绿（skipped=14，含 MCP 28 例 + WAL magic 3 例） |
 
 ## 文档
 
 完整能力白皮书、命令参考、实战场景、深度测试报告见
 [oracle_block_fix/README.md](oracle_block_fix/README.md)（§1–§21）。
+MCP 服务与技能包的生成、打包、上架流程见
+[`docs/AIDBM_WorkBuddy_上架指导.md`](docs/AIDBM_WorkBuddy_上架指导.md)。
 
 ## 仓库结构
 
 | 路径 | 内容 |
 |------|------|
-| [`oracle_block_fix/`](oracle_block_fix/) | 工具源码（core / repair / recovery / mysqlrec / linux_recovery / cli / web + 完整白皮书） |
+| [`oracle_block_fix/`](oracle_block_fix/) | 工具源码（core / repair / recovery / mysqlrec / linux_recovery / cli / web / mcp + 完整白皮书） |
+| `oracle_block_fix/mcp/` | MCP 服务端（工具目录 / JSON-RPC / stdio+HTTP 传输） |
+| `oracle_block_fix/skills/` | 23 个技能包（由 `tools/gen_skills.py` 生成，勿手改） |
+| `oracle_block_fix/dist/marketplace/` | 上架产物（技能 zip / 连接器模板 / 清单） |
 | [`oracle_block_fix/DESIGN.md`](oracle_block_fix/DESIGN.md) | 前端设计系统（Warp-inspired，供 AI 编程工具读取） |
 | `oracle_block_fix/dist/aidbm` | 离线自包含单文件投送包（68 MB，内置 Python 3.14.3），由 `build_offline.sh` 构建 |
 | [`docs/recovery_report.md`](docs/recovery_report.md) | 逐能力矩阵、170/171 真机复验结果、缺陷修复记录与诚实边界 |

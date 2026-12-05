@@ -25,6 +25,7 @@ class CliRunner:
         # info
         "version": H.cmd_version,
         "capabilities": H.cmd_capabilities,
+        "mcp": H.cmd_mcp,
         "recoveries": H.cmd_recoveries,
         "info": H.cmd_info,
         "hexdump": H.cmd_hexdump,
@@ -194,6 +195,12 @@ class CliRunner:
                 "  aidbm recoveries --format json             机读台账，供审计系统对接\n"
                 "  aidbm recoveries --backfill                回溯补录台账建立前的历史运行目录\n"
                 "\n"
+                "MCP / Skills 示例 (v2.3 上架生态):\n"
+                "  aidbm mcp                                   MCP stdio 服务（桌面客户端接）\n"
+                "  aidbm mcp --transport http --port 8765       MCP HTTP/SSE（连接器上架）\n"
+                "  aidbm mcp --list-tools                      导出 MCP 工具目录（JSON）\n"
+                "  aidbm mcp --selftest                        协议自检（initialize/tools/list）\n"
+                "\n"
                 "全局选项: --verbose 详细日志 · --force 允许写原文件 · --yes 自动确认\n"
                 "每次成功恢复自动写入 ~/aidbm/recovery/<run>/manifest.json|txt 与 ledger.jsonl；\n"
                 "操作审计另外记录于 ~/.tianshu/audit.jsonl"))
@@ -214,6 +221,20 @@ class CliRunner:
         sub.add_parser("version", help="show version")
         sub.add_parser("capabilities",
                        help="standardized capability matrix (self-check)")
+        sp = sub.add_parser("mcp",
+                            help="start the MCP server (every capability as one "
+                                 "MCP tool; stdio by default)")
+        sp.add_argument("--transport", choices=("stdio", "http"),
+                        default="stdio")
+        sp.add_argument("--host", default="127.0.0.1")
+        sp.add_argument("--port", type=int, default=8765)
+        sp.add_argument("--path", default="/mcp")
+        sp.add_argument("--token", default="",
+                        help="require Authorization: Bearer <token> (http)")
+        sp.add_argument("--list-tools", dest="list_tools", action="store_true",
+                        help="dump the MCP tool catalogue (JSON) and exit")
+        sp.add_argument("--selftest", action="store_true",
+                        help="run initialize + tools/list and exit")
         sp = sub.add_parser("recoveries",
                             help="detailed recovery ledger (what/where/how many)")
         sp.add_argument("--id", default="", help="show one full record")

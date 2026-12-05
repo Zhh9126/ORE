@@ -2977,11 +2977,19 @@ def cmd_pgtables(args) -> int:
     return C.EXIT_OK
 
 
-def _pg_columns_from_spec(spec: str):
-    """COLS=id:int4,name:varchar(50),salary:numeric(8,2) -> Column list."""
+def _pg_columns_from_spec(spec: str, kes: bool = False):
+    """COLS=id:int4,name:varchar(50),salary:numeric(8,2) -> Column list.
+
+    ``kes=True`` means the heap comes from a KingBaseES cluster: there the SQL
+    ``date`` keyword is oid 8020 (8 B, align d, µs since 2000-01-01), not PG's
+    1082 (4 B, align i), so a plain ``date`` in the spec must be widened or
+    every datum after it is cut at the wrong offset.
+    """
     from pgrec.catalog import Column
-    from pgrec.types import TYPE_NAMES
+    from pgrec.types import (KES_TYPE_NAMES, KES_TYPE_PHYS, T_KES_DATE,
+                             TYPE_NAMES)
     name2oid = {v: k for k, v in TYPE_NAMES.items()}
+    name2oid.update({v: k for k, v in KES_TYPE_NAMES.items()})
     cols = []
 
     def _split_cols(spec: str):
@@ -3017,18 +3025,24 @@ def _pg_columns_from_spec(spec: str):
             elif ctype == "numeric":
                 p, s = int(args[0]), int(args[1])
                 typmod = ((p << 16) | s) + 4
-        oid = name2oid.get(ctype.strip())
+        tname = ctype.strip()
+        if kes and tname == "date":
+            tname = KES_TYPE_NAMES[T_KES_DATE]      # 8020: 8 B, align d
+        oid = name2oid.get(tname)
         if oid is None:
             raise C.ArgError("Error: unknown PG type: %s" % ctype)
-        typlen = {-2: -2, -1: -1, 1: 1, 2: 2, 4: 4, 8: 8}.get(
-            {"int2": 2, "int4": 4, "int8": 8, "float4": 4, "float8": 8,
-             "bool": 1, "date": 4, "time": 8, "timetz": 12, "timestamp": 8,
-             "timestamptz": 8, "char": 1, "name": 64, "uuid": 16,
-             "oid": 4}.get(ctype.strip(), -1), -1)
-        align = {"c": "c", "s": "s", "i": "i", "d": "d"}.get(
-            {"int2": "s", "int4": "i", "int8": "d", "float8": "d",
-             "date": "i", "timestamp": "d", "name": "c"}.get(
-                 ctype.strip(), "i"), "i")
+        if oid in KES_TYPE_PHYS:
+            typlen, align = KES_TYPE_PHYS[oid]
+        else:
+            typlen = {-2: -2, -1: -1, 1: 1, 2: 2, 4: 4, 8: 8}.get(
+                {"int2": 2, "int4": 4, "int8": 8, "float4": 4, "float8": 8,
+                 "bool": 1, "date": 4, "time": 8, "timetz": 12, "timestamp": 8,
+                 "timestamptz": 8, "char": 1, "name": 64, "uuid": 16,
+                 "oid": 4}.get(tname, -1), -1)
+            align = {"c": "c", "s": "s", "i": "i", "d": "d"}.get(
+                {"int2": "s", "int4": "i", "int8": "d", "float8": "d",
+                 "date": "i", "timestamp": "d", "name": "c"}.get(
+                     tname, "i"), "i")
         cols.append(Column(cname.strip(), oid, typlen, len(cols) + 1,
                            typmod, align))
     return cols
@@ -3099,7 +3113,8 @@ def cmd_pgrecover(args) -> int:
     """Offline recovery of one PG heap file (dictionary or COLS driven)."""
     from pgrec.catalog import Catalog, toast_file, recover_table_layout
     from pgrec.recover import decode_file, write_csv, write_sql, write_json
-    from pgrec.kingbase import detect_kingbase, kb_encryption, kb_version
+    from pgrec.kingbase import (detect_kingbase, kb_encryption, kb_page_probe,
+                                kb_version)
     pgdata = getattr(args, "pgdata", "") or ""
     if getattr(args, "remote", ""):
         pgdata, notes = remote_stage_pg(
@@ -3114,15 +3129,24 @@ def cmd_pgrecover(args) -> int:
         print("engine        : KingBase (%s) -> PG-compatible engine" %
               (kb_version(pgdata) or "unknown version"))
         enc = kb_encryption(pgdata)
-        if enc and not getattr(args, "force", False):
-            print("TDE           : %s - whole-cluster transparent encryption "
-                  "is ON" % enc)
-            print("                every data page is ciphertext; physical "
-                  "row recovery is NOT possible")
-            print("                (initdb --encrypt-algorithm). Use vendor "
-                  "export tools instead;")
-            print("                pass --force to attempt the scan anyway.")
-            return C.EXIT_IO
+        if enc:
+            # The initdb flag alone is not proof (V9R3C011 @171 declares sm4
+            # but serves plain pages) - probe one real page before refusing.
+            probe = kb_page_probe(pgdata)
+            if probe == "plaintext":
+                print("TDE           : %s declared in initdb.conf, but a page "
+                      "probe decodes plaintext" % enc)
+                print("                -> encryption is NOT active on this "
+                      "cluster; recovering normally")
+            elif not getattr(args, "force", False):
+                print("TDE           : %s - whole-cluster transparent "
+                      "encryption is ON (page probe: %s)" % (enc, probe))
+                print("                every data page is ciphertext; physical "
+                      "row recovery is NOT possible")
+                print("                (initdb --encrypt-algorithm). Use vendor "
+                      "export tools instead;")
+                print("                pass --force to attempt the scan anyway.")
+                return C.EXIT_IO
     dbspec = str(getattr(args, "db", "") or "")
     dboid = 0
     if dbspec:
@@ -3143,7 +3167,10 @@ def cmd_pgrecover(args) -> int:
     out = getattr(args, "out", "") or "pgrecovered"
     spec = getattr(args, "cols", "")
     deleted = str(getattr(args, "deleted", "1") or "1") in ("1", "yes", "true")
-    columns = _pg_columns_from_spec(spec)
+    # KES 的 date 是 8020（8B/align d），与 PG 的 1082（4B/align i）不同：
+    # 显式 --cols 声明必须按目标引擎的类型规格解析，否则定长列全错位。
+    is_kb = bool(pgdata) and detect_kingbase(pgdata)
+    columns = _pg_columns_from_spec(spec, kes=is_kb)
     tab = None
     cat = None
     dropped_def = False
@@ -3421,7 +3448,8 @@ def cmd_pgwal(args) -> int:
         return C.EXIT_OK
 
     if spec and out:
-        columns = _pg_columns_from_spec(spec)
+        columns = _pg_columns_from_spec(
+            spec, kes=bool(pgdata) and detect_kingbase(pgdata))
         rnode_filter = str(getattr(args, "rnode", "") or "").strip()
         want_rnode = None
         if rnode_filter:
@@ -3948,14 +3976,27 @@ def cmd_kbdiagnose(args) -> int:
         print("version       : %s" % res["kb_version"])
     if res.get("pg_version"):
         print("version       : %s" % res["pg_version"])
-    for sub in ("base", "global", "pg_wal", "pg_tblspc"):
+    # KES V9 renames pg_wal -> sys_wal; report the directory that exists
+    wal = res.get("wal_dir") or "pg_wal"
+    for sub in ("base", "global", wal, "pg_tblspc"):
         print("  %-10s: %s" % (sub, "OK" if res.get(sub) else "MISSING"))
     print("pg_control    : %s" %
           ("OK (%d bytes)" % res["pg_control_size"] if res.get("pg_control")
            else "MISSING"))
+    pages = res.get("pages") or ""
     if res.get("encryption"):
-        print("TDE           : %s - data pages are ciphertext, physical row "
-              "recovery is NOT possible" % res["encryption"])
+        if pages == "plaintext":
+            print("TDE           : %s declared in initdb.conf, but a page "
+                  "probe decodes plaintext" % res["encryption"])
+            print("                -> encryption NOT active; physical row "
+                  "recovery IS possible")
+        elif pages == "ciphertext":
+            print("TDE           : %s - data pages are ciphertext, physical "
+                  "row recovery is NOT possible" % res["encryption"])
+        else:
+            print("TDE           : %s declared, page probe inconclusive "
+                  "(empty base/?) - verify one heap file before relying on it"
+                  % res["encryption"])
     print("recovery      : use pgtables/pgrecover/pgwal (PG-compatible engine)")
     from core.audit import record as _ar
     _ar(action="kbdiagnose", source="cli", user=_cli_user(),
@@ -4159,3 +4200,34 @@ def cmd_workflow(args) -> int:
         print("output    : (none - PREVIEW=1)")
     return C.EXIT_OK
 
+
+
+def cmd_mcp(args) -> int:
+    """Start the MCP server: every capability becomes one MCP tool.
+
+    ``aidbm mcp`` (stdio, for desktop clients) or
+    ``aidbm mcp --transport http --port 8765`` (streamable HTTP + SSE, for
+    hosted connectors).  The catalogue is derived from ``core.dual`` so the
+    CLI / Web / MCP surfaces can never drift apart.
+    """
+    from mcp.cli import main as mcp_main
+    argv = ["--transport", getattr(args, "transport", "stdio") or "stdio"]
+    host = getattr(args, "host", "") or ""
+    if host:
+        argv += ["--host", host]
+    port = getattr(args, "port", 0)
+    if port:
+        argv += ["--port", str(int(port))]
+    path = getattr(args, "path", "") or ""
+    if path:
+        argv += ["--path", path]
+    token = getattr(args, "token", "") or ""
+    if token:
+        argv += ["--token", token]
+    if getattr(args, "list_tools", False):
+        argv.append("--list-tools")
+    if getattr(args, "selftest", False):
+        argv.append("--selftest")
+    if getattr(args, "verbose", False):
+        argv.append("--verbose")
+    return mcp_main(argv)

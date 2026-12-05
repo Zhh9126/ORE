@@ -16,7 +16,7 @@ import marshal
 import os
 
 MODULES = ["core", "pgrec", "dmrec", "mysqlrec", "licensing", "repair",
-           "recovery", "web", "cli"]
+           "recovery", "web", "cli", "mcp"]
 
 
 def _keystream(key_material: bytes, length: int, salt: bytes) -> bytes:

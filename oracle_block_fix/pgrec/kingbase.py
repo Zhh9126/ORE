@@ -59,6 +59,55 @@ def kb_encryption(pgdata: str) -> str:
     return ""
 
 
+def kb_page_probe(pgdata: str, limit: int = 24) -> str:
+    """Evidence-based encryption verdict: ``plaintext``/``ciphertext``/``unknown``.
+
+    ``initdb.conf --encrypt-algorithm=sm4`` is NOT proof that pages are
+    encrypted: KES V9R3C011 on 192.168.220.171 declares sm4 there yet serves
+    plain pages (858 live + 142 deleted rows decoded from a heap copy, values
+    byte-identical to the SQL ground truth).  Refusing such an instance would
+    block a perfectly recoverable cluster, so the gate must look at one real
+    page instead of the config file.
+
+    Empty/zero pages are skipped (they carry no evidence either way); the
+    first page that parses as a heap page decides ``plaintext``.
+    """
+    from pgrec.pages import Page, PageError
+
+    base = os.path.join(pgdata, "base")
+    if not os.path.isdir(base):
+        return "unknown"
+    tried = 0
+    for db in sorted(os.listdir(base)):
+        dbdir = os.path.join(base, db)
+        if not os.path.isdir(dbdir):
+            continue
+        for name in sorted(os.listdir(dbdir)):
+            if "." in name:                 # _fsm/_vm/_init forks
+                continue
+            path = os.path.join(dbdir, name)
+            try:
+                if not os.path.isfile(path) or os.path.getsize(path) < 8192:
+                    continue
+                with open(path, "rb") as fh:
+                    page = fh.read(8192)
+            except OSError:
+                continue
+            if not any(page):               # all-zero page: no evidence
+                continue
+            tried += 1
+            try:
+                if Page(page).items:
+                    return "plaintext"
+            except PageError:
+                pass
+            if tried >= limit:
+                break
+        if tried >= limit:
+            break
+    return "ciphertext" if tried else "unknown"
+
+
 def kb_version(pgdata: str) -> Optional[str]:
     """Read PG_VERSION and map it to a KingBase release family.
 
@@ -102,4 +151,7 @@ def diagnose(pgdata: str) -> Dict[str, Any]:
     if out["pg_control"]:
         out["pg_control_size"] = os.path.getsize(pc)
     out["encryption"] = kb_encryption(pgdata)
+    out["wal_dir"] = "sys_wal" if out.get("sys_wal") else (
+        "pg_wal" if out.get("pg_wal") else "")
+    out["pages"] = (kb_page_probe(pgdata) if out["encryption"] else "plaintext")
     return out

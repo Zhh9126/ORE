@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" role="img" aria-label="AIDBM data recovery">
+  <title>AIDBM</title>
+  <rect width="64" height="64" rx="14" fill="#0B1220"/>
+  <g fill="none" stroke="#35D6C4" stroke-width="3" stroke-linecap="round">
+    <ellipse cx="30" cy="19" rx="13" ry="5"/>
+    <path d="M17 19v18c0 2.8 5.8 5 13 5s13-2.2 13-5V19"/>
+    <path d="M17 28c0 2.8 5.8 5 13 5s13-2.2 13-5"/>
+  </g>
+  <g fill="none" stroke="#F5B544" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M43 40l7 7"/>
+    <path d="M50 47h-6.5"/>
+    <path d="M50 47v-6.5"/>
+  </g>
+</svg>

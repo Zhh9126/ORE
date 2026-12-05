@@ -60,9 +60,12 @@ class ParityRegistryTest(unittest.TestCase):
         mapped = {c["cli"].split()[0] for c in D.describe()}
         # documented, deliberate CLI-only entries:
         #  * dual         - the bridge itself, not a capability
+        #  * mcp          - the MCP transport launcher (it *exposes* every
+        #                  capability; it is not one, and must never be
+        #                  reachable through the bridge as a capability)
         #  * damage*/testmarkdel - destructive --debug test hooks; exposing
         #                  them on an HTTP surface would be a safety hole
-        cli_only = {"dual", "damage1", "damage2", "testmarkdel"}
+        cli_only = {"dual", "mcp", "damage1", "damage2", "testmarkdel"}
         unmapped = sorted(set(CliRunner.HANDLERS) - mapped)
         self.assertEqual(sorted(cli_only), unmapped)
 

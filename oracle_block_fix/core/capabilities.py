@@ -110,6 +110,21 @@ CAPABILITIES: List[Dict[str, Any]] = [
      "desc": "恢复结果详细台账：CLI / Web / 后台任务每次成功恢复自动写 <run_dir>/manifest.json + manifest.txt 与 ledger.jsonl，逐笔登记源文件(path/size/mtime/head_md5)、每个输出文件(path/size/行数/md5)、引擎/动作/入口/库表/恢复行数/参数(敏感项打码)/耗时/任务ID/稳定记录ID；成功响应回带 recovery_id 与 manifest 路径，支持按引擎/动作/状态检索与单笔完整明细；aidbm recoveries --backfill 可把台账建立前的历史运行目录回溯补录(status=legacy / origin=backfill，只登记仍存在文件的大小/行数/md5，不编造源文件/参数/行数)",
      "cmd": "aidbm recoveries [--engine oracle] [--action unload] [--status success] [--limit 100] [--format json] | aidbm recoveries --id <ID> | aidbm recoveries --backfill | POST /api/recoveries [ID= | ENGINE= | ACTION= | STATUS= | SUMMARY=1]",
      "std_out": "台账表(时间/id/状态/引擎/动作/行数/输出路径) + manifest.json / manifest.txt / ledger.jsonl"},
+    # --- 生态分发（MCP / Skills）---------------------------------------------
+    {"id": "platform.mcp", "engine": "platform", "offline": True, "needs_log": False,
+     "desc": "MCP 服务出口：core.dual 注册的每个能力各对应一个 MCP 工具（aidbm_<id>），"
+             "由同一 invoke() 执行，参数契约来自 mcp.spec（照 CLI KEY=VALUE 白名单固化，"
+             "未固化参数走 args）。stdio 供桌面客户端，HTTP 供托管连接器（streamable POST + 旧版 SSE，"
+             "可选 Bearer 鉴权）；另有 aidbm_capabilities / aidbm_tool_schema / aidbm_parity "
+             "三个元工具用于自描述与三端一致性自检",
+     "cmd": "aidbm mcp [--transport stdio|http] [--host 127.0.0.1] [--port 8765] [--path /mcp] [--token T] | aidbm mcp --list-tools | aidbm mcp --selftest",
+     "std_out": "JSON-RPC 2.0（initialize / tools/list / tools/call）；工具结果 content[].text + structuredContent{code,output,cli,web}"},
+    {"id": "platform.skills", "engine": "platform", "offline": True, "needs_log": False,
+     "desc": "Skills 出口：按 core.capabilities 的标准化能力逐个生成 SKILL.md 技能包"
+             "（触发词/前置条件/参数表/输出契约/降级语义/安全边界），配套 scripts/aidbm_call.py "
+             "统一执行器（优先走 MCP 工具，回退 CLI），可直接打包为 WorkBuddy 技能市场资产",
+     "cmd": "python tools/gen_skills.py [--check]  → skills/<aidbm-*>/SKILL.md",
+     "std_out": "每个技能目录：SKILL.md + scripts/aidbm_call.py + references/params.md"},
 ]
 
 

@@ -1592,5 +1592,99 @@ python oracle_block_fix.py kb export --out x.json   # 导出内置签名为样�
 
 ---
 
+## §22 生态分发：MCP 服务与 Skills 技能（v2.3）
+
+目标：把已经存在的能力**原样**交到 AI 客户端与市场手里，而不是再造一套实现。
+三条出口（CLI / Web / MCP）与技能包全部由同一注册表驱动：
+
+```
+core.capabilities.CAPABILITIES  ──►  tools/gen_skills.py  ──►  skills/<skill>/SKILL.md
+        │                                     ▲
+        └── core.dual.DUAL（95 项） ──► mcp.spec.build_tools() ──► 98 个 MCP 工具
+                     │
+                     └── core.dual.invoke()（CLI / Web / MCP 共用的唯一执行器）
+```
+
+### §22.1 MCP 服务
+
+```bash
+aidbm mcp                                   # stdio：桌面客户端（mcpServers.command）
+aidbm mcp --transport http --port 8765      # streamable HTTP + 旧版 SSE：托管连接器
+aidbm mcp --list-tools                      # 98 个工具的 JSON Schema（上架材料）
+aidbm mcp --selftest                        # initialize + tools/list 自检
+```
+
+- **协议**：JSON-RPC 2.0，`2025-06-18`（兼容 `2025-03-26` / `2024-11-05`）；
+  方法 `initialize` / `ping` / `tools/list` / `tools/call`，可选原语（resources/prompts/
+  logging）返回空结果，避免客户端探测报错。
+- **传输**：`POST /mcp`（streamable，单请求单响应）、`GET /sse` + `POST /messages`
+  （旧版 SSE）、`GET /healthz`；`--token` 开启 Bearer 鉴权。全部标准库实现。
+- **工具命名**：`oracle.unload.table` → `aidbm_oracle_unload_table`；引擎前缀不重复
+  （`dm.dmrecover` → `aidbm_dm_recover`，`pg.pgwal` → `aidbm_pg_wal`）。
+- **参数契约**：信封固定 `file` / `args` / `confirm`；已固化选项作为一级属性
+  （`obj` / `ddl` / `charset` / `preview` …），未固化的一律放 `args`，键名不区分大小写。
+- **安全**：`annotations.destructiveHint` 与 `_WRITE_CAPABILITIES` 同源；
+  写类工具未传 `confirm="1"` 直接返回 `isError`，不会因为"换了个入口"就绕过确认。
+- **降级**：`code` 为 CLI 退出码，非 0 时 `isError=true` 且 `content[].text` 保留原始错误，
+  不做二次包装。
+
+### §22.2 Skills 技能包
+
+`tools/gen_skills.py` 按 `CAPABILITIES` 逐项生成，`--check` 用于 CI：
+
+| 生成物 | 作用 |
+|--------|------|
+| `SKILL.md` | frontmatter（name/description/version/tags）+ 何时使用 / 前置 / 三种调用方式 / 参数表 / 输出契约 / 工作流 / 降级语义 / 安全 |
+| `scripts/aidbm_call.py` | 统一执行器：按 `AIDBM_BIN` → `AIDBM_HOME` → 仓库相对路径 → `PATH` 解析引擎 |
+| `references/params.md` | 参数全表、输出列、CLI/Web/MCP 入口对照、自检命令 |
+
+目前 22 个能力技能 + 1 个路由技能（`aidbm-recovery`）。技能正文里出现的 `aidbm_*`
+工具名由回归测试校验，必须存在于 `tools/list`——杜绝"文档写了、工具没有"。
+
+### §22.3 上架打包
+
+```bash
+python tools/gen_skills.py     # 生成/更新 skills/
+python tools/pack_assets.py    # dist/marketplace/{skills/*.zip, mcp.json, connector-meta.json, INDEX.md, manifest.json}
+```
+
+连接器硬性要求（HTTPS / SSE 或 streamableHttp / 单次调用 30s / 一个连接器一个 MCP
+Server / Bearer 鉴权）与技能 frontmatter 字段、审核清单、常见驳回修复，见
+[`../docs/AIDBM_WorkBuddy_上架指导.md`](../docs/AIDBM_WorkBuddy_上架指导.md)。
+
+### §22.4 回归
+
+`tests/test_mcp_server.py`（28 例）守护：工具目录与 `core.dual` 一一对应、命名合法且不
+重复、schema 信封、写类标注、参数与 CLI 白名单一致、**参数落点（curated 属性必须是
+handler 真实 dest，只传 `file` 不得出现 unknown option / arguments are required）**、
+initialize/通知/批量/解析错误、写类未确认、未知工具、`NAME=` 透传、HTTP
+healthz/initialize/405/401、以及技能树与能力注册表的一致性。
+`tests/test_wal_magic.py`（3 例）守护 WAL 页 magic 接受列表。
+
+### §22.5 真机验证（v2.3.0，192.168.220.171）
+
+| 引擎 | 真值（SQL/SAI） | AIDBM | 结论 |
+|------|-----------------|-------|------|
+| Oracle 19c PDB | 1500 插 / 300 删 → 1200 活行、sum(id)=900000 | 字典、`OBJ=`、`DDL=` 三路均 1200 行；`DELETED=1` → 1500 行 | 一致 |
+| 金仓 V9R3C011 | 1000 行 / 删 142 → 858 活、sum(id)=429429 | live=858, deleted=142（含删除行 sum=500500） | 一致 |
+| PostgreSQL 16.9 | 1200 行 / 删 109 → 1091 活 | live=1091, deleted=109；WAL 解出 1200 条插入 | 一致 |
+| MySQL 8.0.46 | `ibd2sdi`：id/name(varchar50)/amt(decimal) | `DICT=1` 3 列 3 行，值与中文一致 | 一致 |
+| 达梦 DM8 | 实例未启动，无在线真值 | `dmtables` 545 对象/303 表；`dmscan` 32768B 页/53 行 | 结构自洽 |
+
+同轮修掉两个真实缺口：
+
+1. `pgrec/wal.py` 未收录 PG16 页 magic `0xD118` —— 真实 16.9 段被整段跳过（`records: 0`），
+   补齐后同一段解出 1303 条 HEAP 插入 / 1200 行；实测 rmgr 编号在 16.x 未位移
+   （用 PG15 的 8/9 映射反而 0 行），因此只补 magic、不改 rmgr。
+2. `kbdiagnose` / `pgrecover` 仅凭 `initdb.conf --encrypt-algorithm=sm4` 判定 TDE 不可恢复，
+   且漏认 KES 的 `sys_wal` —— 该实例声明 sm4 但页面可解（858 行逐字节吻合），新增
+   `kb_page_probe()` 页探针后按证据判定，`sys_wal` 也在诊断中回显。
+
+MCP 层同样用真实数据远程跑通（`aidbm mcp --transport http` 起在 171，本地 JSON-RPC 调用）：
+98 工具、Oracle 1500/1200 行、PG 1091/109、MySQL 3 行、DM 545 对象、`parity=OK`、
+写类未确认被拒（`isError`）。
+
+---
+
 *本白皮书所有能力声明均配套可复现的自动化测试与故障演练；*
 *恢复操作请务必先复制副本 / 冻结源介质，并在外部介质上输出结果。*

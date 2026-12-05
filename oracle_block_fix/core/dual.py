@@ -190,6 +190,11 @@ _DEFAULT_ATTRS: Dict[str, Any] = {
     "expiry": "", "features": "", "limit": "", "action": "", "id": "",
     "cmd": "", "list": False, "name": "", "output": "", "version": False,
     "engine": "", "status": "", "backfill": False,
+    # MCP transport launcher (``aidbm mcp``): the bridge must never invoke it,
+    # but every argparse dest has to stay in this map so a new CLI option is a
+    # visible change here (see tests/test_dual_entry.py).
+    "transport": "stdio", "host": "", "port": 0, "token": "",
+    "list_tools": False, "selftest": False,
 }
 
 _BOOL_KEYS = {"force", "yes", "verbose", "debug", "json", "auto", "apply",
@@ -198,6 +203,19 @@ _INT_KEYS = {"align", "maxmb", "block", "start", "end", "percent", "days",
              "bits", "src_blk", "dst_blk", "minutes", "limit"}
 # keys consumed by the bridge itself, never forwarded as KEY=VALUE
 _META_KEYS = {"cmd", "name", "id", "task", "action", "engine", "confirm"}
+
+# Capabilities whose own parameter contract *is* one of those meta names.
+# Without this exception the bridge would silently drop NAME= (unload table)
+# or ID/ENGINE/ACTION= (recovery ledger) and the capability would run with
+# its defaults - the same class of silent drift v2.2k+ closed elsewhere.
+# Keep it hand-reviewed and minimal: only where the handler whitelist
+# (cli.handlers._UNLOAD_KW / cmd_recoveries) really accepts the key.
+_META_PASSTHROUGH: Dict[str, set] = {
+    "platform.recoveries": {"id", "engine", "action"},
+    "oracle.unload.table": {"name"},
+    "oracle.unload.user": {"name"},
+    "oracle.unload.segment": {"name"},
+}
 
 
 def parse_args_text(text: str) -> Dict[str, str]:
@@ -371,8 +389,7 @@ def invoke(name: str, params: Dict[str, Any]) -> Dict[str, Any]:
     # ID/ENGINE/ACTION are protocol meta keys for every recovery capability,
     # but they are real query filters for the ledger itself.  Without this
     # exception a registered capability would silently ignore its own args.
-    meta = (_META_KEYS - {"id", "engine", "action"}
-            if name == "platform.recoveries" else _META_KEYS)
+    meta = _META_KEYS - _META_PASSTHROUGH.get(name, set())
     for k, v in p.items():
         low = k.lower()
         if low in meta or v == "":

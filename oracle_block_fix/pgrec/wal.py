@@ -23,8 +23,17 @@ from typing import Any, Dict, List, Optional
 from pgrec import types as T
 from pgrec.pages import BLOCKSZ
 
-XLOG_PAGE_MAGIC_V = {0xD087, 0xD10D, 0xD113,   # PG<=14 / PG15 / PG16+
+XLOG_PAGE_MAGIC_V = {0xD087,                             # PG 9.x/10 era
+                     0xD10D,                             # PG 12/13 era
+                     0xD113,                             # PG 14/15 era
+                     0xD118,                             # PG 16.4+ (16.9 verified)
                      0xD101}   # KingBase V9 (PG12 kernel, own magic)
+# NOTE: 0xD118 is the magic shipped by real PostgreSQL 16.9 segments
+# (byte-verified 2026-12-05 on 192.168.220.171: `18 d1 06 00 ...`).  Without
+# it every page was skipped and `pgwal` honestly reported 0 records on a
+# segment that held 1303 heap inserts.  The rmgr numbering does NOT shift on
+# 16.x - HEAP2=9 / HEAP=10 still produced 1303 inserts + 399 deletes, while
+# the PG15-style 8/9 mapping produced 0 - so only the magic needed adding.
 XLP_FIRST_IS_CONTRECORD = 0x0001
 XLP_LONG_HEADER = 0x0002
 XLP_FIRST_IS_OVERWRITE_CONTRECORD = 0x0008

@@ -42,6 +42,7 @@ Value encodings (all verified on 8.0.46):
 from __future__ import annotations
 
 import datetime
+import hashlib
 import re
 import struct
 from typing import Any, Dict, List, Optional, Sequence
@@ -56,11 +57,14 @@ from mysqlrec.decoders import (
 
 FIL_PAGE_INDEX = 0x45BF
 FIL_PAGE_SDI = 0x45BD
+FIL_NULL = 0xFFFFFFFF    # end of a FIL sibling chain
 DATETIME_OFS = 1 << 39
 
 # FIL header / trailer layout
 F_CHECKSUM = 0           # 4 bytes, big-endian
 F_PAGE_NO = 4            # 4 bytes, big-endian
+F_PREV = 8               # 4 bytes, sibling chain (FIL_NULL = end of chain)
+F_NEXT = 12              # 4 bytes
 F_LSN = 16               # 8 bytes
 F_SPACE_ID = 34          # 4 bytes
 F_TRAILER = 8            # last 8 bytes: checksum(4) + low 4 bytes of LSN
@@ -474,6 +478,37 @@ class InnodbScanner:
                 out.append(n)
         return out
 
+    def chained_pages(self) -> set:
+        """Index pages whose FIL sibling links are mutually consistent.
+
+        A page abandoned by a page split, a crash or a rebuild keeps
+        FIL_PAGE_INDEX and a full record chain, but no neighbour points back
+        at it.  Its rows are *stale copies* of rows that a chained page still
+        holds: counting them as live inflates the row count and duplicates
+        every value in the export.  Detection is purely local (page X says
+        prev=P / next=N, so P must say next=X and N must say prev=X), so it
+        never needs a working root page or a valid checksum.
+        """
+        pages = set(self.index_pages())
+        out = set()
+        for pn in pages:
+            prev = self._fil_link(pn, F_PREV)
+            nxt = self._fil_link(pn, F_NEXT)
+            if prev != FIL_NULL and (prev not in pages or
+                                     self._fil_link(prev, F_NEXT) != pn):
+                continue
+            if nxt != FIL_NULL and (nxt not in pages or
+                                    self._fil_link(nxt, F_PREV) != pn):
+                continue
+            out.add(pn)
+        return out
+
+    def _fil_link(self, n: int, off: int) -> int:
+        pg = self.page(n)
+        if len(pg) < off + 4:
+            return FIL_NULL
+        return struct.unpack_from(">I", pg, off)[0]
+
     def page_info(self, n: int) -> Dict[str, int]:
         pg = self.page(n)
         return {"page": n,
@@ -501,7 +536,23 @@ class InnodbScanner:
         """Streaming variant of :meth:`scan`:
 yields parsed rows lazily so callers can write them out incrementally instead of holding every row of a multi-GB salvage in memory at once (AIDBM-BUG12: list-based scan peaked >1.6 GB anon RSS and was OOM-killed on 2 GB hosts)."""
         emitted = 0
-        for pn in (pages if pages is not None else self.index_pages()):
+        cand = list(pages if pages is not None else self.index_pages())
+        # Pages outside the sibling chain are still scanned (post-delete
+        # images live there) but a row they share with a chained page is the
+        # stale copy, not a second row.  The identity set is only built when
+        # such a page exists, so a healthy tablespace pays nothing.
+        dangling: List[int] = []
+        seen: Optional[set] = None
+        if pages is None:
+            chained = self.chained_pages()
+            dangling = [p for p in cand if p not in chained]
+            if dangling:
+                LOG.warning("innodb: %d index page(s) outside the sibling "
+                            "chain (stale copies suppressed): %s",
+                            len(dangling), dangling[:8])
+                seen = set()
+            cand = [p for p in cand if p in chained] + dangling
+        for pn in cand:
             if skip_corrupt and not page_report(self.page(pn),
                                                 self.page_size)["ok"]:
                 LOG.warning("innodb: page %d failed checksum, skipped", pn)
@@ -514,6 +565,11 @@ yields parsed rows lazily so callers can write them out incrementally instead of
                 parsed = self.parse_record(pn, rec["origin"], cols, pk_count)
                 if parsed is None:
                     continue
+                if seen is not None:
+                    key = _row_key(parsed, cols, rec["deleted"])
+                    if key in seen:
+                        continue
+                    seen.add(key)
                 parsed["_page"] = pn
                 parsed["_deleted"] = rec["deleted"]
                 yield parsed
@@ -774,6 +830,23 @@ yields parsed rows lazily so callers can write them out incrementally instead of
 # ---------------------------------------------------------------------------
 # module level helpers (usable on a single page carved out of a raw image)
 # ---------------------------------------------------------------------------
+def _row_key(parsed: Dict[str, Any], cols: Sequence[Column],
+             deleted: bool) -> bytes:
+    """Hash of one decoded row (every column + delete flag).
+
+    Only used to tell a stale page copy from a genuinely distinct row, so an
+    8-byte digest keeps a million-row salvage in tens of MB instead of the
+    hundreds a tuple set would cost.
+    """
+    h = hashlib.blake2b(digest_size=8)
+    for c in cols:
+        v = parsed.get(c.name)
+        h.update(b"\x00" if v is None else str(v).encode("utf-8", "replace"))
+        h.update(b"\x01")
+    h.update(b"\x02" if deleted else b"\x03")
+    return h.digest()
+
+
 def parse_record_bytes(pg: bytes, origin: int, cols: Sequence[Column],
                        pk_count: int = 1, page_size: int = 0
                        ) -> Optional[Dict[str, Any]]:

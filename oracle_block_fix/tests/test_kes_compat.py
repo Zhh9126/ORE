@@ -8,7 +8,7 @@
 
     blob=8013  clob=8014  nclob=8015  bpcharbyte=8016
     varcharbyte=8018  tinyint=8100(1B,c)  int1=7014(4B,i)
-    tinytext=7020  tinyblob=7023  int16=4659(16B,d)
+    tinytext=7020  tinyblob=7023  int16=4659(16B,d)  date8=8020(8B,d)
 
 历史教训（修复前）：KES 专属 oid 不在 catalog 的 known_types 门控里，
 KES 表的 pg_attribute 行被逐列整批拒绝 -> KES 表永远解析不出结构。
@@ -132,8 +132,65 @@ class KesCatalogGateTest(unittest.TestCase):
         # 门控集合真值：KES oid 全部在 known_types 中
         from pgrec.types import TYPE_NAMES
         known = set(TYPE_NAMES) | set(KES_TYPE_NAMES)
-        for oid in (8013, 8014, 8015, 8016, 8018, 8100, 7014, 7020, 7023):
+        for oid in (8013, 8014, 8015, 8016, 8018, 8100, 7014, 7020, 7023,
+                    8020):
             self.assertIn(oid, known, "oid %d missing from gate" % oid)
+
+
+class KesDateTypeTest(unittest.TestCase):
+    """KES 的 date 关键字 = oid 8020（8B/align d），不是 PG 的 1082。
+
+    真实 V009R001C001B0030 实例实测（2026-12-05，192.168.220.170）：
+        sys_type:  1082|date|4|i   8020|date|8|d   （两行同名，SQL date 取 8020）
+        sys_attribute: c_dt date -> atttypid=8020 attlen=8 attalign=d
+        datum: date '2026-01-02' = 0x0002ea5b28bfc000 = 820627200000000 µs
+    修复前 catalog 门控不放行 8020 -> c_dt 整列丢失；--cols 按 PG date
+    (4B/align i) 切 -> 后续定长列错位、元组 body 越界被丢弃。
+    """
+
+    def test_type_tables(self):
+        self.assertEqual("date8", KES_TYPE_NAMES[8020])
+        self.assertEqual((8, "d"), T.KES_TYPE_PHYS[8020])
+        self.assertEqual(T.T_TIMESTAMP, T.semantic_oid(8020))
+
+    def test_real_datum_decodes_as_timestamp(self):
+        """实测 datum（µs since 2000-01-01），与 ksql 显示一致。"""
+        raw = bytes.fromhex("00c0bf285bea0200")
+        self.assertEqual("2026-01-02 00:00:00", T.decode_by_oid(8020, raw))
+        self.assertEqual("2027-05-06 00:00:00",
+                         T.decode_by_oid(8020, bytes.fromhex("00202629c8100300")))
+
+    def test_row_decoder_keeps_trailing_columns(self):
+        """8020 列之后还有定长列时，偏移必须按 8B/align d 推进。"""
+        cols = [Column("id", 23, 4, 1, 0, "i"),
+                Column("c_dt", 8020, 8, 2, 0, "d"),
+                Column("n", 23, 4, 3, 0, "i")]
+        body = (struct.pack("<i", 7) + b"\x00" * 4 +
+                bytes.fromhex("00c0bf285bea0200") + struct.pack("<i", 42))
+
+        class _Tup:
+            natts = 3
+
+            def body(self):
+                return body
+
+            def is_null(self, idx):
+                return False
+
+        self.assertEqual([7, "2026-01-02 00:00:00", 42],
+                         RowDecoder(cols).decode(_Tup()))
+
+    def test_cols_spec_widens_date_only_for_kes(self):
+        from cli.handlers import _pg_columns_from_spec
+        kb = _pg_columns_from_spec("id:int4,c_dt:date", kes=True)[1]
+        self.assertEqual((8020, 8, "d"), (kb.typid, kb.typlen, kb.align))
+        pg = _pg_columns_from_spec("id:int4,c_dt:date", kes=False)[1]
+        self.assertEqual((1082, 4, "i"), (pg.typid, pg.typlen, pg.align))
+
+    def test_cols_spec_accepts_explicit_date8(self):
+        from cli.handlers import _pg_columns_from_spec
+        col = _pg_columns_from_spec("c_dt:date8")[0]
+        self.assertEqual((8020, 8, "d"), (col.typid, col.typlen, col.align))
 
 
 class KesVersionMappingTest(unittest.TestCase):

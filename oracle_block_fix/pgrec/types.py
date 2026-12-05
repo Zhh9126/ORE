@@ -41,6 +41,7 @@ T_MACADDR = 829
 T_TIMETZ = 1266
 T_BPCHAR = 1042           # char(n)/bpchar: varlena, text with blank padding
 T_INT16 = 4659            # KingBaseES int16: 16B, align d, signed 128-bit
+T_KES_DATE = 8020         # KingBaseES `date`: 8B, align d, µs since 2000-01-01
 
 TYPE_NAMES = {
     T_BPCHAR: "bpchar", T_BOOL: "bool", T_BYTEA: "bytea", T_CHAR: "char", T_NAME: "name",
@@ -72,13 +73,31 @@ KES_TYPE_NAMES = {
     7020: "tinytext",     # varlena, align i
     7023: "tinyblob",     # varlena, align i
     4659: "int16",        # 16 字节, align d（KES numeric 内部定长变体）
+    8020: "date8",        # 8 字节, align d（KES 的 date 关键字，见下）
+}
+
+# KES 专属类型的物理规格 (typlen, typalign)。--cols 显式声明时按此解析，
+# 避免用 PG 的同名类型规格（如 PG date 是 4B/align i）去切 KES 的定长列。
+KES_TYPE_PHYS = {
+    8013: (-1, "i"), 8014: (-1, "i"), 8015: (-1, "i"),
+    8016: (-1, "i"), 8018: (-1, "i"), 7020: (-1, "i"), 7023: (-1, "i"),
+    8100: (1, "c"), 7014: (4, "i"), 4659: (16, "d"),
+    8020: (8, "d"),
 }
 
 # 语义归一化：KES oid -> 物理/语义等价的 PG oid
+#
+# 8020 = KES 的 ``date``（sys_type 里与 1082 并存：1082 是 4 字节的 PG 兼容
+# 定义，8020 是 8 字节的"新 date"，SQL 里的 date 关键字解析到 8020）。
+# 实测 V009R001C001B0030：``date '2026-01-02'`` 的 datum 为
+# 0x0002ea5b28bfc000 = 820627200000000 µs，即与 PG timestamp 完全同构
+# （自 2000-01-01 起的微秒数），因此按 timestamp 解码，输出形态与
+# ksql 的显示一致（'2026-01-02 00:00:00'）。
 KES_TYPE_SEMANTICS = {
     8013: T_BYTEA, 7023: T_BYTEA,
     8014: T_TEXT, 8015: T_TEXT, 8016: T_TEXT, 8018: T_TEXT, 7020: T_TEXT,
     7014: T_INT4,
+    8020: T_TIMESTAMP,
 }
 
 
@@ -347,6 +366,8 @@ def decode_by_oid(oid: int, data: bytes, typmod: int = 0) -> Any:
         return struct.unpack("<b", data[:1])[0]
     if oid == T_INT16:                    # KES int16: 16B LE signed 128-bit
         return decode_int16(data)
+    if oid == T_KES_DATE:                 # KES date: int64 µs since 2000-01-01
+        return decode_timestamp(data)
     if oid == T_BOOL:
         return "t" if data and data[0] else "f"
     if oid == T_INT2:

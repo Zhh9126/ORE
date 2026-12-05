@@ -15,7 +15,7 @@ from mysqlrec.binlog import (_decimal, _read_lenenc, _sint, _u24, _u48,
                              TYPE_DATETIME2, TYPE_LONG, TYPE_VARCHAR)
 from mysqlrec.flashback import (build_delete, build_insert, build_update,
                                 escape, sql_literal, stats, undo_sql)
-from mysqlrec.innodb import (Column, InnoDBError, InnodbScanner,
+from mysqlrec.innodb import (Column, FIL_NULL, InnoDBError, InnodbScanner,
                              _decode_datetime, _decode_int, decode_value
                              as idecode, parse_columns, crc32c,
                              write_checksum, page_checksum,
@@ -322,6 +322,77 @@ class TestInnodb(unittest.TestCase):
             self.assertEqual(rows[0]["name"], "abc")
         finally:
             os.unlink(name)
+
+
+def _leaf_page(page_no: int, prev: int, nxt: int, name: bytes = b"abc"
+               ) -> bytes:
+    """One FIL_PAGE_INDEX leaf holding a single record (id=1, name)."""
+    ps = 16384
+    pg = bytearray(ps)
+    struct.pack_into(">I", pg, 4, page_no)          # FIL_PAGE_OFFSET
+    struct.pack_into(">I", pg, 8, prev)             # FIL_PAGE_PREV
+    struct.pack_into(">I", pg, 12, nxt)             # FIL_PAGE_NEXT
+    struct.pack_into(">H", pg, 24, 0x45BF)          # FIL_PAGE_INDEX
+    struct.pack_into(">H", pg, 54, 1)               # PAGE_N_RECS
+    struct.pack_into(">H", pg, 64, 0)               # leaf
+    origin = 127
+    pg[94:97] = ((1 << 16) | (0 << 3) | 2).to_bytes(3, "big")
+    pg[97:99] = (origin - 99).to_bytes(2, "big", signed=True)
+    pg[99:107] = b"infimum\0"
+    pg[107:110] = ((1 << 16) | (1 << 3) | 3).to_bytes(3, "big")
+    pg[110:112] = (0).to_bytes(2, "big", signed=True)
+    pg[112:120] = b"supremum"
+    pg[120] = len(name)
+    pg[121] = 0x00
+    pg[origin - 5:origin - 2] = ((2 << 3) | 0).to_bytes(3, "big")
+    pg[origin - 2:origin] = (112 - origin).to_bytes(2, "big", signed=True)
+    body = bytes([0x80, 0x00, 0x00, 0x01]) + bytes(13) + name
+    pg[origin:origin + len(body)] = body
+    write_checksum(pg, ps)
+    return bytes(pg)
+
+
+class TestStalePageDedup(unittest.TestCase):
+    """A page outside the FIL sibling chain holds stale copies, not new rows.
+
+    Real case (192.168.220.170, aidbm_uat.t_my, 2026-12-05): a leaf left
+    behind by a page split still carried ids 918-1000, so the export held 935
+    rows for 858 real ones - 72 duplicated ids.  The page is still scanned
+    (deleted-row images survive there) but shared rows must be emitted once.
+    """
+
+    def _scan(self, pages):
+        import tempfile
+        with tempfile.NamedTemporaryFile(delete=False, suffix=".ibd") as fh:
+            fh.write(b"".join(pages))
+            name = fh.name
+        try:
+            sc = InnodbScanner(name)
+            rows = sc.scan(parse_columns("id:int4!,name:varchar(20)"),
+                           pk_count=1)
+            return sc, rows
+        finally:
+            os.unlink(name)
+
+    def test_dangling_page_duplicate_is_suppressed(self):
+        sc, rows = self._scan([_leaf_page(0, FIL_NULL, FIL_NULL),
+                               _leaf_page(1, 0, FIL_NULL)])
+        self.assertEqual({0}, sc.chained_pages())
+        self.assertEqual(1, len(rows))
+        self.assertEqual(0, rows[0]["_page"], "chained copy must win")
+
+    def test_dangling_page_unique_row_is_kept(self):
+        sc, rows = self._scan([_leaf_page(0, FIL_NULL, FIL_NULL),
+                               _leaf_page(1, 0, FIL_NULL, name=b"xyz")])
+        self.assertEqual({0}, sc.chained_pages())
+        self.assertEqual(2, len(rows), "salvage must not drop unique rows")
+        self.assertEqual(["abc", "xyz"], [r["name"] for r in rows])
+
+    def test_consistent_chain_marks_both_pages(self):
+        sc, rows = self._scan([_leaf_page(0, FIL_NULL, 1),
+                               _leaf_page(1, 0, FIL_NULL, name=b"xyz")])
+        self.assertEqual({0, 1}, sc.chained_pages())
+        self.assertEqual(2, len(rows))
 
 
 class TestMyscanRaw(unittest.TestCase):
