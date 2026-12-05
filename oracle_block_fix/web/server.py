@@ -158,8 +158,16 @@ class _RequestHandler(BaseHTTPRequestHandler):
             return
         if parsed.path == "/api/license":
             from licensing.guard import status as lic_status
+            # 硬件指纹读取失败时必须仍然返回可展示的结构：否则整页退化成
+            # machine_code='?'，现场无法区分「未授权」与「接口异常」。
+            try:
+                data = lic_status()
+            except Exception as exc:            # noqa: BLE001
+                data = {"machine_code": "", "licensed": False, "licensee": "",
+                        "expiry": "", "features": [], "product": "phoenix",
+                        "path": "", "reason": "读取授权状态失败：%s" % exc}
             self._send_json({"ok": True, "code": C.EXIT_OK, "message": "",
-                             "data": lic_status()})
+                             "data": data})
             return
         if parsed.path.startswith("/api/"):
             if not AUTH.check(self._cookie_token()):

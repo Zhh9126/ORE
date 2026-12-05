@@ -336,6 +336,13 @@ async function apiGet(path){
   if(r.status===401){showLogin();throw 'unauthorized';}
   return await r.json();
 }
+async function apiGetStatus(path){
+  // 同 apiGet，但把 HTTP 状态码带回来：授权页要能区分「接口挂了」和「未授权」。
+  const r=await fetch(path);
+  let json=null;
+  try{ json=await r.json(); }catch(e){}
+  return {status:r.status,json:json};
+}
 
 function confirmBox(title,text,okText,cb){
   $('#modal').innerHTML=
@@ -1174,13 +1181,21 @@ function truncParams(p){
 
 /* ============================ license ============================ */
 async function renderActivate(){
-  let lic=null;
-  try{ lic=await apiGet('/api/license'); }catch(e){}
-  const d=(lic&&lic.ok&&lic.data)?lic.data:{machine_code:'?',licensed:false,reason:''};
+  // 显式区分「接口不可用」与「未授权」：接口失败时旧代码静默显示 '?'，
+  // 现场无法判断是旧版二进制、反代拦截还是硬件指纹读取失败。
+  const r=await apiGetStatus('/api/license');
+  const lic=r.json;
+  const d=(lic&&lic.ok&&lic.data)?lic.data:{machine_code:'',licensed:false,reason:''};
+  let err='';
+  if(r.status!==200)err='接口 /api/license 返回 HTTP '+r.status+'（旧版二进制或反向代理拦截）';
+  else if(!lic)err='接口 /api/license 返回了非 JSON 内容';
+  else if(!lic.ok)err='接口 /api/license 返回失败：'+(lic.message||'未知错误');
+  else if(!d.machine_code)err='未取到机器码，请在服务器执行 aidbm machineid';
   let h='<h2>激活授权</h2><div class="sub">授权与机器绑定（RSA 离线验证）—— 把机器码发给供应商换取授权码</div>';
   h+='<div class="card"><h3>本机机器码</h3>'+
-     '<div class="row" style="margin-top:0"><code class="badge" style="font-size:15px;letter-spacing:.06em" id="mc_code">'+esc(d.machine_code)+'</code>'+
+     '<div class="row" style="margin-top:0"><code class="badge" style="font-size:15px;letter-spacing:.06em" id="mc_code">'+esc(d.machine_code||'?')+'</code>'+
      '<button onclick="copyMC()">复制</button></div>'+
+     (err?'<div class="hint" style="margin-top:8px;color:#c0392b">'+esc(err)+'</div>':'')+
      '<div class="hint" style="margin-top:8px">授权码与该机器码唯一绑定：换机器 / 重装系统导致机器码变化时需要重新授权。</div></div>';
   if(d.licensed){
     h+='<div class="card"><h3>当前授权</h3><div class="kv">'+
@@ -1199,9 +1214,21 @@ async function renderActivate(){
   $('#view').innerHTML=h;
 }
 function copyMC(){
-  const t=document.getElementById('mc_code').textContent;
-  (navigator.clipboard?navigator.clipboard.writeText(t):Promise.reject())
-    .then(()=>toast('已复制机器码')).catch(()=>{toast('请手动选择复制','err')});
+  const el=document.getElementById('mc_code');
+  const t=el.textContent;
+  const manual=()=>{
+    // 用 IP:端口 直连（非安全上下文）时 navigator.clipboard 不可用，
+    // 用 execCommand 兜底并把文本选中，用户 Ctrl+C 即可。
+    try{
+      const rng=document.createRange();rng.selectNodeContents(el);
+      const sel=window.getSelection();sel.removeAllRanges();sel.addRange(rng);
+      if(document.execCommand('copy')){toast('已复制机器码');return;}
+    }catch(e){}
+    toast('已选中，请按 Ctrl+C 复制','err');
+  };
+  if(navigator.clipboard&&navigator.clipboard.writeText){
+    navigator.clipboard.writeText(t).then(()=>toast('已复制机器码')).catch(manual);
+  }else{manual();}
 }
 async function activateLic(){
   const key=document.getElementById('lic_key').value.trim();
