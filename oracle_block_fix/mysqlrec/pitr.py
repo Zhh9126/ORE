@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import os
 import re
+import shlex
 from typing import Any, Dict, List, Optional, Sequence
 
 from core.constants import LOG
@@ -178,29 +179,45 @@ def build_plan(hit: DdlHit, files: Sequence[str], backup_sql: str = "",
     backup (mysqldump --source-data); replay starts right there.
     """
     files = list(files)
-    if hit.path in files:
-        idx = files.index(hit.path)
-    else:
-        idx = len(files) - 1
-        files = files + [hit.path]
+    normalized = [os.path.normcase(os.path.abspath(f)) for f in files]
+    target = os.path.normcase(os.path.abspath(hit.path))
+    if normalized.count(target) != 1:
+        raise ValueError("DDL binlog must occur exactly once in the replay chain")
+    idx = normalized.index(target)
     begin = 0
     if start_file:
-        for i, f in enumerate(files[:idx + 1]):
-            if os.path.basename(f) == os.path.basename(start_file):
-                begin = i
-                break
+        matches = [i for i, f in enumerate(files[:idx + 1])
+                   if os.path.basename(f) == os.path.basename(start_file)]
+        if len(matches) != 1:
+            raise ValueError("Backup start binlog is missing or ambiguous")
+        begin = matches[0]
     chain = files[begin:idx + 1]
+    if start_pos < 4 or hit.start_pos < 4:
+        raise ValueError("Invalid binlog position")
+    if len(chain) == 1 and start_pos > hit.start_pos:
+        raise ValueError("Backup position is after the destructive DDL")
+    names = [re.fullmatch(r"(.*)\.(\d{6,})", os.path.basename(f))
+             for f in chain]
+    if len(chain) > 1:
+        if any(m is None for m in names):
+            raise ValueError("Cannot verify binlog sequence")
+        for left, right in zip(names, names[1:]):
+            if (left.group(1) != right.group(1) or
+                    int(right.group(2)) != int(left.group(2)) + 1):
+                raise ValueError("Binlog sequence has a gap or mixed series")
+    quoted = [shlex.quote(os.path.abspath(f)) for f in chain]
     cmds: List[str] = []
     if backup_sql:
-        cmds.append("%s < %s" % (mysql, backup_sql))
+        cmds.append("%s < %s" % (mysql, shlex.quote(os.path.abspath(backup_sql))))
     if len(chain) == 1:
         cmds.append("%s --start-position=%d --stop-position=%d %s | %s"
-                    % (mysqlbinlog, start_pos, hit.start_pos, chain[0], mysql))
+                    % (mysqlbinlog, start_pos, hit.start_pos, quoted[0], mysql))
     else:
         parts = ["%s --start-position=%d %s" % (mysqlbinlog, start_pos,
-                                                chain[0])]
-        parts.extend(chain[1:-1])
-        parts.append("--stop-position=%d %s" % (hit.start_pos, chain[-1]))
+                                                quoted[0])]
+        parts.extend(quoted[1:-1])
+        parts.append(quoted[-1])
+        parts.insert(1, "--stop-position=%d" % hit.start_pos)
         cmds.append(" ".join(parts) + " | " + mysql)
     return {
         "ddl": hit,
@@ -252,12 +269,12 @@ def render_script(plan: Dict[str, Any]) -> str:
     """A runnable shell script implementing the plan."""
     hit: DdlHit = plan["ddl"]
     out = [
-        "#!/bin/sh",
+        "#!/usr/bin/env bash",
         "# oracle_block_fix PITR script: undo %s %s" % (hit.action,
                                                         hit.target),
         "# generated from %s:%d - review before running!" % (
             os.path.basename(hit.path), hit.start_pos),
-        "set -e",
+        "set -euo pipefail",
         "",
     ]
     for c in plan["commands"]:
