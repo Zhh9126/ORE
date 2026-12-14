@@ -140,7 +140,10 @@ def _values_from_fpi(fpi: bytes, columns, offnum: int) -> Optional[List]:
         return None
     dec = RowDecoder(columns)
     n = len(pg.items)
-    idxs = [offnum - 1] if offnum and 1 <= offnum <= n else range(n)
+    # An unknown slot is not evidence for any other row on the page.
+    if offnum is None or not 1 <= offnum <= n:
+        return None
+    idxs = [offnum - 1]
     for i in idxs:
         lp_off, lp_len, lp_flags = pg.items[i]
         if lp_flags != LP_NORMAL or lp_len == 0:
@@ -167,7 +170,7 @@ def _decode_update_new(blk_data: bytes, main: bytes, old_payload: bytes,
 
     Returns the merged payload (tuple[18:] of the new row) or None.
     """
-    if len(main) < 8 or len(old_payload) < 5:
+    if len(main) < 8 or not old_payload or len(old_payload) < 5:
         return None
     mo = 2 if len(main) >= 16 else 0      # 16B mains carry 2 lead bytes
     u16 = lambda b, o: struct.unpack_from("<H", b, o)[0]
@@ -201,7 +204,7 @@ def _decode_update_new(blk_data: bytes, main: bytes, old_payload: bytes,
     old_data_off = 5 + (old_hoff - 23)
     old_data_len = len(old_payload) - old_data_off \
         if len(old_payload) > old_data_off else 0
-    if prefix > old_data_len or suffix > len(old_payload):
+    if old_data_off > len(old_payload) or prefix + suffix > old_data_len:
         return None
     return blk_data[p:p + 5] + blk_data[frag:frag + headlen] + \
         old_payload[old_data_off:old_data_off + prefix] + \
@@ -313,6 +316,8 @@ def collect_ops(records: List, tables: Dict[tuple, TableSpec],
                 old = slot_row.get((rnode, blkno, offnum)) \
                     if offnum is not None else None
                 emit(rec, rnode, "DELETE", old[0] if old else None)
+                if offnum is not None:
+                    slot_row.pop((rnode, blkno, offnum), None)
         elif rec.rmid == heap2_id and rec.op in (0x40, 0x50, 0xD0):
             blk = next((b for b in rec.blocks if b.get("rnode") and
                         resolve(b["rnode"]) and b.get("has_data")), None)
