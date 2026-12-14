@@ -138,6 +138,10 @@ class Job:
                 d = json.load(fh)
         except (OSError, ValueError):
             return None
+        if not isinstance(d, dict):
+            return None
+        if type(d.get("cursor")) is not int or d["cursor"] < 0:
+            return None
         if d.get("key") != _key(self.name, self.params):
             return None
         return d
@@ -152,11 +156,10 @@ class Job:
 
     # ------------------------------------------------------------ control api
     def cancel(self) -> None:
-        self._stop.set()
         with self._lock:
             if self.status in ("queued", "running"):
-                self.status = "cancelled"
-                self.message = "cancelled by user"
+                self._stop.set()
+                self.message = "cancellation requested"
 
     def elapsed(self) -> float:
         end = self.finished or time.time()
@@ -219,24 +222,32 @@ class JobManager:
             self._jobs[job.id] = job
 
         def runner() -> None:
-            job.started = time.time()
-            job.status = "running"
+            with job._lock:
+                job.started = time.time()
+                job.status = "running"
             job.note("started: %s" % name)
             try:
+                if job.should_stop():
+                    raise StopRequested()
                 res = func(job)
                 # Persist the detailed record *before* publishing "done":
                 # a poller seeing status=done must always find its ledger
                 # entry (no race between the two).
-                self._ledger(job, res)
-                job.status = "done"
-                job.progress = 1.0
-                job.result = res
-                job.message = "finished"
-                job.clear_checkpoint()          # completed: nothing to resume
+                with job._lock:
+                    if job.should_stop():
+                        raise StopRequested()
+                    self._ledger(job, res)
+                    job.clear_checkpoint()      # completed: nothing to resume
+                    job.progress = 1.0
+                    job.result = res
+                    job.message = "finished"
+                    job.status = "done"
             except StopRequested:
-                job.status = "cancelled"
-                job.message = "cancelled - checkpoint saved, can resume"
-                job.save_checkpoint({"reason": "cancelled"})
+                saved = job.save_checkpoint({"reason": "cancelled"})
+                with job._lock:
+                    job.message = ("cancelled - checkpoint saved, can resume"
+                                   if saved else "cancelled - no checkpoint saved")
+                    job.status = "cancelled"
             except Exception as e:                       # noqa: BLE001
                 job.status = "error"
                 job.error = "%s: %s" % (type(e).__name__, e)
