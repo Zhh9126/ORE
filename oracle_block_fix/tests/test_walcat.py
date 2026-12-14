@@ -8,7 +8,8 @@ from __future__ import annotations
 import struct
 import unittest
 
-from pgrec.walcat import WalCatalog, deform_chunk, PG_CLASS_SCHEMA
+from pgrec.walcat import (WalCatalog, deform_chunk, PG_CLASS_SCHEMA,
+                          _deform_attribute_chunk)
 
 
 def _pg_class_chunk(oid: int, name: bytes, nsp: int, filenode: int,
@@ -51,6 +52,21 @@ class DeformTest(unittest.TestCase):
         self.assertEqual("r", chr(row["relkind"])
                          if isinstance(row["relkind"], int)
                          else row["relkind"])
+
+    def test_truncated_attribute_header_rejected(self):
+        for lead in (0, 12, 16, 18):
+            for size in range(23 - lead):
+                self.assertIsNone(_deform_attribute_chunk(bytes(size), lead))
+
+    def test_null_bitmap_cannot_overlap_body(self):
+        chunk = struct.pack("<HHB", 1600, 1, 24) + bytes(220)
+        self.assertIsNone(deform_chunk(chunk, PG_CLASS_SCHEMA, 18))
+        self.assertIsNone(_deform_attribute_chunk(chunk, 18))
+
+    def test_invalid_attribute_header_offset(self):
+        for hoff in (0, 22, 255):
+            chunk = struct.pack("<HHB", 20, 0, hoff) + bytes(100)
+            self.assertIsNone(_deform_attribute_chunk(chunk, 18))
 
     def test_garbage_rejected(self):
         self.assertIsNone(deform_chunk(b"\x00" * 40, PG_CLASS_SCHEMA, 18))
