@@ -66,6 +66,14 @@ class DisasterRecoveryDrillTests(unittest.TestCase):
         self.assertIn("verification_not_passed:fencing_verified",
                       result["violations"])
 
+    def test_site_loss_requires_fencing_even_without_explicit_flag(self):
+        record = valid_record()
+        record.pop("requires_fencing")
+        record["fencing_verified"] = False
+        result = evaluate_dr_drill(record)
+        self.assertIn("verification_not_passed:fencing_verified",
+                      result["violations"])
+
     def test_rejects_timezone_naive_timestamps(self):
         record = valid_record()
         record["failure_at"] = "2026-12-16T01:00:00"
