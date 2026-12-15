@@ -114,10 +114,17 @@ def evaluate_dr_drill(record: Dict[str, Any]) -> Dict[str, Any]:
         if evidence_count != len(evidence):
             violations.append("invalid_evidence_reference")
 
-    requires_fencing = record.get("requires_fencing", False)
-    if not isinstance(requires_fencing, bool):
+    scenario_key = str(record.get("scenario") or "").strip().lower()
+    fencing_scenarios = {"site_loss", "primary_site_loss", "region_loss",
+                         "availability_zone_loss", "network_partition",
+                         "split_brain", "primary_node_loss"}
+    requires_fencing = record.get("requires_fencing")
+    if requires_fencing is None:
+        requires_fencing = scenario_key in fencing_scenarios
+    elif not isinstance(requires_fencing, bool):
         violations.append("invalid_flag:requires_fencing")
-    elif requires_fencing and record.get("fencing_verified") is not True:
+        requires_fencing = False
+    if requires_fencing and record.get("fencing_verified") is not True:
         violations.append("verification_not_passed:fencing_verified")
 
     failure_at = times["failure_at"]
