@@ -37,6 +37,9 @@ class BlockIO:
         # header).  Detected on open(); "" means "not probed yet".
         self.layout = layout if layout in ("oracle", "legacy") else ""
         self._probe_cache = None    # type: Optional[Tuple[int, str, str]]
+        self._configured_block_size = self.block_size
+        self._configured_layout = self.layout
+        self._configured_endian = self.endian
 
     # ---------------------------------------------------------------- open
     def open(self, unbuffered: bool = False) -> "BlockIO":
@@ -54,6 +57,10 @@ class BlockIO:
                 self.fh = open(self.path, "rb+")
         except OSError as e:
             raise C.ObfIOError("Error: cannot open file %s: %s" % (self.path, e))
+        self._probe_cache = None
+        self.block_size = self._configured_block_size
+        self.layout = self._configured_layout
+        self.endian = self._configured_endian
         if self.block_size == 0:
             self.block_size = self.detect_block_size()
         if self.block_size <= 0:
