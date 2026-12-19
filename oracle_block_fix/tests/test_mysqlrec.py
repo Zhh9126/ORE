@@ -212,8 +212,28 @@ class TestPitr(unittest.TestCase):
                      "emp", "TRUNCATE TABLE emp")
         plan = build_plan(hit, ["/log/mysql-bin.000001"])
         script = render_script(plan)
-        self.assertTrue(script.startswith("#!/bin/sh"))
+        self.assertTrue(script.startswith("#!/usr/bin/env bash"))
         self.assertIn("mysqlbinlog", script)
+
+    def test_pitr_rejects_missing_or_discontinuous_chain(self):
+        hit = DdlHit("/log/mysql-bin.000003", 100, 200, 0, "DROP",
+                     "db", "emp", "DROP TABLE emp")
+        with self.assertRaises(ValueError):
+            build_plan(hit, ["/log/mysql-bin.000001"])
+        with self.assertRaises(ValueError):
+            build_plan(hit, ["/log/mysql-bin.000001", hit.path])
+        with self.assertRaises(ValueError):
+            build_plan(hit, [hit.path], start_file="mysql-bin.000002")
+        with self.assertRaises(ValueError):
+            build_plan(hit, [hit.path], start_pos=101)
+
+    def test_pitr_quotes_paths_and_enables_pipefail(self):
+        hit = DdlHit("/log dir/mysql-bin.000001", 100, 200, 0,
+                     "DROP", "db", "emp", "DROP TABLE emp")
+        plan = build_plan(hit, [hit.path], backup_sql="/backup dir/full.sql")
+        self.assertIn("'/backup dir/full.sql'", plan["commands"][0])
+        self.assertIn("'/log dir/mysql-bin.000001'", plan["commands"][-1])
+        self.assertIn("set -euo pipefail", render_script(plan))
 
     def test_binlog_chain_from_index(self):
         import tempfile
