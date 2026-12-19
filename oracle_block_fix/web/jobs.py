@@ -19,6 +19,7 @@ import hashlib
 import json
 import os
 import threading
+import tempfile
 import time
 import traceback
 import uuid
@@ -54,7 +55,7 @@ def _default_ckpt(name: str, params: Dict[str, Any]) -> str:
     base = out if (out.endswith("/") or os.path.isdir(out)) else os.path.dirname(out)
     if not base:
         return ""
-    return os.path.join(base, ".obf_ckpt_%s.json" % name.replace(".", "_"))
+    return os.path.join(base, ".obf_ckpt_%s.json" % _key(name, params))
 
 
 class Job:
@@ -121,11 +122,19 @@ class Job:
             "updated": time.time(),
         }
         try:
-            tmp = self.checkpoint_path + ".tmp"
-            with open(tmp, "w") as fh:
-                json.dump(data, fh)
-            os.replace(tmp, self.checkpoint_path)      # atomic
-            return self.checkpoint_path
+            tmp = None
+            try:
+                with tempfile.NamedTemporaryFile(mode="w", dir=os.path.dirname(self.checkpoint_path) or ".", prefix=".obf_ckpt_", delete=False) as fh:
+                    tmp = fh.name
+                    json.dump(data, fh)
+                os.replace(tmp, self.checkpoint_path)
+                return self.checkpoint_path
+            finally:
+                if tmp is not None:
+                    try:
+                        os.unlink(tmp)
+                    except FileNotFoundError:
+                        pass
         except OSError:
             return None
 
