@@ -155,7 +155,7 @@ def deform_chunk(chunk: bytes, schema: List[tuple],
     catalog tuple.  Handles the null bitmap (infomask HASNULL) and the
     64-byte fixed 'name' type.
     """
-    if len(chunk) < 6:
+    if len(chunk) < 6 or not 0 <= lead <= 18:
         return None
     im2_off = 18 - lead
     if im2_off < 0 or im2_off + 5 > len(chunk):
@@ -171,6 +171,8 @@ def deform_chunk(chunk: bytes, schema: List[tuple],
         return None
     nulls = set()
     if has_nulls:
+        if bits_off + (natts + 7) // 8 > body:
+            return None
         nb = chunk[bits_off:bits_off + (natts + 7) // 8]
         if len(nb) < (natts + 7) // 8:
             return None
@@ -285,14 +287,18 @@ def _deform_attribute_chunk(chunk: bytes, lead: int = 16):
                  (21, "vl", None), (22, "vl", None), (23, "vl", None),
                  (24, "vl", None), (25, "vl", None)],
     }
-    if len(chunk) < 8:
+    if not 0 <= lead <= 18:
         return None
     im2_off = 18 - lead
-    if im2_off < 0:
+    if im2_off + 5 > len(chunk):
         return None
     natts = struct.unpack_from("<H", chunk, im2_off)[0] & 0x07FF
     hoff = chunk[im2_off + 4]
     has_nulls = bool(chunk[im2_off + 2] & 0x0001)
+    if not 1 <= natts <= 1600 or not 23 <= hoff <= len(chunk) + lead:
+        return None
+    if has_nulls and 23 + (natts + 7) // 8 > hoff:
+        return None
     bits = chunk[23 - lead:23 - lead + (natts + 7) // 8] if has_nulls else b""
     # some builds (KingBase V9 security) shift the data area by a couple of
     # bytes relative to hoff - scan a small window of body starts
