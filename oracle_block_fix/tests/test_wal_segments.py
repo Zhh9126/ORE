@@ -89,3 +89,27 @@ class SegmentTests(unittest.TestCase):
     def test_empty_input(self):
         with self.assertRaises(WalError):
             WalReader('unused').parse_segments([])
+
+    def test_verified_cross_segment_and_corruption(self):
+        from pgrec.wal_integrity import crc32c
+        first, second, raw = self.pair()
+        offset = SIZE - BLOCKSZ + 24
+        end = SIZE - 16
+        struct.pack_into("<I", first, offset + 20,
+                         crc32c(first[offset + 24:end], first[offset:offset + 20]))
+        raw = bytearray(raw)
+        struct.pack_into("<Q", raw, 8, offset)
+        struct.pack_into("<I", raw, 20, crc32c(raw[24:], raw[:20]))
+        first[-16:] = raw[:16]
+        second[40:56] = raw[16:]
+        paths = [self.save("a", first), self.save("b", second)]
+        reader = WalReader(paths[0])
+        reader.parse_segments(paths, verify_records=True)
+        self.assertEqual(len(reader.records), 2)
+        second[55] ^= 1
+        self.save("b", second)
+        with self.assertRaisesRegex(WalError, "CRC32C"):
+            reader.parse_segments(paths, verify_records=True)
+        self.assertEqual(reader.records, [])
+        self.assertEqual(reader.fpis, [])
+        self.assertEqual(reader.stats, {})

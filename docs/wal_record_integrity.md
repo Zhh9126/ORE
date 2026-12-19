@@ -1,0 +1,3 @@
+# WAL record integrity (opt-in)
+
+Use `parse_segments(paths, verify_records=True)` to check assembled little-endian PostgreSQL record lengths, CRC32C (body then first 20 header bytes), and previous-record pointers before decoding. Verification failures discard partial output. Existing salvage callers remain unchanged. Kingbase record verification is not validated and is rejected when a record is encountered. This is not proof of complete WAL coverage, transaction consistency, or PITR; zero padding, switch records, version-specific layouts and real WAL fixtures require further validation. See https://doxygen.postgresql.org/xlogreader_8c_source.html.

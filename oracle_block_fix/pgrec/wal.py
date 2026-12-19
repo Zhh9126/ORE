@@ -110,7 +110,7 @@ class WalReader:
     def parse(self) -> Dict[str, int]:
         return self._parse_pages(self._pages([self.path], strict=False))
 
-    def parse_segments(self, paths) -> Dict[str, int]:
+    def parse_segments(self, paths, *, verify_records=False) -> Dict[str, int]:
         """Parse ordered, complete segments on one timeline.
 
         Continuations survive file boundaries. Missing pages, mixed clusters,
@@ -119,10 +119,10 @@ class WalReader:
         On failure partial output is discarded.
         """
         paths = list(paths)
-        if not paths:
-            raise WalError("at least one WAL segment is required")
         try:
-            return self._parse_pages(self._pages(paths, strict=True))
+            if not paths:
+                raise WalError("at least one WAL segment is required")
+            return self._parse_pages(self._pages(paths, strict=True), verify_records)
         except (WalError, OSError):
             self.records.clear()
             self.fpis.clear()
@@ -173,7 +173,7 @@ class WalReader:
                 if strict and count != segment_size:
                     raise WalError("incomplete WAL segment")
 
-    def _parse_pages(self, pages) -> Dict[str, int]:
+    def _parse_pages(self, pages, verify_records=False) -> Dict[str, int]:
         self.records.clear()
         self.fpis.clear()
         self.warnings.clear()
@@ -182,6 +182,21 @@ class WalReader:
         pending: bytearray = bytearray()
         pending_lsn = 0
         previous_page = None
+        previous_record = None
+
+        def finish(raw, lsn):
+            nonlocal previous_record
+            if verify_records:
+                from pgrec.wal_integrity import validate_record
+                if self.kes:
+                    raise WalError("record verification not validated for Kingbase")
+                try:
+                    validate_record(raw, lsn, previous_record)
+                except ValueError as exc:
+                    raise WalError("%s at LSN %X" % (exc, lsn)) from exc
+                previous_record = lsn
+            return self._finish_record(raw, lsn)
+
         for data in pages:
             page_start = 0
             magic, xlp_info, tli, pageaddr, rem_len = struct.unpack_from(
@@ -219,7 +234,7 @@ class WalReader:
                 if rem < rem_len:
                     continue
                 if pending:
-                    rec = self._finish_record(bytes(pending), pending_lsn)
+                    rec = finish(bytes(pending), pending_lsn)
                     if rec:
                         self.records.append(rec)
                     pending.clear()
@@ -244,13 +259,15 @@ class WalReader:
                         data[pos:min(page_start + BLOCKSZ, len(data))])
                     pending_lsn = pageaddr + (pos - page_start)
                     break                              # continuation
-                rec = self._finish_record(data[pos:end],
+                rec = finish(data[pos:end],
                                           pageaddr + (pos - page_start))
                 if rec:
                     self.records.append(rec)
                 pos += (tot_len + 7) & ~7
         if pending:
             self.warnings.append("WAL record continues beyond available segment")
+        if verify_records and (self.warnings or previous_record is None):
+            raise WalError("WAL record verification incomplete; inspect warnings")
         return self._summary()
 
     def _reattach_trailing(self, rec: WalRecord, raw: bytes, pos: int) -> None:
