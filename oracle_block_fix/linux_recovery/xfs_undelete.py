@@ -204,56 +204,67 @@ class XfsUndelete:
     # ------------------------------------------------------------- extents
     def _walk_extents(self, raw: bytes, base: int, fmt: int,
                       depth_level: int = -1) -> List[Tuple[int, int, int]]:
-        """Return [(startoff, startblock, blockcount)] from the data fork.
+        """Walk the inode's four-byte bmdr root, then external BMAP nodes."""
+        if fmt != XFS_DINODE_FMT_BTREE:
+            return []
+        end = raw[INO_FORKOFF] * 8 if raw[INO_FORKOFF] else len(raw)
+        if not base + 4 <= end <= len(raw):
+            raise ValueError("invalid XFS B-tree root fork bounds")
+        level, count = struct.unpack_from(">HH", raw, base)
+        capacity = (end - base - 4) // 16  # 8-byte key plus 8-byte pointer
+        if not 1 <= level <= 64 or not 1 <= count <= capacity:
+            raise ValueError("invalid XFS B-tree root level or count")
+        pointers = base + 4 + capacity * 8
+        seen = set()
+        result = []
+        for index in range(count):
+            pointer = _be64(raw, pointers + index * 8)
+            result += self._read_bmbt_child(pointer, level - 1, seen)
+        return result
 
-        fmt 3: fork holds bmbt_rec records directly.
-        fmt 4: fork holds a B+tree root (level>0: keys+ptrs; level 0: recs).
-        """
-        out: List[Tuple[int, int, int]] = []
-        if fmt == XFS_DINODE_FMT_BTREE:
-            # bmbt root: magic "BMB3"(v5)/"BMAP"(v4) @0, level @4, numrecs @6
-            level = _be16(raw, base + 4)
-            numrecs = _be16(raw, base + 6)
-            if level == 0:
-                for i in range(numrecs):
-                    off = base + 8 + i * 16
-                    if off + 16 > len(raw):
-                        break
-                    so, sb, bc, _fl = decode_bmbt_rec(raw[off:off + 16])
-                    if not _fl:
-                        out.append((so, sb, bc))
-                return out
-            # internal: all keys first (8 B each), then all ptrs (8 B each)
-            ptr_base = base + 8 + numrecs * 8
-            for i in range(numrecs):
-                ptr = _be64(raw, ptr_base + i * 8)
-                if not ptr:
-                    continue
-                blk = self.read_block(self._physical_block(ptr))
-                out += self._walk_bmbt_block(blk)
-            return out
-        return out
+    def _read_bmbt_child(self, pointer: int, level: int, seen: set
+                         ) -> List[Tuple[int, int, int]]:
+        if not pointer or pointer in seen:
+            raise ValueError("null, repeated or cyclic XFS B-tree pointer")
+        seen.add(pointer)
+        block = self._physical_block(pointer)
+        if self._in_log_region(block):
+            raise ValueError("XFS B-tree pointer overlaps internal log")
+        return self._walk_bmbt_block(self.read_block(block), level, seen)
 
-    def _walk_bmbt_block(self, blk: bytes) -> List[Tuple[int, int, int]]:
-        level = _be16(blk, 4)
-        numrecs = _be16(blk, 6)
-        out: List[Tuple[int, int, int]] = []
+    def _walk_bmbt_block(self, blk: bytes, expected_level=None, seen=None
+                         ) -> List[Tuple[int, int, int]]:
+        if len(blk) != self.block_size:
+            raise ValueError("truncated XFS B-tree block")
+        magic = blk[:4]
+        expected_magic = b"BMA3" if self.sb_version == 5 else b"BMAP"
+        if magic != expected_magic:
+            raise ValueError("invalid XFS B-tree block magic")
+        # Long-pointer btree headers include siblings. CRC-enabled v5
+        # headers additionally include block identity, owner and checksum.
+        header = 72 if magic == b"BMA3" else 24
+        level, count = struct.unpack_from(">HH", blk, 4)
+        capacity = (len(blk) - header) // 16
+        if (not 0 <= level < 64 or not 1 <= count <= capacity or
+                (expected_level is not None and level != expected_level)):
+            raise ValueError("invalid XFS B-tree level or record count")
         if level == 0:
-            for i in range(numrecs):
-                off = 8 + i * 16
-                if off + 16 > len(blk):
-                    break
-                so, sb, bc, _fl = decode_bmbt_rec(blk[off:off + 16])
-                if not _fl:
-                    out.append((so, sb, bc))
-            return out
-        ptr_base = 8 + numrecs * 8
-        for i in range(numrecs):
-            ptr = _be64(blk, ptr_base + i * 8)
-            if not ptr:
-                continue
-            out += self._walk_bmbt_block(self.read_block(self._physical_block(ptr)))
-        return out
+            result = []
+            for index in range(count):
+                offset = header + index * 16
+                logical, block, length, flag = decode_bmbt_rec(blk[offset:offset + 16])
+                if not length:
+                    raise ValueError("zero-length XFS B-tree extent")
+                if not flag:
+                    result.append((logical, block, length))
+            return result
+        pointers = header + capacity * 8
+        seen = seen if seen is not None else set()
+        result = []
+        for index in range(count):
+            result += self._read_bmbt_child(_be64(blk, pointers + index * 8),
+                                             level - 1, seen)
+        return result
 
     def inode_extents(self, ino: XfsInode,
                       nextents: Optional[int] = None

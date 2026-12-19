@@ -1,0 +1,81 @@
+import struct
+import unittest
+from pathlib import Path
+import test_xfs_formats as fixtures
+from test_xfs_formats import image, inode, extent
+from linux_recovery.xfs_undelete import XfsInode
+
+
+class XfsBtreeTests(unittest.TestCase):
+    open_image = fixtures.XfsFormatTests.open_image
+    def tree(self, version=3, depth=1, unwritten=False, attr_fork=False):
+        raw = image(version=version)
+        bs = 1024
+        core = inode(version=version, bs=bs)
+        core[5] = 3
+        base = 176 if version == 3 else 100
+        core[base:] = bytes(512 - base)
+        end = 256 if attr_fork else 512
+        if attr_fork:
+            core[82] = end // 8
+        struct.pack_into('>HH', core, base, depth, 1)
+        capacity = (end - base - 4) // 16
+        struct.pack_into('>Q', core, base + 4 + capacity * 8, 20)  # AG1+4
+        raw[2 * bs:2 * bs + 512] = core
+        header = 72 if version == 3 else 24
+        for index in range(depth):
+            node = bytearray(bs)
+            node[:4] = b'BMA3' if version == 3 else b'BMAP'
+            level = depth - index - 1
+            struct.pack_into('>HH', node, 4, level, 1)
+            if level:
+                cap = (bs - header) // 16
+                struct.pack_into('>Q', node, header + cap * 8, 21 + index)
+            else:
+                node[header:header + 16] = extent(0, 19, unwritten=unwritten)
+            physical = 14 + index
+            raw[physical * bs:(physical + 1) * bs] = node
+        return raw, XfsInode(2 * bs, core)
+
+    def test_v4_v5_and_multiple_levels_scan_and_export(self):
+        for version in (2, 3):
+            for depth in (1, 2, 3):
+                with self.subTest(version=version, depth=depth):
+                    raw, _ = self.tree(version, depth)
+                    reader, path, out = self.open_image(raw)
+                    before = path.read_bytes()
+                    results = reader.scan(str(out))
+                    hits = [r for r in results if r['recovered']]
+                    self.assertEqual(len(hits), 1, results)
+                    self.assertEqual(Path(hits[0]['output']).read_bytes(), b'R' * 1024)
+                    self.assertEqual(path.read_bytes(), before)
+
+    def test_root_capacity_respects_attribute_fork(self):
+        raw, obj = self.tree(attr_fork=True)
+        reader, _, _ = self.open_image(raw)
+        self.assertEqual(reader.read_file_data(obj), b'R' * 1024)
+
+    def test_unwritten_btree_extent_is_zero(self):
+        raw, obj = self.tree(unwritten=True)
+        reader, _, _ = self.open_image(raw)
+        self.assertEqual(reader.read_file_data(obj), bytes(1024))
+
+    def test_bad_node_rejects_instead_of_exporting_zero_file(self):
+        for change in ('magic', 'level', 'count', 'cycle', 'truncated'):
+            with self.subTest(change=change):
+                raw, obj = self.tree(depth=2)
+                first = 14 * 1024
+                if change == 'magic':
+                    raw[first:first + 4] = b'JUNK'
+                if change == 'level':
+                    struct.pack_into('>H', raw, first + 4, 0)
+                if change == 'count':
+                    struct.pack_into('>H', raw, first + 6, 65535)
+                if change == 'cycle':
+                    capacity = (1024 - 72) // 16
+                    struct.pack_into('>Q', raw, first + 72 + capacity * 8, 20)
+                if change == 'truncated':
+                    raw = raw[:first + 900]
+                reader, _, _ = self.open_image(raw)
+                with self.assertRaises(ValueError):
+                    reader.read_file_data(obj)
