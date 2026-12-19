@@ -1,0 +1,113 @@
+"""Independent XFS inode/extent fixtures based on kernel xfs_format.h."""
+import hashlib
+import struct
+import tempfile
+import unittest
+from pathlib import Path
+from linux_recovery.xfs_undelete import XfsInode, XfsUndelete
+
+
+def extent(logical, block, count=1, unwritten=False):
+    # XFS packed bmbt_rec, with AG-encoded startblock.
+    return struct.pack('>QQ', (int(unwritten) << 63) | (logical << 9) | (block >> 43),
+                       ((block & ((1 << 43) - 1)) << 21) | count)
+
+
+def inode(version=3, unwritten=False, large=False, bs=1024):
+    raw = bytearray(512)
+    struct.pack_into('>HHBB', raw, 0, 0x494e, 0x8180, version, 2)
+    struct.pack_into('>I', raw, 16, 1)
+    struct.pack_into('>Q', raw, 56, bs)
+    struct.pack_into('>I', raw, 76, 1)  # independent literal offsets
+    struct.pack_into('>H', raw, 80, 2)  # attribute count must not become nextents
+    if version == 3:
+        struct.pack_into('>Q', raw, 152, 17)
+        if large:
+            struct.pack_into('>Q', raw, 120, 1 << 4)
+            struct.pack_into('>Q', raw, 24, 1)
+            struct.pack_into('>I', raw, 76, 99)  # attr counter with NREXT64
+    base = 176 if version == 3 else 100
+    raw[base:base + 16] = extent(0, (1 << 4) | 3, unwritten=unwritten)
+    return raw
+
+
+def image(bs=1024, version=3, unwritten=False, large=False):
+    raw = bytearray(30 * bs)
+    struct.pack_into('>IIQ', raw, 0, 0x58465342, bs, 30)
+    struct.pack_into('>II', raw, 84, 10, 3)  # AG lengths are not powers of 2
+    struct.pack_into('>HHHH', raw, 100, 5 if version == 3 else 4, 512, 512, bs // 512)
+    raw[124] = 4
+    raw[2 * bs:2 * bs + 512] = inode(version, unwritten, large, bs)
+    raw[13 * bs:14 * bs] = b'R' * bs  # correct AG1+3 linear location
+    raw[19 * bs:20 * bs] = b'X' * bs  # wrong unconverted location
+    return raw
+
+
+class XfsFormatTests(unittest.TestCase):
+    def open_image(self, raw):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        path = Path(tmp.name) / 'xfs.img'
+        path.write_bytes(raw)
+        reader = XfsUndelete(str(path))
+        self.addCleanup(reader.close)
+        return reader, path, Path(tmp.name) / 'out'
+
+    def test_inode_versions_extent_fields_and_large_counts(self):
+        for version, large in ((2, False), (3, False), (3, True)):
+            with self.subTest(version=version, large=large):
+                obj = XfsInode(0, inode(version, large=large))
+                self.assertEqual(obj.nextents, 1)
+                self.assertEqual(obj.forkoff, 0)
+
+    def test_full_scan_export_content_and_source_unchanged(self):
+        for bs in (1024, 4096, 65536):
+            for version, large in ((2, False), (3, False), (3, True)):
+                with self.subTest(bs=bs, version=version, large=large):
+                    reader, path, out = self.open_image(image(bs, version, large=large))
+                    before = hashlib.sha256(path.read_bytes()).digest()
+                    results = reader.scan(str(out))
+                    recovered = [r for r in results if r['recovered']]
+                    self.assertEqual(len(recovered), 1, results)
+                    self.assertEqual(Path(recovered[0]['output']).read_bytes(), b'R' * bs)
+                    self.assertEqual(hashlib.sha256(path.read_bytes()).digest(), before)
+
+    def test_unwritten_extent_is_zero_filled(self):
+        reader, _, _ = self.open_image(image(unwritten=True))
+        self.assertEqual(reader.read_file_data(XfsInode(0, inode(unwritten=True))), bytes(1024))
+
+    def test_fork_boundary_rejects_attribute_bytes(self):
+        reader, _, _ = self.open_image(image())
+        raw = inode()
+        raw[82] = 24  # 192 bytes, only one record fits after core
+        struct.pack_into('>I', raw, 76, 2)
+        with self.assertRaisesRegex(ValueError, 'data fork'):
+            reader.read_file_data(XfsInode(0, raw))
+
+    def test_extent_address_bounds(self):
+        reader, _, _ = self.open_image(image())
+        for block, count in ((3 << 4, 1), ((1 << 4) | 11, 1), ((1 << 4) | 9, 2)):
+            with self.subTest(block=block, count=count), self.assertRaises(ValueError):
+                reader._physical_block(block, count)
+
+    def test_internal_log_address_and_containing_overlap(self):
+        raw = image()
+        struct.pack_into('>Q', raw, 48, (1 << 4) | 3)
+        struct.pack_into('>I', raw, 96, 1)
+        reader, _, _ = self.open_image(raw)
+        self.assertEqual(reader.log_first, 13)
+        self.assertTrue(reader._in_log_region(12, 3))
+        with self.assertRaisesRegex(ValueError, 'log'):
+            reader.read_file_data(XfsInode(0, inode()))
+
+    def test_short_read_cannot_report_success(self):
+        reader, _, _ = self.open_image(image()[:13 * 1024 + 10])
+        with self.assertRaisesRegex(ValueError, 'truncated'):
+            reader.read_file_data(XfsInode(0, inode()))
+
+    def test_realtime_file_requires_its_device(self):
+        reader, _, _ = self.open_image(image())
+        raw = inode()
+        struct.pack_into('>H', raw, 90, 1)
+        with self.assertRaisesRegex(ValueError, 'realtime'):
+            reader.read_file_data(XfsInode(0, raw))
