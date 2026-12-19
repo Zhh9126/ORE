@@ -1,0 +1,91 @@
+import struct
+import tempfile
+import unittest
+from pathlib import Path
+from pgrec.wal import WalReader, WalError, BLOCKSZ
+
+SIZE = 1024 * 1024
+
+
+def segment(start, system=42, timeline=1):
+    data = bytearray(SIZE)
+    for offset in range(0, SIZE, BLOCKSZ):
+        struct.pack_into('<HHIQI', data, offset, 0xD118,
+                         2 if offset == 0 else 0, timeline, start + offset, 0)
+    struct.pack_into('<QII', data, 24, system, SIZE, BLOCKSZ)
+    return data
+
+
+class SegmentTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+
+    def save(self, name, data):
+        path = Path(self.tmp.name) / name
+        path.write_bytes(data)
+        return str(path)
+
+    def pair(self):
+        first, second = segment(0), segment(SIZE)
+        # Fill the last page up to its final 16 bytes with one complete record.
+        offset = SIZE - BLOCKSZ + 24
+        struct.pack_into('<IIQBB', first, offset, BLOCKSZ - 40, 7, 0, 0, 1)
+        raw = struct.pack('<IIQBBHI', 32, 9, 0, 0, 1, 0, 0) + b'payload!'
+        first[-16:] = raw[:16]
+        struct.pack_into('<H', second, 2, 3)
+        struct.pack_into('<I', second, 16, 16)
+        second[40:56] = raw[16:]
+        return first, second, raw
+
+    def test_cross_segment_record_and_repeat(self):
+        first, second, raw = self.pair()
+        paths = [self.save('a', first), self.save('b', second)]
+        reader = WalReader(paths[0])
+        received = []
+        original = reader._finish_record
+        def capture(data, lsn):
+            received.append((data, lsn))
+            return original(data, lsn)
+        reader._finish_record = capture
+        reader.parse_segments(paths)
+        self.assertIn((raw, SIZE - 16), received)
+        self.assertIn(SIZE - 16, [r.lsn for r in reader.records])
+        self.assertFalse(reader.warnings)
+        count = len(reader.records)
+        reader.parse_segments(paths)
+        self.assertEqual(count, len(reader.records))
+
+    def test_reject_invalid_chains_and_clear_output(self):
+        for change in ('gap', 'cluster', 'timeline', 'truncated', 'duplicate', 'empty'):
+            with self.subTest(change=change):
+                first, second, _ = self.pair()
+                if change == 'gap':
+                    second = segment(2 * SIZE)
+                if change == 'cluster':
+                    second = segment(SIZE, system=99)
+                if change == 'timeline':
+                    second = segment(SIZE, timeline=2)
+                if change == 'truncated':
+                    second = second[:-1]
+                if change == 'empty':
+                    second = b''
+                paths = [self.save('a', first), self.save('b', second)]
+                if change == 'duplicate':
+                    paths[1] = paths[0]
+                reader = WalReader(paths[0])
+                with self.assertRaises(WalError):
+                    reader.parse_segments(paths)
+                self.assertEqual(reader.records, [])
+                self.assertEqual(reader.fpis, [])
+                self.assertEqual(reader.stats, {})
+
+    def test_single_segment_keeps_incomplete_warning(self):
+        first, _, _ = self.pair()
+        reader = WalReader(self.save('a', first))
+        reader.parse()
+        self.assertTrue(any('beyond available segment' in w for w in reader.warnings))
+
+    def test_empty_input(self):
+        with self.assertRaises(WalError):
+            WalReader('unused').parse_segments([])

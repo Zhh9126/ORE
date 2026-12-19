@@ -108,11 +108,72 @@ class WalReader:
         self.warnings: List[str] = []
 
     def parse(self) -> Dict[str, int]:
-        with open(self.path, "rb") as fh:
-            data = fh.read()
-        if os.path.basename(self.path).endswith(".lz4"):
-            raise WalError("lz4 archive: decompress first (gzip/lz4 tool)")
-        n = len(data)
+        return self._parse_pages(self._pages([self.path], strict=False))
+
+    def parse_segments(self, paths) -> Dict[str, int]:
+        """Parse ordered, complete segments on one timeline.
+
+        Continuations survive file boundaries. Missing pages, mixed clusters,
+        timelines and segment sizes raise WalError. No timeline switch or
+        transaction-consistent PITR is implied. Input order is caller supplied.
+        On failure partial output is discarded.
+        """
+        paths = list(paths)
+        if not paths:
+            raise WalError("at least one WAL segment is required")
+        try:
+            return self._parse_pages(self._pages(paths, strict=True))
+        except (WalError, OSError):
+            self.records.clear()
+            self.fpis.clear()
+            self.stats.clear()
+            raise
+
+    def _pages(self, paths, strict):
+        identity = None
+        expected = None
+        for path in paths:
+            if os.fspath(path).endswith(".lz4"):
+                raise WalError("lz4 archive: decompress first (gzip/lz4 tool)")
+            with open(path, "rb") as fh:
+                count = 0
+                segment_size = None
+                while True:
+                    page = fh.read(BLOCKSZ)
+                    if not page:
+                        break
+                    if len(page) != BLOCKSZ:
+                        if strict:
+                            raise WalError("truncated WAL page")
+                        self.warnings.append("truncated WAL page at end of segment")
+                        break
+                    if strict:
+                        magic, flags, timeline, address = struct.unpack_from("<HHIQ", page)
+                        if magic not in XLOG_PAGE_MAGIC_V:
+                            raise WalError("invalid WAL page magic")
+                        if expected is not None and address != expected:
+                            raise WalError("WAL page address discontinuity")
+                        if count == 0:
+                            if not flags & XLP_LONG_HEADER:
+                                raise WalError("segment requires a long WAL header")
+                            system_id, segment_size, block_size = struct.unpack_from("<QII", page, 24)
+                            if (block_size != BLOCKSZ or segment_size < 1024 * 1024 or
+                                    segment_size > 1024 * 1024 * 1024 or
+                                    segment_size & (segment_size - 1) or address % segment_size):
+                                raise WalError("invalid WAL segment dimensions")
+                            current = (magic, timeline, system_id, segment_size)
+                            if identity is not None and identity != current:
+                                raise WalError("WAL cluster, timeline or format mismatch")
+                            identity = current
+                        elif (magic, timeline) != identity[:2] or flags & XLP_LONG_HEADER:
+                            raise WalError("WAL page timeline or header mismatch")
+                        expected = address + BLOCKSZ
+                    count += BLOCKSZ
+                    yield page
+                if strict and count != segment_size:
+                    raise WalError("incomplete WAL segment")
+
+    def _parse_pages(self, pages) -> Dict[str, int]:
         self.records.clear()
         self.fpis.clear()
         self.warnings.clear()
@@ -121,10 +182,8 @@ class WalReader:
         pending: bytearray = bytearray()
         pending_lsn = 0
         previous_page = None
-        if n % BLOCKSZ:
-            self.warnings.append("truncated WAL page at end of segment")
-        for pgno in range(n // BLOCKSZ):
-            page_start = pgno * BLOCKSZ
+        for data in pages:
+            page_start = 0
             magic, xlp_info, tli, pageaddr, rem_len = struct.unpack_from(
                 "<H H I Q I", data, page_start)
             if magic not in XLOG_PAGE_MAGIC_V:
