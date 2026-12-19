@@ -207,7 +207,7 @@ class XfsUndelete:
         """Walk the inode's four-byte bmdr root, then external BMAP nodes."""
         if fmt != XFS_DINODE_FMT_BTREE:
             return []
-        end = raw[INO_FORKOFF] * 8 if raw[INO_FORKOFF] else len(raw)
+        end = base + raw[INO_FORKOFF] * 8 if raw[INO_FORKOFF] else len(raw)
         if not base + 4 <= end <= len(raw):
             raise ValueError("invalid XFS B-tree root fork bounds")
         level, count = struct.unpack_from(">HH", raw, base)
@@ -273,7 +273,7 @@ class XfsUndelete:
         n = nextents if nextents is not None else ino.nextents
         if ino.fmt == XFS_DINODE_FMT_EXTENTS:
             base = ino.fork_offset
-            end = ino.forkoff * 8 if ino.forkoff else len(ino.raw)
+            end = base + ino.forkoff * 8 if ino.forkoff else len(ino.raw)
             if not base <= end <= len(ino.raw) or n < 0 or n * 16 > end - base:
                 raise ValueError("XFS extent count exceeds data fork")
             out: List[Tuple[int, int, int]] = []
