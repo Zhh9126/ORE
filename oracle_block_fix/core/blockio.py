@@ -216,12 +216,18 @@ class BlockIO:
         base = "%s_blk%d_%d" % (self.path.stem, block_no, ts)
         dest = self.bakdir / (base + ".bin")
         i = 1
-        while dest.exists():
-            dest = self.bakdir / ("%s_%d.bin" % (base, i))
-            i += 1
-        with open(dest, "wb") as f:
-            f.write(data)
-        return str(dest)
+        while True:
+            try:
+                f = open(dest, "xb")
+            except FileExistsError:
+                dest = self.bakdir / ("%s_%d.bin" % (base, i))
+                i += 1
+                continue
+            with f:
+                f.write(data)
+                f.flush()
+                os.fsync(f.fileno())
+            return str(dest)
 
     def _before_write(self) -> None:
         pass
@@ -234,11 +240,13 @@ class BlockIO:
         if len(data) != self.block_size:
             raise C.ArgError("Error: data size %d != block size %d"
                              % (len(data), self.block_size))
+        original = self.read_raw(block_no)  # validate bounds even without backup
         if backup:
-            self.backup_block(block_no, data)
+            self.backup_block(block_no, original)
         off = block_no * self.block_size
         self.fh.seek(off)
-        self.fh.write(data)
+        if self.fh.write(data) != len(data):
+            raise C.ObfIOError("Error: short write at block %d" % block_no)
         self.fh.flush()
         os.fsync(self.fh.fileno())
         self._wrote = True
