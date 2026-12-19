@@ -113,30 +113,57 @@ class WalReader:
         if os.path.basename(self.path).endswith(".lz4"):
             raise WalError("lz4 archive: decompress first (gzip/lz4 tool)")
         n = len(data)
+        self.records.clear()
+        self.fpis.clear()
+        self.warnings.clear()
+        self.stats.clear()
+        self.kes = False
         pending: bytearray = bytearray()
         pending_lsn = 0
+        previous_page = None
+        if n % BLOCKSZ:
+            self.warnings.append("truncated WAL page at end of segment")
         for pgno in range(n // BLOCKSZ):
             page_start = pgno * BLOCKSZ
             magic, xlp_info, tli, pageaddr, rem_len = struct.unpack_from(
                 "<H H I Q I", data, page_start)
             if magic not in XLOG_PAGE_MAGIC_V:
+                if pending:
+                    self.warnings.append("WAL continuation interrupted by invalid page")
+                pending.clear()
+                previous_page = None
                 continue
             if magic == 0xD101:
-                self.kes = True          # KingBase V9: heap rmgr renumbered                              # not a WAL page
+                self.kes = True
             long_hdr = bool(xlp_info & XLP_LONG_HEADER)
-            phdr_len = 40 if (long_hdr and pgno == 0) else 24
+            phdr_len = 40 if long_hdr else 24
             pos = page_start + phdr_len
-            if pending:
-                if xlp_info & XLP_FIRST_IS_CONTRECORD:
-                    rem = min(rem_len, BLOCKSZ - phdr_len)
+            if previous_page is not None and previous_page != (tli, pageaddr - BLOCKSZ):
+                self.warnings.append("WAL page address or timeline discontinuity")
+                pending.clear()
+            previous_page = (tli, pageaddr)
+            continuation = bool(xlp_info & XLP_FIRST_IS_CONTRECORD)
+            overwrite = bool(xlp_info & XLP_FIRST_IS_OVERWRITE_CONTRECORD)
+            if pending and (not continuation or overwrite or
+                            rem_len != struct.unpack_from("<I", pending)[0] - len(pending)):
+                self.warnings.append("WAL continuation length or flags mismatch")
+                pending.clear()
+            if continuation and not overwrite:
+                if not rem_len:
+                    self.warnings.append("invalid zero-length WAL continuation")
+                    pending.clear()
+                    continue
+                rem = min(rem_len, BLOCKSZ - phdr_len)
+                if pending:
                     pending += data[pos:pos + rem]
-                    pos += (rem + 7) & ~7
-                    if rem < rem_len:
-                        continue                       # still spans pages
+                pos += (rem + 7) & ~7
+                if rem < rem_len:
+                    continue
+                if pending:
                     rec = self._finish_record(bytes(pending), pending_lsn)
                     if rec:
                         self.records.append(rec)
-                pending = bytearray()                  # torn record: drop
+                    pending.clear()
             # NOTE (PG16.2 byte-verified): a record may START with fewer
             # than SizeOfXLogRecord bytes left in the page - its fixed
             # header then continues on the next page (real case: a 64B
@@ -163,6 +190,8 @@ class WalReader:
                 if rec:
                     self.records.append(rec)
                 pos += (tot_len + 7) & ~7
+        if pending:
+            self.warnings.append("WAL record continues beyond available segment")
         return self._summary()
 
     def _reattach_trailing(self, rec: WalRecord, raw: bytes, pos: int) -> None:
