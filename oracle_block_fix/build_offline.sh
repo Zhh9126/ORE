@@ -10,24 +10,51 @@
 # =============================================================================
 set -e
 cd "$(dirname "$0")"
-PY=${PYTHON:-/root/.workbuddy/binaries/python/versions/3.14.3/bin/python3}
+PY=${PYTHON:-python3}
+if ! command -v "$PY" >/dev/null 2>&1; then
+  echo "Python interpreter unavailable: "$PY" (set PYTHON to its executable path)" >&2
+  exit 1
+fi
 export CC=${CC:-gcc}; export CXX=${CXX:-g++}
 CORE_FILES="licensing/rsa_min.py licensing/machine.py licensing/license.py licensing/keys.py licensing/guard.py core/audit.py core/recovery_store.py"
 DMREC_FILES="dmrec/pages.py dmrec/rows.py dmrec/carve.py"
 
 echo "==> [1/4] Cython 编译授权/审计核心 + dmrec 恢复引擎为 .so 机器码"
-$PY _cy_core.py
-$PY _cy_dmrec.py
+"$PY" _cy_core.py
+"$PY" _cy_dmrec.py
 
 echo "==> [2/4] 暂离 .py 源文件 (打包后自动还原; __init__.py 保留以维持包结构)"
-mkdir -p .build_src_backup
+# Keep each invocation isolated and install cleanup before moving any source.
+backup_dir=$(mktemp -d .build_src_backup.XXXXXX)
+restore_sources() {
+  result=$?
+  trap - EXIT
+  restore_failed=0
+  for f in $CORE_FILES $DMREC_FILES; do
+    if [ -f "$backup_dir/$f" ]; then
+      if ! cp "$backup_dir/$f" "$f"; then
+        restore_failed=1
+      fi
+    fi
+  done
+  if [ "$restore_failed" -eq 0 ]; then
+    rm -rf "$backup_dir"
+  else
+    echo "Source restoration failed; backups retained at $backup_dir" >&2
+    result=1
+  fi
+  exit "$result"
+}
+trap restore_sources EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 for f in $CORE_FILES $DMREC_FILES; do
-  mkdir -p ".build_src_backup/$(dirname "$f")"; mv "$f" ".build_src_backup/$f"
+  mkdir -p "$backup_dir/$(dirname "$f")"
+  mv "$f" "$backup_dir/$f"
 done
-trap 'echo "==> 还原源码"; for f in $CORE_FILES $DMREC_FILES; do cp ".build_src_backup/$f" "$f" 2>/dev/null; done; rm -rf .build_src_backup' EXIT
 
 echo "==> [3/4] PyInstaller 单文件打包 (spec: aidbm.spec)"
-$PY -m PyInstaller --noconfirm aidbm.spec
+"$PY" -m PyInstaller --noconfirm aidbm.spec
 
 echo "==> [4/4] 完成"
 ls -lh dist/aidbm
