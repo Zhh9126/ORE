@@ -3,7 +3,6 @@ import unittest
 
 from windows_recovery.ntfs_attribute_list import (
     AttributeListError, parse_attribute_list, resolve_attribute_list,
-    _record_attributes,
 )
 from test_ntfs_attribute_list import list_entry
 
@@ -61,8 +60,6 @@ class NtfsAttributeListBoundsTests(unittest.TestCase):
                 extension_records=records)
 
 
-if __name__ == "__main__":
-    unittest.main()
 
 
     def test_extension_record_rejects_used_size_beyond_allocation(self):
@@ -128,3 +125,7 @@ if __name__ == "__main__":
             base_sequence=2, extension_records={12: bytes(raw)})
         self.assertEqual(result["unresolved"][0]["reason"],
                          "invalid-extension-record")
+
+
+if __name__ == "__main__":
+    unittest.main()
