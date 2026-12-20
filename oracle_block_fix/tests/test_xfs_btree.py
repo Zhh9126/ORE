@@ -28,6 +28,7 @@ class XfsBtreeTests(unittest.TestCase):
             node[:4] = b'BMA3' if version == 3 else b'BMAP'
             level = depth - index - 1
             struct.pack_into('>HH', node, 4, level, 1)
+            struct.pack_into('>QQ', node, 8, (1 << 64) - 1, (1 << 64) - 1)
             if level:
                 cap = (bs - header) // 16
                 struct.pack_into('>Q', node, header + cap * 8, 21 + index)
@@ -124,4 +125,15 @@ class XfsBtreeTests(unittest.TestCase):
         raw[14 * 1024 + 100] ^= 0x80
         reader, _, _ = self.open_image(raw)
         with self.assertRaisesRegex(ValueError, 'CRC32C'):
+            reader.read_file_data(obj)
+
+
+    def test_v5_bmap_rejects_broken_sibling_boundary(self):
+        raw, obj = self.tree(version=3)
+        node = 14 * 1024
+        struct.pack_into('>Q', raw, node + 16, (1 << 4) | 6)
+        struct.pack_into('<I', raw, node + 64, 0)
+        struct.pack_into('<I', raw, node + 64, _crc32c(raw[node:node + 1024]))
+        reader, _, _ = self.open_image(raw)
+        with self.assertRaisesRegex(ValueError, 'sibling links'):
             reader.read_file_data(obj)
