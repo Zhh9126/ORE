@@ -24,3 +24,10 @@ https://github.com/torvalds/linux/blob/master/fs/xfs/libxfs/xfs_format.h
 - Rebuild and smoke-test the offline artifact from the accepted source commit.
 
 Only tested cases should be presented as supported at delivery. Keep these remaining items visible as acceptance work rather than implied completed features.
+
+
+## Bounded I/O and geometry hardening
+
+The XFS reader now rejects unsupported block sizes and superblock versions, invalid sector/inode geometry, inconsistent allocation-group totals, and source images shorter than the declared data area. Block and byte reads validate integer types (excluding booleans), non-negative offsets, positive block counts, declared filesystem bounds, and exact read lengths. AG-encoded physical block conversion rejects invalid numeric arguments. File reconstruction rejects malformed, overflowing, and overlapping logical extent ranges before copying bytes.
+
+These checks are parser-safety guards, not a claim that every XFS feature or kernel format is supported. The new tests are synthetic fixtures; they do not replace mkfs.xfs/mount-based integration tests or incident-image validation.
