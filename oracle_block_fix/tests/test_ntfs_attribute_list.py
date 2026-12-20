@@ -4,6 +4,7 @@ import unittest
 from windows_recovery.ntfs_mft import restore_fixups
 from windows_recovery.ntfs_attribute_list import (
     AttributeListError, parse_attribute_list, resolve_attribute_list,
+    resolve_nonresident_data_stream,
 )
 
 
@@ -116,3 +117,65 @@ class NtfsAttributeListTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def nonresident_data_attr(attr_id, lowest_vcn, run, highest_vcn):
+    encoded = run + b"\x00"
+    data = bytearray((72 + len(encoded) + 7) & ~7)
+    struct.pack_into("<IIBBHHH", data, 0, 0x80, len(data), 1, 0, 0, 0, attr_id)
+    struct.pack_into("<QQH", data, 16, lowest_vcn, highest_vcn, 72)
+    struct.pack_into("<QQQ", data, 40, 1024, 1024, 1024)
+    data[72:72 + len(encoded)] = encoded
+    return bytes(data)
+
+
+def base_with_attribute_list(number, sequence, list_value, attrs=b""):
+    raw = bytearray(1024)
+    raw[:4] = b"FILE"
+    struct.pack_into("<HH", raw, 4, 48, 3)
+    struct.pack_into("<H", raw, 16, sequence)
+    all_attrs = attrs + attribute(0x20, list_value) + b"\xff" * 4
+    struct.pack_into("<HHII", raw, 20, 56, 1, 56 + len(all_attrs), 1024)
+    struct.pack_into("<I", raw, 44, number)
+    raw[56:56 + len(all_attrs)] = all_attrs
+    raw[48:50] = b"\xab\xcd"
+    for index in (1, 2):
+        end = index * 512
+        raw[48 + index * 2:50 + index * 2] = raw[end - 2:end]
+        raw[end - 2:end] = b"\xab\xcd"
+    return bytes(raw)
+
+
+class NtfsDataStreamResolutionTests(unittest.TestCase):
+    def test_resolves_base_and_extension_data_extents(self):
+        base_ref = (2 << 48) | 5
+        base_attr = nonresident_data_attr(7, 0, b"\x11\x01\x04", 0)
+        ext_attr = nonresident_data_attr(8, 1, b"\x11\x01\x05", 1)
+        list_value = (list_entry(number=5, sequence=2, attr_id=7, lowest_vcn=0) +
+                      list_entry(number=12, sequence=4, attr_id=8, lowest_vcn=1))
+        base = base_with_attribute_list(5, 2, list_value, base_attr)
+        extension = make_record(12, 4, base_ref, ext_attr)
+        result = resolve_nonresident_data_stream(base, extension_records={12: extension})
+        self.assertEqual(result["resolved_data_segments"], 2)
+        self.assertEqual(result["stream"]["runs"], [(0, 4, 1), (1, 5, 1)])
+        self.assertTrue(result["data_stream_ready"])
+        self.assertFalse(result["export_authorized"])
+
+    def test_unresolved_extension_prevents_stream_assembly(self):
+        base_attr = nonresident_data_attr(7, 0, b"\x11\x01\x04", 0)
+        list_value = (list_entry(number=5, sequence=2, attr_id=7, lowest_vcn=0) +
+                      list_entry(number=12, sequence=4, attr_id=8, lowest_vcn=1))
+        base = base_with_attribute_list(5, 2, list_value, base_attr)
+        with self.assertRaisesRegex(AttributeListError, "unresolved"):
+            resolve_nonresident_data_stream(base, extension_records={})
+
+    def test_vcn_gap_prevents_stream_assembly(self):
+        base_ref = (2 << 48) | 5
+        base_attr = nonresident_data_attr(7, 0, b"\x11\x01\x04", 0)
+        ext_attr = nonresident_data_attr(8, 2, b"\x11\x01\x05", 2)
+        list_value = (list_entry(number=5, sequence=2, attr_id=7, lowest_vcn=0) +
+                      list_entry(number=12, sequence=4, attr_id=8, lowest_vcn=2))
+        base = base_with_attribute_list(5, 2, list_value, base_attr)
+        extension = make_record(12, 4, base_ref, ext_attr)
+        with self.assertRaisesRegex(AttributeListError, "VCN gap"):
+            resolve_nonresident_data_stream(base, extension_records={12: extension})

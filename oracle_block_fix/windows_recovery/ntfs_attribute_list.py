@@ -94,7 +94,8 @@ def _record_attributes(raw):
         lowest_vcn = struct.unpack_from("<Q", record, offset + 16)[0] if form else 0
         attrs.append({"type": kind, "attribute_id": attr_id, "name": name,
                       "lowest_vcn": lowest_vcn, "offset": offset,
-                      "length": length, "nonresident": bool(form)})
+                      "length": length, "nonresident": bool(form),
+                      "raw": bytes(record[offset:offset + length])})
         offset += length
     raise AttributeListError("extension record missing attribute terminator")
 
@@ -184,5 +185,87 @@ def resolve_attribute_list(value, *, base_record_number, base_sequence,
             "Base-record attribute references are inventoried but not revalidated here.",
             "Resolved extension references do not imply complete stream reconstruction.",
             "Compressed, encrypted, sparse semantics and directory/index reconstruction are not handled.",
+        ],
+    }
+
+
+def resolve_nonresident_data_stream(base_record, *, extension_records):
+    """Assemble unnamed nonresident DATA extents from base and extension FILE records."""
+    if not isinstance(base_record, (bytes, bytearray, memoryview)):
+        raise AttributeListError("base_record must be a raw FILE record")
+    record, base_attrs = _record_attributes(bytes(base_record))
+    if struct.unpack_from("<Q", record, 32)[0]:
+        raise AttributeListError("base FILE record unexpectedly has a base reference")
+    base_sequence = struct.unpack_from("<H", record, 16)[0]
+    base_number = struct.unpack_from("<I", record, 44)[0]
+    list_attrs = [item for item in base_attrs if item["type"] == 0x20]
+    if len(list_attrs) > 1:
+        raise AttributeListError("multiple ATTRIBUTE_LIST attributes are ambiguous")
+    selected = []
+    if not list_attrs:
+        selected = [item for item in base_attrs
+                    if item["type"] == 0x80 and item["name"] == ""]
+    else:
+        list_attr = list_attrs[0]
+        if list_attr["nonresident"]:
+            raise AttributeListError("nonresident ATTRIBUTE_LIST is not supported")
+        value_length, value_offset = struct.unpack_from(
+            "<IH", record, list_attr["offset"] + 16)
+        if value_offset < 24 or value_offset + value_length > list_attr["length"]:
+            raise AttributeListError("invalid resident ATTRIBUTE_LIST value bounds")
+        value = record[list_attr["offset"] + value_offset:
+                       list_attr["offset"] + value_offset + value_length]
+        entries = parse_attribute_list(value)
+        resolution = resolve_attribute_list(
+            value, base_record_number=base_number, base_sequence=base_sequence,
+            extension_records=extension_records)
+        unresolved_data = [
+            item for item in resolution["unresolved"]
+            if item["type"] == 0x80 and item["name"] == ""]
+        if unresolved_data:
+            reasons = sorted({item["reason"] for item in unresolved_data})
+            raise AttributeListError(
+                "unnamed DATA ATTRIBUTE_LIST references unresolved: " + ",".join(reasons))
+        for entry in entries:
+            if entry["type"] != 0x80 or entry["name"] != "":
+                continue
+            if entry["record_number"] == base_number:
+                if entry["sequence_number"] != base_sequence:
+                    raise AttributeListError("base DATA reference sequence mismatch")
+                source_attrs = base_attrs
+            else:
+                source_raw = extension_records.get(entry["record_number"])
+                if source_raw is None:
+                    raise AttributeListError("referenced DATA extension record missing")
+                _, source_attrs = _record_attributes(source_raw)
+            match = next((item for item in source_attrs
+                          if item["type"] == 0x80
+                          and item["attribute_id"] == entry["attribute_id"]
+                          and item["name"] == entry["name"]
+                          and item["lowest_vcn"] == entry["lowest_vcn"]), None)
+            if match is None:
+                raise AttributeListError("referenced unnamed DATA extent not found")
+            selected.append(match)
+    if not selected:
+        raise AttributeListError("no unnamed nonresident DATA extents were resolved")
+    if any(not item["nonresident"] for item in selected):
+        raise AttributeListError("resident and nonresident unnamed DATA extents cannot be mixed")
+    from .ntfs_nonresident import merge_nonresident_attributes
+    try:
+        stream = merge_nonresident_attributes([item["raw"] for item in selected])
+    except ValueError as exc:
+        raise AttributeListError(str(exc)) from exc
+    return {
+        "base_record_number": base_number,
+        "base_sequence": base_sequence,
+        "stream": stream,
+        "resolved_data_segments": len(selected),
+        "data_stream_ready": True,
+        "export_authorized": False,
+        "limitations": [
+            "Extension MFT records must be supplied by the caller.",
+            "ATTRIBUTE_LIST itself must be resident.",
+            "NTFS boot-sector geometry and partition identity are not verified here.",
+            "Compressed, encrypted, named streams and deleted-cluster reuse are not handled.",
         ],
     }

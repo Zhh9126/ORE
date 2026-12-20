@@ -16,3 +16,10 @@ These are defensive parser bounds, not NTFS volume limits or evidence of compati
 Extension FILE records now require internally consistent first-attribute, used-size, allocated-size and USA bounds. Each attribute must use a supported resident/nonresident form and the corresponding minimum header size. Attribute names are checked for aligned, in-record UTF-16 bounds and decoded before matching; extension resolution now compares the referenced attribute name as well as type, id and lowest VCN. Caller-supplied extension-record map keys are validated as non-boolean 48-bit record numbers. Non-zero bytes after the extension attribute terminator are rejected.
 
 This remains a conservative resident ATTRIBUTE_LIST resolver. It does not recurse through ATTRIBUTE_LIST chains, discover records from a live volume, or authorize export.
+
+
+## Multi-record unnamed DATA stream assembly
+
+The resolve_nonresident_data_stream helper connects a base FILE record's resident ATTRIBUTE_LIST to caller-supplied extension FILE records. It validates base-record DATA references against actual base attributes, resolves extension references with sequence/base-reference checks, selects only unnamed DATA extents, and passes their raw attribute records to the strict VCN merge helper. A missing or stale DATA reference or VCN gap blocks stream assembly.
+
+The result marks data_stream_ready=true but deliberately keeps export_authorized=false: callers must still verify the correct source volume, NTFS boot-sector cluster geometry and partition bounds before calling the bounded exporter. This helper does not discover extension MFT records from a whole volume, recurse through nonresident ATTRIBUTE_LIST data, or support compression/encryption/ADS. Tests use synthetic FILE records and synthetic runlists only.
