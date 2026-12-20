@@ -34,6 +34,10 @@ class XfsBtreeTests(unittest.TestCase):
             else:
                 node[header:header + 16] = extent(0, 19, unwritten=unwritten)
             physical = 14 + index
+            if version == 3:
+                struct.pack_into('>Q', node, 24, (1 << 4) | (physical - 10))
+                node[40:56] = raw[32:48]
+                struct.pack_into('>Q', node, 56, 17)
             raw[physical * bs:(physical + 1) * bs] = node
         return raw, XfsInode(2 * bs, core)
 
@@ -79,3 +83,26 @@ class XfsBtreeTests(unittest.TestCase):
                 reader, _, _ = self.open_image(raw)
                 with self.assertRaises(ValueError):
                     reader.read_file_data(obj)
+
+
+    def test_v5_bmap_rejects_wrong_physical_block_identity(self):
+        raw, obj = self.tree(version=3)
+        node = 14 * 1024
+        struct.pack_into('>Q', raw, node + 24, (1 << 4) | 5)
+        reader, _, _ = self.open_image(raw)
+        with self.assertRaisesRegex(ValueError, 'address identity'):
+            reader.read_file_data(obj)
+
+    def test_v5_bmap_rejects_uuid_mismatch(self):
+        raw, obj = self.tree(version=3)
+        raw[14 * 1024 + 40] ^= 0x01
+        reader, _, _ = self.open_image(raw)
+        with self.assertRaisesRegex(ValueError, 'UUID'):
+            reader.read_file_data(obj)
+
+    def test_v5_bmap_rejects_wrong_owner_inode(self):
+        raw, obj = self.tree(version=3)
+        struct.pack_into('>Q', raw, 14 * 1024 + 56, 18)
+        reader, _, _ = self.open_image(raw)
+        with self.assertRaisesRegex(ValueError, 'owner inode'):
+            reader.read_file_data(obj)

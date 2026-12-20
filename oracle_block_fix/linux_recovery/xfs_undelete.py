@@ -217,6 +217,7 @@ class XfsUndelete:
             raise ValueError("invalid XFS data block count")
         self.sb_logstart = _be64(sb, 48)
         self.sb_rootino = _be64(sb, 56)
+        self.sb_uuid = bytes(sb[32:48])
         self.sb_agblocks = _be32(sb, 84)
         self.sb_agcount = _be32(sb, 88)
         self.sb_logblocks = _be32(sb, 96)
@@ -297,7 +298,7 @@ class XfsUndelete:
 
     # ------------------------------------------------------------- extents
     def _walk_extents(self, raw: bytes, base: int, fmt: int,
-                      depth_level: int = -1) -> List[Tuple[int, int, int]]:
+                      depth_level: int = -1, expected_owner=None) -> List[Tuple[int, int, int]]:
         """Walk the inode's four-byte bmdr root, then external BMAP nodes."""
         if fmt != XFS_DINODE_FMT_BTREE:
             return []
@@ -313,21 +314,22 @@ class XfsUndelete:
         result = []
         for index in range(count):
             pointer = _be64(raw, pointers + index * 8)
-            result += self._read_bmbt_child(pointer, level - 1, seen)
+            result += self._read_bmbt_child(pointer, level - 1, seen, expected_owner)
         return result
 
-    def _read_bmbt_child(self, pointer: int, level: int, seen: set
-                         ) -> List[Tuple[int, int, int]]:
+    def _read_bmbt_child(self, pointer: int, level: int, seen: set,
+                         expected_owner=None) -> List[Tuple[int, int, int]]:
         if not pointer or pointer in seen:
             raise ValueError("null, repeated or cyclic XFS B-tree pointer")
         seen.add(pointer)
         block = self._physical_block(pointer)
         if self._in_log_region(block):
             raise ValueError("XFS B-tree pointer overlaps internal log")
-        return self._walk_bmbt_block(self.read_block(block), level, seen)
+        return self._walk_bmbt_block(self.read_block(block), level, seen,
+                                     expected_block=pointer, expected_owner=expected_owner)
 
-    def _walk_bmbt_block(self, blk: bytes, expected_level=None, seen=None
-                         ) -> List[Tuple[int, int, int]]:
+    def _walk_bmbt_block(self, blk: bytes, expected_level=None, seen=None,
+                         expected_block=None, expected_owner=None) -> List[Tuple[int, int, int]]:
         if len(blk) != self.block_size:
             raise ValueError("truncated XFS B-tree block")
         magic = blk[:4]
@@ -337,6 +339,16 @@ class XfsUndelete:
         # Long-pointer btree headers include siblings. CRC-enabled v5
         # headers additionally include block identity, owner and checksum.
         header = 72 if magic == b"BMA3" else 24
+        if magic == b"BMA3":
+            recorded_block = _be64(blk, 24)
+            recorded_uuid = bytes(blk[40:56])
+            recorded_owner = _be64(blk, 56)
+            if expected_block is not None and recorded_block != expected_block:
+                raise ValueError("XFS B-tree block address identity mismatch")
+            if recorded_uuid != self.sb_uuid:
+                raise ValueError("XFS B-tree block UUID mismatch")
+            if expected_owner is not None and recorded_owner != expected_owner:
+                raise ValueError("XFS B-tree owner inode mismatch")
         level, count = struct.unpack_from(">HH", blk, 4)
         capacity = (len(blk) - header) // 16
         if (not 0 <= level < 64 or not 1 <= count <= capacity or
@@ -357,7 +369,7 @@ class XfsUndelete:
         result = []
         for index in range(count):
             result += self._read_bmbt_child(_be64(blk, pointers + index * 8),
-                                             level - 1, seen)
+                                             level - 1, seen, expected_owner)
         return result
 
     def inode_extents(self, ino: XfsInode,
@@ -381,7 +393,8 @@ class XfsUndelete:
             return out
         if ino.fmt == XFS_DINODE_FMT_BTREE:
             return self._walk_extents(ino.raw, ino.fork_offset,
-                                      XFS_DINODE_FMT_BTREE)
+                                      XFS_DINODE_FMT_BTREE,
+                                      expected_owner=ino.ino if ino.version >= 3 else None)
         return []
 
     # --------------------------------------------------------- file content

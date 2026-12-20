@@ -18,3 +18,10 @@ Remaining work includes boot-sector geometry and MFT discovery, cross-record att
 
 Format reference:
 https://learn.microsoft.com/en-us/windows/win32/devnotes/attribute-record-header
+
+
+## Multi-segment nonresident DATA extents
+
+The parser accepts nonresident DATA attributes whose lowest VCN is nonzero and exposes the declared VCN range. The merge helper combines caller-supplied raw attribute extents only when a base VCN 0 extent exists, VCN ranges are exactly contiguous without overlap or gaps, each mapping-pairs list covers its declared range, and allocation/data/initialized size metadata is identical. The merged runlist can be passed to the existing bounded export_stream path.
+
+This does not discover ATTRIBUTE_LIST records or extension MFT records itself. Callers must supply all raw nonresident DATA attribute records after independently resolving and validating their MFT references. Cluster geometry still comes from the caller; compression, encryption, and real Windows-volume validation remain unsupported/unverified. Added tests use synthetic runlists and a synthetic volume image.
