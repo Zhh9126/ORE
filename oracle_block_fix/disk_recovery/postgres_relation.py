@@ -113,15 +113,65 @@ def inspect_relation_file(filename, data, block_size=DEFAULT_BLOCK_SIZE,
     }
 
 
+def _missing_segment_ranges(numbers):
+    """Return inclusive missing intervals in O(number of present segments)."""
+    ranges = []
+    expected = 0
+    for number in numbers:
+        if number > expected:
+            ranges.append((expected, number - 1))
+        expected = number + 1
+    return ranges
+
+
+def _range_cardinality(ranges):
+    return sum(end - start + 1 for start, end in ranges)
+
+
+def _sample_missing_segments(ranges, limit):
+    """Materialize at most limit missing ids for legacy callers."""
+    sample = []
+    for first, last in ranges:
+        take = min(last - first + 1, limit - len(sample))
+        if take > 0:
+            sample.extend(range(first, first + take))
+        if len(sample) >= limit:
+            break
+    return sample
+
+
 def build_relation_manifest(filenames, block_size=DEFAULT_BLOCK_SIZE,
-                            segment_size=DEFAULT_SEGMENT_SIZE):
-    """Map logical segment offsets and report gaps/duplicates; authorize no restore."""
+                            segment_size=DEFAULT_SEGMENT_SIZE,
+                            max_missing_segments=1000,
+                            max_input_files=100000):
+    """Map relation segments with bounded gap reporting; authorize no restore.
+
+    Missing ranges are represented compactly, so a maliciously large segment
+    suffix cannot trigger allocation proportional to that suffix.
+    """
     _validate_block_size(block_size)
     if (not isinstance(segment_size, int) or isinstance(segment_size, bool) or
             segment_size <= 0 or segment_size % block_size):
         raise RelationNameError("segment_size must be positive and divisible by block_size")
+    if (not isinstance(max_missing_segments, int) or
+            isinstance(max_missing_segments, bool) or max_missing_segments < 0):
+        raise RelationNameError("max_missing_segments must be a non-negative integer")
+    if (not isinstance(max_input_files, int) or isinstance(max_input_files, bool)
+            or max_input_files <= 0):
+        raise RelationNameError("max_input_files must be a positive integer")
+    if filenames is None:
+        raise RelationNameError("filenames must be an iterable of basenames")
+    try:
+        iterator = iter(filenames)
+    except TypeError:
+        raise RelationNameError("filenames must be an iterable of basenames")
+
     groups, rejected = {}, []
-    for filename in filenames:
+    input_count = 0
+    for filename in iterator:
+        input_count += 1
+        if input_count > max_input_files:
+            raise RelationNameError("input file count exceeds configured limit")
         try:
             item = parse_relation_filename(filename, block_size)
         except RelationNameError as exc:
@@ -141,22 +191,31 @@ def build_relation_manifest(filenames, block_size=DEFAULT_BLOCK_SIZE,
     for key in sorted(groups):
         group = groups[key]
         numbers = sorted(group["segments"])
-        missing = sorted(set(range(numbers[-1] + 1)) - set(numbers)) if numbers else []
+        ranges = _missing_segment_ranges(numbers)
+        missing_count = _range_cardinality(ranges)
         rows = [group["segments"][number] for number in numbers]
-        contiguous = bool(numbers) and numbers[0] == 0 and not missing
+        contiguous = bool(numbers) and numbers[0] == 0 and missing_count == 0
         result.append({
             "relfilenode": group["relfilenode"], "fork": group["fork"],
-            "segments": rows, "missing_segments": missing,
+            "segments": rows,
+            "missing_segments": _sample_missing_segments(
+                ranges, max_missing_segments),
+            "missing_ranges": [{"start": first, "end": last}
+                               for first, last in ranges],
+            "missing_segment_count": missing_count,
+            "missing_segments_truncated": missing_count > max_missing_segments,
             "contiguous_from_zero": contiguous,
             "restore_eligible": contiguous and not any(row["duplicate"] for row in rows),
             "identity_scope_required": True,
             "warning": "Filename mapping is not proof of relation identity or page/WAL consistency."})
-    return {"format": "postgresql-relation-file-manifest-v1", "block_size": block_size,
-            "segment_size": segment_size, "groups": result, "rejected": rejected,
+    return {"format": "postgresql-relation-file-manifest-v2", "block_size": block_size,
+            "segment_size": segment_size, "input_file_count": input_count,
+            "groups": result, "rejected": rejected,
             "restore_authorized": False,
             "limitations": [
                 "Resolve database, tablespace and catalog identity before recovery.",
                 "Validate PostgreSQL major version, block size and relation page headers.",
                 "Require a consistent base backup and applicable WAL for database recovery.",
                 "FSM/VM/INIT forks are classified separately; this does not replay or repair them.",
-                "Contiguous filenames do not prove that segment contents are valid."]}
+                "Contiguous filenames do not prove that segment contents are valid.",
+                "Missing segment samples are bounded; use missing_ranges for the complete gap map."]}
