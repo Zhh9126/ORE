@@ -189,8 +189,29 @@ class Ext4Undelete:
 
     # -------------------------------------------------------------- helpers
     def read_block(self, block_no: int, count: int = 1) -> bytes:
-        self.f.seek(block_no * self.block_size)
-        return self.f.read(self.block_size * count)
+        """Read complete filesystem blocks, rejecting out-of-volume and short reads."""
+        if (not isinstance(block_no, int) or isinstance(block_no, bool) or
+                not isinstance(count, int) or isinstance(count, bool) or
+                block_no < 0 or count <= 0):
+            raise ValueError("invalid ext4 block range")
+        end_block = block_no + count
+        if end_block < block_no:
+            raise ValueError("ext4 block range overflow")
+        total_blocks = getattr(self, "s_blocks_count", None)
+        if total_blocks is not None and end_block > total_blocks:
+            raise ValueError("ext4 block range exceeds filesystem")
+        offset = block_no * self.block_size
+        wanted = count * self.block_size
+        self.f.seek(0, os.SEEK_END)
+        image_size = self.f.tell()
+        if offset > image_size or wanted > image_size - offset:
+            raise ValueError("ext4 block range exceeds image")
+        self.f.seek(offset)
+        data = self.f.read(wanted)
+        if len(data) != wanted:
+            raise IOError("short ext4 block read: expected %d bytes, got %d" %
+                          (wanted, len(data)))
+        return data
 
     def _group_descriptor(self, g: int) -> Dict[str, int]:
         gd = self._group_descriptor_from(self.gdt_block, g)
@@ -258,35 +279,59 @@ class Ext4Undelete:
                      i_block, uid, gid)
 
     # ----------------------------------------------------------- extents
-    def _walk_extents(self, buf: bytes) -> List[Tuple[int, int, int, bool]]:
-        """Return list of (logical_block, length_blocks, physical_block,
-        initialized) by walking an extent header + entries (recursing into
-        internal nodes)."""
-        magic, entries, _max, depth, _gen = struct.unpack_from("<HHHHI", buf, 0)
+    def _walk_extents(self, buf: bytes, _visited=None, _depth: int = 0
+                      ) -> List[Tuple[int, int, int, bool]]:
+        """Walk an ext4 extent tree with strict node, range and cycle bounds."""
+        if len(buf) < 12:
+            raise ValueError("truncated ext4 extent header")
+        if _depth > 5:
+            raise ValueError("ext4 extent tree depth exceeds supported maximum")
+        magic, entries, maximum, depth, _gen = struct.unpack_from("<HHHHI", buf, 0)
         if magic != EXTENT_MAGIC:
             raise ValueError("bad extent magic 0x%04X" % magic)
+        capacity = (len(buf) - 12) // 12
+        if entries > maximum or maximum > capacity:
+            raise ValueError("invalid ext4 extent entry count")
+        if depth > 5:
+            raise ValueError("invalid ext4 extent tree depth")
+        visited = set() if _visited is None else _visited
         out: List[Tuple[int, int, int, bool]] = []
         if depth == 0:
+            previous_end = -1
             for i in range(entries):
                 base = 12 + i * 12
                 ee_block, ee_len, ee_hi, ee_lo = struct.unpack_from(
                     "<IHHI", buf, base)
                 init = True
-                # 32768 itself is initialized; only values above it
-                # encode unwritten extents (length minus 32768).
+                # 32768 itself is initialized; only values above it encode
+                # unwritten extents (length minus 32768).
                 if ee_len > 0x8000:
                     init = False
                     ee_len -= 0x8000
                 phys = (ee_hi << 32) | ee_lo
+                if ee_len <= 0 or phys == 0:
+                    raise ValueError("invalid zero-length or zero-address extent")
+                logical_end = ee_block + ee_len
+                if logical_end > 0x100000000 or ee_block < previous_end:
+                    raise ValueError("overlapping or overflowing ext4 logical extents")
+                total_blocks = getattr(self, "s_blocks_count", None)
+                if total_blocks is not None and phys + ee_len > total_blocks:
+                    raise ValueError("ext4 physical extent exceeds filesystem")
+                previous_end = logical_end
                 out.append((ee_block, ee_len, phys, init))
             return out
-        # internal node: each entry points to a child extent block
+        # Internal node: child blocks must be in range and must not cycle.
         for i in range(entries):
             base = 12 + i * 12
             _ei_block, ei_lo, ei_hi, _unused = struct.unpack_from(
                 "<IIHH", buf, base)
             child = (ei_hi << 32) | ei_lo
-            out += self._walk_extents(self.read_block(child))
+            if child <= 0 or child in visited:
+                raise ValueError("invalid or cyclic ext4 extent child block")
+            visited.add(child)
+            child_buf = self.read_block(child)
+            child_items = self._walk_extents(child_buf, visited, _depth + 1)
+            out.extend(child_items)
         return out
 
     def _indirect_blocks(self, inode: Inode) -> List[Tuple[int, int]]:
@@ -338,7 +383,11 @@ class Ext4Undelete:
         if inode.extent_based:
             extents = sorted(self._walk_extents(inode.i_block),
                              key=lambda e: e[0])
+            previous_end = 0
             for logical, length, phys, init in extents:
+                if logical < previous_end:
+                    raise ValueError("overlapping ext4 logical extents")
+                previous_end = logical + length
                 if length <= 0 or phys == 0:
                     continue
                 start = logical * bs
