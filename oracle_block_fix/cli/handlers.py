@@ -2589,7 +2589,7 @@ def cmd_linuxrecover(args) -> int:
     types  list the file types carving recognises
 
     Options (KEY=VALUE): OUT=<dir> TYPES=a,b MINCONF=0.5 ALL=1 NAME=<substr>
-                         BS=4M REPORT=<file>
+                         BS=4M REPORT=<file> OFFSET=<bytes> LENGTH=<bytes>
     """
     import tempfile
 
@@ -2599,8 +2599,10 @@ def cmd_linuxrecover(args) -> int:
     try:
         kw = parse_kwargs(getattr(args, "kwargs", None),
                           ("OUT", "TYPES", "MINCONF", "ALL", "NAME", "BS",
-                           "REPORT"))
+                           "REPORT", "OFFSET", "LENGTH"))
         report = kw.get("REPORT", "")
+        if mode != "scan" and ("OFFSET" in kw or "LENGTH" in kw):
+            raise C.ArgError("Error: OFFSET/LENGTH apply to scan mode only")
 
         if mode == "types":
             from linux_recovery.carve import SIGNATURES
@@ -2661,10 +2663,18 @@ def cmd_linuxrecover(args) -> int:
             return C.EXIT_OK
 
         if mode == "scan":
+            offset = int(kw.get("OFFSET", "0"), 10)
+            length = int(kw["LENGTH"], 10) if "LENGTH" in kw else None
+            if offset != 0 and length is None:
+                raise C.ArgError("Error: OFFSET requires LENGTH=<partition bytes>")
+            if offset < 0 or (length is not None and length <= 0):
+                raise C.ArgError("Error: OFFSET must be nonnegative and LENGTH positive")
             outdir = kw.get("OUT") or tempfile.mkdtemp(prefix="lxscan_")
             # filesystem autodetect: XFS superblock magic "XFSB" at 0,
             # ext magic 0xEF53 at offset 1024+56
-            with open(path, "rb") as fh:
+            from linux_recovery.partition_view import PartitionView
+            source = PartitionView(path, offset, length) if length is not None else open(path, "rb")
+            with source as fh:
                 head = fh.read(1082)
             is_xfs = head[:4] == b"XFSB"
             is_ext = len(head) >= 1082 \
@@ -2672,7 +2682,7 @@ def cmd_linuxrecover(args) -> int:
             if is_xfs:
                 from linux_recovery.xfs_undelete import XfsUndelete
 
-                with XfsUndelete(path) as u:
+                with XfsUndelete(path, offset=offset, length=length) as u:
                     res = u.scan(outdir)
                 _lr_emit(_lr_table(
                     res, "xfs scan %s -> %s" % (path, outdir)), report)
@@ -2683,7 +2693,7 @@ def cmd_linuxrecover(args) -> int:
                 return C.EXIT_ARG
             from linux_recovery.ext4_undelete import Ext4Undelete
 
-            with Ext4Undelete(path) as u:
+            with Ext4Undelete(path, offset=offset, length=length) as u:
                 res = u.scan(outdir)
                 res += u.scan_journal(outdir)
             res = _lr_dedup(outdir, res)
