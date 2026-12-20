@@ -1,7 +1,8 @@
-"""NTFS 3.x resident-file recovery from an exported, raw $MFT stream.
+"""NTFS 3.x file recovery from an exported, raw $MFT stream.
 
-Input must retain on-disk USA words and use fixed-size FILE records. This
-module does not locate $MFT in a volume or resolve nonresident data runs.
+Input must retain on-disk USA words and use fixed-size FILE records. The
+optional source image enables uncompressed nonresident DATA extraction. This
+module does not locate $MFT in a volume or resolve attribute lists.
 """
 import argparse
 import json
@@ -31,7 +32,7 @@ def restore_fixups(raw):
     return bytes(data)
 
 
-def parse_record(raw):
+def parse_record(raw, *, allow_nonresident=False):
     record = restore_fixups(raw)
     first, flags = struct.unpack_from('<HH', record, 20)
     used, allocated = struct.unpack_from('<II', record, 24)
@@ -43,14 +44,17 @@ def parse_record(raw):
         raise NtfsError('extension record requires base/attribute-list resolution')
     result = {'deleted': not bool(flags & 1), 'directory': bool(flags & 2), 'name': ''}
     data = None
+    stream = None
     names = []
     offset = first
     while offset + 4 <= used:
         kind = struct.unpack_from('<I', record, offset)[0]
         if kind == 0xFFFFFFFF:
-            if not result['directory'] and data is None:
+            if not result['directory'] and data is None and stream is None:
                 raise NtfsError('unnamed DATA attribute unavailable')
             result['data'] = data
+            if stream is not None:
+                result['stream'] = stream
             if names:
                 result['name'] = min(names, key=lambda pair: pair[0])[1]
             return result
@@ -65,7 +69,15 @@ def parse_record(raw):
             raise NtfsError('invalid attribute name bounds')
         if kind == 0x20:
             raise NtfsError('ATTRIBUTE_LIST recovery not implemented')
-        if kind == 0x80 and name_length == 0 and (form or attr_flags):
+        if kind == 0x80 and name_length == 0 and form and allow_nonresident:
+            if stream is not None or data is not None:
+                raise NtfsError('ambiguous unnamed DATA attributes')
+            from .ntfs_nonresident import parse_attribute
+            try:
+                stream = parse_attribute(record[offset:offset + length])
+            except ValueError as exc:
+                raise NtfsError(str(exc)) from exc
+        elif kind == 0x80 and name_length == 0 and (form or attr_flags):
             raise NtfsError('nonresident, compressed, sparse or encrypted DATA not supported')
         if form == 0:
             value_length, value_offset = struct.unpack_from('<IH', record, offset + 16)
@@ -81,15 +93,16 @@ def parse_record(raw):
                     raise NtfsError('invalid UTF-16 filename') from exc
                 names.append((0 if value[65] in (1, 3) else 1, name))
             if kind == 0x80 and name_length == 0:
-                if data is not None:
+                if data is not None or stream is not None:
                     raise NtfsError('ambiguous unnamed DATA attributes')
                 data = value
         offset += length
     raise NtfsError('missing attribute terminator')
 
 
-def recover_mft(source, outdir, *, record_size=1024, deleted_only=True):
-    """Export resident unnamed streams with generated, collision-safe names."""
+def recover_mft(source, outdir, *, record_size=1024, deleted_only=True,
+                volume_image=None, cluster_size=None, volume_offset=0, volume_length=None):
+    """Export supported unnamed streams with generated, collision-safe names."""
     if (not isinstance(record_size, int) or record_size < 512 or
             record_size > 65536 or record_size % 512):
         raise NtfsError('record_size must be a multiple of 512 between 512 and 65536')
@@ -109,23 +122,31 @@ def recover_mft(source, outdir, *, record_size=1024, deleted_only=True):
             try:
                 if len(raw) != record_size:
                     raise NtfsError('truncated MFT record at end of stream')
-                item = parse_record(raw)
+                item = parse_record(raw, allow_nonresident=volume_image is not None)
                 payload = item.pop('data')
+                mapping = item.pop('stream', None)
                 entry.update(item)
                 if item['directory'] or (deleted_only and not item['deleted']):
                     continue
                 target = output / ('ntfs_record_%d.bin' % entry['record'])
                 # Never use untrusted FILE_NAME values as destination paths.
-                with target.open('xb') as dest:
-                    try:
-                        if dest.write(payload) != len(payload):
-                            raise OSError('short NTFS recovery output write')
-                    except Exception:
-                        dest.close()
-                        target.unlink()
-                        raise
-                entry.update(recovered=True, output=str(target), size=len(payload))
-            except (NtfsError, OSError) as exc:
+                if mapping is not None:
+                    from .ntfs_nonresident import export_stream
+                    size = export_stream(volume_image, target, mapping,
+                                         cluster_size=cluster_size, offset=volume_offset,
+                                         length=volume_length)
+                else:
+                    with target.open('xb') as dest:
+                        try:
+                            if dest.write(payload) != len(payload):
+                                raise OSError('short NTFS recovery output write')
+                        except Exception:
+                            dest.close()
+                            target.unlink()
+                            raise
+                    size = len(payload)
+                entry.update(recovered=True, output=str(target), size=size)
+            except (ValueError, OSError) as exc:
                 entry['error'] = str(exc)
             results.append(entry)
     return results
@@ -137,9 +158,15 @@ def main():
     parser.add_argument('outdir')
     parser.add_argument('--record-size', type=int, default=1024)
     parser.add_argument('--include-active', action='store_true')
+    parser.add_argument('--volume-image', help='image containing the matching NTFS source partition')
+    parser.add_argument('--cluster-size', type=int, help='known source cluster size in bytes')
+    parser.add_argument('--volume-offset', type=int, default=0)
+    parser.add_argument('--volume-length', type=int)
     args = parser.parse_args()
     results = recover_mft(args.mft, args.outdir, record_size=args.record_size,
-                          deleted_only=not args.include_active)
+                          deleted_only=not args.include_active,
+                          volume_image=args.volume_image, cluster_size=args.cluster_size,
+                          volume_offset=args.volume_offset, volume_length=args.volume_length)
     print(json.dumps(results, ensure_ascii=True, indent=2))
     return 1 if any(item['error'] for item in results) else 0
 
