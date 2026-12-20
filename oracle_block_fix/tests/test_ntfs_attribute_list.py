@@ -1,0 +1,118 @@
+import struct
+import unittest
+
+from windows_recovery.ntfs_mft import restore_fixups
+from windows_recovery.ntfs_attribute_list import (
+    AttributeListError, parse_attribute_list, resolve_attribute_list,
+)
+
+
+def make_record(number, sequence=3, base_ref=0, attrs=b""):
+    raw = bytearray(1024)
+    raw[:4] = b"FILE"
+    struct.pack_into("<HH", raw, 4, 48, 3)
+    struct.pack_into("<H", raw, 16, sequence)
+    struct.pack_into("<HHII", raw, 20, 56, 1, 56 + len(attrs) + 4, 1024)
+    struct.pack_into("<Q", raw, 32, base_ref)
+    struct.pack_into("<I", raw, 44, number)
+    raw[56:56 + len(attrs)] = attrs
+    raw[56 + len(attrs):60 + len(attrs)] = b"\xff" * 4
+    raw[48:50] = b"\xab\xcd"
+    for index in (1, 2):
+        end = index * 512
+        raw[48 + index * 2:50 + index * 2] = raw[end - 2:end]
+        raw[end - 2:end] = b"\xab\xcd"
+    return bytes(raw)
+
+
+def attr(kind=0x80, attr_id=7, lowest_vcn=0):
+    data = bytearray(64)
+    struct.pack_into("<IIBBHHH", data, 0, kind, 64, 1, 0, 0, 0, attr_id)
+    struct.pack_into("<Q", data, 16, lowest_vcn)
+    return bytes(data)
+
+
+def list_entry(kind=0x80, number=12, sequence=4, attr_id=7, lowest_vcn=0, name=""):
+    encoded = name.encode("utf-16-le")
+    length = (26 + len(encoded) + 7) & ~7
+    data = bytearray(length)
+    struct.pack_into("<I H B B Q Q H", data, 0, kind, length,
+                     len(name), 26 if name else 0, lowest_vcn,
+                     (sequence << 48) | number, attr_id)
+    data[26:26 + len(encoded)] = encoded
+    return bytes(data)
+
+
+class NtfsAttributeListTests(unittest.TestCase):
+    def test_parse_reference_and_unicode_name(self):
+        entries = parse_attribute_list(list_entry(name="数据流"))
+        self.assertEqual(entries[0]["name"], "数据流")
+        self.assertEqual(entries[0]["record_number"], 12)
+        self.assertEqual(entries[0]["sequence_number"], 4)
+
+    def test_resolve_matching_extension_record(self):
+        base_ref = (2 << 48) | 5
+        result = resolve_attribute_list(
+            list_entry(number=12, sequence=4), base_record_number=5,
+            base_sequence=2, extension_records={12: make_record(12, 4, base_ref, attr())})
+        self.assertEqual(len(result["resolved"]), 1)
+        self.assertTrue(result["resolved"][0]["verified"])
+        self.assertFalse(result["export_authorized"])
+
+    def test_missing_extension_record_is_reported(self):
+        result = resolve_attribute_list(
+            list_entry(), base_record_number=5, base_sequence=2,
+            extension_records={})
+        self.assertEqual(result["unresolved"][0]["reason"], "extension-record-missing")
+
+    def test_wrong_base_reference_is_rejected(self):
+        result = resolve_attribute_list(
+            list_entry(), base_record_number=5, base_sequence=2,
+            extension_records={12: make_record(12, 4, 999, attr())})
+        self.assertEqual(result["unresolved"][0]["reason"], "base-reference-mismatch")
+
+    def test_wrong_sequence_is_rejected(self):
+        result = resolve_attribute_list(
+            list_entry(sequence=4), base_record_number=5, base_sequence=2,
+            extension_records={12: make_record(12, 9, (2 << 48) | 5, attr())})
+        self.assertEqual(result["unresolved"][0]["reason"], "sequence-number-mismatch")
+
+    def test_missing_referenced_attribute_is_reported(self):
+        result = resolve_attribute_list(
+            list_entry(), base_record_number=5, base_sequence=2,
+            extension_records={12: make_record(12, 4, (2 << 48) | 5, attr(attr_id=8))})
+        self.assertEqual(result["unresolved"][0]["reason"], "referenced-attribute-not-found")
+
+    def test_malformed_lengths_and_names_are_rejected(self):
+        bad = bytearray(list_entry())
+        struct.pack_into("<H", bad, 4, 25)
+        with self.assertRaises(AttributeListError):
+            parse_attribute_list(bad)
+        bad = bytearray(list_entry(name="x"))
+        bad[7] = 250
+        with self.assertRaises(AttributeListError):
+            parse_attribute_list(bad)
+
+    def test_truncated_entry_is_rejected(self):
+        with self.assertRaises(AttributeListError):
+            parse_attribute_list(b"\x20\x00")
+
+    def test_base_record_reference_is_not_claimed_as_verified(self):
+        result = resolve_attribute_list(
+            list_entry(number=5, sequence=2), base_record_number=5,
+            base_sequence=2, extension_records={})
+        self.assertEqual(result["resolved"][0]["source"], "base-record")
+        self.assertFalse(result["resolved"][0]["verified"])
+        self.assertFalse(result["all_extension_references_verified"] is False)
+
+    def test_bad_record_signature_is_unresolved(self):
+        bad = bytearray(make_record(12, 4, (2 << 48) | 5, attr()))
+        bad[:4] = b"NOPE"
+        result = resolve_attribute_list(
+            list_entry(), base_record_number=5, base_sequence=2,
+            extension_records={12: bytes(bad)})
+        self.assertEqual(result["unresolved"][0]["reason"], "invalid-extension-record")
+
+
+if __name__ == "__main__":
+    unittest.main()
