@@ -79,10 +79,18 @@ class XfsFormatTests(unittest.TestCase):
     def test_fork_boundary_rejects_attribute_bytes(self):
         reader, _, _ = self.open_image(image())
         raw = inode()
-        raw[82] = 24  # 192 bytes, only one record fits after core
+        raw[82] = 2  # 16 bytes relative to literal area, one record fits
         struct.pack_into('>I', raw, 76, 2)
         with self.assertRaisesRegex(ValueError, 'data fork'):
             reader.read_file_data(XfsInode(0, raw))
+
+    def test_relative_fork_offset_accepts_one_extent(self):
+        for version in (2, 3):
+            with self.subTest(version=version):
+                reader, _, _ = self.open_image(image(version=version))
+                raw = inode(version=version)
+                raw[82] = 2
+                self.assertEqual(reader.read_file_data(XfsInode(0, raw)), b'R' * 1024)
 
     def test_extent_address_bounds(self):
         reader, _, _ = self.open_image(image())

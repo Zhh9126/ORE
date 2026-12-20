@@ -17,7 +17,7 @@ class XfsBtreeTests(unittest.TestCase):
         core[base:] = bytes(512 - base)
         end = 256 if attr_fork else 512
         if attr_fork:
-            core[82] = end // 8
+            core[82] = (end - base) // 8
         struct.pack_into('>HH', core, base, depth, 1)
         capacity = (end - base - 4) // 16
         struct.pack_into('>Q', core, base + 4 + capacity * 8, 20)  # AG1+4
