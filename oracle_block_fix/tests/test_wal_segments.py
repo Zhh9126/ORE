@@ -113,3 +113,35 @@ class SegmentTests(unittest.TestCase):
         self.assertEqual(reader.records, [])
         self.assertEqual(reader.fpis, [])
         self.assertEqual(reader.stats, {})
+
+    def test_strict_page_boundary_faults(self):
+        for fault, message in (
+            ("timeline", "zero WAL timeline"),
+            ("system", "zero WAL system"),
+            ("address", "invalid WAL page address"),
+            ("overflow", "invalid WAL page address"),
+            ("oversize", "exceeds declared size"),
+            ("empty", "empty WAL segment"),
+        ):
+            with self.subTest(fault=fault):
+                data = segment(0)
+                if fault == "timeline":
+                    struct.pack_into("<I", data, 4, 0)
+                elif fault == "system":
+                    struct.pack_into("<Q", data, 24, 0)
+                elif fault == "address":
+                    struct.pack_into("<Q", data, 8, 1)
+                elif fault == "overflow":
+                    struct.pack_into("<Q", data, 8, (1 << 64) - 1)
+                elif fault == "oversize":
+                    data.extend(segment(SIZE)[:BLOCKSZ])
+                    struct.pack_into("<H", data, SIZE + 2, 0)
+                else:
+                    data = b""
+                path = self.save("fault", data)
+                reader = WalReader(path)
+                with self.assertRaisesRegex(WalError, message):
+                    reader.parse_segments([path])
+                self.assertEqual(reader.records, [])
+                self.assertEqual(reader.fpis, [])
+                self.assertEqual(reader.stats, {})
