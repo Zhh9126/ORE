@@ -115,9 +115,6 @@ class NtfsAttributeListTests(unittest.TestCase):
         self.assertEqual(result["unresolved"][0]["reason"], "invalid-extension-record")
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 def nonresident_data_attr(attr_id, lowest_vcn, run, highest_vcn):
     encoded = run + b"\x00"
@@ -179,3 +176,7 @@ class NtfsDataStreamResolutionTests(unittest.TestCase):
         extension = make_record(12, 4, base_ref, ext_attr)
         with self.assertRaisesRegex(AttributeListError, "VCN gap"):
             resolve_nonresident_data_stream(base, extension_records={12: extension})
+
+
+if __name__ == "__main__":
+    unittest.main()
