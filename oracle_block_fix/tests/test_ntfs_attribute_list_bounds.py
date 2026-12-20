@@ -3,6 +3,7 @@ import unittest
 
 from windows_recovery.ntfs_attribute_list import (
     AttributeListError, parse_attribute_list, resolve_attribute_list,
+    _record_attributes,
 )
 from test_ntfs_attribute_list import list_entry
 
@@ -62,3 +63,68 @@ class NtfsAttributeListBoundsTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+    def test_extension_record_rejects_used_size_beyond_allocation(self):
+        from test_ntfs_attribute_list import make_record, attr
+        raw = bytearray(make_record(12, 4, (2 << 48) | 5, attr()))
+        struct.pack_into("<I", raw, 24, 2048)
+        result = resolve_attribute_list(
+            list_entry(number=12, sequence=4), base_record_number=5,
+            base_sequence=2, extension_records={12: bytes(raw)})
+        self.assertEqual(result["unresolved"][0]["reason"],
+                         "invalid-extension-record")
+
+    def test_extension_record_rejects_unknown_attribute_form(self):
+        from test_ntfs_attribute_list import make_record, attr
+        value = bytearray(attr())
+        value[8] = 2
+        result = resolve_attribute_list(
+            list_entry(number=12, sequence=4), base_record_number=5,
+            base_sequence=2,
+            extension_records={12: make_record(12, 4, (2 << 48) | 5, value)})
+        self.assertEqual(result["unresolved"][0]["reason"],
+                         "invalid-extension-record")
+
+    def test_extension_record_rejects_misaligned_name_offset(self):
+        from test_ntfs_attribute_list import make_record, attr
+        value = bytearray(attr())
+        value[9] = 1
+        struct.pack_into("<H", value, 10, 65)
+        result = resolve_attribute_list(
+            list_entry(number=12, sequence=4), base_record_number=5,
+            base_sequence=2,
+            extension_records={12: make_record(12, 4, (2 << 48) | 5, value)})
+        self.assertEqual(result["unresolved"][0]["reason"],
+                         "invalid-extension-record")
+
+    def test_extension_map_rejects_boolean_record_number(self):
+        with self.assertRaisesRegex(AttributeListError, "invalid record number"):
+            resolve_attribute_list(
+                list_entry(), base_record_number=5, base_sequence=2,
+                extension_records={True: b"not a record"})
+
+    def test_extension_reference_must_match_attribute_name(self):
+        from test_ntfs_attribute_list import make_record, attr
+        value = bytearray(72)
+        encoded = "stream".encode("utf-16-le")
+        struct.pack_into("<IIBBHHH", value, 0, 0x80, 72, 1, 6, 64, 0, 7)
+        struct.pack_into("<Q", value, 16, 0)
+        value[64:64 + len(encoded)] = encoded
+        result = resolve_attribute_list(
+            list_entry(number=12, sequence=4, name="other"),
+            base_record_number=5, base_sequence=2,
+            extension_records={12: make_record(12, 4, (2 << 48) | 5, value)})
+        self.assertEqual(result["unresolved"][0]["reason"],
+                         "referenced-attribute-not-found")
+
+    def test_extension_record_rejects_nonzero_data_after_terminator(self):
+        from test_ntfs_attribute_list import make_record, attr
+        raw = bytearray(make_record(12, 4, (2 << 48) | 5, attr()))
+        raw[124] = 1
+        struct.pack_into("<I", raw, 24, 128)
+        result = resolve_attribute_list(
+            list_entry(number=12, sequence=4), base_record_number=5,
+            base_sequence=2, extension_records={12: bytes(raw)})
+        self.assertEqual(result["unresolved"][0]["reason"],
+                         "invalid-extension-record")
