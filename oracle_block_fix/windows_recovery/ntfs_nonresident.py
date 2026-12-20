@@ -1,0 +1,99 @@
+"""Read uncompressed NTFS nonresident DATA from a bounded image partition."""
+import os
+import struct
+from pathlib import Path
+from linux_recovery.partition_view import PartitionView
+
+
+def parse_attribute(raw):
+    if len(raw) < 64 or struct.unpack_from('<I', raw)[0] != 0x80 or raw[8:10] != b'\x01\x00':
+        raise ValueError('expected unnamed nonresident DATA attribute')
+    if struct.unpack_from('<I', raw, 4)[0] != len(raw):
+        raise ValueError('nonresident attribute length mismatch')
+    flags = struct.unpack_from('<H', raw, 12)[0]
+    if flags & ~0x8000 or struct.unpack_from('<H', raw, 34)[0]:
+        raise ValueError('compressed or encrypted DATA is not supported')
+    lowest, highest = struct.unpack_from('<QQ', raw, 16)
+    offset = struct.unpack_from('<H', raw, 32)[0]
+    minimum = 72 if flags & 0x8000 else 64
+    if lowest or highest >= 1 << 63 or not minimum <= offset < len(raw):
+        raise ValueError('unsupported extension or invalid mapping-pairs bounds')
+    allocated, size, initialized = struct.unpack_from('<QQQ', raw, 40)
+    if initialized > size or size >= 1 << 63:
+        raise ValueError('invalid DATA size or initialized length')
+    runs, vcn, lcn = [], 0, 0
+    while offset < len(raw):
+        header = raw[offset]
+        offset += 1
+        if header == 0:
+            if vcn != highest + 1:
+                raise ValueError('mapping-pairs VCN coverage mismatch')
+            return {'runs': runs, 'size': size, 'initialized': initialized,
+                    'allocated': allocated}
+        length_bytes, delta_bytes = header & 15, header >> 4
+        if not 1 <= length_bytes <= 8 or delta_bytes > 8 or offset + length_bytes + delta_bytes > len(raw):
+            raise ValueError('truncated or invalid mapping-pairs entry')
+        count = int.from_bytes(raw[offset:offset + length_bytes], 'little')
+        offset += length_bytes
+        if not count or vcn + count > highest + 1:
+            raise ValueError('invalid mapping-pairs run length')
+        physical = None
+        if delta_bytes:
+            lcn += int.from_bytes(raw[offset:offset + delta_bytes], 'little', signed=True)
+            if lcn < 0 or lcn >= 1 << 63:
+                raise ValueError('mapping-pairs physical address outside range')
+            physical = lcn
+        runs.append((vcn, physical, count))
+        offset += delta_bytes
+        vcn += count
+    raise ValueError('mapping-pairs terminator missing')
+
+
+def export_stream(image, target, spec, *, cluster_size, offset=0, length=None):
+    """Stream initialized bytes, leaving sparse/uninitialized regions zeroed.
+
+    Geometry must come from the source NTFS volume. No boot-sector discovery
+    or attribute-list merging is performed by this function.
+    """
+    if (not isinstance(cluster_size, int) or cluster_size < 512 or
+            cluster_size > 2 * 1024 * 1024 or cluster_size & (cluster_size - 1)):
+        raise ValueError('known power-of-two NTFS cluster_size required')
+    if length is None:
+        length = os.stat(image).st_size - offset
+    target = Path(target)
+    with PartitionView(image, offset, length) as view:
+        coverage = 0
+        for vcn, lcn, count in spec['runs']:
+            if vcn != coverage or count <= 0:
+                raise ValueError('non-contiguous logical mapping-pairs')
+            if lcn is not None and (lcn < 0 or (lcn + count) * cluster_size > length):
+                raise ValueError('DATA run exceeds selected partition')
+            coverage += count
+        if spec['size'] > coverage * cluster_size or not 0 <= spec['initialized'] <= spec['size']:
+            raise ValueError('DATA size exceeds mapping-pairs coverage')
+        created = False
+        try:
+            with target.open('xb') as dest:
+                created = True
+                for vcn, lcn, count in spec['runs']:
+                    position = vcn * cluster_size
+                    end = min(position + count * cluster_size, spec['size'], spec['initialized'])
+                    if lcn is None or position >= end:
+                        continue
+                    view.seek(lcn * cluster_size)
+                    dest.seek(position)
+                    while position < end:
+                        chunk = view.read(min(1024 * 1024, end - position))
+                        if not chunk:
+                            raise OSError('truncated NTFS DATA run')
+                        if dest.write(chunk) != len(chunk):
+                            raise OSError('short NTFS recovery output write')
+                        position += len(chunk)
+                dest.truncate(spec['size'])
+                dest.flush()
+                os.fsync(dest.fileno())
+        except Exception:
+            if created:
+                target.unlink(missing_ok=True)
+            raise
+    return spec['size']
