@@ -127,9 +127,13 @@ def decode_bmbt_rec(rec: bytes) -> Tuple[int, int, int, int]:
 class XfsUndelete:
     """Read-only XFS image scanner / recovery engine."""
 
-    def __init__(self, image: str):
+    def __init__(self, image: str, *, offset: int = 0, length=None):
         self.path = image
-        self.f = open(image, "rb")
+        if offset != 0 or length is not None:
+            from .image import ImageSlice
+            self.f = ImageSlice(image, offset, length)
+        else:
+            self.f = open(image, "rb")
         try:
             self._read_superblock()
         except Exception:

@@ -72,9 +72,13 @@ def _u32(b: bytes, o: int) -> int:
 class Ext4Undelete:
     """Read-only ext4 image scanner / undelete engine."""
 
-    def __init__(self, image: str):
+    def __init__(self, image: str, *, offset: int = 0, length=None):
         self.path = image
-        self.f = open(image, "rb")
+        if offset != 0 or length is not None:
+            from .image import ImageSlice
+            self.f = ImageSlice(image, offset, length)
+        else:
+            self.f = open(image, "rb")
         try:
             self._read_superblock()
         except Exception:
