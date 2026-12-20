@@ -267,16 +267,30 @@ class XfsExtendedInodeSizeTests(unittest.TestCase):
             with self.subTest(inode_size=size):
                 reader, _, _ = XfsFormatTests().open_image(image(bs=4096, inode_size=size))
                 self.assertEqual(reader.sb_inodesize, size)
-    def test_v4_superblock_rejects_extended_inode_sizes(self):
+    def test_v4_superblock_accepts_extended_inode_sizes(self):
         for size in (1024, 2048):
             with self.subTest(inode_size=size):
-                raw = image(bs=4096, version=2, inode_size=size)
-                tmp = tempfile.TemporaryDirectory()
-                path = Path(tmp.name) / "v4-large-inode.img"
-                path.write_bytes(raw)
-                with self.assertRaisesRegex(ValueError, "v4 inode size"):
-                    XfsUndelete(str(path))
-                tmp.cleanup()
+                reader, _, _ = XfsFormatTests().open_image(
+                    image(bs=4096, version=2, inode_size=size))
+                self.assertEqual(reader.sb_inodesize, size)
+
+    def test_v5_superblock_rejects_256_byte_inodes(self):
+        raw = image(bs=4096, inode_size=256)
+        tmp = tempfile.TemporaryDirectory()
+        path = Path(tmp.name) / "v5-small-inode.img"
+        path.write_bytes(raw)
+        with self.assertRaisesRegex(ValueError, "v5 inode size"):
+            XfsUndelete(str(path))
+        tmp.cleanup()
+
+    def test_superblock_rejects_inode_larger_than_half_block(self):
+        raw = image(bs=2048, inode_size=2048)
+        tmp = tempfile.TemporaryDirectory()
+        path = Path(tmp.name) / "inode-too-large.img"
+        path.write_bytes(raw)
+        with self.assertRaisesRegex(ValueError, "inode size"):
+            XfsUndelete(str(path))
+        tmp.cleanup()
     def test_superblock_rejects_inopblock_mismatch(self):
         raw = image(bs=4096, inode_size=1024)
         struct.pack_into(">H", raw, 106, 2)

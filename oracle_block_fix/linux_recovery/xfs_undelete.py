@@ -233,15 +233,15 @@ class XfsUndelete:
         if (self.sb_sectsize < 512 or self.sb_sectsize > self.sb_blocksize or
                 self.sb_sectsize & (self.sb_sectsize - 1) or
                 self.sb_inodesize not in (256, 512, 1024, 2048) or
-                self.sb_inodesize > self.sb_blocksize or
+                self.sb_inodesize > self.sb_blocksize // 2 or
                 self.sb_blocksize % self.sb_inodesize or
                 self.sb_inopblock != self.sb_blocksize // self.sb_inodesize):
             raise ValueError("invalid XFS sector or inode size")
         self.sb_version = self.sb_versionnum & 0x0F
         if self.sb_version not in (4, 5):
             raise ValueError("unsupported XFS superblock version")
-        if self.sb_version == 4 and self.sb_inodesize > 512:
-            raise ValueError("XFS v4 inode size above 512 bytes is unsupported")
+        if self.sb_version == 5 and self.sb_inodesize < 512:
+            raise ValueError("XFS v5 inode size below 512 bytes is unsupported")
         self.block_size = self.sb_blocksize
         self.image_size = self.sb_dblocks * self.block_size
         self.f.seek(0, 2)
