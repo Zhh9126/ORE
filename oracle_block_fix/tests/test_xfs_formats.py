@@ -4,7 +4,7 @@ import struct
 import tempfile
 import unittest
 from pathlib import Path
-from linux_recovery.xfs_undelete import XfsInode, XfsUndelete
+from linux_recovery.xfs_undelete import (XfsInode, XfsUndelete, validate_inode_candidate)
 
 
 def extent(logical, block, count=1, unwritten=False):
@@ -183,3 +183,70 @@ class XfsBoundedIoTests(unittest.TestCase):
         raw[176:192] = extent((1 << 54) - 1, (1 << 4) | 3, count=2)
         with self.assertRaisesRegex(ValueError, "logical extent"):
             reader.read_file_data(XfsInode(0, raw))
+
+
+class XfsInodeCandidateValidationTests(unittest.TestCase):
+    def test_accepts_supported_v2_and_v3_extent_inodes(self):
+        for version in (2, 3):
+            raw = inode(version=version)
+            validate_inode_candidate(raw, len(raw))
+
+    def test_rejects_bad_magic_and_version(self):
+        raw = inode()
+        raw[:2] = b"NO"
+        with self.assertRaisesRegex(ValueError, "magic"):
+            validate_inode_candidate(raw, len(raw))
+        raw = inode()
+        raw[4] = 4
+        with self.assertRaisesRegex(ValueError, "version"):
+            validate_inode_candidate(raw, len(raw))
+
+    def test_rejects_unknown_fork_format(self):
+        raw = inode()
+        raw[5] = 9
+        with self.assertRaisesRegex(ValueError, "fork format"):
+            validate_inode_candidate(raw, len(raw))
+
+    def test_rejects_attribute_fork_offset_outside_inode(self):
+        raw = inode()
+        raw[82] = 255
+        with self.assertRaisesRegex(ValueError, "attribute fork"):
+            validate_inode_candidate(raw, len(raw))
+
+    def test_rejects_extent_count_past_data_fork(self):
+        raw = inode()
+        raw[82] = 2
+        struct.pack_into(">I", raw, 76, 2)
+        with self.assertRaisesRegex(ValueError, "extent count"):
+            validate_inode_candidate(raw, len(raw))
+
+    def test_rejects_local_payload_larger_than_inline_fork(self):
+        raw = inode()
+        raw[5] = 1
+        struct.pack_into(">Q", raw, 56, 400)
+        with self.assertRaisesRegex(ValueError, "local data"):
+            validate_inode_candidate(raw, len(raw))
+
+    def test_rejects_invalid_btree_root_geometry(self):
+        raw = inode()
+        raw[5] = 3
+        struct.pack_into(">HH", raw, 176, 0, 1)
+        with self.assertRaisesRegex(ValueError, "B-tree"):
+            validate_inode_candidate(raw, len(raw))
+
+    def test_rejects_link_count_and_size_limit_corruption(self):
+        raw = inode()
+        struct.pack_into(">I", raw, 16, 0)
+        with self.assertRaisesRegex(ValueError, "link count"):
+            validate_inode_candidate(raw, len(raw))
+        raw = inode()
+        struct.pack_into(">Q", raw, 56, 1025)
+        with self.assertRaisesRegex(ValueError, "size limit"):
+            validate_inode_candidate(raw, len(raw), max_size=1024)
+
+    def test_rejects_truncated_or_wrong_declared_inode_size(self):
+        raw = inode()
+        with self.assertRaisesRegex(ValueError, "inode buffer"):
+            validate_inode_candidate(raw[:-1], len(raw))
+        with self.assertRaisesRegex(ValueError, "inode buffer"):
+            validate_inode_candidate(raw, 256)

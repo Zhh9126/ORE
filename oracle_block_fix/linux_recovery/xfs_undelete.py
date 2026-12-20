@@ -124,6 +124,56 @@ def decode_bmbt_rec(rec: bytes) -> Tuple[int, int, int, int]:
     return startoff, startblock, blockcount, flag
 
 
+def validate_inode_candidate(raw: bytes, inode_size: int, max_size: int = 1 << 40) -> None:
+    """Validate an XFS inode core and inline fork before admitting a scan candidate."""
+    if (not isinstance(raw, (bytes, bytearray)) or isinstance(inode_size, bool)
+            or not isinstance(inode_size, int) or inode_size not in (256, 512)
+            or len(raw) != inode_size):
+        raise ValueError("invalid XFS inode buffer or declared inode size")
+    if raw[:2] != b"IN":
+        raise ValueError("invalid XFS inode magic")
+    version = raw[INO_VERSION]
+    if version not in (2, 3):
+        raise ValueError("unsupported XFS inode version")
+    fork_start = FORK_OFF_V3 if version == 3 else FORK_OFF_V2
+    if inode_size < fork_start + 4:
+        raise ValueError("XFS inode is too small for its data fork")
+    fmt = raw[INO_FORMAT]
+    if fmt not in (XFS_DINODE_FMT_DEV, XFS_DINODE_FMT_LOCAL,
+                   XFS_DINODE_FMT_EXTENTS, XFS_DINODE_FMT_BTREE):
+        raise ValueError("unsupported XFS inode fork format")
+    mode = _be16(raw, INO_MODE)
+    nlink = _be32(raw, INO_NLINK)
+    if mode == 0:
+        if nlink != 0:
+            raise ValueError("freed XFS inode has nonzero link count")
+    elif (mode & 0xF000) not in (0x1000, 0x2000, 0x4000, 0x6000, 0x8000, 0xA000, 0xC000):
+        raise ValueError("invalid XFS inode file type")
+    size = _be64(raw, INO_SIZE)
+    if isinstance(max_size, bool) or not isinstance(max_size, int) or max_size < 0:
+        raise ValueError("invalid XFS inode size limit")
+    if size > max_size:
+        raise ValueError("XFS inode size exceeds recovery limit")
+    forkoff = raw[INO_FORKOFF]
+    fork_bytes = inode_size - fork_start
+    if forkoff and forkoff * 8 > fork_bytes:
+        raise ValueError("XFS attribute fork offset exceeds inode bounds")
+    data_bytes = forkoff * 8 if forkoff else fork_bytes
+    nextents = (_be64(raw, 24) if version == 3 and (_be64(raw, 120) & (1 << 4))
+                else _be32(raw, INO_NEXTENTS))
+    if fmt == XFS_DINODE_FMT_EXTENTS and nextents * 16 > data_bytes:
+        raise ValueError("XFS extent count exceeds inline data fork")
+    if fmt == XFS_DINODE_FMT_BTREE:
+        if data_bytes < 4:
+            raise ValueError("XFS B-tree root exceeds inline data fork")
+        level, count = struct.unpack_from(">HH", raw, fork_start)
+        capacity = (data_bytes - 4) // 16
+        if not 1 <= level <= 64 or not 1 <= count <= capacity:
+            raise ValueError("invalid XFS inline B-tree root geometry")
+    if fmt == XFS_DINODE_FMT_LOCAL and size > data_bytes:
+        raise ValueError("XFS local data exceeds inline data fork")
+
+
 class XfsUndelete:
     """Read-only XFS image scanner / recovery engine."""
 
@@ -416,25 +466,13 @@ class XfsUndelete:
             self._maybe_inode(raw, base + o, found)
 
     def _maybe_inode(self, raw: bytes, off: int, found: List[XfsInode]) -> None:
-        if len(raw) < 32 or raw[0:2] != b"IN":
-            return
-        ver = raw[INO_VERSION]
-        if ver not in (2, 3):
+        try:
+            validate_inode_candidate(raw, self.sb_inodesize)
+        except (ValueError, struct.error, TypeError):
             return
         fmt = raw[INO_FORMAT]
         if fmt not in (XFS_DINODE_FMT_LOCAL, XFS_DINODE_FMT_EXTENTS,
                        XFS_DINODE_FMT_BTREE):
-            return
-        mode = _be16(raw, INO_MODE)
-        size = _be64(raw, INO_SIZE)
-        nlink = _be32(raw, INO_NLINK)
-        # plausibility gate: freed inodes (mode 0) are kept as candidates
-        if mode == 0:
-            if nlink != 0:
-                return
-        elif mode & 0xF000 == 0:
-            return
-        if size > (1 << 40):
             return
         found.append(XfsInode(off, raw))
 
@@ -454,22 +492,22 @@ class XfsUndelete:
         for o in range(0, len(raw) - isz + 1, 8):
             if raw[o:o + 2] != b"IN":
                 continue
-            ver = raw[o + INO_VERSION]
-            if ver != 3:
+            img = raw[o:o + isz]
+            if len(img) != isz:
+                break
+            try:
+                validate_inode_candidate(img, isz)
+            except (ValueError, struct.error, TypeError):
                 continue
-            fmt = raw[o + INO_FORMAT]
-            if fmt not in (XFS_DINODE_FMT_EXTENTS, XFS_DINODE_FMT_BTREE):
+            ver = img[INO_VERSION]
+            fmt = img[INO_FORMAT]
+            if ver != 3 or fmt not in (XFS_DINODE_FMT_EXTENTS, XFS_DINODE_FMT_BTREE):
                 continue
-            nlink = _be32(raw, o + INO_NLINK)
-            size = _be64(raw, o + INO_SIZE)
-            nextents = XfsInode(0, raw[o:o + isz]).nextents
+            nlink = _be32(img, INO_NLINK)
+            size = _be64(img, INO_SIZE)
+            nextents = XfsInode(0, img).nextents
             if nlink == 0 or size == 0 or nextents == 0:
                 continue
-            if size > (1 << 40):
-                continue
-            img = raw[o:o + isz]
-            if len(img) < isz:
-                break
             found.append(XfsInode(self.log_first * self.block_size + o, img))
         # keep the last (most recent = highest offset) image per inode no
         latest: Dict[int, XfsInode] = {}

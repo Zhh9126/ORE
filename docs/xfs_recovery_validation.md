@@ -31,3 +31,10 @@ Only tested cases should be presented as supported at delivery. Keep these remai
 The XFS reader now rejects unsupported block sizes and superblock versions, invalid sector/inode geometry, inconsistent allocation-group totals, and source images shorter than the declared data area. Block and byte reads validate integer types (excluding booleans), non-negative offsets, positive block counts, declared filesystem bounds, and exact read lengths. AG-encoded physical block conversion rejects invalid numeric arguments. File reconstruction rejects malformed, overflowing, and overlapping logical extent ranges before copying bytes.
 
 These checks are parser-safety guards, not a claim that every XFS feature or kernel format is supported. The new tests are synthetic fixtures; they do not replace mkfs.xfs/mount-based integration tests or incident-image validation.
+
+
+## XFS inode-candidate fail-closed validation
+
+The inode scanner and internal-log miner share one candidate validator. It checks the exact inode-size buffer, magic, supported v2/v3 core version, fork format, mode/link-count consistency, declared recovery-size limit, attribute-fork split, inline extent count, local-fork payload bound and inline B-tree root geometry. Malformed candidates are skipped rather than promoted into a recovery result.
+
+The focused tests use synthetic inode fixtures. They do not verify v5 inode CRCs, external BMAP node owner/CRC identity, real-world kernel-version coverage, or deleted-file recovery from incident images. Such cases remain unverified; the validator is a structural admission gate, not a format compatibility certification.
