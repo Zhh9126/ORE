@@ -159,7 +159,12 @@ class XfsUndelete:
         if len(sb) < 128 or _be32(sb, 0) != XFS_SB_MAGIC:
             raise ValueError("not an XFS filesystem (bad magic)")
         self.sb_blocksize = _be32(sb, 4)
+        if (self.sb_blocksize < 512 or self.sb_blocksize > 65536 or
+                self.sb_blocksize & (self.sb_blocksize - 1)):
+            raise ValueError("invalid XFS filesystem block size")
         self.sb_dblocks = _be64(sb, 8)
+        if self.sb_dblocks <= 0:
+            raise ValueError("invalid XFS data block count")
         self.sb_logstart = _be64(sb, 48)
         self.sb_rootino = _be64(sb, 56)
         self.sb_agblocks = _be32(sb, 84)
@@ -171,11 +176,25 @@ class XfsUndelete:
         self.sb_inopblock = _be16(sb, 106)
         self.sb_agblklog = sb[124]
         if (not self.sb_agblocks or not self.sb_agcount or
-                self.sb_agblklog != (self.sb_agblocks - 1).bit_length()):
+                self.sb_agblklog != (self.sb_agblocks - 1).bit_length() or
+                (self.sb_agcount - 1) * self.sb_agblocks >= self.sb_dblocks or
+                self.sb_agcount * self.sb_agblocks < self.sb_dblocks):
             raise ValueError("invalid XFS allocation group geometry")
+        if (self.sb_sectsize < 512 or self.sb_sectsize > self.sb_blocksize or
+                self.sb_sectsize & (self.sb_sectsize - 1) or
+                self.sb_inodesize not in (256, 512) or
+                self.sb_inodesize > self.sb_blocksize or
+                self.sb_blocksize % self.sb_inodesize):
+            raise ValueError("invalid XFS sector or inode size")
         self.sb_version = self.sb_versionnum & 0x0F
+        if self.sb_version not in (4, 5):
+            raise ValueError("unsupported XFS superblock version")
         self.block_size = self.sb_blocksize
         self.image_size = self.sb_dblocks * self.block_size
+        self.f.seek(0, 2)
+        self.source_size = self.f.tell()
+        if self.source_size < self.image_size:
+            raise ValueError("truncated XFS image: declared data area exceeds source")
         # log region (in fs blocks; sb_logstart==0 -> external device)
         self.log_first = (self._physical_block(self.sb_logstart, self.sb_logblocks)
                           if self.sb_logstart else 0)
@@ -184,6 +203,10 @@ class XfsUndelete:
     # -------------------------------------------------------------- helpers
     def _physical_block(self, fsblock: int, count: int = 1) -> int:
         """Convert an AG-encoded XFS fsblock to a linear image block."""
+        if (isinstance(fsblock, bool) or not isinstance(fsblock, int) or
+                isinstance(count, bool) or not isinstance(count, int) or
+                fsblock < 0 or count <= 0):
+            raise ValueError("invalid XFS filesystem block range")
         ag = fsblock >> self.sb_agblklog
         block = fsblock & ((1 << self.sb_agblklog) - 1)
         physical = ag * self.sb_agblocks + block
@@ -194,12 +217,24 @@ class XfsUndelete:
         return physical
 
     def read_block(self, block_no: int, count: int = 1) -> bytes:
-        self.f.seek(block_no * self.block_size)
-        return self.f.read(self.block_size * count)
+        if (isinstance(block_no, bool) or not isinstance(block_no, int) or
+                isinstance(count, bool) or not isinstance(count, int) or
+                block_no < 0 or count <= 0 or
+                block_no + count > self.sb_dblocks):
+            raise ValueError("XFS block read outside declared data area")
+        return self.read_bytes(block_no * self.block_size,
+                               count * self.block_size)
 
     def read_bytes(self, off: int, n: int) -> bytes:
+        if (isinstance(off, bool) or not isinstance(off, int) or
+                isinstance(n, bool) or not isinstance(n, int) or
+                off < 0 or n < 0 or off + n > self.image_size):
+            raise ValueError("XFS byte read outside declared data area")
         self.f.seek(off)
-        return self.f.read(n)
+        raw = self.f.read(n)
+        if len(raw) != n:
+            raise ValueError("truncated XFS source read")
+        return raw
 
     def _in_log_region(self, block_no: int, count: int = 1) -> bool:
         if not self.log_first or not self.log_nblocks or count <= 0:
@@ -310,9 +345,20 @@ class XfsUndelete:
             raise ValueError("inode too large (%d bytes) for recovery" % size)
         bs = self.block_size
         data = bytearray(size)
-        for so, sb, bc in sorted(self.inode_extents(ino, nextents),
-                                 key=lambda e: e[0]):
-            if bc <= 0 or sb == 0:
+        extents = sorted(self.inode_extents(ino, nextents),
+                         key=lambda e: e[0])
+        previous_end = 0
+        for so, sb, bc in extents:
+            if (isinstance(so, bool) or not isinstance(so, int) or
+                    isinstance(sb, bool) or not isinstance(sb, int) or
+                    isinstance(bc, bool) or not isinstance(bc, int) or
+                    so < 0 or bc <= 0 or sb < 0 or
+                    so + bc > (1 << 54)):
+                raise ValueError("invalid XFS logical extent range")
+            if so < previous_end:
+                raise ValueError("overlapping XFS logical extents")
+            previous_end = so + bc
+            if so * bs >= size or sb == 0:
                 continue
             physical = self._physical_block(sb, bc)
             if self._in_log_region(physical, bc):
