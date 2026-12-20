@@ -61,20 +61,38 @@ def parse_attribute_list(value, *, max_entries=100000):
 def _record_attributes(raw):
     record = restore_fixups(raw)
     first, used = struct.unpack_from("<H", record, 20)[0], struct.unpack_from("<I", record, 24)[0]
+    allocated = struct.unpack_from("<I", record, 28)[0]
+    usa_offset, usa_count = struct.unpack_from("<HH", record, 4)
+    if (allocated != len(record) or not 48 <= first <= used <= allocated or
+            first % 8 or usa_offset + usa_count * 2 > first):
+        raise AttributeListError("invalid extension FILE record bounds")
     attrs, offset = [], first
     while offset + 4 <= used:
         kind = struct.unpack_from("<I", record, offset)[0]
         if kind == 0xFFFFFFFF:
+            if any(record[offset + 4:used]):
+                raise AttributeListError("non-zero bytes after extension attribute terminator")
             return record, attrs
         if offset + 16 > used:
             raise AttributeListError("truncated extension attribute header")
         length = struct.unpack_from("<I", record, offset + 4)[0]
-        if length < 24 or length % 8 or offset + length > used:
-            raise AttributeListError("invalid extension attribute bounds")
-        form = record[offset + 8]
+        form, name_length = struct.unpack_from("<BB", record, offset + 8)
+        name_offset = struct.unpack_from("<H", record, offset + 10)[0]
+        if form not in (0, 1) or length < (64 if form else 24) or length % 8 or offset + length > used:
+            raise AttributeListError("invalid extension attribute bounds or form")
+        if name_length and (name_offset < (64 if form else 24) or
+                            name_offset % 2 or name_offset + name_length * 2 > length):
+            raise AttributeListError("invalid extension attribute name bounds or alignment")
+        if not name_length and name_offset:
+            raise AttributeListError("extension attribute has name offset without a name")
+        raw_name = record[offset + name_offset:offset + name_offset + name_length * 2] if name_length else b""
+        try:
+            name = raw_name.decode("utf-16-le")
+        except UnicodeDecodeError as exc:
+            raise AttributeListError("invalid extension attribute UTF-16 name") from exc
         attr_id = struct.unpack_from("<H", record, offset + 14)[0]
         lowest_vcn = struct.unpack_from("<Q", record, offset + 16)[0] if form else 0
-        attrs.append({"type": kind, "attribute_id": attr_id,
+        attrs.append({"type": kind, "attribute_id": attr_id, "name": name,
                       "lowest_vcn": lowest_vcn, "offset": offset,
                       "length": length, "nonresident": bool(form)})
         offset += length
@@ -97,6 +115,10 @@ def resolve_attribute_list(value, *, base_record_number, base_sequence,
         raise AttributeListError("extension_records must map record numbers to raw FILE records")
     if len(extension_records) > 100000:
         raise AttributeListError("extension record count exceeds configured limit")
+    for key in extension_records:
+        if (isinstance(key, bool) or not isinstance(key, int) or
+                not 0 <= key < (1 << 48)):
+            raise AttributeListError("extension record map contains an invalid record number")
     entries = parse_attribute_list(value)
     resolved, unresolved = [], []
     expected_base_ref = (base_sequence << 48) | base_record_number
@@ -140,6 +162,7 @@ def resolve_attribute_list(value, *, base_record_number, base_sequence,
         match = next((attr for attr in attrs
                       if attr["type"] == entry["type"]
                       and attr["attribute_id"] == entry["attribute_id"]
+                      and attr["name"] == entry["name"]
                       and attr["lowest_vcn"] == entry["lowest_vcn"]), None)
         if match is None:
             unresolved.append(dict(entry, reason="referenced-attribute-not-found"))
