@@ -254,9 +254,9 @@ class SdiExtractor:
     """Pull table definitions out of a ``.ibd`` (or any page image)."""
 
     def __init__(self, path: str = "", page_size: int = 16384,
-                 data: bytes = b""):
+                 data: Optional[bytes] = None):
         self.page_size = int(page_size or 16384)
-        if data:
+        if data is not None:
             self.data = data
             self.path = "<memory>"
         else:
@@ -296,6 +296,64 @@ class SdiExtractor:
             if struct.unpack_from(">H", pg, 24)[0] != FIL_PAGE_SDI:
                 continue
             yield pg
+
+    def inspect_layout(self) -> Dict[str, Any]:
+        """Inventory physical InnoDB page layout without modifying source bytes.
+
+        This is a structural preflight, not a complete MySQL version detector
+        or proof that SDI/rows are recoverable.
+        """
+        supported_sizes = (4096, 8192, 16384, 32768, 65536)
+        if self.page_size not in supported_sizes:
+            raise SdiError("unsupported InnoDB page size: %d" % self.page_size)
+        if not isinstance(self.data, (bytes, bytearray, memoryview)):
+            raise SdiError("tablespace image must be bytes-like")
+        total = len(self.data)
+        if total == 0:
+            raise SdiError("empty tablespace image")
+        complete_pages, trailing_bytes = divmod(total, self.page_size)
+        page_types: Dict[str, int] = {}
+        sdi_pages: List[int] = []
+        page_number_mismatches: List[Dict[str, int]] = []
+        space_ids: Dict[int, int] = {}
+        malformed_headers: List[int] = []
+        for physical_page in range(complete_pages):
+            start = physical_page * self.page_size
+            page = self.data[start:start + self.page_size]
+            if len(page) != self.page_size or len(page) < 38:
+                malformed_headers.append(physical_page)
+                continue
+            page_no = struct.unpack_from(">I", page, 4)[0]
+            page_type = struct.unpack_from(">H", page, 24)[0]
+            space_id = struct.unpack_from(">I", page, 34)[0]
+            page_types["0x%04X" % page_type] = page_types.get("0x%04X" % page_type, 0) + 1
+            space_ids[space_id] = space_ids.get(space_id, 0) + 1
+            if page_no != physical_page:
+                page_number_mismatches.append({
+                    "physical_page": physical_page, "header_page_number": page_no})
+            if page_type == FIL_PAGE_SDI:
+                sdi_pages.append(physical_page)
+        return {
+            "format": "mysql-innodb-tablespace-layout-v1",
+            "page_size": self.page_size,
+            "file_size_bytes": total,
+            "complete_pages": complete_pages,
+            "trailing_bytes": trailing_bytes,
+            "page_type_counts": page_types,
+            "sdi_page_numbers": sdi_pages,
+            "space_id_counts": {str(k): v for k, v in sorted(space_ids.items())},
+            "page_number_mismatches": page_number_mismatches,
+            "malformed_page_headers": malformed_headers,
+            "truncated_tail": trailing_bytes != 0,
+            "multiple_space_ids": len(space_ids) > 1,
+            "export_authorized": False,
+            "limitations": [
+                "FIL_PAGE_SDI is a MySQL 8.0+ feature; its presence does not identify an exact server release.",
+                "No checksum, B-tree, SDI object, redo/undo or transaction-consistency validation is performed.",
+                "Compressed/encrypted tablespaces and page-size-specific feature constraints require separate validation.",
+                "A clean layout inventory does not prove that the database can start or that rows are recoverable.",
+            ],
+        }
 
     def tables(self) -> List[Dict[str, Any]]:
         """Return the recovered ``dd_object`` table dicts (one per table)."""
