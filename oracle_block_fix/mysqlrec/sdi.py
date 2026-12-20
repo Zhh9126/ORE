@@ -254,9 +254,9 @@ class SdiExtractor:
     """Pull table definitions out of a ``.ibd`` (or any page image)."""
 
     def __init__(self, path: str = "", page_size: int = 16384,
-                 data: bytes = b""):
+                 data: Optional[bytes] = None):
         self.page_size = int(page_size or 16384)
-        if data:
+        if data is not None:
             self.data = data
             self.path = "<memory>"
         else:
