@@ -205,7 +205,78 @@ def read_lob(scanner, ref: bytes, page_size: int = 16384) -> Optional[bytes]:
     return read_legacy_blob(scanner, page_no, real_size, page_size)
 
 
+
+class _BoundedScanner:
+    """Read-only scanner facade enforcing page geometry and a read budget."""
+    def __init__(self, scanner, page_size: int, max_pages: int):
+        self._scanner = scanner
+        self.page_size = page_size
+        self.max_pages = max_pages
+        self.read_count = 0
+
+    def page(self, page_no: int) -> bytes:
+        if (not isinstance(page_no, int) or isinstance(page_no, bool)
+                or page_no < 0 or page_no > UINT32_MAX):
+            raise LobError("invalid LOB page number")
+        self.read_count += 1
+        if self.read_count > self.max_pages:
+            raise LobError("LOB page read budget exceeded")
+        try:
+            raw = self._scanner.page(page_no)
+        except Exception as exc:
+            raise LobError("LOB page read failed: %s" % exc) from exc
+        if not isinstance(raw, (bytes, bytearray, memoryview)):
+            raise LobError("LOB page reader returned non-bytes data")
+        if len(raw) != self.page_size:
+            raise LobError("short or oversized LOB page: expected %d, got %d" %
+                           (self.page_size, len(raw)))
+        return bytes(raw)
+
+
+def read_lob_checked(scanner, ref: bytes, page_size: int = 16384,
+                     max_pages: int = 4096,
+                     max_lob_bytes: int = 256 * 1024 * 1024) -> bytes:
+    """Fail-closed LOB read with explicit resource and completeness checks.
+
+    The legacy readers remain available for compatibility. This entry point
+    rejects malformed references, unbounded page walks, short page reads and
+    output whose length differs from the inline reference. It does not certify
+    checksum, transaction visibility, server-version compatibility or LOB
+    ownership.
+    """
+    if page_size not in (4096, 8192, 16384, 32768, 65536):
+        raise LobError("unsupported page size")
+    if (not isinstance(max_pages, int) or isinstance(max_pages, bool)
+            or max_pages <= 0):
+        raise LobError("max_pages must be a positive integer")
+    if (not isinstance(max_lob_bytes, int) or isinstance(max_lob_bytes, bool)
+            or max_lob_bytes < 0):
+        raise LobError("max_lob_bytes must be a non-negative integer")
+    if not isinstance(ref, (bytes, bytearray, memoryview)) or len(ref) != 20:
+        raise LobError("LOB reference must be exactly 20 bytes")
+    _space, page_no, _hdr, real_size = struct.unpack(">3LQ", bytes(ref))
+    if page_no in (0, UINT32_MAX):
+        raise LobError("invalid LOB root page")
+    if real_size > max_lob_bytes:
+        raise LobError("LOB length exceeds configured limit")
+    if real_size == 0:
+        return b""
+    bounded = _BoundedScanner(scanner, page_size, max_pages)
+    try:
+        data = read_lob(bounded, bytes(ref), page_size)
+    except LobError:
+        raise
+    except Exception as exc:
+        raise LobError("LOB decoding failed: %s" % exc) from exc
+    if data is None:
+        raise LobError("LOB chain is missing or malformed")
+    if len(data) != real_size:
+        raise LobError("incomplete LOB: expected %d bytes, recovered %d" %
+                       (real_size, len(data)))
+    return data
+
+
 __all__ = [
-    "LobError", "read_lob", "read_legacy_blob", "read_first_blob",
+    "LobError", "read_lob", "read_lob_checked", "read_legacy_blob", "read_first_blob",
     "read_zblob",
 ]
