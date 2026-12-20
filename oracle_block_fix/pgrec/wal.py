@@ -120,12 +120,12 @@ class WalReader:
         transaction-consistent PITR is implied. Input order is caller supplied.
         On failure partial output is discarded.
         """
-        paths = list(paths)
         try:
+            paths = list(paths)
             if not paths:
                 raise WalError("at least one WAL segment is required")
             return self._parse_pages(self._pages(paths, strict=True), verify_records)
-        except (WalError, OSError):
+        except (WalError, OSError, TypeError):
             self.records.clear()
             self.fpis.clear()
             self.stats.clear()
@@ -151,6 +151,10 @@ class WalReader:
                         break
                     if strict:
                         magic, flags, timeline, address = struct.unpack_from("<HHIQ", page)
+                        if timeline == 0:
+                            raise WalError("invalid zero WAL timeline")
+                        if address % BLOCKSZ or address > (1 << 64) - BLOCKSZ:
+                            raise WalError("invalid WAL page address")
                         if magic not in XLOG_PAGE_MAGIC_V:
                             raise WalError("invalid WAL page magic")
                         if expected is not None and address != expected:
@@ -163,15 +167,21 @@ class WalReader:
                                     segment_size > 1024 * 1024 * 1024 or
                                     segment_size & (segment_size - 1) or address % segment_size):
                                 raise WalError("invalid WAL segment dimensions")
+                            if system_id == 0:
+                                raise WalError("invalid zero WAL system identifier")
                             current = (magic, timeline, system_id, segment_size)
                             if identity is not None and identity != current:
                                 raise WalError("WAL cluster, timeline or format mismatch")
                             identity = current
                         elif (magic, timeline) != identity[:2] or flags & XLP_LONG_HEADER:
                             raise WalError("WAL page timeline or header mismatch")
+                        if count >= segment_size:
+                            raise WalError("WAL segment exceeds declared size")
                         expected = address + BLOCKSZ
                     count += BLOCKSZ
                     yield page
+                if strict and count == 0:
+                    raise WalError("empty WAL segment")
                 if strict and count != segment_size:
                     raise WalError("incomplete WAL segment")
 
