@@ -119,3 +119,67 @@ class XfsFormatTests(unittest.TestCase):
         struct.pack_into('>H', raw, 90, 1)
         with self.assertRaisesRegex(ValueError, 'realtime'):
             reader.read_file_data(XfsInode(0, raw))
+
+
+class XfsBoundedIoTests(unittest.TestCase):
+    def test_reject_invalid_block_and_byte_read_ranges(self):
+        reader, _, _ = XfsFormatTests().open_image(image())
+        for block, count in ((-1, 1), (0, 0), (True, 1), (0, True),
+                             (30, 1), (29, 2)):
+            with self.subTest(block=block, count=count), self.assertRaises(ValueError):
+                reader.read_block(block, count)
+        for off, size in ((-1, 1), (0, -1), (True, 1),
+                          (reader.image_size, 1),
+                          (reader.image_size + 1, 0)):
+            with self.subTest(off=off, size=size), self.assertRaises(ValueError):
+                reader.read_bytes(off, size)
+
+    def test_read_block_returns_exact_full_block(self):
+        reader, _, _ = XfsFormatTests().open_image(image())
+        self.assertEqual(len(reader.read_block(13)), reader.block_size)
+        with self.assertRaisesRegex(ValueError, "outside"):
+            reader.read_block(reader.sb_dblocks, 1)
+
+    def test_physical_block_rejects_invalid_numeric_types(self):
+        reader, _, _ = XfsFormatTests().open_image(image())
+        for block, count in ((True, 1), (-1, 1), (1, False), (1, 0),
+                             (1.5, 1)):
+            with self.subTest(block=block, count=count), self.assertRaises(ValueError):
+                reader._physical_block(block, count)
+
+    def test_superblock_rejects_invalid_block_geometry(self):
+        for offset, value, fmt in ((4, 1000, ">I"), (4, 131072, ">I"),
+                                   (8, 0, ">Q"), (84, 0, ">I")):
+            raw = image()
+            struct.pack_into(fmt, raw, offset, value)
+            with self.subTest(offset=offset, value=value):
+                tmp = tempfile.TemporaryDirectory()
+                path = Path(tmp.name) / "bad.img"
+                path.write_bytes(raw)
+                with self.assertRaises(ValueError):
+                    XfsUndelete(str(path))
+                tmp.cleanup()
+
+    def test_source_truncation_rejected_at_open(self):
+        raw = image()[:-1]
+        tmp = tempfile.TemporaryDirectory()
+        path = Path(tmp.name) / "truncated.img"
+        path.write_bytes(raw)
+        with self.assertRaisesRegex(ValueError, "truncated XFS image"):
+            XfsUndelete(str(path))
+        tmp.cleanup()
+
+    def test_logical_extent_overlap_rejected(self):
+        reader, _, _ = XfsFormatTests().open_image(image())
+        raw = inode()
+        raw[176:208] = extent(0, (1 << 4) | 3) + extent(0, (1 << 4) | 4)
+        struct.pack_into(">I", raw, 76, 2)
+        with self.assertRaisesRegex(ValueError, "overlapping"):
+            reader.read_file_data(XfsInode(0, raw))
+
+    def test_extent_logical_overflow_rejected(self):
+        reader, _, _ = XfsFormatTests().open_image(image())
+        raw = inode()
+        raw[176:192] = extent((1 << 54) - 1, (1 << 4) | 3, count=2)
+        with self.assertRaisesRegex(ValueError, "logical extent"):
+            reader.read_file_data(XfsInode(0, raw))
