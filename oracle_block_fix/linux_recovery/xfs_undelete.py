@@ -332,14 +332,23 @@ class XfsUndelete:
             raise ValueError("invalid XFS B-tree root level or count")
         pointers = base + 4 + capacity * 8
         seen = set()
+        sibling_blocks = {}
         result = []
         for index in range(count):
             pointer = _be64(raw, pointers + index * 8)
-            result += self._read_bmbt_child(pointer, level - 1, seen, expected_owner)
+            result += self._read_bmbt_child(pointer, level - 1, seen,
+                                             expected_owner, sibling_blocks)
+        nullfsblock = (1 << 64) - 1
+        for tree_level, blocks in sibling_blocks.items():
+            for index, (block, left, right) in enumerate(blocks):
+                expected_left = blocks[index - 1][0] if index else nullfsblock
+                expected_right = blocks[index + 1][0] if index + 1 < len(blocks) else nullfsblock
+                if left != expected_left or right != expected_right:
+                    raise ValueError("XFS B-tree sibling links are inconsistent")
         return result
 
     def _read_bmbt_child(self, pointer: int, level: int, seen: set,
-                         expected_owner=None) -> List[Tuple[int, int, int]]:
+                         expected_owner=None, sibling_blocks=None) -> List[Tuple[int, int, int]]:
         if not pointer or pointer in seen:
             raise ValueError("null, repeated or cyclic XFS B-tree pointer")
         seen.add(pointer)
@@ -347,10 +356,12 @@ class XfsUndelete:
         if self._in_log_region(block):
             raise ValueError("XFS B-tree pointer overlaps internal log")
         return self._walk_bmbt_block(self.read_block(block), level, seen,
-                                     expected_block=pointer, expected_owner=expected_owner)
+                                     expected_block=pointer, expected_owner=expected_owner,
+                                     sibling_blocks=sibling_blocks)
 
     def _walk_bmbt_block(self, blk: bytes, expected_level=None, seen=None,
-                         expected_block=None, expected_owner=None) -> List[Tuple[int, int, int]]:
+                         expected_block=None, expected_owner=None,
+                         sibling_blocks=None) -> List[Tuple[int, int, int]]:
         if len(blk) != self.block_size:
             raise ValueError("truncated XFS B-tree block")
         magic = blk[:4]
@@ -373,6 +384,10 @@ class XfsUndelete:
             if expected_owner is not None and recorded_owner != expected_owner:
                 raise ValueError("XFS B-tree owner inode mismatch")
         level, count = struct.unpack_from(">HH", blk, 4)
+        if expected_block is not None and sibling_blocks is not None:
+            left_sibling, right_sibling = struct.unpack_from(">QQ", blk, 8)
+            sibling_blocks.setdefault(level, []).append(
+                (expected_block, left_sibling, right_sibling))
         capacity = (len(blk) - header) // 16
         if (not 0 <= level < 64 or not 1 <= count <= capacity or
                 (expected_level is not None and level != expected_level)):
@@ -392,7 +407,7 @@ class XfsUndelete:
         result = []
         for index in range(count):
             result += self._read_bmbt_child(_be64(blk, pointers + index * 8),
-                                             level - 1, seen, expected_owner)
+                                             level - 1, seen, expected_owner, sibling_blocks)
         return result
 
     def inode_extents(self, ino: XfsInode,
