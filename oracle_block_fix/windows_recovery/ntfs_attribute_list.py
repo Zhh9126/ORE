@@ -1,0 +1,144 @@
+"""Conservative NTFS ATTRIBUTE_LIST parsing and extension-record resolution.
+
+Only resident ATTRIBUTE_LIST values and caller-supplied MFT records are handled.
+No volume traversal, decompression, encryption, or data export is performed.
+"""
+import struct
+
+from .ntfs_mft import NtfsError, restore_fixups
+
+
+class AttributeListError(NtfsError):
+    """Malformed or unsupported NTFS ATTRIBUTE_LIST data."""
+
+
+def parse_attribute_list(value):
+    """Parse a resident ATTRIBUTE_LIST value into validated references."""
+    if not isinstance(value, (bytes, bytearray, memoryview)):
+        raise AttributeListError("ATTRIBUTE_LIST value must be bytes-like")
+    data = memoryview(value)
+    entries, offset = [], 0
+    while offset < len(data):
+        if len(data) - offset < 26:
+            if all(byte == 0 for byte in data[offset:]):
+                break
+            raise AttributeListError("truncated ATTRIBUTE_LIST entry header")
+        kind = struct.unpack_from("<I", data, offset)[0]
+        if kind == 0xFFFFFFFF:
+            break
+        length = struct.unpack_from("<H", data, offset + 4)[0]
+        name_length, name_offset = struct.unpack_from("<BB", data, offset + 6)
+        lowest_vcn = struct.unpack_from("<Q", data, offset + 8)[0]
+        file_ref = struct.unpack_from("<Q", data, offset + 16)[0]
+        attr_id = struct.unpack_from("<H", data, offset + 24)[0]
+        if length < 26 or length % 8 or offset + length > len(data):
+            raise AttributeListError("invalid ATTRIBUTE_LIST entry length")
+        if name_length and (name_offset < 26 or name_offset + name_length * 2 > length):
+            raise AttributeListError("invalid ATTRIBUTE_LIST name bounds")
+        raw_name = bytes(data[offset + name_offset:offset + name_offset + name_length * 2]) if name_length else b""
+        try:
+            name = raw_name.decode("utf-16-le")
+        except UnicodeDecodeError as exc:
+            raise AttributeListError("invalid ATTRIBUTE_LIST UTF-16 name") from exc
+        entries.append({
+            "type": kind, "length": length, "name": name,
+            "lowest_vcn": lowest_vcn, "record_number": file_ref & 0x0000FFFFFFFFFFFF,
+            "sequence_number": file_ref >> 48, "file_reference": file_ref,
+            "attribute_id": attr_id,
+        })
+        offset += length
+    return entries
+
+
+def _record_attributes(raw):
+    record = restore_fixups(raw)
+    first, used = struct.unpack_from("<H", record, 20)[0], struct.unpack_from("<I", record, 24)[0]
+    attrs, offset = [], first
+    while offset + 4 <= used:
+        kind = struct.unpack_from("<I", record, offset)[0]
+        if kind == 0xFFFFFFFF:
+            return record, attrs
+        if offset + 16 > used:
+            raise AttributeListError("truncated extension attribute header")
+        length = struct.unpack_from("<I", record, offset + 4)[0]
+        if length < 24 or length % 8 or offset + length > used:
+            raise AttributeListError("invalid extension attribute bounds")
+        form = record[offset + 8]
+        attr_id = struct.unpack_from("<H", record, offset + 14)[0]
+        lowest_vcn = struct.unpack_from("<Q", record, offset + 16)[0] if form else 0
+        attrs.append({"type": kind, "attribute_id": attr_id,
+                      "lowest_vcn": lowest_vcn, "offset": offset,
+                      "length": length, "nonresident": bool(form)})
+        offset += length
+    raise AttributeListError("extension record missing attribute terminator")
+
+
+def resolve_attribute_list(value, *, base_record_number, base_sequence,
+                           extension_records):
+    """Resolve list references against an explicit {record_number: raw MFT} map.
+
+    Every extension record must point back to the requested base record with
+    the expected sequence number, and contain the referenced type/id/VCN.
+    Missing or stale records remain unresolved and never authorize export.
+    """
+    if not isinstance(base_record_number, int) or isinstance(base_record_number, bool) or not 0 <= base_record_number < (1 << 48):
+        raise AttributeListError("invalid base record number")
+    if not isinstance(base_sequence, int) or isinstance(base_sequence, bool) or not 0 <= base_sequence <= 0xFFFF:
+        raise AttributeListError("invalid base sequence number")
+    if not isinstance(extension_records, dict):
+        raise AttributeListError("extension_records must map record numbers to raw FILE records")
+    entries = parse_attribute_list(value)
+    resolved, unresolved = [], []
+    expected_base_ref = (base_sequence << 48) | base_record_number
+    for entry in entries:
+        number = entry["record_number"]
+        if number == base_record_number:
+            resolved.append(dict(entry, source="base-record", verified=False,
+                                 note="base record bytes are supplied separately"))
+            continue
+        raw = extension_records.get(number)
+        if raw is None:
+            unresolved.append(dict(entry, reason="extension-record-missing"))
+            continue
+        try:
+            record, attrs = _record_attributes(raw)
+        except (NtfsError, AttributeListError) as exc:
+            unresolved.append(dict(entry, reason="invalid-extension-record", detail=str(exc)))
+            continue
+        base_ref = struct.unpack_from("<Q", record, 32)[0]
+        sequence = struct.unpack_from("<H", record, 16)[0]
+        record_number = struct.unpack_from("<I", record, 44)[0] if len(record) >= 48 else number
+        if base_ref != expected_base_ref:
+            unresolved.append(dict(entry, reason="base-reference-mismatch"))
+            continue
+        if sequence != entry["sequence_number"]:
+            unresolved.append(dict(entry, reason="sequence-number-mismatch"))
+            continue
+        if record_number not in (0, number):
+            unresolved.append(dict(entry, reason="record-number-mismatch"))
+            continue
+        match = next((attr for attr in attrs
+                      if attr["type"] == entry["type"]
+                      and attr["attribute_id"] == entry["attribute_id"]
+                      and attr["lowest_vcn"] == entry["lowest_vcn"]), None)
+        if match is None:
+            unresolved.append(dict(entry, reason="referenced-attribute-not-found"))
+            continue
+        resolved.append(dict(entry, source="extension-record", verified=True,
+                             extension_attribute=match))
+    return {
+        "format": "ntfs-attribute-list-resolution-v1",
+        "entries_total": len(entries), "resolved": resolved,
+        "unresolved": unresolved,
+        "all_extension_references_verified": not unresolved and all(
+            item.get("verified", item.get("source") == "base-record")
+            for item in resolved),
+        "export_authorized": False,
+        "limitations": [
+            "Only resident ATTRIBUTE_LIST values are parsed.",
+            "The caller must provide a trustworthy base record number and sequence.",
+            "Base-record attribute references are inventoried but not revalidated here.",
+            "Resolved extension references do not imply complete stream reconstruction.",
+            "Compressed, encrypted, sparse semantics and directory/index reconstruction are not handled.",
+        ],
+    }
