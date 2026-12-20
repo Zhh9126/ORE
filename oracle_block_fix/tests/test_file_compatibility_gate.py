@@ -90,6 +90,32 @@ class CompatibilityGateTests(unittest.TestCase):
         self.assertEqual(result["decision"], "ambiguous_rules")
         self.assertFalse(result["direct_file_reuse_allowed"])
 
+    def test_legacy_postgres_major(self):
+        self.assertEqual(compare_profiles(profile(version="9.5.3"), profile(version="9.6.1"))["version_relation"], "major_changed")
+
+    def test_mysql_series(self):
+        self.assertEqual(compare_profiles(profile(engine="mysql", version="5.6.1"), profile(engine="mysql", version="5.7.1"))["version_relation"], "major_changed")
+
+    def test_unknown_engine(self):
+        self.assertEqual(compare_profiles(profile(engine="dm8", version="8.1"), profile(engine="dm8", version="8.2"))["version_relation"], "unclassified")
+
+    def test_invalid_endian(self):
+        with self.assertRaises(CompatibilityError):
+            normalize_profile(profile(endian="unknown"))
+
+    def test_cross_engine_denied(self):
+        src, dst = profile(), profile(engine="mysql")
+        self.assertFalse(evaluate_compatibility(src, dst, [rule(src, dst)])["direct_file_reuse_allowed"])
+
+    def test_missing_platform_denied(self):
+        for field in ("os_release", "filesystem"):
+            src = profile(**{field: None})
+            self.assertFalse(evaluate_compatibility(src, src, [rule(src, src)])["direct_file_reuse_allowed"])
+
+    def test_postgres_major_denied(self):
+        src, dst = profile(version="9.5.3"), profile(version="9.6.1")
+        self.assertFalse(evaluate_compatibility(src, dst, [rule(src, dst)])["direct_file_reuse_allowed"])
+
     def test_case_normalization_does_not_hide_version_changes(self):
         src = profile(engine="PostgreSQL", os="Linux", architecture="X86_64")
         dst = profile(engine="postgresql", os="linux", architecture="x86_64")
