@@ -45,3 +45,10 @@ The focused tests use synthetic inode fixtures. They do not verify v5 inode CRCs
 The reader accepts 256, 512, 1024 and 2048-byte inode records when the superblock geometry is internally consistent. Extended 1024/2048-byte inode records are accepted for v4 and v5 when block geometry permits them. The inode size cannot exceed half the filesystem block size; v5 requires at least 512-byte inodes, while v4 may use 256-byte inodes. The superblock's inodes-per-block value must exactly match block-size / inode-size. Candidate validation and disk scanning use the declared inode size rather than assuming a 512-byte record.
 
 Synthetic fixtures cover v5 1024/2048-byte inode candidates and scan/export, v4/v5 minimum-size rules, half-block size limit, invalid inodes-per-block geometry, attribute/local fork bounds and B-tree root capacity. These tests do not certify mkfs.xfs output across kernel releases or real incident images. XFS v5 inode CRC and BMAP node CRC/owner validation remain separate unverified work.
+
+
+## XFS v5 BMAP block identity checks
+
+The v5 BMAP traversal compares each external BMAP block's recorded filesystem block address with the AG-encoded pointer used to locate it, verifies its UUID against the superblock UUID, and checks its owner inode against the inode being traversed. Synthetic BMAP fixtures populate these identity fields, with negative tests for forged block address, UUID mismatch and wrong owner inode.
+
+This is an identity/structure check only. CRC32C validation, sibling-link consistency, real mkfs.xfs-generated v5 BMAP blocks and incident-image validation remain outstanding. Do not treat this as complete XFS metadata integrity certification.

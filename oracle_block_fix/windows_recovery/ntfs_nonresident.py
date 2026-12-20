@@ -17,12 +17,12 @@ def parse_attribute(raw):
     lowest, highest = struct.unpack_from('<QQ', raw, 16)
     offset = struct.unpack_from('<H', raw, 32)[0]
     minimum = 72 if flags & 0x8000 else 64
-    if lowest or highest >= 1 << 63 or not minimum <= offset < len(raw):
-        raise ValueError('unsupported extension or invalid mapping-pairs bounds')
+    if highest < lowest or highest >= 1 << 63 or not minimum <= offset < len(raw):
+        raise ValueError('invalid VCN range or mapping-pairs bounds')
     allocated, size, initialized = struct.unpack_from('<QQQ', raw, 40)
     if initialized > size or size >= 1 << 63:
         raise ValueError('invalid DATA size or initialized length')
-    runs, vcn, lcn = [], 0, 0
+    runs, vcn, lcn = [], lowest, 0
     while offset < len(raw):
         header = raw[offset]
         offset += 1
@@ -30,7 +30,8 @@ def parse_attribute(raw):
             if vcn != highest + 1:
                 raise ValueError('mapping-pairs VCN coverage mismatch')
             return {'runs': runs, 'size': size, 'initialized': initialized,
-                    'allocated': allocated}
+                    'allocated': allocated, 'lowest_vcn': lowest,
+                    'highest_vcn': highest}
         length_bytes, delta_bytes = header & 15, header >> 4
         if not 1 <= length_bytes <= 8 or delta_bytes > 8 or offset + length_bytes + delta_bytes > len(raw):
             raise ValueError('truncated or invalid mapping-pairs entry')
@@ -48,6 +49,37 @@ def parse_attribute(raw):
         offset += delta_bytes
         vcn += count
     raise ValueError('mapping-pairs terminator missing')
+
+
+
+def merge_nonresident_attributes(attributes):
+    """Merge unnamed nonresident DATA extents, failing closed on gaps or drift."""
+    if not isinstance(attributes, (list, tuple)) or not attributes:
+        raise ValueError('at least one nonresident DATA attribute is required')
+    parsed = [parse_attribute(item) for item in attributes]
+    parsed.sort(key=lambda item: item['lowest_vcn'])
+    first = parsed[0]
+    if first['lowest_vcn'] != 0:
+        raise ValueError('nonresident DATA stream is missing its base VCN extent')
+    expected_vcn = 0
+    merged_runs = []
+    for item in parsed:
+        if item['lowest_vcn'] != expected_vcn:
+            raise ValueError('nonresident DATA attribute extents overlap or have a VCN gap')
+        if (item['size'], item['initialized'], item['allocated']) != (
+                first['size'], first['initialized'], first['allocated']):
+            raise ValueError('nonresident DATA extent size metadata mismatch')
+        for vcn, lcn, count in item['runs']:
+            if vcn != expected_vcn or count <= 0:
+                raise ValueError('nonresident DATA mapping-pairs are not contiguous')
+            merged_runs.append((vcn, lcn, count))
+            expected_vcn += count
+        if expected_vcn != item['highest_vcn'] + 1:
+            raise ValueError('nonresident DATA extent does not cover its declared VCN range')
+    return {'runs': merged_runs, 'size': first['size'],
+            'initialized': first['initialized'], 'allocated': first['allocated'],
+            'lowest_vcn': 0, 'highest_vcn': expected_vcn - 1,
+            'segments': len(parsed), 'complete_vcn_chain': True}
 
 
 def export_stream(image, target, spec, *, cluster_size, offset=0, length=None, integrity=None, cancelled=None):
