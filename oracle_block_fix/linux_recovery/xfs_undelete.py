@@ -129,11 +129,13 @@ class XfsUndelete:
 
     def __init__(self, image: str, *, offset: int = 0, length=None):
         self.path = image
-        if offset != 0 or length is not None:
-            from .image import ImageSlice
-            self.f = ImageSlice(image, offset, length)
-        else:
+        if length is None:
+            if offset != 0:
+                raise ValueError("partition offset requires length")
             self.f = open(image, "rb")
+        else:
+            from linux_recovery.partition_view import PartitionView
+            self.f = PartitionView(image, offset, length)
         try:
             self._read_superblock()
         except Exception:

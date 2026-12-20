@@ -2665,13 +2665,16 @@ def cmd_linuxrecover(args) -> int:
         if mode == "scan":
             offset = int(kw.get("OFFSET", "0"), 10)
             length = int(kw["LENGTH"], 10) if "LENGTH" in kw else None
+            if offset != 0 and length is None:
+                raise C.ArgError("Error: OFFSET requires LENGTH=<partition bytes>")
             if offset < 0 or (length is not None and length <= 0):
                 raise C.ArgError("Error: OFFSET must be nonnegative and LENGTH positive")
             outdir = kw.get("OUT") or tempfile.mkdtemp(prefix="lxscan_")
             # filesystem autodetect: XFS superblock magic "XFSB" at 0,
             # ext magic 0xEF53 at offset 1024+56
-            from linux_recovery.image import ImageSlice
-            with ImageSlice(path, offset, length) as fh:
+            from linux_recovery.partition_view import PartitionView
+            source = PartitionView(path, offset, length) if length is not None else open(path, "rb")
+            with source as fh:
                 head = fh.read(1082)
             is_xfs = head[:4] == b"XFSB"
             is_ext = len(head) >= 1082 \

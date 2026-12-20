@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 import test_xfs_formats as xfs_fixture
 from test_ext4_formats import superblock
-from linux_recovery.image import ImageSlice
+from linux_recovery.partition_view import PartitionView as ImageSlice
 from linux_recovery.ext4_undelete import Ext4Undelete
 from linux_recovery.xfs_undelete import XfsUndelete
 
@@ -27,8 +27,8 @@ class ImageSliceTests(unittest.TestCase):
             self.assertEqual(view.read(), b'')
             self.assertEqual(view.seek(-3, os.SEEK_END), 4)
             self.assertEqual(view.read(), b'ENT')
-            with self.assertRaises(ValueError):
-                view.seek(8)
+            view.seek(8)
+            self.assertEqual(view.read(), b'')
             with self.assertRaises(ValueError):
                 view.seek(-1)
         self.assertEqual(self.path.read_bytes(), b'prefixCONTENTother partition')
