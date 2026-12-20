@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 import test_xfs_formats as fixtures
 from test_xfs_formats import image, inode, extent
-from linux_recovery.xfs_undelete import XfsInode
+from linux_recovery.xfs_undelete import XfsInode, _crc32c
 
 
 class XfsBtreeTests(unittest.TestCase):
@@ -38,6 +38,8 @@ class XfsBtreeTests(unittest.TestCase):
                 struct.pack_into('>Q', node, 24, (1 << 4) | (physical - 10))
                 node[40:56] = raw[32:48]
                 struct.pack_into('>Q', node, 56, 17)
+                struct.pack_into('<I', node, 64, 0)
+                struct.pack_into('<I', node, 64, _crc32c(node))
             raw[physical * bs:(physical + 1) * bs] = node
         return raw, XfsInode(2 * bs, core)
 
@@ -89,6 +91,8 @@ class XfsBtreeTests(unittest.TestCase):
         raw, obj = self.tree(version=3)
         node = 14 * 1024
         struct.pack_into('>Q', raw, node + 24, (1 << 4) | 5)
+        struct.pack_into('<I', raw, node + 64, 0)
+        struct.pack_into('<I', raw, node + 64, _crc32c(raw[node:node + 1024]))
         reader, _, _ = self.open_image(raw)
         with self.assertRaisesRegex(ValueError, 'address identity'):
             reader.read_file_data(obj)
@@ -96,6 +100,8 @@ class XfsBtreeTests(unittest.TestCase):
     def test_v5_bmap_rejects_uuid_mismatch(self):
         raw, obj = self.tree(version=3)
         raw[14 * 1024 + 40] ^= 0x01
+        struct.pack_into('<I', raw, 14 * 1024 + 64, 0)
+        struct.pack_into('<I', raw, 14 * 1024 + 64, _crc32c(raw[14 * 1024:15 * 1024]))
         reader, _, _ = self.open_image(raw)
         with self.assertRaisesRegex(ValueError, 'UUID'):
             reader.read_file_data(obj)
@@ -103,6 +109,19 @@ class XfsBtreeTests(unittest.TestCase):
     def test_v5_bmap_rejects_wrong_owner_inode(self):
         raw, obj = self.tree(version=3)
         struct.pack_into('>Q', raw, 14 * 1024 + 56, 18)
+        struct.pack_into('<I', raw, 14 * 1024 + 64, 0)
+        struct.pack_into('<I', raw, 14 * 1024 + 64, _crc32c(raw[14 * 1024:15 * 1024]))
         reader, _, _ = self.open_image(raw)
         with self.assertRaisesRegex(ValueError, 'owner inode'):
+            reader.read_file_data(obj)
+
+
+    def test_crc32c_known_vector(self):
+        self.assertEqual(_crc32c(b'123456789'), 0xE3069283)
+
+    def test_v5_bmap_rejects_crc_corruption(self):
+        raw, obj = self.tree(version=3)
+        raw[14 * 1024 + 100] ^= 0x80
+        reader, _, _ = self.open_image(raw)
+        with self.assertRaisesRegex(ValueError, 'CRC32C'):
             reader.read_file_data(obj)
