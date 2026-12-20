@@ -124,6 +124,27 @@ def decode_bmbt_rec(rec: bytes) -> Tuple[int, int, int, int]:
     return startoff, startblock, blockcount, flag
 
 
+
+def _crc32c(data: bytes) -> int:
+    """Return the reflected Castagnoli CRC32C used by XFS metadata."""
+    crc = 0xFFFFFFFF
+    for byte in data:
+        crc ^= byte
+        for _ in range(8):
+            crc = (crc >> 1) ^ (0x82F63B78 if crc & 1 else 0)
+    return crc ^ 0xFFFFFFFF
+
+
+def verify_xfs_crc32c(raw: bytes, crc_offset: int) -> bool:
+    """Verify a little-endian XFS CRC32C with its checksum field zeroed."""
+    if (not isinstance(crc_offset, int) or isinstance(crc_offset, bool) or
+            crc_offset < 0 or crc_offset + 4 > len(raw)):
+        raise ValueError("invalid XFS checksum field offset")
+    expected = struct.unpack_from("<I", raw, crc_offset)[0]
+    checked = bytearray(raw)
+    checked[crc_offset:crc_offset + 4] = bytes(4)
+    return _crc32c(checked) == expected
+
 def validate_inode_candidate(raw: bytes, inode_size: int, max_size: int = 1 << 40) -> None:
     """Validate an XFS inode core and inline fork before admitting a scan candidate."""
     if (not isinstance(raw, (bytes, bytearray)) or isinstance(inode_size, bool)
@@ -340,6 +361,8 @@ class XfsUndelete:
         # headers additionally include block identity, owner and checksum.
         header = 72 if magic == b"BMA3" else 24
         if magic == b"BMA3":
+            if not verify_xfs_crc32c(blk, 64):
+                raise ValueError("XFS B-tree CRC32C checksum mismatch")
             recorded_block = _be64(blk, 24)
             recorded_uuid = bytes(blk[40:56])
             recorded_owner = _be64(blk, 56)
