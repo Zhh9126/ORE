@@ -1,0 +1,3 @@
+# Verified stream export
+
+New opt-in export_stream API requires expected byte length and SHA-256 from an independent manifest. It reads bounded chunks, rejects short or excess source data, syncs and independently verifies a staged file, then publishes via a hard link without replacing existing files. Requires a trusted output directory and destination filesystem hard-link support; unsupported filesystems fail closed. See https://docs.python.org/3.12/library/os.html#os.link and #os.fsync. Directory crash durability, cleanup failure after publication, persistent resume, CLI/Web integration and real database compatibility are not certified. Existing write_verified remains unchanged. Synthetic tests do not establish database format or version compatibility.
