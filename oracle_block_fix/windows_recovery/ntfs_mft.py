@@ -103,7 +103,7 @@ def parse_record(raw, *, allow_nonresident=False):
 
 def recover_mft(source, outdir, *, record_size=1024, deleted_only=True,
                 volume_image=None, cluster_size=None, volume_offset=0, volume_length=None,
-                records=None, progress=None, cancelled=None):
+                records=None, progress=None, cancelled=None, predicate=None, on_result=None):
     """Export supported unnamed streams with generated, collision-safe names."""
     if (not isinstance(record_size, int) or record_size < 512 or
             record_size > 65536 or record_size % 512):
@@ -134,27 +134,26 @@ def recover_mft(source, outdir, *, record_size=1024, deleted_only=True,
                 entry.update(item)
                 if item['directory'] or (deleted_only and not item['deleted']):
                     continue
+                if predicate is not None and not predicate(entry['record'], item):
+                    continue
                 target = output / ('ntfs_record_%d.bin' % entry['record'])
                 # Never use untrusted FILE_NAME values as destination paths.
+                integrity = {}
                 if mapping is not None:
                     from .ntfs_nonresident import export_stream
                     size = export_stream(volume_image, target, mapping,
                                          cluster_size=cluster_size, offset=volume_offset,
-                                         length=volume_length)
+                                         length=volume_length, integrity=integrity, cancelled=cancelled)
                 else:
-                    with target.open('xb') as dest:
-                        try:
-                            if dest.write(payload) != len(payload):
-                                raise OSError('short NTFS recovery output write')
-                        except Exception:
-                            dest.close()
-                            target.unlink()
-                            raise
+                    from disk_recovery.integrity import write_verified
+                    integrity = write_verified(target, payload)
                     size = len(payload)
-                entry.update(recovered=True, output=str(target), size=size)
+                entry.update(recovered=True, output=str(target), size=size, **integrity)
             except (ValueError, OSError) as exc:
                 entry['error'] = str(exc)
             results.append(entry)
+            if on_result is not None:
+                on_result(entry)
     return results
 
 

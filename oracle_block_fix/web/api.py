@@ -67,6 +67,9 @@ class ApiHandler:
         "/api/asm": "handle_asm",
         "/api/rebuildhdr": "handle_rebuildhdr",
         # linux filesystem-level recovery
+        "/api/disk/partitions": "handle_disk_partitions",
+        "/api/disk/preview": "handle_disk_preview",
+        "/api/disk/verify": "handle_disk_verify",
         "/api/linux/types": "handle_linux_types",
         "/api/linux/scan": "handle_linux_scan",
         "/api/linux/carve": "handle_linux_carve",
@@ -474,6 +477,24 @@ class ApiHandler:
             io.close()
 
     # ------------------------------------------------- linux fs recovery
+
+    def _disk_params(self, form):
+        allowed = ("file", "OUT", "PARTITION", "SECTOR", "IDS", "NAME", "DB_ONLY",
+                   "ALL", "BACKUP_BOOT", "MFT_MIRROR", "MAX_RECORDS")
+        return {key: self._one(form, key) for key in allowed if self._one(form, key)}
+
+    def handle_disk_partitions(self, form):
+        from disk_recovery.workflow import execute
+        return execute("partitions", self._disk_params(form))
+
+    def handle_disk_preview(self, form):
+        from disk_recovery.workflow import execute
+        return execute("preview", self._disk_params(form))
+
+    def handle_disk_verify(self, form):
+        from disk_recovery.workflow import execute
+        return execute("verify", self._disk_params(form))
+
     def handle_linux_types(self, form) -> Dict[str, Any]:
         """File types the carver recognises (for the UI type picker)."""
         from linux_recovery.carve import SIGNATURES
@@ -1605,6 +1626,25 @@ class ApiHandler:
         """Return callable(job) for `task`, or None when unknown."""
         pfile = params.get("file", "")
         pout = params.get("OUT", "")
+
+        if task == "disk.recover":
+            def run(job):
+                from disk_recovery.workflow import execute
+                from web.jobs import StopRequested
+                job.resumable = False
+                job.checkpoint_path = ""
+                result = execute("recover", params,
+                                 progress=lambda value, message: job.set_progress(value, message),
+                                 cancelled=job.should_stop)
+                with job._lock:
+                    job.result = result
+                job.note("recovery report: %s" % result.get("report_path", ""))
+                if result["status"] == "cancelled":
+                    raise StopRequested()
+                if result["status"] in ("error", "partial"):
+                    raise RuntimeError(result.get("error") or "partial recovery; inspect result/report")
+                return result
+            return run
 
         if task == "linux.carve":
             def run(job):

@@ -82,6 +82,7 @@ class CliRunner:
         "mysql-recover": H.cmd_myrecover,
         # linux filesystem-level recovery
         "linux-recover": H.cmd_linuxrecover,
+        "disk-recover": H.cmd_diskrecover,
         # unified recovery dispatcher (online + offline + remote)
         "recover-any": H.cmd_recoverany,
         # knowledge base (online-updatable signature/rule packs)
@@ -387,6 +388,12 @@ class CliRunner:
             _msp = mr_sub.add_parser(_m, help="%s mode" % _m)
             _msp.add_argument("file")
             _msp.add_argument("kwargs", nargs="*")
+
+        # ---- cross-platform disk image recovery
+        dp = sub.add_parser("disk-recover", help="分区识别、预览、选择恢复与SHA-256复验")
+        dp.add_argument("mode", choices=("partitions", "preview", "recover", "verify"))
+        dp.add_argument("file")
+        dp.add_argument("kwargs", nargs="*")
 
         # ---- linux filesystem-level recovery (rm -rf on ext4)
         sp = sub.add_parser("linux-recover",
@@ -800,7 +807,7 @@ class CliRunner:
         "copy", "backup", "restorehdr", "fill", "initfake", "rebuildhdr",
         "dbv", "unload", "dict", "extent", "asm", "scandev", "recoverdev",
         "fixblock0", "mybinlog", "mypitr", "myscan", "mycheck",
-        "mycarve", "myfix", "mysql-recover", "linux-recover", "recover-any",
+        "mycarve", "myfix", "mysql-recover", "linux-recover", "disk-recover", "recover-any",
         "markcorrupt", "undeltab", "undeluser", "undeldict", "undelbootstrap",
         "scantab", "pgcarve", "dmtables",
     }
@@ -845,7 +852,7 @@ class CliRunner:
         "pgrecover": "pg", "pgwal": "pg", "pgcarve": "pg",
         "kbrecover": "kingbase", "kbwal": "kingbase",
         "dmscan": "dm", "dmrecover": "dm",
-        "linux-recover": "fs",
+        "linux-recover": "fs", "disk-recover": "fs",
     }
 
     def _ledger(self, args, code: int) -> None:

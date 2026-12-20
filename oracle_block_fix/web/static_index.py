@@ -480,6 +480,39 @@ const PANELS=[
           {n:'SKIPENCRYPTED',l:'跳过加密块（勒索）',t:'check'},
           {n:'ENTROPY',l:'熵阈值',d:'7.8'}]},
 
+
+ {id:'diskparts',grp:'Linux · 文件系统',name:'① 磁盘分区自动识别',kind:'sync',ep:'/api/disk/partitions',
+  fields:[{n:'file',l:'磁盘/分区镜像',t:'file'},
+          {n:'SECTOR',l:'逻辑扇区',t:'sel',o:['','512','4096']}],
+  hint:'GPT 头与数组 CRC 校验；MBR/EBR；NTFS/ext4/XFS 签名识别。歧义布局需指定扇区。'},
+ {id:'diskpreview',grp:'Linux · 文件系统',name:'② 文件恢复候选预览',kind:'sync',ep:'/api/disk/preview',
+  fields:[{n:'file',l:'磁盘/分区镜像',t:'file'},
+          {n:'PARTITION',l:'分区 ID（先识别；单一文件系统可留空）'},
+          {n:'SECTOR',l:'逻辑扇区',t:'sel',o:['','512','4096']},
+          {n:'NAME',l:'文件名模式',ph:'*.mdf 或 *.ibd'},
+          {n:'DB_ONLY',l:'仅按数据库文件扩展名筛选',t:'check'},
+          {n:'ALL',l:'NTFS 同时包含活动文件',t:'check'},
+          {n:'BACKUP_BOOT',l:'NTFS 主引导损坏时读取备份',t:'check'},
+          {n:'MFT_MIRROR',l:'允许 MFTMirr 引导回退',t:'check'},
+          {n:'MAX_RECORDS',l:'NTFS 最大扫描记录（留空=全部）',t:'num'}],
+  hint:'先选择分区再预览。数据库筛选依据文件名，不代表数据库一致性校验。大镜像预览可能耗时。'},
+ {id:'diskrecover',grp:'Linux · 文件系统',name:'③ 选择导出与校验',kind:'job',task:'disk.recover',
+  fields:[{n:'file',l:'磁盘/分区镜像',t:'file'},
+          {n:'PARTITION',l:'分区 ID（先识别；单一文件系统可留空）'},
+          {n:'SECTOR',l:'逻辑扇区',t:'sel',o:['','512','4096']},
+          {n:'NAME',l:'文件名模式',ph:'*.mdf 或 *.ibd'},
+          {n:'DB_ONLY',l:'仅按数据库文件扩展名筛选',t:'check'},
+          {n:'ALL',l:'NTFS 同时包含活动文件',t:'check'},
+          {n:'BACKUP_BOOT',l:'NTFS 主引导损坏时读取备份',t:'check'},
+          {n:'MFT_MIRROR',l:'允许 MFTMirr 引导回退',t:'check'},
+          {n:'MAX_RECORDS',l:'NTFS 最大扫描记录（留空=全部）',t:'num'},
+          {n:'IDS',l:'候选 ID（逗号分隔，留空为全部匹配项）'},
+          {n:'OUT',l:'输出根目录（每任务独立目录）'}],
+  hint:'使用预览选择的 ID 导出。任务中心查看进度/取消；结果包含 SHA-256 和风险报告。'},
+ {id:'diskverify',grp:'Linux · 文件系统',name:'④ 恢复报告 SHA-256 复验',kind:'sync',ep:'/api/disk/verify',
+  fields:[{n:'file',l:'recovery-report.json 路径',t:'file'}],
+  hint:'独立重读已恢复文件，比对报告中的预期 SHA-256 和大小。'},
+
  {id:'lcarve',grp:'Linux · 文件系统',name:'文件雕刻 (carve)',kind:'job',task:'linux.carve',
   fields:[{n:'file',l:'镜像/设备',t:'file'},
           {n:'TYPES',l:'类型过滤',t:'text',ph:'oracle,zip,png（留空=全部）'},
@@ -716,7 +749,7 @@ const NAV=[
   {n:'PostgreSQL',key:'pg',icon:'pg',eng:'PG',grps:['PostgreSQL']},
   {n:'达梦 DM',key:'dm',icon:'dm',eng:'DM',grps:['达梦 DM']},
   {n:'金仓 KingBase',key:'kb',icon:'kb',eng:'KB',grps:['金仓 KingBase']},
-  {n:'Linux 文件',key:'fs',icon:'fs',eng:'FS',grps:['Linux · 文件系统']},
+  {n:'文件恢复',key:'fs',icon:'fs',eng:'FS',grps:['Linux · 文件系统']},
   {n:'恢复调度',key:'flow',icon:'sys',eng:'FLOW',items:['odir','recoverany','oworkflow']},
   {n:'系统管理',key:'sys',icon:'sys',items:['live','activate']},
   {n:'日志审计',key:'aud',icon:'aud',items:['audit']},
@@ -819,6 +852,7 @@ function renderPanel(p){
       if(f.t==='file' && !v) v = gfile();
       data[f.n]=v;
     });
+    if(p.id==='diskpreview') state.diskInput=Object.assign({},data);
     if(p.kind==='job'){
       submitJob(p,data);
     }else{
@@ -858,8 +892,43 @@ async function submitJob(p,data){
 }
 
 /* --------- result renderers --------- */
+
+function diskUseSelection(){
+  const ids=Array.from(document.querySelectorAll('.disk-choice:checked')).map(el=>el.value);
+  if(!ids.length){toast('请先选择候选文件');return;}
+  const data=Object.assign({},state.diskInput||{}, {IDS:ids.join(',')});
+  go('diskrecover');
+  setTimeout(()=>{for(const k in data){const el=document.getElementById('f_'+k);if(el){if(el.type==='checkbox')el.checked=data[k]==='1';else el.value=data[k];}}},0);
+}
+function renderDiskRecovery(d){
+  let h='<div class="hint">状态 '+esc(d.status||d.scheme||'')+' · 已恢复 '+esc(d.recovered_count||0)+
+        ' · 失败 '+esc(d.failed_count||0)+'</div>';
+  if(d.error)h+='<pre>'+esc(d.error)+'</pre>';
+  if(d.partitions){
+    h+='<table><tr><th>ID</th><th>文件系统</th><th>字节偏移</th><th>字节长度</th><th>名称</th></tr>';
+    for(const p of d.partitions)h+='<tr><td>'+esc(p.id)+'</td><td>'+esc(p.filesystem)+'</td><td>'+esc(p.offset)+'</td><td>'+esc(p.length)+'</td><td>'+esc(p.name||'')+'</td></tr>';
+    h+='</table><pre>'+esc(JSON.stringify(d.warnings||[],null,2))+'</pre>';
+  }
+  if(d.results){
+    const preview=d.mode==='preview';
+    h+='<table><tr><th>选择</th><th>ID</th><th>原名</th><th>大小</th><th>导出/状态</th><th>SHA-256</th><th>错误</th></tr>';
+    for(const r of d.results){
+      h+='<tr><td>'+(preview&&!r.error?'<input class="disk-choice" type="checkbox" value="'+esc(r.id)+'">':'')+
+         '</td><td>'+esc(r.id||'')+'</td><td>'+esc(r.name||'未知名称')+'</td><td>'+esc(r.size||0)+
+         '</td><td>'+esc(r.output||(r.recovered?'已恢复':r.verified?'复验通过':''))+
+         '</td><td>'+esc(r.sha256||'')+'</td><td>'+esc(r.error||'')+'</td></tr>';
+    }
+    h+='</table>';
+    if(preview)h+='<button onclick="diskUseSelection()">恢复勾选文件</button>';
+  }
+  if(d.report_path)h+='<pre>报告 '+esc(d.report_path)+'</pre>';
+  if(d.risks)h+='<ul>'+d.risks.map(r=>'<li>'+esc(r)+'</li>').join('')+'</ul>';
+  return h;
+}
+
 function renderData(pid,d){
   if(d==null) return '<span class="hint">无数据</span>';
+  if(d.scheme || d.report_path || d.partition_table || d.status==='verified' || d.status==='unverified') return renderDiskRecovery(d);
   // carve / recovery result lists
   if(Array.isArray(d.results)) return tableResults(d.results,d.outdir);
   if(Array.isArray(d.types)) return tableTypes(d.types);
@@ -1469,6 +1538,24 @@ function renderJobs(){
   $('#view').innerHTML=h;
   pollJobs();
 }
+
+async function diskCancelJob(id){
+  try{const r=await api('/api/job/cancel',{id});toast(r.ok?'已请求取消，等待当前读取结束':r.message,r.ok?'':'err');}
+  catch(e){toast('取消请求失败：'+e,'err');}
+}
+async function diskJobDetails(id){
+  try{
+    const r=await api('/api/job/status',{id});
+    if(!r.ok){toast(r.message,'err');return;}
+    const j=r.data;
+    let h='<h3>任务 '+esc(j.id)+' · '+esc(j.status)+'</h3>';
+    if(j.error)h+='<pre>'+esc(j.error)+'</pre>';
+    h+=j.result?renderData(j.name,j.result):'<div class="hint">尚无结果</div>';
+    if(j.log)h+='<pre>'+esc(j.log.join('\n'))+'</pre>';
+    h+='<button onclick="closeMask()">关闭</button>';
+    $('#modal').innerHTML=h;$('#mask').classList.add('on');
+  }catch(e){toast('任务详情失败：'+e,'err');}
+}
 async function pollJobs(once){
   let res;
   try{ res=await api('/api/job/list',{limit:'30'}); }catch(e){ if(!once)setTimeout(pollJobs,3000); return; }
@@ -1486,6 +1573,8 @@ async function pollJobs(once){
         '<span class="hint">'+esc(j.elapsed)+'s · '+esc(j.id)+'</span></div>'+
         '<div class="bar '+(indet?'indet':'')+'"><i style="width:'+
           (indet?'0':Math.round((j.progress||0)*100))+'%"></i></div>'+
+        '<div class="row"><button onclick="diskJobDetails(\''+esc(j.id)+'\')">结果与报告</button>'+
+        ((j.status==='running'||j.status==='queued')?'<button onclick="diskCancelJob(\''+esc(j.id)+'\')">取消任务</button>':'')+'</div>'+
         (j.error?'<div class="err" style="margin-top:6px">'+esc(j.error)+'</div>':'')+
         (j.log&&j.log.length?'<div class="log">'+esc(j.log.slice(-12).join('\n'))+'</div>':'')+
         '</div>';

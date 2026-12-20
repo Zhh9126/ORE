@@ -289,7 +289,7 @@ class JobManager:
             for k in ("file", "path", "paths", "TARGET", "image"):
                 src.extend(RS.as_paths(job.params.get(k)))
             n = job.name.lower()
-            if n.startswith(("linux.", "scandev", "recoverdev")):
+            if n.startswith(("linux.", "disk.", "scandev", "recoverdev")):
                 engine = "fs"
             elif n.startswith("pg."):
                 engine = "pg"
