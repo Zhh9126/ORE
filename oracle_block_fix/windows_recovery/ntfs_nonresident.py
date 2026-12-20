@@ -66,9 +66,10 @@ def merge_nonresident_attributes(attributes):
     for item in parsed:
         if item['lowest_vcn'] != expected_vcn:
             raise ValueError('nonresident DATA attribute extents overlap or have a VCN gap')
-        if (item['size'], item['initialized'], item['allocated']) != (
-                first['size'], first['initialized'], first['allocated']):
-            raise ValueError('nonresident DATA extent size metadata mismatch')
+        for field in ('size', 'initialized', 'allocated'):
+            value = item[field]
+            if value not in (0, first[field]):
+                raise ValueError('nonresident DATA extent size metadata mismatch')
         for vcn, lcn, count in item['runs']:
             if vcn != expected_vcn or count <= 0:
                 raise ValueError('nonresident DATA mapping-pairs are not contiguous')

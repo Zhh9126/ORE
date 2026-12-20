@@ -134,3 +134,14 @@ class NonresidentTests(unittest.TestCase):
                                ([missing], 'base VCN'), ([base_attr, drift], 'metadata')):
             with self.subTest(message=message), self.assertRaisesRegex(ValueError, message):
                 merge_nonresident_attributes(parts)
+
+
+    def test_merge_accepts_zero_size_fields_on_extension_extents(self):
+        first = attribute(b'\x11\x01\x04\x00', lowest=0, highest=0,
+                          allocated=1536, size=1536, initialized=1536)
+        extension = attribute(b'\x11\x02\x05\x00', lowest=1, highest=2,
+                              allocated=0, size=0, initialized=0)
+        merged = merge_nonresident_attributes([extension, first])
+        self.assertEqual(merged['runs'], [(0, 4, 1), (1, 5, 2)])
+        self.assertEqual((merged['allocated'], merged['size'], merged['initialized']),
+                         (1536, 1536, 1536))
