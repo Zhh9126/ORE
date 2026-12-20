@@ -5,6 +5,7 @@ optional source image enables uncompressed nonresident DATA extraction. This
 module does not locate $MFT in a volume or resolve attribute lists.
 """
 import argparse
+from contextlib import ExitStack
 import json
 import struct
 from pathlib import Path
@@ -101,7 +102,8 @@ def parse_record(raw, *, allow_nonresident=False):
 
 
 def recover_mft(source, outdir, *, record_size=1024, deleted_only=True,
-                volume_image=None, cluster_size=None, volume_offset=0, volume_length=None):
+                volume_image=None, cluster_size=None, volume_offset=0, volume_length=None,
+                records=None, progress=None, cancelled=None):
     """Export supported unnamed streams with generated, collision-safe names."""
     if (not isinstance(record_size, int) or record_size < 512 or
             record_size > 65536 or record_size % 512):
@@ -109,12 +111,16 @@ def recover_mft(source, outdir, *, record_size=1024, deleted_only=True,
     output = Path(outdir)
     output.mkdir(parents=True, exist_ok=True)
     results = []
-    with open(source, 'rb') as stream:
+    with ExitStack() as resources:
+        if records is None:
+            stream = resources.enter_context(open(source, 'rb'))
+            records = iter(lambda: stream.read(record_size), b'')
         index = 0
-        while True:
-            raw = stream.read(record_size)
-            if not raw:
-                break
+        for raw in records:
+            if cancelled is not None and cancelled():
+                raise InterruptedError('NTFS recovery cancelled; completed exports retained')
+            if progress is not None:
+                progress(index)
             entry = {'record': index, 'recovered': False, 'output': '', 'error': ''}
             index += 1
             if len(raw) == record_size and not any(raw):
