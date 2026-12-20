@@ -167,8 +167,14 @@ class Ext4Undelete:
         self.inodes_per_group = self.s_inodes_per_group
         self.inodes_count = self.s_inodes_count
         self.feat_extents = bool(self.feat_incompat & 0x40)
-        # 64bit / gdt_csum enable the 64-byte group descriptor
-        self.big_desc = bool(self.feat_ro_compat & 0x30)
+        # Descriptor layout is selected by INCOMPAT_64BIT, not by the
+        # independent RO_COMPAT checksum features. Legacy checksummed ext4
+        # may still use 32-byte descriptors.
+        self.big_desc = bool(self.feat_incompat & 0x80)
+        if self.big_desc:
+            self.s_blocks_count |= _u32(sb, 0x150) << 32
+            if not 64 <= self.s_desc_size <= self.block_size:
+                raise ValueError("invalid 64bit ext4 group descriptor size")
         self.desc_size = self.s_desc_size if self.big_desc else 32
         # group descriptor table starts right after the superblock block
         self.gdt_block = self.s_first_data_block + 1
@@ -210,9 +216,9 @@ class Ext4Undelete:
         imp_lo = _u32(d, 4)
         itb_lo = _u32(d, 8)
         if self.big_desc and self.desc_size >= 64:
-            bmp_hi = _u16(d, 32)
-            imp_hi = _u16(d, 36)
-            itb_hi = _u16(d, 40)
+            bmp_hi = _u32(d, 32)
+            imp_hi = _u32(d, 36)
+            itb_hi = _u32(d, 40)
         else:
             bmp_hi = imp_hi = itb_hi = 0
         return {
@@ -260,9 +266,11 @@ class Ext4Undelete:
                 ee_block, ee_len, ee_hi, ee_lo = struct.unpack_from(
                     "<IHHI", buf, base)
                 init = True
-                if ee_len & 0x8000:
+                # 32768 itself is initialized; only values above it
+                # encode unwritten extents (length minus 32768).
+                if ee_len > 0x8000:
                     init = False
-                    ee_len &= 0x7FFF
+                    ee_len -= 0x8000
                 phys = (ee_hi << 32) | ee_lo
                 out.append((ee_block, ee_len, phys, init))
             return out

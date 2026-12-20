@@ -1,0 +1,26 @@
+# XFS recovery corrections for delivery
+
+This change addresses recovery from XFS images, not portability of the executable.
+
+The inode core now reads di_nextents at byte 76 and di_forkoff at byte 82, as specified in Linux fs/xfs/libxfs/xfs_format.h. Version 3 inodes with NREXT64 use di_big_nextents at byte 24. Data fork bounds prevent attribute bytes from being treated as file extents.
+
+Filesystem block addresses are AG-encoded. Convert them using sb_agblklog and sb_agblocks before reading image offsets, including internal log locations. Extents are checked against AG and filesystem bounds. Unwritten extents produce zeroes instead of stale physical contents. Truncated reads, log overlaps and realtime files without their separate device return errors instead of reporting successful recovery.
+
+## Completed validation
+
+Eight focused tests pass, including nine scan/export combinations across 1K/4K/64K blocks and inode v2, v3 and v3 NREXT64. These fixtures use non-power-of-two AG sizes so an unconverted address reads deliberately different bytes. Exported files match expected bytes and the source image digest remains unchanged. Negative tests cover truncated data, invalid addresses, attribute fork boundaries, internal log overlap and missing realtime device support.
+
+Tests use constructed on-disk fixtures. They do not certify real mkfs.xfs images, kernel deletion behavior, journal chronology, reflink recovery or every distribution. Existing B-tree traversal needs a separate layout review and real large-file validation before release certification. This change does not establish full B-tree recovery correctness.
+
+Source definitions:
+https://github.com/torvalds/linux/blob/master/fs/xfs/libxfs/xfs_format.h
+
+## Remaining release acceptance work
+
+- Create and preserve actual ext4 and XFS incident images from representative Linux systems, including their mkfs settings.
+- Verify deleted files, sparse files, fragmented files, large B-tree-mapped files and database files against independent reference bytes.
+- Verify CLI and Web scan/export failure states and avoid marking incomplete recovery successful.
+- Exercise partition offsets, LVM and RAID as separate source-layout capabilities.
+- Rebuild and smoke-test the offline artifact from the accepted source commit.
+
+Only tested cases should be presented as supported at delivery. Keep these remaining items visible as acceptance work rather than implied completed features.

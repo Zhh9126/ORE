@@ -39,8 +39,8 @@ XFS_DINODE_FMT_BTREE = 3
 # (crc=1) image, not against memory:
 #   magic u16 @0, mode u16 @2, version u8 @4 (=3 on v5 fs), format u8 @5,
 #   uid u32 @8, gid u32 @12, nlink u32 @16, atime/mtime/ctime 8B @32/40/48,
-#   size u64 @56, nblocks u64 @64, extsize u32 @72, nextents u32 @80,
-#   anextents u16 @84, forkoff u8 @86, aformat u8 @87, dmevmask @88,
+#   size u64 @56, nblocks u64 @64, extsize u32 @72, nextents u32 @76,
+#   anextents u16 @80, forkoff u8 @82, aformat u8 @83, dmevmask @84,
 #   gen @92;  v3 only: crtime @144, di_ino u64 @152, uuid @160..175.
 INO_MODE = 2
 INO_VERSION = 4
@@ -50,8 +50,8 @@ INO_GID = 12
 INO_NLINK = 16
 INO_SIZE = 56
 INO_NBLOCKS = 64
-INO_NEXTENTS = 80
-INO_FORKOFF = 86
+INO_NEXTENTS = 76
+INO_FORKOFF = 82
 # data fork offset in the literal area
 FORK_OFF_V2 = 100
 FORK_OFF_V3 = 176
@@ -85,7 +85,9 @@ class XfsInode:
         self.gid = _be32(raw, INO_GID)
         self.nlink = _be32(raw, INO_NLINK)
         self.size = _be64(raw, INO_SIZE)
-        self.nextents = _be32(raw, INO_NEXTENTS)
+        self.nextents = (_be64(raw, 24) if self.version == 3 and
+                         _be64(raw, 120) & (1 << 4) else
+                         _be32(raw, INO_NEXTENTS))
         self.forkoff = raw[INO_FORKOFF]
         self.gen = _be32(raw, 92)
         if self.version >= 3:
@@ -161,14 +163,30 @@ class XfsUndelete:
         self.sb_sectsize = _be16(sb, 102)
         self.sb_inodesize = _be16(sb, 104)
         self.sb_inopblock = _be16(sb, 106)
+        self.sb_agblklog = sb[124]
+        if (not self.sb_agblocks or not self.sb_agcount or
+                self.sb_agblklog != (self.sb_agblocks - 1).bit_length()):
+            raise ValueError("invalid XFS allocation group geometry")
         self.sb_version = self.sb_versionnum & 0x0F
         self.block_size = self.sb_blocksize
         self.image_size = self.sb_dblocks * self.block_size
         # log region (in fs blocks; sb_logstart==0 -> external device)
-        self.log_first = self.sb_logstart
+        self.log_first = (self._physical_block(self.sb_logstart, self.sb_logblocks)
+                          if self.sb_logstart else 0)
         self.log_nblocks = self.sb_logblocks
 
     # -------------------------------------------------------------- helpers
+    def _physical_block(self, fsblock: int, count: int = 1) -> int:
+        """Convert an AG-encoded XFS fsblock to a linear image block."""
+        ag = fsblock >> self.sb_agblklog
+        block = fsblock & ((1 << self.sb_agblklog) - 1)
+        physical = ag * self.sb_agblocks + block
+        if (count <= 0 or ag >= self.sb_agcount or
+                block + count > self.sb_agblocks or
+                physical + count > self.sb_dblocks):
+            raise ValueError("XFS extent outside allocation group or filesystem")
+        return physical
+
     def read_block(self, block_no: int, count: int = 1) -> bytes:
         self.f.seek(block_no * self.block_size)
         return self.f.read(self.block_size * count)
@@ -178,64 +196,75 @@ class XfsUndelete:
         return self.f.read(n)
 
     def _in_log_region(self, block_no: int, count: int = 1) -> bool:
-        if not self.log_first or not self.log_nblocks:
+        if not self.log_first or not self.log_nblocks or count <= 0:
             return False
-        return (self.log_first <= block_no
-                < self.log_first + self.log_nblocks) or (
-            self.log_first <= block_no + count - 1
-            < self.log_first + self.log_nblocks)
+        return (block_no < self.log_first + self.log_nblocks and
+                block_no + count > self.log_first)
 
     # ------------------------------------------------------------- extents
     def _walk_extents(self, raw: bytes, base: int, fmt: int,
                       depth_level: int = -1) -> List[Tuple[int, int, int]]:
-        """Return [(startoff, startblock, blockcount)] from the data fork.
+        """Walk the inode's four-byte bmdr root, then external BMAP nodes."""
+        if fmt != XFS_DINODE_FMT_BTREE:
+            return []
+        end = base + raw[INO_FORKOFF] * 8 if raw[INO_FORKOFF] else len(raw)
+        if not base + 4 <= end <= len(raw):
+            raise ValueError("invalid XFS B-tree root fork bounds")
+        level, count = struct.unpack_from(">HH", raw, base)
+        capacity = (end - base - 4) // 16  # 8-byte key plus 8-byte pointer
+        if not 1 <= level <= 64 or not 1 <= count <= capacity:
+            raise ValueError("invalid XFS B-tree root level or count")
+        pointers = base + 4 + capacity * 8
+        seen = set()
+        result = []
+        for index in range(count):
+            pointer = _be64(raw, pointers + index * 8)
+            result += self._read_bmbt_child(pointer, level - 1, seen)
+        return result
 
-        fmt 3: fork holds bmbt_rec records directly.
-        fmt 4: fork holds a B+tree root (level>0: keys+ptrs; level 0: recs).
-        """
-        out: List[Tuple[int, int, int]] = []
-        if fmt == XFS_DINODE_FMT_BTREE:
-            # bmbt root: magic "BMB3"(v5)/"BMAP"(v4) @0, level @4, numrecs @6
-            level = _be16(raw, base + 4)
-            numrecs = _be16(raw, base + 6)
-            if level == 0:
-                for i in range(numrecs):
-                    off = base + 8 + i * 16
-                    if off + 16 > len(raw):
-                        break
-                    so, sb, bc, _fl = decode_bmbt_rec(raw[off:off + 16])
-                    out.append((so, sb, bc))
-                return out
-            # internal: all keys first (8 B each), then all ptrs (8 B each)
-            ptr_base = base + 8 + numrecs * 8
-            for i in range(numrecs):
-                ptr = _be64(raw, ptr_base + i * 8)
-                if not ptr:
-                    continue
-                blk = self.read_block(ptr)
-                out += self._walk_bmbt_block(blk)
-            return out
-        return out
+    def _read_bmbt_child(self, pointer: int, level: int, seen: set
+                         ) -> List[Tuple[int, int, int]]:
+        if not pointer or pointer in seen:
+            raise ValueError("null, repeated or cyclic XFS B-tree pointer")
+        seen.add(pointer)
+        block = self._physical_block(pointer)
+        if self._in_log_region(block):
+            raise ValueError("XFS B-tree pointer overlaps internal log")
+        return self._walk_bmbt_block(self.read_block(block), level, seen)
 
-    def _walk_bmbt_block(self, blk: bytes) -> List[Tuple[int, int, int]]:
-        level = _be16(blk, 4)
-        numrecs = _be16(blk, 6)
-        out: List[Tuple[int, int, int]] = []
+    def _walk_bmbt_block(self, blk: bytes, expected_level=None, seen=None
+                         ) -> List[Tuple[int, int, int]]:
+        if len(blk) != self.block_size:
+            raise ValueError("truncated XFS B-tree block")
+        magic = blk[:4]
+        expected_magic = b"BMA3" if self.sb_version == 5 else b"BMAP"
+        if magic != expected_magic:
+            raise ValueError("invalid XFS B-tree block magic")
+        # Long-pointer btree headers include siblings. CRC-enabled v5
+        # headers additionally include block identity, owner and checksum.
+        header = 72 if magic == b"BMA3" else 24
+        level, count = struct.unpack_from(">HH", blk, 4)
+        capacity = (len(blk) - header) // 16
+        if (not 0 <= level < 64 or not 1 <= count <= capacity or
+                (expected_level is not None and level != expected_level)):
+            raise ValueError("invalid XFS B-tree level or record count")
         if level == 0:
-            for i in range(numrecs):
-                off = 8 + i * 16
-                if off + 16 > len(blk):
-                    break
-                so, sb, bc, _fl = decode_bmbt_rec(blk[off:off + 16])
-                out.append((so, sb, bc))
-            return out
-        ptr_base = 8 + numrecs * 8
-        for i in range(numrecs):
-            ptr = _be64(blk, ptr_base + i * 8)
-            if not ptr:
-                continue
-            out += self._walk_bmbt_block(self.read_block(ptr))
-        return out
+            result = []
+            for index in range(count):
+                offset = header + index * 16
+                logical, block, length, flag = decode_bmbt_rec(blk[offset:offset + 16])
+                if not length:
+                    raise ValueError("zero-length XFS B-tree extent")
+                if not flag:
+                    result.append((logical, block, length))
+            return result
+        pointers = header + capacity * 8
+        seen = seen if seen is not None else set()
+        result = []
+        for index in range(count):
+            result += self._read_bmbt_child(_be64(blk, pointers + index * 8),
+                                             level - 1, seen)
+        return result
 
     def inode_extents(self, ino: XfsInode,
                       nextents: Optional[int] = None
@@ -244,13 +273,17 @@ class XfsUndelete:
         n = nextents if nextents is not None else ino.nextents
         if ino.fmt == XFS_DINODE_FMT_EXTENTS:
             base = ino.fork_offset
+            end = base + ino.forkoff * 8 if ino.forkoff else len(ino.raw)
+            if not base <= end <= len(ino.raw) or n < 0 or n * 16 > end - base:
+                raise ValueError("XFS extent count exceeds data fork")
             out: List[Tuple[int, int, int]] = []
             for i in range(n):
                 off = base + i * 16
                 if off + 16 > len(ino.raw):
                     break
                 so, sb, bc, _fl = decode_bmbt_rec(ino.raw[off:off + 16])
-                out.append((so, sb, bc))
+                if not _fl:
+                    out.append((so, sb, bc))
             return out
         if ino.fmt == XFS_DINODE_FMT_BTREE:
             return self._walk_extents(ino.raw, ino.fork_offset,
@@ -262,6 +295,8 @@ class XfsUndelete:
                        nextents: Optional[int] = None,
                        max_size: int = 8 * 1024 * 1024 * 1024) -> bytes:
         """Reconstruct file bytes from an extent map."""
+        if _be16(ino.raw, 90) & 1:
+            raise ValueError("XFS realtime data requires the separate realtime device")
         size = ino.size
         if size <= 0:
             return b""
@@ -273,14 +308,17 @@ class XfsUndelete:
                                  key=lambda e: e[0]):
             if bc <= 0 or sb == 0:
                 continue
-            if self._in_log_region(sb, bc):
-                continue          # never trust extents pointing into the log
+            physical = self._physical_block(sb, bc)
+            if self._in_log_region(physical, bc):
+                raise ValueError("XFS data extent overlaps internal log")
             start = so * bs
             if start >= size:
                 continue
             want = min(bc * bs, size - start)
-            raw = self.read_block(sb, bc)
-            data[start:start + want] = raw[:want]
+            raw = self.read_bytes(physical * bs, want)
+            if len(raw) != want:
+                raise ValueError("truncated XFS data extent")
+            data[start:start + want] = raw
         return bytes(data)
 
     # ------------------------------------------------------------ inode scan
@@ -372,7 +410,7 @@ class XfsUndelete:
                 continue
             nlink = _be32(raw, o + INO_NLINK)
             size = _be64(raw, o + INO_SIZE)
-            nextents = _be32(raw, o + INO_NEXTENTS)
+            nextents = XfsInode(0, raw[o:o + isz]).nextents
             if nlink == 0 or size == 0 or nextents == 0:
                 continue
             if size > (1 << 40):
