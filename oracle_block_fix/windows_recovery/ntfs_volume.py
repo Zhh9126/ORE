@@ -36,13 +36,34 @@ def parse_boot(boot, available):
 
 
 class NtfsVolume:
-    def __init__(self, image, *, offset=0, length=None, allow_mirror=False):
+    def __init__(self, image, *, offset=0, length=None, allow_mirror=False, allow_backup_boot=False):
         if length is None:
             length = os.stat(image).st_size - offset
         self.image, self.offset = image, offset
         self.view = PartitionView(image, offset, length)
         try:
-            self.geometry = parse_boot(self.view.read(512), length)
+            self.boot_source = 'primary'
+            try:
+                self.geometry = parse_boot(self.view.read(512), length)
+            except ValueError:
+                if not allow_backup_boot:
+                    raise
+                candidates = []
+                for sector in (512, 1024, 2048, 4096):
+                    if length < sector:
+                        continue
+                    self.view.seek(length - sector)
+                    try:
+                        candidate = parse_boot(self.view.read(512), length)
+                    except ValueError:
+                        continue
+                    if (candidate['sector_size'] == sector and
+                            candidate['volume_bytes'] in (length, length - sector)):
+                        candidates.append(candidate)
+                if len(candidates) != 1:
+                    raise NtfsError('NTFS backup boot sector missing or ambiguous')
+                self.geometry = candidates[0]
+                self.boot_source = 'backup-read-only' 
             self.limit = self.geometry['volume_bytes']
             self.bootstrap_source = 'MFT'
             self.bootstrap_warning = ''
@@ -124,7 +145,7 @@ class NtfsVolume:
             yield self.read_mft(index * size, size)
 
     def info(self):
-        return dict(self.geometry, record_count=self.record_count,
+        return dict(self.geometry, boot_source=self.boot_source, record_count=self.record_count,
                     bootstrap_source=self.bootstrap_source, bootstrap_warning=self.bootstrap_warning)
 
     def preview(self, *, deleted_only=True, max_records=None):
@@ -143,12 +164,12 @@ class NtfsVolume:
             except (ValueError, OSError) as exc:
                 yield {'record': index, 'error': str(exc)}
 
-    def recover(self, outdir, *, deleted_only=True, max_records=None, progress=None, cancelled=None):
+    def recover(self, outdir, *, deleted_only=True, max_records=None, progress=None, cancelled=None, predicate=None, on_result=None):
         return recover_mft(None, outdir, record_size=self.geometry['record_size'],
                            deleted_only=deleted_only, records=self.records(max_records),
                            volume_image=self.image, cluster_size=self.geometry['cluster_size'],
                            volume_offset=self.offset, volume_length=self.limit,
-                           progress=progress, cancelled=cancelled)
+                           progress=progress, cancelled=cancelled, predicate=predicate, on_result=on_result)
 
 
 def main():
@@ -159,6 +180,7 @@ def main():
     parser.add_argument('--length', type=int)
     parser.add_argument('--include-active', action='store_true')
     parser.add_argument('--allow-mft-mirror', action='store_true')
+    parser.add_argument('--allow-backup-boot', action='store_true')
     parser.add_argument('--max-records', type=int)
     parser.add_argument('--info-only', action='store_true')
     parser.add_argument('--list-only', action='store_true')
@@ -167,7 +189,7 @@ def main():
         parser.error('outdir is required for recovery')
     try:
         with NtfsVolume(args.image, offset=args.offset, length=args.length,
-                        allow_mirror=args.allow_mft_mirror) as volume:
+                        allow_mirror=args.allow_mft_mirror, allow_backup_boot=args.allow_backup_boot) as volume:
             result = {'volume': volume.info(),
                       'limited_scan': args.max_records is not None and args.max_records < volume.record_count}
             if args.info_only:

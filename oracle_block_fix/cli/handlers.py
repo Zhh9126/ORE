@@ -4241,3 +4241,22 @@ def cmd_mcp(args) -> int:
     if getattr(args, "verbose", False):
         argv.append("--verbose")
     return mcp_main(argv)
+
+
+def cmd_diskrecover(args) -> int:
+    """Unified partition discovery, preview, recovery and report verification."""
+    import json
+    from disk_recovery.workflow import execute
+    keys = ("OUT", "PARTITION", "SECTOR", "IDS", "NAME", "DB_ONLY", "ALL",
+            "BACKUP_BOOT", "MFT_MIRROR", "MAX_RECORDS")
+    try:
+        params = parse_kwargs(getattr(args, "kwargs", None), keys)
+        params["file"] = args.file
+        result = execute(args.mode, params)
+        print(json.dumps(result, ensure_ascii=True, indent=2))
+        if result.get("status") == "cancelled":
+            return 130
+        return C.EXIT_IO if result.get("status") in ("error", "partial", "unverified") else C.EXIT_OK
+    except (ValueError, OSError) as exc:
+        print(json.dumps({"status": "error", "error": str(exc)}))
+        return C.EXIT_IO

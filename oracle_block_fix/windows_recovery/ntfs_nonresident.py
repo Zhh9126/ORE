@@ -1,5 +1,6 @@
 """Read uncompressed NTFS nonresident DATA from a bounded image partition."""
 import os
+import hashlib
 import struct
 from pathlib import Path
 from linux_recovery.partition_view import PartitionView
@@ -49,7 +50,7 @@ def parse_attribute(raw):
     raise ValueError('mapping-pairs terminator missing')
 
 
-def export_stream(image, target, spec, *, cluster_size, offset=0, length=None):
+def export_stream(image, target, spec, *, cluster_size, offset=0, length=None, integrity=None, cancelled=None):
     """Stream initialized bytes, leaving sparse/uninitialized regions zeroed.
 
     Geometry must come from the source NTFS volume. No boot-sector discovery
@@ -71,27 +72,46 @@ def export_stream(image, target, spec, *, cluster_size, offset=0, length=None):
             coverage += count
         if spec['size'] > coverage * cluster_size or not 0 <= spec['initialized'] <= spec['size']:
             raise ValueError('DATA size exceeds mapping-pairs coverage')
+        digest = hashlib.sha256()
+        zeroes = bytes(1024 * 1024)
+        def hash_zeroes(count):
+            while count:
+                n = min(count, len(zeroes))
+                digest.update(zeroes[:n])
+                count -= n
         created = False
         try:
             with target.open('xb') as dest:
                 created = True
                 for vcn, lcn, count in spec['runs']:
                     position = vcn * cluster_size
-                    end = min(position + count * cluster_size, spec['size'], spec['initialized'])
+                    logical_end = min(position + count * cluster_size, spec['size'])
+                    if position >= logical_end:
+                        break
+                    end = min(logical_end, spec['initialized'])
                     if lcn is None or position >= end:
+                        hash_zeroes(logical_end - position)
                         continue
                     view.seek(lcn * cluster_size)
                     dest.seek(position)
                     while position < end:
+                        if cancelled is not None and cancelled():
+                            raise InterruptedError('NTFS export cancelled')
                         chunk = view.read(min(1024 * 1024, end - position))
                         if not chunk:
                             raise OSError('truncated NTFS DATA run')
                         if dest.write(chunk) != len(chunk):
                             raise OSError('short NTFS recovery output write')
+                        digest.update(chunk)
                         position += len(chunk)
+                    hash_zeroes(logical_end - position)
                 dest.truncate(spec['size'])
                 dest.flush()
                 os.fsync(dest.fileno())
+            from disk_recovery.integrity import verify_export
+            verified = verify_export(target, digest.hexdigest(), spec['size'])
+            if integrity is not None:
+                integrity.update(verified)
         except Exception:
             if created:
                 target.unlink(missing_ok=True)
