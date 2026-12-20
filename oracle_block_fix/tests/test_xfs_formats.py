@@ -296,7 +296,7 @@ class XfsExtendedInodeSizeTests(unittest.TestCase):
                 self.assertEqual(Path(hits[0]["output"]).read_bytes(), b"R" * 4096)
     def test_extended_inode_attribute_fork_boundary(self):
         raw = inode(bs=4096, inode_size=2048)
-        raw[82] = 10
+        raw[82] = 2
         struct.pack_into(">I", raw, 76, 2)
         with self.assertRaisesRegex(ValueError, "inline data fork"):
             validate_inode_candidate(raw, 2048)
