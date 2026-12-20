@@ -12,10 +12,12 @@ class AttributeListError(NtfsError):
     """Malformed or unsupported NTFS ATTRIBUTE_LIST data."""
 
 
-def parse_attribute_list(value):
+def parse_attribute_list(value, *, max_entries=100000):
     """Parse a resident ATTRIBUTE_LIST value into validated references."""
     if not isinstance(value, (bytes, bytearray, memoryview)):
         raise AttributeListError("ATTRIBUTE_LIST value must be bytes-like")
+    if not isinstance(max_entries, int) or isinstance(max_entries, bool) or max_entries < 0:
+        raise AttributeListError("max_entries must be a non-negative integer")
     data = memoryview(value)
     entries, offset = [], 0
     while offset < len(data):
@@ -25,6 +27,8 @@ def parse_attribute_list(value):
             raise AttributeListError("truncated ATTRIBUTE_LIST entry header")
         kind = struct.unpack_from("<I", data, offset)[0]
         if kind == 0xFFFFFFFF:
+            if any(data[offset:]):
+                raise AttributeListError("non-zero bytes after ATTRIBUTE_LIST terminator")
             break
         length = struct.unpack_from("<H", data, offset + 4)[0]
         name_length, name_offset = struct.unpack_from("<BB", data, offset + 6)
@@ -33,8 +37,12 @@ def parse_attribute_list(value):
         attr_id = struct.unpack_from("<H", data, offset + 24)[0]
         if length < 26 or length % 8 or offset + length > len(data):
             raise AttributeListError("invalid ATTRIBUTE_LIST entry length")
-        if name_length and (name_offset < 26 or name_offset + name_length * 2 > length):
-            raise AttributeListError("invalid ATTRIBUTE_LIST name bounds")
+        if name_length and (
+                name_offset < 26 or name_offset % 2 or
+                name_offset + name_length * 2 > length):
+            raise AttributeListError("invalid ATTRIBUTE_LIST name bounds or alignment")
+        if len(entries) >= max_entries:
+            raise AttributeListError("ATTRIBUTE_LIST entry count exceeds configured limit")
         raw_name = bytes(data[offset + name_offset:offset + name_offset + name_length * 2]) if name_length else b""
         try:
             name = raw_name.decode("utf-16-le")
@@ -87,14 +95,26 @@ def resolve_attribute_list(value, *, base_record_number, base_sequence,
         raise AttributeListError("invalid base sequence number")
     if not isinstance(extension_records, dict):
         raise AttributeListError("extension_records must map record numbers to raw FILE records")
+    if len(extension_records) > 100000:
+        raise AttributeListError("extension record count exceeds configured limit")
     entries = parse_attribute_list(value)
     resolved, unresolved = [], []
     expected_base_ref = (base_sequence << 48) | base_record_number
+    seen_references = set()
     for entry in entries:
+        identity = (entry["type"], entry["name"], entry["lowest_vcn"],
+                    entry["file_reference"], entry["attribute_id"])
+        if identity in seen_references:
+            unresolved.append(dict(entry, reason="duplicate-attribute-list-reference"))
+            continue
+        seen_references.add(identity)
         number = entry["record_number"]
         if number == base_record_number:
-            resolved.append(dict(entry, source="base-record", verified=False,
-                                 note="base record bytes are supplied separately"))
+            if entry["sequence_number"] != base_sequence:
+                unresolved.append(dict(entry, reason="base-sequence-number-mismatch"))
+            else:
+                resolved.append(dict(entry, source="base-record", verified=False,
+                                     note="base record bytes are supplied separately"))
             continue
         raw = extension_records.get(number)
         if raw is None:
@@ -134,6 +154,7 @@ def resolve_attribute_list(value, *, base_record_number, base_sequence,
             item.get("verified", item.get("source") == "base-record")
             for item in resolved),
         "export_authorized": False,
+        "limits": {"max_entries": 100000, "max_extension_records": 100000},
         "limitations": [
             "Only resident ATTRIBUTE_LIST values are parsed.",
             "The caller must provide a trustworthy base record number and sequence.",
