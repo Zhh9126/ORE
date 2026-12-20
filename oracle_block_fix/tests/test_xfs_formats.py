@@ -13,8 +13,8 @@ def extent(logical, block, count=1, unwritten=False):
                        ((block & ((1 << 43) - 1)) << 21) | count)
 
 
-def inode(version=3, unwritten=False, large=False, bs=1024):
-    raw = bytearray(512)
+def inode(version=3, unwritten=False, large=False, bs=1024, inode_size=512):
+    raw = bytearray(inode_size)
     struct.pack_into('>HHBB', raw, 0, 0x494e, 0x8180, version, 2)
     struct.pack_into('>I', raw, 16, 1)
     struct.pack_into('>Q', raw, 56, bs)
@@ -31,13 +31,13 @@ def inode(version=3, unwritten=False, large=False, bs=1024):
     return raw
 
 
-def image(bs=1024, version=3, unwritten=False, large=False):
+def image(bs=1024, version=3, unwritten=False, large=False, inode_size=512):
     raw = bytearray(30 * bs)
     struct.pack_into('>IIQ', raw, 0, 0x58465342, bs, 30)
     struct.pack_into('>II', raw, 84, 10, 3)  # AG lengths are not powers of 2
-    struct.pack_into('>HHHH', raw, 100, 5 if version == 3 else 4, 512, 512, bs // 512)
+    struct.pack_into('>HHHH', raw, 100, 5 if version == 3 else 4, 512, inode_size, bs // inode_size)
     raw[124] = 4
-    raw[2 * bs:2 * bs + 512] = inode(version, unwritten, large, bs)
+    raw[2 * bs:2 * bs + inode_size] = inode(version, unwritten, large, bs, inode_size)
     raw[13 * bs:14 * bs] = b'R' * bs  # correct AG1+3 linear location
     raw[19 * bs:20 * bs] = b'X' * bs  # wrong unconverted location
     return raw
@@ -250,3 +250,77 @@ class XfsInodeCandidateValidationTests(unittest.TestCase):
             validate_inode_candidate(raw[:-1], len(raw))
         with self.assertRaisesRegex(ValueError, "inode buffer"):
             validate_inode_candidate(raw, 256)
+
+
+class XfsExtendedInodeSizeTests(unittest.TestCase):
+    def test_candidate_accepts_1024_and_2048_byte_v5_inodes(self):
+        for size in (1024, 2048):
+            with self.subTest(inode_size=size):
+                raw = inode(bs=4096, inode_size=size)
+                validate_inode_candidate(raw, size)
+    def test_candidate_rejects_unsupported_inode_size(self):
+        raw = inode(bs=4096, inode_size=1024)
+        with self.assertRaisesRegex(ValueError, "inode buffer"):
+            validate_inode_candidate(raw, 768)
+    def test_v5_superblock_accepts_extended_inode_sizes(self):
+        for size in (1024, 2048):
+            with self.subTest(inode_size=size):
+                reader, _, _ = XfsFormatTests().open_image(image(bs=4096, inode_size=size))
+                self.assertEqual(reader.sb_inodesize, size)
+    def test_v4_superblock_accepts_extended_inode_sizes(self):
+        for size in (1024, 2048):
+            with self.subTest(inode_size=size):
+                reader, _, _ = XfsFormatTests().open_image(
+                    image(bs=4096, version=2, inode_size=size))
+                self.assertEqual(reader.sb_inodesize, size)
+
+    def test_v5_superblock_rejects_256_byte_inodes(self):
+        raw = image(bs=4096, inode_size=256)
+        tmp = tempfile.TemporaryDirectory()
+        path = Path(tmp.name) / "v5-small-inode.img"
+        path.write_bytes(raw)
+        with self.assertRaisesRegex(ValueError, "v5 inode size"):
+            XfsUndelete(str(path))
+        tmp.cleanup()
+
+    def test_superblock_rejects_inode_larger_than_half_block(self):
+        raw = image(bs=2048, inode_size=2048)
+        tmp = tempfile.TemporaryDirectory()
+        path = Path(tmp.name) / "inode-too-large.img"
+        path.write_bytes(raw)
+        with self.assertRaisesRegex(ValueError, "inode size"):
+            XfsUndelete(str(path))
+        tmp.cleanup()
+    def test_superblock_rejects_inopblock_mismatch(self):
+        raw = image(bs=4096, inode_size=1024)
+        struct.pack_into(">H", raw, 106, 2)
+        tmp = tempfile.TemporaryDirectory()
+        path = Path(tmp.name) / "bad-inopblock.img"
+        path.write_bytes(raw)
+        with self.assertRaisesRegex(ValueError, "inode size"):
+            XfsUndelete(str(path))
+        tmp.cleanup()
+    def test_scan_exports_files_with_1024_and_2048_byte_inodes(self):
+        for size in (1024, 2048):
+            with self.subTest(inode_size=size):
+                reader, _, out = XfsFormatTests().open_image(image(bs=4096, inode_size=size))
+                results = reader.scan(str(out))
+                hits = [item for item in results if item["recovered"]]
+                self.assertEqual(len(hits), 1, results)
+                self.assertEqual(Path(hits[0]["output"]).read_bytes(), b"R" * 4096)
+    def test_extended_inode_attribute_fork_boundary(self):
+        raw = inode(bs=4096, inode_size=2048)
+        raw[82] = 2
+        struct.pack_into(">I", raw, 76, 2)
+        with self.assertRaisesRegex(ValueError, "inline data fork"):
+            validate_inode_candidate(raw, 2048)
+    def test_extended_inode_local_payload_bounds(self):
+        raw = inode(bs=4096, inode_size=1024)
+        raw[5] = 1
+        struct.pack_into(">Q", raw, 56, 800)
+        validate_inode_candidate(raw, 1024)
+    def test_extended_inode_btree_root_capacity(self):
+        raw = inode(bs=4096, inode_size=2048)
+        raw[5] = 3
+        struct.pack_into(">HH", raw, 176, 1, 1)
+        validate_inode_candidate(raw, 2048)

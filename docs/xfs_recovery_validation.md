@@ -38,3 +38,10 @@ These checks are parser-safety guards, not a claim that every XFS feature or ker
 The inode scanner and internal-log miner share one candidate validator. It checks the exact inode-size buffer, magic, supported v2/v3 core version, fork format, mode/link-count consistency, declared recovery-size limit, attribute-fork split, inline extent count, local-fork payload bound and inline B-tree root geometry. Malformed candidates are skipped rather than promoted into a recovery result.
 
 The focused tests use synthetic inode fixtures. They do not verify v5 inode CRCs, external BMAP node owner/CRC identity, real-world kernel-version coverage, or deleted-file recovery from incident images. Such cases remain unverified; the validator is a structural admission gate, not a format compatibility certification.
+
+
+## Extended XFS inode-size handling
+
+The reader accepts 256, 512, 1024 and 2048-byte inode records when the superblock geometry is internally consistent. Extended 1024/2048-byte inode records are accepted for v4 and v5 when block geometry permits them. The inode size cannot exceed half the filesystem block size; v5 requires at least 512-byte inodes, while v4 may use 256-byte inodes. The superblock's inodes-per-block value must exactly match block-size / inode-size. Candidate validation and disk scanning use the declared inode size rather than assuming a 512-byte record.
+
+Synthetic fixtures cover v5 1024/2048-byte inode candidates and scan/export, v4/v5 minimum-size rules, half-block size limit, invalid inodes-per-block geometry, attribute/local fork bounds and B-tree root capacity. These tests do not certify mkfs.xfs output across kernel releases or real incident images. XFS v5 inode CRC and BMAP node CRC/owner validation remain separate unverified work.
