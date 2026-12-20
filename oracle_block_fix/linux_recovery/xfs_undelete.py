@@ -127,9 +127,15 @@ def decode_bmbt_rec(rec: bytes) -> Tuple[int, int, int, int]:
 class XfsUndelete:
     """Read-only XFS image scanner / recovery engine."""
 
-    def __init__(self, image: str):
+    def __init__(self, image: str, *, offset: int = 0, length=None):
         self.path = image
-        self.f = open(image, "rb")
+        if length is None:
+            if offset != 0:
+                raise ValueError("partition offset requires length")
+            self.f = open(image, "rb")
+        else:
+            from linux_recovery.partition_view import PartitionView
+            self.f = PartitionView(image, offset, length)
         try:
             self._read_superblock()
         except Exception:
