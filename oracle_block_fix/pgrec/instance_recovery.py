@@ -217,6 +217,9 @@ def _ensure_pg_ctl_matches(target, executable):
     if not version_file.is_file():
         raise TimelineError("recovery target is missing PG_VERSION")
     expected = version_file.read_text(encoding="ascii").strip()
+    expected_major = int(expected.split(".", 1)[0])
+    if expected_major < 12:
+        raise TimelineError("native recovery.signal workflow requires PostgreSQL 12 or later")
     completed = subprocess.run([executable, "--version"], capture_output=True,
                                text=True, timeout=30, check=False)
     if completed.returncode != 0:
@@ -226,8 +229,8 @@ def _ensure_pg_ctl_matches(target, executable):
     if not match:
         raise TimelineError("cannot parse pg_ctl version output")
     actual = match.group(1) + ("." + match.group(2) if match.group(1) == "9" and match.group(2) else "")
-    expected_major = expected if expected.startswith("9.") else expected.split(".", 1)[0]
-    if actual != expected_major:
+    expected_major_text = expected if expected.startswith("9.") else expected.split(".", 1)[0]
+    if actual != expected_major_text:
         raise TimelineError("pg_ctl major version does not match the base backup PG_VERSION")
 
 
