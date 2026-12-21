@@ -73,7 +73,7 @@ class XfsRefcountTests(unittest.TestCase):
         raw[64:80] = UUID
         struct.pack_into('>II', raw, 88, 5, 1)
         struct.pack_into('>II', raw, 24, 7, 0)
-        struct.pack_into('>I', raw, 32, 2)
+        struct.pack_into('>I', raw, 36, 2)
         parsed = parse_agf(seal(raw, 216), agno=0, expected_uuid=UUID,
                            sector_size=512, expected_length=100)
         self.assertEqual(parsed['rmap_root'], 7)
