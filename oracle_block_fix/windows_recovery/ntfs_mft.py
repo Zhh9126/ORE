@@ -208,6 +208,10 @@ def parse_record(raw, *, allow_nonresident=False, extension_records=None,
                                 index_result, bitmap_value,
                                 index_record_size=index_record_size,
                                 cluster_size=cluster_size or 1)
+                        elif not index_result.get('index_block_vcns'):
+                            index_result['bitmap_verified'] = True
+                            index_result['bitmap'] = {'verified': True, 'required': False,
+                                                      'allocated_vcns': [], 'referenced_vcns': []}
                         else:
                             index_result['bitmap_verified'] = False
                             index_result['verified'] = False
