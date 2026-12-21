@@ -11,6 +11,6 @@ extents. Recovery results identify shared physical ranges and their reference
 counts. This uses the v5 read-only-compatible REFLINK feature bit and per-allocation-group reference-count B+Trees. If any allocation-group refcount tree fails validation, the inventory
 is marked incomplete and shared-range annotations are withheld.
 
-This is metadata validation and shared-range identification, not a reflink
-reconstruction of missing inode forks, rmap-based owner enumeration or
-copy-on-write replay. Realtime-device files remain unsupported.
+RMAPBT-enabled filesystems additionally validate the AGF reverse-map root and walk RMA3 trees, checking CRC32C, UUID, block identity, AG owner, record bounds, logical offsets, child separator keys and sibling continuity. Per-inode audits distinguish shared data ranges from COW staging ranges and compare data-fork physical ownership with rmap records.
+
+This is metadata validation and shared-range identification, not a reflink reconstruction of missing inode forks or copy-on-write replay. Owner checks are reported as metadata evidence and still require validation against real damaged-device images. Realtime-device files remain unsupported.
