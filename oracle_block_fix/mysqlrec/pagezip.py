@@ -22,7 +22,8 @@ PAGE_ZIP_DIR_SLOT_SIZE = 2
 PAGE_ZIP_DIR_SLOT_MASK = 0x3FFF
 PAGE_ZIP_DIR_SLOT_OWNED = 0x4000
 PAGE_ZIP_DIR_SLOT_DEL = 0x8000
-PAGE_ZIP_START_MIN = 125
+PAGE_ZIP_START = 120
+PAGE_ZIP_START_MIN = PAGE_ZIP_START + 5
 
 
 def _decode_field_descriptor(prefix: bytes, *, leaf: bool) -> dict:
@@ -190,7 +191,7 @@ def decode_page_zip_frame(raw: bytes, *, logical_page_size: int = 16384,
     if not payload:
         raise PageZipError("Page-Zip compressed payload is empty")
     decoder = zlib.decompressobj(wbits=logical_page_size.bit_length() - 1)
-    limit = max_output if max_output is not None else logical_page_size - PAGE_ZIP_START_MIN
+    limit = max_output if max_output is not None else logical_page_size - PAGE_ZIP_START
     if isinstance(limit, bool) or not isinstance(limit, int) or limit <= 0 or limit > logical_page_size:
         raise PageZipError("invalid Page-Zip decompression output limit")
     try:
