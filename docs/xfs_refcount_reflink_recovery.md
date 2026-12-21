@@ -8,7 +8,7 @@ ranges, reference counts and sibling continuity.
 
 Verified refcount records are intersected with each recovered inode's BMAP
 extents. Recovery results identify shared physical ranges and their reference
-counts. If any allocation-group refcount tree fails validation, the inventory
+counts. This uses the v5 read-only-compatible REFLINK feature bit and per-allocation-group reference-count B+Trees. If any allocation-group refcount tree fails validation, the inventory
 is marked incomplete and shared-range annotations are withheld.
 
 This is metadata validation and shared-range identification, not a reflink
