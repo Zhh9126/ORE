@@ -609,7 +609,8 @@ class XfsUndelete:
     def scan_refcount_btrees(self, *, strict=False):
         """Validate every AG refcount tree on reflink-enabled v5 filesystems."""
         if not self.reflink_enabled:
-            return {'enabled': False, 'verified': True, 'records': [], 'errors': [], 'rmap_enabled': self.rmap_enabled, 'rmap_verified': not self.rmap_enabled, 'rmap_records': [], 'rmap_errors': []}
+            rmap_enabled = getattr(self, 'rmap_enabled', False)
+            return {'enabled': False, 'verified': True, 'records': [], 'errors': [], 'rmap_enabled': rmap_enabled, 'rmap_verified': not rmap_enabled, 'rmap_records': [], 'rmap_errors': []}
         from linux_recovery.xfs_refcount import parse_agf, walk_refcount_tree
         records, errors = [], []
         rmap_records, rmap_errors = [], []
@@ -622,9 +623,9 @@ class XfsUndelete:
                 agf = parse_agf(agf_raw, agno=agno, expected_uuid=self.sb_uuid,
                                 sector_size=self.sb_sectsize,
                                 expected_length=expected_length)
-                if self.rmap_enabled and not agf.get('rmap_levels', 0):
+                if getattr(self, 'rmap_enabled', False) and not agf.get('rmap_levels', 0):
                     rmap_errors.append({'agno': agno, 'reason': 'AGF rmap root is missing'})
-                if self.rmap_enabled and agf.get('rmap_levels', 0):
+                if getattr(self, 'rmap_enabled', False) and agf.get('rmap_levels', 0):
                     from linux_recovery.xfs_rmap import walk_rmap_tree
                     try:
                         rmap_records.extend(walk_rmap_tree(
@@ -651,8 +652,8 @@ class XfsUndelete:
                     raise
         return {'enabled': self.reflink_enabled, 'verified': not errors,
                 'records': records, 'errors': errors,
-                'rmap_enabled': self.rmap_enabled,
-                'rmap_verified': self.rmap_enabled and not rmap_errors,
+                'rmap_enabled': getattr(self, 'rmap_enabled', False),
+                'rmap_verified': getattr(self, 'rmap_enabled', False) and not rmap_errors,
                 'rmap_records': rmap_records, 'rmap_errors': rmap_errors,
                 'allocation_groups_checked': self.sb_agcount}
 
