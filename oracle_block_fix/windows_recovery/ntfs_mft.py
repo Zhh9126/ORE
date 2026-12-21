@@ -55,6 +55,8 @@ def parse_record(raw, *, allow_nonresident=False, extension_records=None,
     attribute_list_raw = None
     names = []
     named_streams = []
+    index_root_value = None
+    index_allocation_raw = None
     offset = first
     while offset + 4 <= used:
         kind = struct.unpack_from('<I', record, offset)[0]
@@ -97,6 +99,27 @@ def parse_record(raw, *, allow_nonresident=False, extension_records=None,
                 result['name'] = min(names, key=lambda pair: pair[0])[1]
             result['metadata']['hard_links'] = list(result['metadata']['file_names'])
             result['named_streams'] = named_streams
+            if index_root_value is not None:
+                allocation_value = b''
+                if index_allocation_raw is not None:
+                    if volume_image is None or cluster_size is None:
+                        raise NtfsError('INDEX_ALLOCATION requires source volume image and cluster size')
+                    from .ntfs_nonresident import read_nonresident_value
+                    try:
+                        allocation_value = read_nonresident_value(
+                            volume_image, index_allocation_raw, cluster_size=cluster_size,
+                            offset=volume_offset, length=volume_length,
+                            max_bytes=512 * 1024 * 1024)
+                    except (ValueError, OSError) as exc:
+                        raise NtfsError('INDEX_ALLOCATION read failed: ' + str(exc)) from exc
+                from .ntfs_index import NtfsIndexError, reconstruct_directory_index
+                try:
+                    index_record_size = struct.unpack_from('<I', index_root_value, 8)[0]
+                    result['metadata']['directory_index'] = reconstruct_directory_index(
+                        index_root_value, allocation_value,
+                        index_record_size=index_record_size, cluster_size=cluster_size or 1)
+                except (NtfsIndexError, ValueError, struct.error) as exc:
+                    raise NtfsError('directory index reconstruction failed: ' + str(exc)) from exc
             return result
         if offset + 16 > used:
             raise NtfsError('truncated attribute header')
@@ -182,6 +205,14 @@ def parse_record(raw, *, allow_nonresident=False, extension_records=None,
                     'real_size': struct.unpack_from('<Q', value, 48)[0],
                     'file_attributes': struct.unpack_from('<I', value, 56)[0],
                 })
+            if kind == 0x90 and name_length == 0 and form == 0:
+                if index_root_value is not None:
+                    raise NtfsError('ambiguous INDEX_ROOT attributes')
+                index_root_value = value
+            if kind == 0xA0 and name_length == 0 and form == 1:
+                if index_allocation_raw is not None:
+                    raise NtfsError('multiple INDEX_ALLOCATION extents require ATTRIBUTE_LIST assembly')
+                index_allocation_raw = record[offset:offset + length]
             if kind == 0x80 and name_length == 0:
                 if data is not None or stream is not None:
                     raise NtfsError('ambiguous unnamed DATA attributes')
