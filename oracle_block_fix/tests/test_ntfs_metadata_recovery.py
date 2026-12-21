@@ -1,7 +1,9 @@
 import struct
+import tempfile
 import unittest
+from pathlib import Path
 
-from windows_recovery.ntfs_mft import parse_record
+from windows_recovery.ntfs_mft import parse_record, recover_mft
 
 
 def resident_attr(kind, value, attr_id):
@@ -43,12 +45,39 @@ class NtfsMetadataRecoveryTests(unittest.TestCase):
         raw = make_file_record(
             resident_attr(0x10, bytes(standard), 1) +
             resident_attr(0x30, bytes(name), 2) +
+            resident_attr(0x80, b"database", 3) +
             b"\xff\xff\xff\xff")
         parsed = parse_record(raw)
         self.assertEqual(parsed["metadata"]["standard_information"]["created_filetime"], 1)
         self.assertEqual(parsed["metadata"]["standard_information"]["file_attributes"], 0x20)
         self.assertEqual(parsed["metadata"]["file_names"][0]["name"], "db01")
         self.assertEqual(parsed["metadata"]["file_names"][0]["real_size"], 2048)
+
+    def test_full_mft_export_writes_metadata_and_acceptance_report(self):
+        import json
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            standard = bytearray(36)
+            struct.pack_into("<QQQQI", standard, 0, 1, 2, 3, 4, 0x20)
+            name = bytearray(68)
+            name[64] = 1
+            name[65] = 1
+            name[66:68] = "x".encode("utf-16-le")
+            raw = make_file_record(
+                resident_attr(0x10, bytes(standard), 1) +
+                resident_attr(0x30, bytes(name), 2) +
+                resident_attr(0x80, b"database", 3) +
+                b"\xff\xff\xff\xff")
+            report_path = root / "acceptance.json"
+            result = recover_mft(
+                None, root / "out", record_size=1024, deleted_only=False,
+                records=[raw], report_path=str(report_path))
+            self.assertEqual(len(result), 1)
+            self.assertTrue(result[0]["recovered"], result)
+            self.assertEqual(result[0]["metadata"]["file_names"][0]["name"], "x")
+            report = json.loads(report_path.read_text())
+            self.assertEqual(report["outputs_recovered"], 1)
+            self.assertTrue(report["files"][0]["integrity_verified")
 
 
 if __name__ == "__main__":
