@@ -244,3 +244,26 @@ def stop_recovery_instance(target_dir, *, pg_ctl="pg_ctl", timeout=60):
                             (completed.stderr or completed.stdout or "pg_ctl returned non-zero"))
     return {"target_data_directory": str(target), "server_stopped": True,
             "output": completed.stdout.strip()}
+
+
+
+def write_instance_recovery_report(path, instance_result, *, source_backup,
+                                   data_validation=None):
+    """Write PostgreSQL native replay and optional table-level acceptance."""
+    if not isinstance(instance_result, dict):
+        raise TimelineError("instance recovery result must be a mapping")
+    from disk_recovery.recovery_report import build_recovery_report, write_recovery_report
+    report = build_recovery_report(
+        "postgresql-native-wal-replay", source_backup, [],
+        records_seen=instance_result.get("wal_records_replayed"),
+        data_validation=data_validation)
+    report["instance_recovery"] = {
+        "target_data_directory": instance_result.get("target_data_directory"),
+        "server_started": bool(instance_result.get("server_started")),
+        "server_stopped": bool(instance_result.get("server_stopped")),
+        "wal_replay_engine": instance_result.get("wal_replay_engine", "postgresql-native"),
+        "promoted": bool(instance_result.get("promoted", False)),
+        "log_file": instance_result.get("log_file"),
+    }
+    write_recovery_report(path, report)
+    return report
