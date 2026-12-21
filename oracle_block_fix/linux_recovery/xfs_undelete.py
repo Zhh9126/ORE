@@ -476,7 +476,8 @@ class XfsUndelete:
     # --------------------------------------------------------- file content
     def read_file_data(self, ino: XfsInode,
                        nextents: Optional[int] = None,
-                       max_size: int = 8 * 1024 * 1024 * 1024) -> bytes:
+                       max_size: int = 8 * 1024 * 1024 * 1024,
+                       refcount_inventory=None) -> bytes:
         """Reconstruct file bytes from an extent map."""
         if _be16(ino.raw, 90) & 1:
             raise ValueError("XFS realtime data requires the separate realtime device")
@@ -502,6 +503,17 @@ class XfsUndelete:
             previous_end = so + bc
             if so * bs >= size or sb == 0:
                 continue
+            if refcount_inventory is not None:
+                agno = sb >> self.sb_agblklog
+                agbno = sb & ((1 << self.sb_agblklog) - 1)
+                extent_end = agbno + bc
+                for cow_record in refcount_inventory.get("records", []):
+                    if cow_record.get("agno") != agno or not cow_record.get("cow_staging"):
+                        continue
+                    cow_start = cow_record["startblock"]
+                    cow_end = cow_start + cow_record["blockcount"]
+                    if max(agbno, cow_start) < min(extent_end, cow_end):
+                        raise ValueError("inode BMAP extent overlaps XFS COW staging; staging blocks are not recoverable file data")
             physical = self._physical_block(sb, bc)
             if self._in_log_region(physical, bc):
                 raise ValueError("XFS data extent overlaps internal log")
@@ -802,7 +814,7 @@ class XfsUndelete:
         for ino in live:
             name = out / ("rec_%d.bin" % (ino.ino or ino.offset))
             try:
-                data = self.read_file_data(ino)
+                data = self.read_file_data(ino, refcount_inventory=refcount_inventory)
                 from disk_recovery.integrity import write_verified
                 integrity = write_verified(name, data)
                 ok, err = True, ""
@@ -836,7 +848,7 @@ class XfsUndelete:
                 continue
             name = out / ("rec_log_%d.bin" % lino.ino)
             try:
-                data = self.read_file_data(lino)
+                data = self.read_file_data(lino, refcount_inventory=refcount_inventory)
                 # freed extents may be zeroed/overwritten; a file whose
                 # content came back all-zero carries no information
                 if data and not all(c == 0 for c in data):
