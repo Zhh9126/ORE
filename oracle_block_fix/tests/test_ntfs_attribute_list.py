@@ -6,7 +6,6 @@ from windows_recovery.ntfs_attribute_list import (
     AttributeListError, parse_attribute_list, resolve_attribute_list,
     resolve_nonresident_data_stream,
 )
-)
 
 
 def make_record(number, sequence=3, base_ref=0, attrs=b""):
