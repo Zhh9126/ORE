@@ -184,13 +184,18 @@ def build_unified_acceptance_report(engine_reports, database_validations):
     for name in required_databases:
         result = database_validations.get(name)
         total = result.get("tables_total", 0) if isinstance(result, dict) else 0
+        passed_count = result.get("tables_passed", 0) if isinstance(result, dict) else 0
         failed = result.get("tables_failed", 0) if isinstance(result, dict) else 0
+        table_results = result.get("tables", []) if isinstance(result, dict) else []
         passed = bool(isinstance(result, dict) and result.get("passed") is True
                       and isinstance(total, int) and not isinstance(total, bool)
-                      and total > 0 and failed == 0)
+                      and isinstance(passed_count, int) and not isinstance(passed_count, bool)
+                      and isinstance(failed, int) and not isinstance(failed, bool)
+                      and total > 0 and passed_count == total and failed == 0
+                      and isinstance(table_results, list) and len(table_results) == total)
         databases[name] = {"present": isinstance(result, dict), "passed": passed,
-                           "tables_total": total, "tables_failed": failed,
-                           "table_results": result.get("tables", []) if isinstance(result, dict) else []}
+                           "tables_total": total, "tables_passed": passed_count,
+                           "tables_failed": failed, "table_results": table_results}
     passed = all(item["passed"] for item in engines.values()) and all(
         item["passed"] for item in databases.values())
     return {"format": "ore-unified-acceptance-v1", "required_engines": list(required_engines),
