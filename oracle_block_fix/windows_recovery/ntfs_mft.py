@@ -139,10 +139,20 @@ def parse_record(raw, *, allow_nonresident=False, extension_records=None,
                                 raw_attr = (resolved_item.get('extension_attribute', {}).get('raw')
                                             if resolved_item else None)
                             if raw_attr is None:
+                                if (ref['type'] == 0xB0 and ref['record_number'] == base_number
+                                        and index_bitmap_value is not None):
+                                    continue
                                 raise AttributeListError(
                                     'INDEX_ALLOCATION or $I30 BITMAP ATTRIBUTE_LIST extent is unresolved')
                             if ref['type'] == 0xA0:
                                 index_allocation_raws.append(raw_attr)
+                            elif raw_attr[8] == 0:
+                                value_length, value_offset = struct.unpack_from('<IH', raw_attr, 16)
+                                if value_offset < 24 or value_offset + value_length > len(raw_attr):
+                                    raise AttributeListError('resident $I30 BITMAP value bounds are invalid')
+                                if index_bitmap_value is not None:
+                                    raise AttributeListError('multiple resident $I30 BITMAP values are ambiguous')
+                                index_bitmap_value = bytes(raw_attr[value_offset:value_offset + value_length])
                             else:
                                 index_bitmap_raws.append(raw_attr)
                 except (AttributeListError, ValueError) as exc:
