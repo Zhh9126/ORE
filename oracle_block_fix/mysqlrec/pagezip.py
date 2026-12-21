@@ -76,8 +76,8 @@ def decode_page_zip_frame(raw: bytes, *, logical_page_size: int = 16384,
     if ordered_offsets != sorted(ordered_offsets):
         raise PageZipError("dense page directory is not in physical-address order")
     payload = raw[PAGE_DATA:directory_start]
-    if not payload or payload[-1] != 0:
-        raise PageZipError("Page-Zip modification-log terminator is missing")
+    if not payload:
+        raise PageZipError("Page-Zip compressed payload is empty")
     decoder = zlib.decompressobj()
     limit = max_output if max_output is not None else logical_page_size - PAGE_ZIP_START_MIN
     if isinstance(limit, bool) or not isinstance(limit, int) or limit <= 0 or limit > logical_page_size:
@@ -91,8 +91,8 @@ def decode_page_zip_frame(raw: bytes, *, logical_page_size: int = 16384,
     if not decoder.eof:
         raise PageZipError("Page-Zip zlib stream is truncated or exceeds output limit")
     modification_log = decoder.unused_data
-    if modification_log and modification_log[-1] != 0:
-        raise PageZipError("Page-Zip modification log is not terminated")
+    if not modification_log or modification_log[0] != 0:
+        raise PageZipError("Page-Zip modification-log terminator is missing")
     if not inflated:
         raise PageZipError("Page-Zip zlib stream contains no record metadata")
     return {
