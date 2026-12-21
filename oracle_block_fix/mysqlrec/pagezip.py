@@ -45,13 +45,16 @@ def _decode_field_descriptor(prefix: bytes, *, leaf: bool) -> dict:
     for _ in range(field_count):
         value = prefix[position]
         position += 1
-        if value & 0x80:
+        large_fixed = bool(value & 0x80)
+        if large_fixed:
             value = ((value & 0x7F) << 8) | prefix[position]
             position += 1
         not_null = bool(value & 1)
         if not not_null:
             nullable_count += 1
-        if value >= 126:
+        if large_fixed:
+            field = {"kind": "fixed", "length": value >> 1}
+        elif value >= 126:
             field = {"kind": "variable", "max_length": 0x7FFF}
         elif value <= 1:
             field = {"kind": "variable", "max_length": 255}
