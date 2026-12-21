@@ -187,9 +187,9 @@ def apply_index_bitmap(index_result, bitmap_value: bytes, *,
                        index_record_size: int, cluster_size: int):
     """Bind INDEX_ALLOCATION VCNs to the $I30 bitmap allocation bits.
 
-    An index record must be an integral number of clusters so each INDX VCN
-    maps to one unambiguous bitmap bit. Missing bits and referenced-free blocks
-    fail closed rather than treating stale directory entries as live.
+    INDX VCNs are cluster-based when records span clusters and record-based
+    when an index record is smaller than a cluster. Missing bits and
+    referenced-free blocks fail closed rather than treating stale entries as live.
     """
     if not isinstance(index_result, dict) or not index_result.get("verified"):
         raise NtfsIndexError("verified directory index result is required")
