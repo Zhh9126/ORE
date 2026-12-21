@@ -15,7 +15,7 @@ Named resident DATA streams and named nonresident DATA streams present in the
 base record are inventoried and exported to generated safe filenames. Named
 stream bytes are included in the unified recovery report.
 
-Limitations: named stream extents spread across ATTRIBUTE_LIST extension
+Limitations: the nonresident ATTRIBUTE_LIST itself must fit in one mapped extent; multi-extent ATTRIBUTE_LIST self-resolution is not yet implemented. Named stream extents spread across ATTRIBUTE_LIST extension
 records are not yet merged; directory INDEX_ROOT/INDEX_ALLOCATION B+Tree
 reconstruction and actual path materialization are not yet implemented.
 Compressed/encrypted streams and deleted-cluster reuse remain unsupported.
