@@ -116,12 +116,13 @@ class NtfsAttributeListTests(unittest.TestCase):
 
 
 
-def nonresident_data_attr(attr_id, lowest_vcn, run, highest_vcn):
+def nonresident_data_attr(attr_id, lowest_vcn, run, highest_vcn, size=1024, flags=0):
     encoded = run + b"\x00"
     data = bytearray((72 + len(encoded) + 7) & ~7)
     struct.pack_into("<IIBBHHH", data, 0, 0x80, len(data), 1, 0, 0, 0, attr_id)
     struct.pack_into("<QQH", data, 16, lowest_vcn, highest_vcn, 72)
-    struct.pack_into("<QQQ", data, 40, 1024, 1024, 1024)
+    struct.pack_into("<H", data, 12, flags)
+    struct.pack_into("<QQQ", data, 40, size, size, size)
     data[72:72 + len(encoded)] = encoded
     return bytes(data)
 
@@ -182,12 +183,17 @@ class NtfsDataStreamResolutionTests(unittest.TestCase):
         from pathlib import Path
 
         base_ref = (2 << 48) | 5
-        base_attr = nonresident_data_attr(7, 0, b"\x11\x01\x04", 0)
-        ext_attr = nonresident_data_attr(8, 1, b"\x11\x01\x05", 1)
+        base_attr = nonresident_data_attr(7, 0, b"\x11\x01\x04", 0, size=1536)
+        ext_attr1 = nonresident_data_attr(8, 1, b"\x11\x01\x05", 1, size=1536)
+        # Sparse VCN 2: mapping-pairs header has no LCN delta.
+        ext_attr2 = nonresident_data_attr(9, 2, b"\x01\x01", 2,
+                                          size=1536, flags=0x8000)
         list_value = (list_entry(number=5, sequence=2, attr_id=7, lowest_vcn=0) +
-                      list_entry(number=12, sequence=4, attr_id=8, lowest_vcn=1))
+                      list_entry(number=12, sequence=4, attr_id=8, lowest_vcn=1) +
+                      list_entry(number=13, sequence=5, attr_id=9, lowest_vcn=2))
         base = base_with_attribute_list(5, 2, list_value, base_attr)
-        extension = make_record(12, 4, base_ref, ext_attr)
+        extension1 = make_record(12, 4, base_ref, ext_attr1)
+        extension2 = make_record(13, 5, base_ref, ext_attr2)
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -201,12 +207,16 @@ class NtfsDataStreamResolutionTests(unittest.TestCase):
                 None, root / "out", record_size=1024, deleted_only=False,
                 records=[base], volume_image=source, cluster_size=512,
                 volume_length=len(image),
-                extension_record_loader=lambda number: extension if number == 12 else None,
+                extension_record_loader=lambda number: {
+                    12: extension1, 13: extension2}.get(number),
             )
             self.assertEqual(len(result), 1)
             self.assertTrue(result[0]["recovered"], result)
-            self.assertEqual(Path(result[0]["output"]).read_bytes(), b"A" * 512 + b"B" * 512)
-            self.assertEqual(result[0]["size"], 1024)
+            self.assertEqual(Path(result[0]["output"]).read_bytes(),
+                             b"A" * 512 + b"B" * 512 + bytes(512))
+            self.assertEqual(result[0]["size"], 1536)
+            self.assertEqual(result[0]["stream_metadata"]["segments"], 3)
+            self.assertEqual(result[0]["stream_metadata"]["sparse_runs"], 1)
             self.assertEqual(len(result[0]["sha256"]), 64)
 
 
