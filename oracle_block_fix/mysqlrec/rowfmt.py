@@ -52,7 +52,7 @@ INFO_DELETED = 0x2           # compact: bit 20 of the 3-byte info field
 # ---------------------------------------------------------------------------
 # format detection
 # ---------------------------------------------------------------------------
-ROW_FORMATS = {1: "REDUNDANT", 2: "COMPACT", 3: "COMPRESSED", 4: "DYNAMIC"}
+ROW_FORMATS = {0: "REDUNDANT", 1: "COMPACT", 2: "COMPRESSED", 3: "DYNAMIC"}
 
 
 def describe_row_format(pg: bytes, sdi_row_format=None) -> Dict[str, Any]:
