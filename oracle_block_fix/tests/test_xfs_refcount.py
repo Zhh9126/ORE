@@ -106,5 +106,29 @@ class XfsRefcountTests(unittest.TestCase):
                                expected_uuid=UUID)
 
 
+    def test_maps_inode_physical_extents_to_verified_shared_ranges(self):
+        from linux_recovery.xfs_undelete import XfsUndelete
+        reader = XfsUndelete.__new__(XfsUndelete)
+        reader.sb_agblklog = 5
+        reader.inode_extents = lambda ino: [(0, (1 << 5) | 12, 8)]
+        inventory = {"enabled": True, "verified": True, "records": [
+            {"agno": 1, "startblock": 10, "blockcount": 4, "refcount": 2, "cow_staging": False},
+            {"agno": 1, "startblock": 20, "blockcount": 2, "refcount": 1, "cow_staging": True},
+        ]}
+        shared = reader.shared_extent_ranges(object(), inventory)
+        self.assertEqual(shared, [{"logical_block": 0, "agno": 1,
+                                   "startblock": 12, "blockcount": 2,
+                                   "refcount": 2}])
+
+    def test_does_not_use_partial_refcount_inventory(self):
+        from linux_recovery.xfs_undelete import XfsUndelete
+        reader = XfsUndelete.__new__(XfsUndelete)
+        reader.sb_agblklog = 5
+        reader.inode_extents = lambda ino: [(0, (1 << 5) | 12, 8)]
+        inventory = {"enabled": True, "verified": False, "records": [
+            {"agno": 1, "startblock": 10, "blockcount": 4, "refcount": 2, "cow_staging": False}]}
+        self.assertEqual(reader.shared_extent_ranges(object(), inventory), [])
+
+
 if __name__ == "__main__":
     unittest.main()
