@@ -96,16 +96,18 @@ class NativeRecoveryPreparationTests(unittest.TestCase):
             backup = self.make_backup(root)
             target = root / 'recovery'
             prepare_recovery_instance(backup, target, restore_command='cp %f %p', target_lsn='0/ABCDEF')
-            completed = subprocess.CompletedProcess([], 0, 'server started', '')
+            version = subprocess.CompletedProcess([], 0, 'pg_ctl (PostgreSQL) 16.4', '')
+            started = subprocess.CompletedProcess([], 0, 'server started', '')
+            status = subprocess.CompletedProcess([], 0, 'server is running', '')
             with patch('pgrec.instance_recovery.shutil.which', return_value='/usr/bin/pg_ctl'), \
                  patch('pgrec.instance_recovery.os.path.isfile', return_value=True), \
-                 patch('pgrec.instance_recovery.subprocess.run', return_value=completed) as run:
+                 patch('pgrec.instance_recovery.subprocess.run', side_effect=[version, started, status]) as run:
                 result = start_recovery_instance(target)
             self.assertTrue(result['server_started'])
             self.assertEqual(result['wal_replay_engine'], 'postgresql-native')
             self.assertFalse(result['promoted'])
-            self.assertEqual(run.call_count, 2)
-            self.assertIn('start', run.call_args_list[0].args[0])
+            self.assertEqual(run.call_count, 3)
+            self.assertIn('start', run.call_args_list[1].args[0])
 
     def test_stop_is_scoped_to_explicit_recovery_directory(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -114,10 +116,11 @@ class NativeRecoveryPreparationTests(unittest.TestCase):
             target = root / 'recovery'
             prepare_recovery_instance(backup, target, restore_command='cp %f %p', target_lsn='0/ABCDEF')
             (target / 'ore-recovery.log').write_text('', encoding='utf-8')
-            completed = subprocess.CompletedProcess([], 0, 'server stopped', '')
+            version = subprocess.CompletedProcess([], 0, 'pg_ctl (PostgreSQL) 16.4', '')
+            stopped = subprocess.CompletedProcess([], 0, 'server stopped', '')
             with patch('pgrec.instance_recovery.shutil.which', return_value='/usr/bin/pg_ctl'), \
                  patch('pgrec.instance_recovery.os.path.isfile', return_value=True), \
-                 patch('pgrec.instance_recovery.subprocess.run', return_value=completed) as run:
+                 patch('pgrec.instance_recovery.subprocess.run', side_effect=[version, stopped]) as run:
                 result = stop_recovery_instance(target)
             self.assertTrue(result['server_stopped'])
             self.assertIn(str(target), run.call_args.args[0])
