@@ -58,7 +58,7 @@ class PageZipFrameTests(unittest.TestCase):
         frame = decode_page_zip_frame(raw)
         if not frame["field_descriptor_decoded"]:
             self.skipTest("system zlib Z_BLOCK ABI is unavailable")
-        reconstructed = reconstruct_secondary_leaf_page(raw, frame)
+        reconstructed = reconstruct_secondary_leaf_page(raw, frame, index_is_clustered=False)
         page = reconstructed["page"]
         self.assertTrue(reconstructed["record_bodies_reconstructed"])
         self.assertFalse(reconstructed["sql_rows_decoded"])
