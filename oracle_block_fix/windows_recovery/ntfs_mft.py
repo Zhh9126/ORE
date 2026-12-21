@@ -306,7 +306,7 @@ def parse_record(raw, *, allow_nonresident=False, extension_records=None,
                 if index_root_value is not None:
                     raise NtfsError('ambiguous INDEX_ROOT attributes')
                 index_root_value = value
-            if kind in (0xA0, 0xB0) and attr_name.lower() == "$i30" and form == 1:
+            if kind in (0xA0, 0xB0) and attr_name.lower() in ("", "$i30") and form == 1:
                 index_attribute_records.append({
                     'type': kind, 'name': attr_name,
                     'lowest_vcn': struct.unpack_from('<Q', record, offset + 16)[0],
@@ -316,7 +316,7 @@ def parse_record(raw, *, allow_nonresident=False, extension_records=None,
                     index_allocation_raws.append(bytes(record[offset:offset + length]))
                 else:
                     index_bitmap_raws.append(bytes(record[offset:offset + length]))
-            if kind == 0xB0 and attr_name.lower() == "$i30" and form == 0:
+            if kind == 0xB0 and attr_name.lower() in ("", "$i30") and form == 0:
                 if index_bitmap_value is not None:
                     raise NtfsError('ambiguous resident INDEX bitmap attributes')
                 index_bitmap_value = bytes(value)
