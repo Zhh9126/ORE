@@ -189,7 +189,7 @@ def resolve_attribute_list(value, *, base_record_number, base_sequence,
     }
 
 
-def resolve_nonresident_data_stream(base_record, *, extension_records):
+def resolve_nonresident_data_stream(base_record, *, extension_records, attribute_list_value=None):
     """Assemble unnamed nonresident DATA extents from base and extension FILE records."""
     if not isinstance(base_record, (bytes, bytearray, memoryview)):
         raise AttributeListError("base_record must be a raw FILE record")
@@ -208,13 +208,16 @@ def resolve_nonresident_data_stream(base_record, *, extension_records):
     else:
         list_attr = list_attrs[0]
         if list_attr["nonresident"]:
-            raise AttributeListError("nonresident ATTRIBUTE_LIST is not supported")
-        value_length, value_offset = struct.unpack_from(
-            "<IH", record, list_attr["offset"] + 16)
-        if value_offset < 24 or value_offset + value_length > list_attr["length"]:
-            raise AttributeListError("invalid resident ATTRIBUTE_LIST value bounds")
-        value = record[list_attr["offset"] + value_offset:
-                       list_attr["offset"] + value_offset + value_length]
+            if not isinstance(attribute_list_value, (bytes, bytearray, memoryview)):
+                raise AttributeListError("nonresident ATTRIBUTE_LIST requires bounded source-volume decoding")
+            value = bytes(attribute_list_value)
+        else:
+            value_length, value_offset = struct.unpack_from(
+                "<IH", record, list_attr["offset"] + 16)
+            if value_offset < 24 or value_offset + value_length > list_attr["length"]:
+                raise AttributeListError("invalid resident ATTRIBUTE_LIST value bounds")
+            value = record[list_attr["offset"] + value_offset:
+                           list_attr["offset"] + value_offset + value_length]
         entries = parse_attribute_list(value)
         resolution = resolve_attribute_list(
             value, base_record_number=base_number, base_sequence=base_sequence,
