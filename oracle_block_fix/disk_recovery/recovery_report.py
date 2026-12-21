@@ -17,6 +17,8 @@ def compare_table_manifests(source_tables, target_tables):
     """Compare table-level row counts and canonical SHA-256 data digests."""
     if not isinstance(source_tables, dict) or not isinstance(target_tables, dict):
         raise ValueError("source and target table manifests must be mappings")
+    if any(not isinstance(name, str) or not name for name in list(source_tables) + list(target_tables)):
+        raise ValueError("table manifest names must be non-empty strings")
     names = sorted(set(source_tables) | set(target_tables))
     tables = []
     for name in names:
@@ -43,6 +45,8 @@ def compare_table_manifests(source_tables, target_tables):
                 reason = "table record count mismatch"
             elif source_hash.lower() != target_hash.lower():
                 reason = "table SHA-256 mismatch"
+            elif bool(source.get("schema_sha256")) != bool(target.get("schema_sha256")):
+                reason = "table schema SHA-256 missing from one manifest"
             elif source.get("schema_sha256") and target.get("schema_sha256") and source["schema_sha256"] != target["schema_sha256"]:
                 reason = "table schema SHA-256 mismatch"
         tables.append({"table": name, "passed": not reason, "reason": reason,
@@ -86,6 +90,10 @@ def build_recovery_report(engine, source, entries, *, records_seen=None, data_va
             reason = str(record.get("error") or "not recovered")
             errors.append({"index": index, "reason": reason})
         files.append(record)
+    outputs_failed = len(files) - recovered
+    all_outputs_verified = recovered == sum(1 for item in files if item.get("recovered"))
+    file_integrity_passed = outputs_failed == 0 and all_outputs_verified
+    data_passed = None if data_validation is None else bool(data_validation.get("passed"))
     return {
         "format": "ore-recovery-acceptance-v1",
         "engine": str(engine),
@@ -93,16 +101,17 @@ def build_recovery_report(engine, source, entries, *, records_seen=None, data_va
         "records_seen": records_seen if records_seen is not None else len(entries),
         "outputs_total": len(files),
         "outputs_recovered": recovered,
-        "outputs_failed": len(files) - recovered,
-        "all_recovered_outputs_verified": recovered == sum(
-            1 for item in files if item.get("recovered")),
+        "outputs_failed": outputs_failed,
+        "all_recovered_outputs_verified": all_outputs_verified,
+        "file_integrity_passed": file_integrity_passed,
         "files": files,
         "errors": errors,
         "data_validation": data_validation,
-        "data_validation_passed": (None if data_validation is None
-                                   else bool(data_validation.get("passed"))),
-        "acceptance_level": ("file-integrity-only" if data_validation is None
-                             else "data-and-file" if data_validation.get("passed")
+        "data_validation_passed": data_passed,
+        "acceptance_passed": (file_integrity_passed if data_passed is None
+                              else file_integrity_passed and data_passed),
+        "acceptance_level": ("file-integrity-only" if file_integrity_passed and data_passed is None
+                             else "data-and-file" if file_integrity_passed and data_passed
                              else "failed"),
     }
 
