@@ -180,13 +180,14 @@ class NativeRecoveryPreparationTests(unittest.TestCase):
             target = Path(tmp) / 'recovery'
             target.mkdir()
             (target / 'ore-recovery.log').write_text('', encoding='utf-8')
-            completed = subprocess.CompletedProcess([], 0, 't|0/ABCDEF\n', '')
+            completed = subprocess.CompletedProcess([], 0, 't|0/ABCDEF|paused\n', '')
             with patch('pgrec.instance_recovery.shutil.which', return_value='/usr/bin/psql'), \
                  patch('pgrec.instance_recovery.os.path.isfile', return_value=True), \
                  patch('pgrec.instance_recovery.subprocess.run', return_value=completed) as run:
                 result = inspect_recovery_instance(target, port=55439)
             self.assertTrue(result['in_recovery'])
             self.assertEqual(result['replay_lsn'], '0/ABCDEF')
+            self.assertEqual(result['replay_pause_state'], 'paused')
             self.assertTrue(result['read_only_handoff_ready'])
             self.assertFalse(result['write_handoff_ready'])
             self.assertIn('pg_is_in_recovery()', run.call_args.args[0][-1])
@@ -228,6 +229,21 @@ class NativeRecoveryPreparationTests(unittest.TestCase):
                  patch('pgrec.instance_recovery.subprocess.run', return_value=version):
                 with self.assertRaisesRegex(TimelineError, 'major version'):
                     start_recovery_instance(target)
+
+
+    def test_active_wal_replay_is_not_marked_stable_for_read_only_handoff(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / 'recovery'
+            target.mkdir()
+            (target / 'ore-recovery.log').write_text('', encoding='utf-8')
+            completed = subprocess.CompletedProcess([], 0, 't|0/ABCDEF|not paused\n', '')
+            with patch('pgrec.instance_recovery.shutil.which', return_value='/usr/bin/psql'), \
+                 patch('pgrec.instance_recovery.os.path.isfile', return_value=True), \
+                 patch('pgrec.instance_recovery.subprocess.run', return_value=completed):
+                result = inspect_recovery_instance(target)
+            self.assertFalse(result['read_only_handoff_ready'])
+            self.assertFalse(result['write_handoff_ready'])
+            self.assertIn('not paused yet', result['warning'])
 
 
 if __name__ == "__main__":
