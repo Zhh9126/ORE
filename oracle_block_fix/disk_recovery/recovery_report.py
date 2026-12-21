@@ -70,8 +70,9 @@ def build_table_manifest(table_name, rows, *, schema, order_by):
 
 def build_database_manifest(tables):
     """Build manifests for named table iterators without materializing rows."""
-    if not isinstance(tables, dict) or not tables:
-        raise ValueError("tables must be a non-empty mapping")
+    if (not isinstance(tables, dict) or not tables or
+            any(not isinstance(name, str) or not name for name in tables)):
+        raise ValueError("tables must be a non-empty mapping with non-empty string names")
     result = {}
     for name in sorted(tables):
         spec = tables[name]
