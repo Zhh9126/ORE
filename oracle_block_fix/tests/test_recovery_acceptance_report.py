@@ -93,5 +93,14 @@ class RecoveryAcceptanceReportTests(unittest.TestCase):
         self.assertEqual(report['acceptance_level'], 'failed')
 
 
+    def test_report_surfaces_unverified_xfs_refcount_metadata_warning(self):
+        report = build_recovery_report('xfs', 'volume.img',
+            [{'recovered': False, 'error': 'data not carved', 'reflink_enabled': True,
+              'refcount_btree_verified': False,
+              'refcount_errors': [{'agno': 1, 'reason': 'CRC32C mismatch'}]}])
+        self.assertTrue(any('not fully verified' in item['reason'] for item in report['warnings']))
+        self.assertTrue(any('CRC32C mismatch' in item['reason'] for item in report['warnings']))
+
+
 if __name__ == "__main__":
     unittest.main()
