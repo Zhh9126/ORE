@@ -75,7 +75,8 @@ class UnifiedAcceptanceTests(unittest.TestCase):
             for name in ("mysql", "postgresql", "ntfs", "xfs")
         }
         databases = {
-            name: {"passed": True, "tables_total": 3, "tables_failed": 0}
+            name: {"passed": True, "tables_total": 3, "tables_passed": 3,
+                   "tables_failed": 0, "tables": [{"passed": True}] * 3}
             for name in ("mysql", "postgresql")
         }
         result = build_unified_acceptance_report(engine_reports, databases)
@@ -91,8 +92,10 @@ class UnifiedAcceptanceTests(unittest.TestCase):
             for name in ("mysql", "postgresql", "ntfs", "xfs")
         }
         databases = {
-            "mysql": {"passed": True, "tables_total": 2, "tables_failed": 0},
-            "postgresql": {"passed": False, "tables_total": 2, "tables_failed": 1},
+            "mysql": {"passed": True, "tables_total": 2, "tables_passed": 2,
+                      "tables_failed": 0, "tables": [{"passed": True}] * 2},
+            "postgresql": {"passed": False, "tables_total": 2, "tables_passed": 1,
+                           "tables_failed": 1, "tables": [{"passed": True}, {"passed": False}]},
         }
         self.assertFalse(build_unified_acceptance_report(
             engine_reports, databases)["acceptance_passed"])
