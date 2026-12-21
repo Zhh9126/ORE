@@ -51,7 +51,7 @@ def _filename_key(raw: bytes):
     }
 
 
-def _parse_node(raw: bytes, header_offset: int, *, expected_vcn=None):
+def _parse_node(raw: bytes, header_offset: int, *, expected_vcn=None, allow_larger_allocation=False):
     if header_offset < 0 or header_offset + 16 > len(raw):
         raise NtfsIndexError("truncated NTFS index header")
     entries_offset, index_length, allocated_size = struct.unpack_from("<III", raw, header_offset)
@@ -61,7 +61,7 @@ def _parse_node(raw: bytes, header_offset: int, *, expected_vcn=None):
     allocation_end = header_offset + allocated_size
     if (entries_offset < 16 or start < header_offset + 16 or
             end < start or end > len(raw) or allocation_end < end or
-            allocation_end > len(raw) or flags & ~1):
+            (allocation_end > len(raw) and not allow_larger_allocation) or flags & ~1):
         raise NtfsIndexError("invalid NTFS index node bounds or flags")
     entries, children = [], []
     cursor = start
@@ -118,7 +118,7 @@ def reconstruct_directory_index(index_root: bytes, index_allocation: bytes = b""
     indexed_type, collation, block_size = struct.unpack_from("<III", index_root, 0)
     if indexed_type != 0x30 or block_size != index_record_size:
         raise NtfsIndexError("INDEX_ROOT is not a FILE_NAME index or block size mismatch")
-    root_entries, root_children = _parse_node(index_root, 16)
+    root_entries, root_children = _parse_node(index_root, 16, allow_larger_allocation=True)
     blocks = {}
     if index_allocation:
         if len(index_allocation) % index_record_size:
