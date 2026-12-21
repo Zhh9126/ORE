@@ -80,7 +80,7 @@ class XfsRefcountTests(unittest.TestCase):
             parse_agf(agf(), agno=0, expected_uuid=bytes(16), sector_size=512)
 
     def test_walks_leaf_and_decodes_shared_and_cow_extents(self):
-        leaf = refcount_leaf(records=((10, 3, 2), (30, 2, 1 | 0x80000000)))
+        leaf = refcount_leaf(records=((10, 3, 2), (0x80000000 | 30, 2, 1)))
         result = walk_refcount_tree(
             lambda agno, block: leaf, root=5, levels=1, agno=0,
             ag_length=100, block_size=BLOCK_SIZE, expected_uuid=UUID)
