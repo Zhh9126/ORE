@@ -113,7 +113,7 @@ def parse_record(raw, *, allow_nonresident=False, extension_records=None,
                     list_refs = parse_attribute_list(attribute_list_value)
                     selected_refs = [ref for ref in list_refs
                                      if ref['type'] in (0xA0, 0xB0)
-                                     and ref['name'].lower() == '$i30']
+                                     and ref['name'].lower() in ('', '$i30')]
                     if selected_refs:
                         base_number = struct.unpack_from('<I', record, 44)[0]
                         base_sequence = struct.unpack_from('<H', record, 16)[0]
