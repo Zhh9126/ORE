@@ -29,3 +29,34 @@ jobs:
         run: python -m unittest discover -s tests -v
       - name: CLI smoke (version)
         run: python oracle_block_fix.py version
+
+  postgres-pitr:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        postgres: ["12", "13", "14", "16", "17"]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Start version-matched PostgreSQL with WAL archiving
+        run: |
+          docker run -d --name ore-pg -e POSTGRES_PASSWORD=postgres -e POSTGRES_HOST_AUTH_METHOD=trust -p 5432:5432 postgres:${{ matrix.postgres }}
+            -c wal_level=replica -c max_wal_senders=5 -c archive_mode=on
+            -c "archive_command=mkdir -p /tmp/ore-wal-archive && cp %p /tmp/ore-wal-archive/%f"
+          for attempt in $(seq 1 60); do
+            docker exec ore-pg pg_isready -U postgres && break
+            sleep 2
+          done
+          docker exec ore-pg pg_isready -U postgres
+      - name: Install Python for ORE recovery integration
+        run: docker exec -u 0 ore-pg bash -lc 'apt-get update && apt-get install -y python3'
+      - name: Copy ORE recovery implementation into version-matched container
+        run: docker cp oracle_block_fix ore-pg:/tmp/ore-src
+      - name: Run real base-backup, WAL PITR, pause and promotion acceptance
+        run: docker exec -u postgres ore-pg bash /tmp/ore-src/tests/integration/postgres_pitr_acceptance.sh
+      - name: Collect PostgreSQL recovery diagnostics on failure
+        if: failure()
+        run: docker exec -u postgres ore-pg bash -lc 'cat /tmp/ore-pitr-target/ore-recovery.log 2>/dev/null || true; cat /tmp/ore-pitr-target/logfile 2>/dev/null || true; ls -la /tmp/ore-wal-archive 2>/dev/null || true'
+      - name: Remove PostgreSQL test container
+        if: always()
+        run: docker rm -f ore-pg || true
