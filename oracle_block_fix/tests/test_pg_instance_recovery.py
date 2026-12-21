@@ -78,9 +78,9 @@ class NativeRecoveryPreparationTests(unittest.TestCase):
                 prepare_recovery_instance(backup, target, restore_command="cp %f %p")
             for kwargs, reason in (
                 ({"target_lsn": "bad"}, "LSN"),
-                ({"target_lsn": "0/1", "target_time": "2026-01-01"}, "only one"),
-                ({"target_action": "promote"}, "pause or shutdown"),
-                ({"port": 80}, "port"),
+                ({"target_lsn": "0/1", "target_time": "2026-01-01"}, "exactly one"),
+                ({"target_action": "promote", "target_lsn": "0/1"}, "pause or shutdown"),
+                ({"port": 80, "target_lsn": "0/1"}, "port"),
                 ({"restore_command": "cp %f %p\nrm -rf /"}, "single line"),
             ):
                 with self.subTest(kwargs=kwargs), self.assertRaisesRegex(TimelineError, reason):
@@ -112,7 +112,7 @@ class NativeRecoveryPreparationTests(unittest.TestCase):
             root = Path(tmp)
             backup = self.make_backup(root)
             target = root / 'recovery'
-            prepare_recovery_instance(backup, target, restore_command='cp %f %p')
+            prepare_recovery_instance(backup, target, restore_command='cp %f %p', target_lsn='0/ABCDEF')
             (target / 'ore-recovery.log').write_text('', encoding='utf-8')
             completed = subprocess.CompletedProcess([], 0, 'server stopped', '')
             with patch('pgrec.instance_recovery.shutil.which', return_value='/usr/bin/pg_ctl'), \
