@@ -55,10 +55,10 @@ def indx_block(vcn, entries):
     node = b"".join(entries)
     struct.pack_into("<III", raw, 24, 24, 16 + len(node), 16 + len(node))
     raw[48:48 + len(node)] = node
-    sequence = b"\\xaa\\xbb"
+    sequence = b"\xaa\xbb"
     raw[40:42] = sequence
-    raw[42:44] = b"\\x01\\x02"
-    raw[44:46] = b"\\x03\\x04"
+    raw[42:44] = b"\x01\x02"
+    raw[44:46] = b"\x03\x04"
     for end in (512, 1024):
         raw[end - 2:end] = sequence
     return bytes(raw)
