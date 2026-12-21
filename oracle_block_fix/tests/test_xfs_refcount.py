@@ -52,6 +52,18 @@ def refcount_node(blockno=4, agno=0, child=5, key=10):
     struct.pack_into(">I", raw, 56 + capacity * 4, child)
     return seal(raw, 52)
 
+def refcount_node_multi(blockno=4, agno=0, children=((5, 10), (6, 30))):
+    raw = bytearray(BLOCK_SIZE)
+    raw[:4] = REFCOUNT_MAGIC
+    struct.pack_into('>HHII', raw, 4, 1, len(children), NULL_AGBLOCK, NULL_AGBLOCK)
+    struct.pack_into('>QQ', raw, 16, blockno, 0)
+    raw[32:48] = UUID
+    struct.pack_into('>I', raw, 48, agno)
+    capacity = (BLOCK_SIZE - 56) // 8
+    for index, (child, key) in enumerate(children):
+        struct.pack_into('>I', raw, 56 + index * 4, key)
+        struct.pack_into('>I', raw, 56 + capacity * 4 + index * 4, child)
+    return seal(raw, 52)
 
 class XfsRefcountTests(unittest.TestCase):
     def test_agf_identity_crc_and_root(self):
@@ -128,6 +140,27 @@ class XfsRefcountTests(unittest.TestCase):
         inventory = {"enabled": True, "verified": False, "records": [
             {"agno": 1, "startblock": 10, "blockcount": 4, "refcount": 2, "cow_staging": False}]}
         self.assertEqual(reader.shared_extent_ranges(object(), inventory), [])
+
+
+    def test_walks_multiple_leaf_nodes_and_validates_sibling_chain(self):
+        node = refcount_node_multi()
+        first = refcount_leaf(records=((10, 3, 2),), right=6)
+        second = refcount_leaf(blockno=6, records=((30, 2, 3),), left=5)
+        blocks = {4: node, 5: first, 6: second}
+        result = walk_refcount_tree(
+            lambda agno, block: blocks[block], root=4, levels=2, agno=0,
+            ag_length=100, block_size=BLOCK_SIZE, expected_uuid=UUID)
+        self.assertEqual([item['startblock'] for item in result], [10, 30])
+
+    def test_rejects_broken_refcount_leaf_sibling_chain(self):
+        node = refcount_node_multi()
+        first = refcount_leaf(records=((10, 3, 2),), right=NULL_AGBLOCK)
+        second = refcount_leaf(blockno=6, records=((30, 2, 3),), left=5)
+        blocks = {4: node, 5: first, 6: second}
+        with self.assertRaisesRegex(RefcountError, 'sibling chain'):
+            walk_refcount_tree(lambda agno, block: blocks[block], root=4,
+                               levels=2, agno=0, ag_length=100,
+                               block_size=BLOCK_SIZE, expected_uuid=UUID)
 
 
 if __name__ == "__main__":
