@@ -42,7 +42,7 @@ def parse_agf(raw, *, agno, expected_uuid, sector_size, expected_length=None):
     if (root == NULL_AGBLOCK) != (levels == 0):
         raise RefcountError("XFS AGF refcount root/level pair is inconsistent")
     rmap_root = struct.unpack_from(">I", raw, AGF_RMAP_ROOT_OFFSET)[0]
-    rmap_levels = struct.unpack_from(">H", raw, AGF_RMAP_LEVEL_OFFSET)[0]
+    rmap_levels = struct.unpack_from(">I", raw, AGF_RMAP_LEVEL_OFFSET)[0]
     if rmap_levels > 64 or (rmap_levels and rmap_root in (0, NULL_AGBLOCK)):
         raise RefcountError("XFS AGF rmap root/level pair is inconsistent")
     return {"agno": agno, "length": length, "root": root, "levels": levels,
