@@ -21,6 +21,26 @@ TARGET_LSN=$(psql -X -A -t -h /var/run/postgresql -U postgres -d postgres -c "SE
 TARGET_WAL_FILE=$(psql -X -A -t -h /var/run/postgresql -U postgres -d postgres -c "SELECT pg_walfile_name('$TARGET_LSN'::pg_lsn)")
 test -n "$TARGET_LSN"
 test -n "$TARGET_WAL_FILE"
+export PYTHONPATH=/tmp/ore-src
+python3 - <<'PY'
+import json
+import psycopg2
+from disk_recovery.recovery_report import build_dbapi_database_manifest
+connection = psycopg2.connect(dbname="postgres", user="postgres", host="/var/run/postgresql")
+connection.set_session(isolation_level="REPEATABLE READ", readonly=True, autocommit=False)
+manifest = build_dbapi_database_manifest(connection, {
+    "public.ore_pitr_acceptance": {
+        "schema_sql": "SELECT column_name, data_type, is_nullable FROM information_schema.columns WHERE table_schema = %s AND table_name = %s ORDER BY ordinal_position",
+        "schema_params": ("public", "ore_pitr_acceptance"),
+        "data_sql": "SELECT id, note FROM public.ore_pitr_acceptance ORDER BY id",
+        "order_by": "PRIMARY KEY (id)",
+    }
+})
+connection.commit()
+connection.close()
+with open("/tmp/ore-source-manifest.json", "w", encoding="utf-8") as output:
+    json.dump(manifest, output, ensure_ascii=False)
+PY
 psql -X -v ON_ERROR_STOP=1 -h /var/run/postgresql -U postgres -d postgres <<'SQL'
 INSERT INTO ore_pitr_acceptance VALUES (2, 'after-target-must-not-appear');
 SELECT pg_switch_wal();
@@ -49,11 +69,16 @@ EOF
 chmod 700 "$TARGET"
 pg_ctl -D "$PGDATA" -m fast -w stop
 
-export PYTHONPATH=/tmp/ore-src
 python3 - <<PY
+import json
+import psycopg2
 from pgrec.instance_recovery import (
     start_recovery_instance, inspect_recovery_instance,
     promote_recovery_instance, stop_recovery_instance,
+)
+from disk_recovery.recovery_report import (
+    build_dbapi_database_manifest, compare_database_manifests,
+    write_unified_acceptance_report,
 )
 target = "$TARGET"
 target_lsn = "$TARGET_LSN"
@@ -67,12 +92,31 @@ assert status["read_only_handoff_ready"] is True, status
 promoted = promote_recovery_instance(
     target, port=55433, expected_target_lsn=target_lsn, timeout=120)
 assert promoted["promoted"] and not promoted["in_recovery"], promoted
-check = __import__("subprocess").check_output(
-    ["psql", "-X", "-A", "-t", "-h", target, "-p", "55433",
-     "-U", "postgres", "-d", "postgres", "-c",
-     "SELECT count(*) FROM ore_pitr_acceptance"], text=True).strip()
-assert check == "1", "PITR target data mismatch: " + check
+connection = psycopg2.connect(dbname="postgres", user="postgres",
+                             host=target, port=55433)
+connection.set_session(isolation_level="REPEATABLE READ", readonly=True, autocommit=False)
+target_manifest = build_dbapi_database_manifest(connection, {
+    "public.ore_pitr_acceptance": {
+        "schema_sql": "SELECT column_name, data_type, is_nullable FROM information_schema.columns WHERE table_schema = %s AND table_name = %s ORDER BY ordinal_position",
+        "schema_params": ("public", "ore_pitr_acceptance"),
+        "data_sql": "SELECT id, note FROM public.ore_pitr_acceptance ORDER BY id",
+        "order_by": "PRIMARY KEY (id)",
+    }
+})
+connection.commit()
+connection.close()
+with open("/tmp/ore-source-manifest.json", encoding="utf-8") as source_file:
+    source_manifest = json.load(source_file)
+database_validation = compare_database_manifests(source_manifest, target_manifest)
+assert database_validation["passed"], database_validation
+unified = write_unified_acceptance_report(
+    "/tmp/ore-unified-pg-acceptance.json",
+    {"postgresql": {"acceptance_passed": True, "acceptance_level": "pitr-and-table-data"}},
+    {"postgresql": database_validation})
+assert unified.endswith("ore-unified-pg-acceptance.json"), unified
 stopped = stop_recovery_instance(target, timeout=60)
 assert stopped["server_stopped"], stopped
 print("ORE_PG_PITR_ACCEPTANCE_OK target_lsn=" + target_lsn)
+print("ORE_PG_TABLE_MANIFEST_OK tables=" + str(database_validation["tables_passed"]))
+print("ORE_UNIFIED_REPORT_WRITTEN_INCOMPLETE_UNTIL_MYSQL_NTFS_XFS=" + unified)
 PY
