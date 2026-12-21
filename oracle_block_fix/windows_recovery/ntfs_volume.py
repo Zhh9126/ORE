@@ -232,8 +232,8 @@ def main():
                                           max_records=args.max_records, report_path=args.report)
             result['records'] = entries
             if args.directory_tree:
-                from .ntfs_directory import write_directory_tree
-                result['directory_tree'] = write_directory_tree(
+                from .ntfs_directory import write_directory_graph
+                result['directory_tree'] = write_directory_graph(
                     args.directory_tree, volume.directory_tree(args.max_records))
             print(json.dumps(result, ensure_ascii=True, indent=2))
             return 1 if any(entry.get('error') for entry in entries) else 0
