@@ -26,11 +26,12 @@ class NtfsIndexBitmapTests(unittest.TestCase):
                 index_record_size=4096, cluster_size=4096)
 
     def test_rejects_bitmap_that_does_not_cover_index_vcn(self):
-        with self.assertRaisesRegex(NtfsIndexError, "does not cover"):
-            apply_index_bitmap(
-                self.index(), b"\x01",
-                index_record_size=4096, cluster_size=4096)
-
+        index = self.index()
+        index['index_block_vcns'] = [9]
+        index['referenced_block_vcns'] = [9]
+        with self.assertRaisesRegex(NtfsIndexError, 'does not cover'):
+            apply_index_bitmap(index, bytes((1,)),
+                               index_record_size=4096, cluster_size=4096)
     def test_rejects_ambiguous_record_to_cluster_ratio(self):
         with self.assertRaisesRegex(NtfsIndexError, "integral multiple"):
             apply_index_bitmap(
