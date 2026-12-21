@@ -140,8 +140,8 @@ def prepare_recovery_instance(base_backup, target_dir, *, restore_command,
         raise TimelineError("recovery port must be between 1024 and 65535")
     if target_action not in ("pause", "shutdown"):
         raise TimelineError("only pause or shutdown recovery target actions are supported")
-    if target_time and sum(bool(x) for x in (target_lsn, target_name)):
-        raise TimelineError("specify only one recovery target")
+    if sum(bool(x) for x in (target_time, target_lsn, target_name)) != 1:
+        raise TimelineError("exactly one recovery target time, LSN or name is required")
     if target_lsn and not _LSN.fullmatch(target_lsn):
         raise TimelineError("recovery target LSN must use X/Y notation")
     if target_name and not re.fullmatch(r"[A-Za-z0-9_.-]{1,63}", target_name):
