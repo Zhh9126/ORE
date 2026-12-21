@@ -140,7 +140,6 @@ def write_recovery_report(path, report):
     try:
         with temporary.open("x", encoding="utf-8") as stream:
             created = True
-            created = True
             json.dump(report, stream, ensure_ascii=False, indent=2, sort_keys=True)
             stream.write("\n")
             stream.flush()
