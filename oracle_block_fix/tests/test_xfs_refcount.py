@@ -171,5 +171,43 @@ class XfsRefcountTests(unittest.TestCase):
         self.assertEqual(result[0]['agno'], 1)
 
 
+    def test_scans_all_ag_refcount_metadata_through_xfs_reader(self):
+        from linux_recovery.xfs_undelete import XfsUndelete
+        reader = XfsUndelete.__new__(XfsUndelete)
+        reader.reflink_enabled = True
+        reader.sb_agcount = 1
+        reader.sb_agblocks = 100
+        reader.sb_dblocks = 100
+        reader.block_size = BLOCK_SIZE
+        reader.sb_sectsize = 512
+        reader.sb_uuid = UUID
+        reader.sb_agblklog = 7
+        reader.read_bytes = lambda offset, length: agf()
+        reader._physical_block = lambda fsblock: fsblock
+        reader.read_block = lambda block: refcount_leaf()
+        inventory = reader.scan_refcount_btrees()
+        self.assertTrue(inventory['verified'], inventory)
+        self.assertEqual(inventory['allocation_groups_checked'], 1)
+        self.assertEqual(inventory['records'][0]['refcount'], 2)
+
+    def test_ag_corruption_marks_full_inventory_unverified(self):
+        from linux_recovery.xfs_undelete import XfsUndelete
+        reader = XfsUndelete.__new__(XfsUndelete)
+        reader.reflink_enabled = True
+        reader.sb_agcount = 1
+        reader.sb_agblocks = 100
+        reader.sb_dblocks = 100
+        reader.block_size = BLOCK_SIZE
+        reader.sb_sectsize = 512
+        reader.sb_uuid = UUID
+        reader.sb_agblklog = 7
+        bad_agf = bytearray(agf())
+        bad_agf[100] ^= 1
+        reader.read_bytes = lambda offset, length: bytes(bad_agf)
+        inventory = reader.scan_refcount_btrees()
+        self.assertFalse(inventory['verified'])
+        self.assertIn('CRC32C', inventory['errors'][0]['reason'])
+
+
 if __name__ == "__main__":
     unittest.main()
