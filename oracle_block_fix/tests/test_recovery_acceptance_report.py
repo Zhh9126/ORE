@@ -76,6 +76,7 @@ class RecoveryAcceptanceReportTests(unittest.TestCase):
             entry = {'recovered': True, 'output': str(output), 'size': 4}
             file_only = build_recovery_report('mysql', 'source', [entry])
             self.assertEqual(file_only['acceptance_level'], 'file-integrity-only')
+            self.assertIsNone(file_only['acceptance_passed'])
             validation = compare_table_manifests(
                 {'t': {'record_count': 1, 'sha256': 'a' * 64}},
                 {'t': {'record_count': 1, 'sha256': 'a' * 64}})
