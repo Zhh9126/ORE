@@ -14,7 +14,7 @@ class RecoveryAcceptanceReportTests(unittest.TestCase):
         schema = {'columns': [{'name': 'id', 'type': 'int'},
                              {'name': 'payload', 'type': 'blob'}]}
         rows = iter([{'id': 1, 'payload': b'abc'},
-                     {'payload': b'\\x00\\xff', 'id': 2}])
+                     {'payload': b'\x00\xff', 'id': 2}])
         manifest = build_table_manifest('app.items', rows, schema=schema, order_by='PRIMARY KEY (id)')
         self.assertEqual(manifest['record_count'], 2)
         self.assertEqual(len(manifest['sha256']), 64)
