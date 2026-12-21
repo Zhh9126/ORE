@@ -39,13 +39,13 @@ class XfsRmapTests(unittest.TestCase):
         self.assertEqual(result[0]["startblock"], 10)
         self.assertEqual(result[0]["blockcount"], 3)
 
-    def test_decodes_cow_and_attribute_fork_offset_flags(self):
-        offset = (1 << 60) | (1 << 63) | 17
+    def test_decodes_unwritten_and_attribute_fork_offset_flags(self):
+        offset = (1 << 61) | (1 << 63) | 17
         leaf = rmap_leaf(records=((20, 2, 99, offset),))
         result = walk_rmap_tree(
             lambda agno, block: leaf, root=5, levels=1, agno=0,
             ag_length=100, block_size=BLOCK_SIZE, expected_uuid=UUID)
-        self.assertEqual(result[0]["flags"], (1 << 60) | (1 << 63))
+        self.assertEqual(result[0]["flags"], (1 << 61) | (1 << 63))
         self.assertEqual(result[0]["logical_offset"], 17)
 
     def test_rejects_corrupt_rmap_checksum(self):
