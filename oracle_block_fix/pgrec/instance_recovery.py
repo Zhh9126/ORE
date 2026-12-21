@@ -40,6 +40,8 @@ def parse_timeline_history(content, *, target_timeline=None):
         if len(fields) < 2:
             raise TimelineError("malformed timeline history line %d" % line_number)
         try:
+            if not _LSN.fullmatch(fields[1]):
+                raise ValueError("invalid LSN notation")
             parent = int(fields[0], 10)
             hi, lo = fields[1].split("/", 1)
             switch_lsn = (int(hi, 16) << 32) | int(lo, 16)
@@ -47,6 +49,8 @@ def parse_timeline_history(content, *, target_timeline=None):
             raise TimelineError("invalid timeline ancestry on line %d" % line_number) from exc
         if parent <= 0 or parent in seen:
             raise TimelineError("invalid or repeated parent timeline on line %d" % line_number)
+        if switch_lsn < 0:
+            raise TimelineError("negative timeline switch LSN")
         if switch_lsn < previous_lsn:
             raise TimelineError("timeline switchpoints are not monotonic")
         if target_timeline is not None and parent >= target_timeline:
