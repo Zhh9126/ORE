@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import struct
 import zlib
+from typing import Optional
 
 FIL_PAGE_INDEX = 0x45BF
 FIL_PAGE_TYPE_OFFSET = 24
@@ -141,7 +142,7 @@ class PageZipError(ValueError):
 
 
 def decode_page_zip_frame(raw: bytes, *, logical_page_size: int = 16384,
-                          max_output: int | None = None) -> dict:
+                          max_output: Optional[int] = None) -> dict:
     """Inflate the Page-Zip zlib stream and validate its dense page directory.
 
     raw is one physical compressed page (KEY_BLOCK_SIZE bytes), not a
