@@ -53,8 +53,6 @@ def parse_record(raw, *, allow_nonresident=False, extension_records=None,
     while offset + 4 <= used:
         kind = struct.unpack_from('<I', record, offset)[0]
         if kind == 0xFFFFFFFF:
-            if not result['directory'] and data is None and stream is None:
-                raise NtfsError('unnamed DATA attribute unavailable')
             if attribute_list_value is not None:
                 if not allow_nonresident:
                     raise NtfsError('ATTRIBUTE_LIST DATA recovery requires a source volume image')
@@ -76,6 +74,8 @@ def parse_record(raw, *, allow_nonresident=False, extension_records=None,
                     data = None
                 except (AttributeListError, ValueError, OSError) as exc:
                     raise NtfsError('ATTRIBUTE_LIST DATA stream assembly failed: ' + str(exc)) from exc
+            if not result['directory'] and data is None and stream is None:
+                raise NtfsError('unnamed DATA attribute unavailable')
             result['data'] = data
             if stream is not None:
                 result['stream'] = stream
