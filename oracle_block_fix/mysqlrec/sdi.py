@@ -380,6 +380,37 @@ class SdiExtractor:
         cols = [c for c in cols if c is not None]
         return cols, _primary_key_count(table)
 
+    def external_lob_columns_for(self, table: Optional[Dict[str, Any]] = None) -> List[str]:
+        """Return SDI-declared large-object columns eligible for reference probing.
+
+        The row scanner verifies the referenced page identity/type before
+        following a 20-byte value; inline values in the same columns are kept.
+        """
+        if table is None:
+            table = self.first_table()
+        cols, _ = self.columns_for(table)
+        return [column.name for column in cols
+                if column.kind in ("blob", "json", "geometry")]
+
+    def iter_rows(self, table: Optional[Dict[str, Any]] = None, *,
+                  include_deleted: bool = False, limit: int = 0,
+                  skip_corrupt: bool = True,
+                  max_lob_pages: int = 4096,
+                  max_lob_bytes: int = 256 * 1024 * 1024):
+        """Decode rows using SDI schema and automatically probe external LOB pages."""
+        if table is None:
+            table = self.first_table()
+        cols, pk_count = self.columns_for(table)
+        if not cols:
+            raise SdiError("SDI table has no supported user columns")
+        scanner = InnodbScanner.from_bytes(self.data, page_size=self.page_size)
+        external_columns = self.external_lob_columns_for(table)
+        return scanner.iter_rows(
+            cols, pk_count=pk_count, include_deleted=include_deleted,
+            limit=limit, skip_corrupt=skip_corrupt,
+            external_columns=external_columns or None,
+            max_lob_pages=max_lob_pages, max_lob_bytes=max_lob_bytes)
+
     def ddl(self, table: Optional[Dict[str, Any]] = None) -> str:
         if table is None:
             table = self.first_table()
