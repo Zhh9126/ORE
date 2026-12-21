@@ -14,7 +14,10 @@ def pagezip_frame(*, slots=(0x4000 | 130,), records=1, heap=None,
     struct.pack_into(">H", raw, 42, heap | 0x8000)
     struct.pack_into(">H", raw, 54, records)
     struct.pack_into(">Q", raw, 66, 1234)
-    compressed = zlib.compress(stream)
+    compressor = zlib.compressobj(wbits=14)
+    descriptor = bytes((3, 3, 0))
+    compressed = (compressor.compress(descriptor) + compressor.flush(zlib.Z_BLOCK) +
+                  compressor.compress(stream) + compressor.flush())
     raw[94:94 + len(compressed)] = compressed
     raw[94 + len(compressed):94 + len(compressed) + len(modification_log)] = modification_log
     directory_start = len(raw) - len(slots) * 2
@@ -32,6 +35,9 @@ class PageZipFrameTests(unittest.TestCase):
         self.assertEqual(result["record_stream"], b"\x01\x02\x03")
         self.assertTrue(result["dense_directory"][0]["owned"])
         self.assertFalse(result["record_stream_decoded"])
+        if result["field_descriptor_decoded"]:
+            self.assertEqual(result["field_descriptor"]["field_count"], 2)
+            self.assertIsNone(result["field_descriptor"]["trx_id_column"])
 
     def test_rejects_wrong_fil_page_type(self):
         raw = bytearray(pagezip_frame())
