@@ -49,7 +49,7 @@ jobs:
           done
           docker exec ore-pg pg_isready -U postgres
       - name: Install Python for ORE recovery integration
-        run: docker exec -u 0 ore-pg bash -lc 'apt-get update && apt-get install -y python3'
+        run: docker exec -u 0 ore-pg bash -lc 'apt-get update && apt-get install -y python3 python3-psycopg2'
       - name: Copy ORE recovery implementation into version-matched container
         run: docker cp oracle_block_fix ore-pg:/tmp/ore-src
       - name: Run real base-backup, WAL PITR, pause and promotion acceptance
