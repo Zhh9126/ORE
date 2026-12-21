@@ -1,4 +1,4 @@
-"""Read uncompressed NTFS nonresident DATA from a bounded image partition."""
+"""Read bounded uncompressed NTFS nonresident DATA and metadata streams."""
 import os
 import hashlib
 import struct
@@ -11,8 +11,9 @@ def parse_attribute(raw, *, expected_type=0x80, allow_named=False):
         raise ValueError('expected nonresident attribute type 0x%X' % expected_type)
     name_length = raw[9]
     name_offset = struct.unpack_from('<H', raw, 10)[0]
-    if name_length and (not allow_named or name_offset < 64 or
-                        name_offset + name_length * 2 > len(raw)):
+    mapping_offset = struct.unpack_from('<H', raw, 32)[0]
+    if name_length and (not allow_named or name_offset < 64 or name_offset % 2 or
+                        name_offset + name_length * 2 > mapping_offset):
         raise ValueError('named nonresident attribute is not permitted or has invalid name bounds')
     if not name_length and name_offset:
         raise ValueError('nonresident attribute has name offset without a name')
