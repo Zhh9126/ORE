@@ -81,7 +81,7 @@ class NativeRecoveryPreparationTests(unittest.TestCase):
                 ({"target_lsn": "0/1", "target_time": "2026-01-01"}, "exactly one"),
                 ({"target_action": "promote", "target_lsn": "0/1"}, "pause or shutdown"),
                 ({"port": 80, "target_lsn": "0/1"}, "port"),
-                ({"restore_command": "cp %f %p\nrm -rf /"}, "single line"),
+                ({"restore_command": "cp %f %p\nrm -rf /", "target_lsn": "0/1"}, "single line"),
             ):
                 with self.subTest(kwargs=kwargs), self.assertRaisesRegex(TimelineError, reason):
                     prepare_recovery_instance(
