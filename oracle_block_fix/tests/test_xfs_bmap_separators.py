@@ -1,4 +1,7 @@
+import json
+import tempfile
 import unittest
+from pathlib import Path
 
 import test_xfs_btree as fixtures
 
@@ -28,6 +31,19 @@ class XfsBmapSeparatorTests(unittest.TestCase):
         reader, _, _ = self.open_image(raw)
         with self.assertRaisesRegex(ValueError, "leaf extents overlap or are out of order"):
             reader.read_file_data(obj)
+
+    def test_xfs_scan_exports_sha256_and_acceptance_report(self):
+        raw, _ = self.tree(version=3, depth=2)
+        reader, _, out = self.open_image(raw)
+        report_path = Path(out).parent / "xfs-acceptance.json"
+        results = reader.scan(str(out), report_path=str(report_path))
+        recovered = [item for item in results if item.get("recovered")]
+        self.assertEqual(len(recovered), 1)
+        self.assertTrue(recovered[0]["integrity_verified"])
+        self.assertEqual(len(recovered[0]["sha256"]), 64)
+        report = json.loads(report_path.read_text())
+        self.assertEqual(report["outputs_recovered"], 1)
+        self.assertTrue(report["files"][0]["integrity_verified"])
 
 
 if __name__ == "__main__":
