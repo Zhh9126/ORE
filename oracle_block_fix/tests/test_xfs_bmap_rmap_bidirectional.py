@@ -35,6 +35,15 @@ class XfsBidirectionalRmapTests(unittest.TestCase):
         self.assertFalse(result["verified"])
         self.assertTrue(result["owner_mismatches"])
 
+    def test_cow_staging_overlap_fails_data_ownership_audit(self):
+        reader, inode, inventory = self.reader(
+            [(0, 10, 2)], [self.record(10, 2, 0)])
+        inventory['records'] = [{'agno': 0, 'startblock': 10,
+                                'blockcount': 2, 'refcount': 1,
+                                'cow_staging': True}]
+        result = reader.audit_reflink_extents(inode, inventory)
+        self.assertFalse(result['verified'])
+        self.assertTrue(result['cow_staging_mismatches'])
     def test_orphan_rmap_owner_not_present_in_bmap_fails(self):
         reader, inode, inventory = self.reader(
             [(0, 10, 2)], [self.record(10, 2, 0), self.record(30, 1, 8)])
