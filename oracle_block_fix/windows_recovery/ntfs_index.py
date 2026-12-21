@@ -112,7 +112,8 @@ def reconstruct_directory_index(index_root: bytes, index_allocation: bytes = b""
     """
     if not isinstance(index_record_size, int) or isinstance(index_record_size, bool) or not 512 <= index_record_size <= 65536 or index_record_size % 512:
         raise NtfsIndexError("index_record_size must be a 512-byte multiple from 512 to 65536")
-    if not isinstance(cluster_size, int) or isinstance(cluster_size, bool) or cluster_size <= 0:
+    if (not isinstance(cluster_size, int) or isinstance(cluster_size, bool) or
+            cluster_size <= 0 or cluster_size & (cluster_size - 1)):
         raise NtfsIndexError("cluster_size must be a positive integer")
     if not isinstance(max_blocks, int) or isinstance(max_blocks, bool) or max_blocks <= 0:
         raise NtfsIndexError("max_blocks must be positive")
