@@ -731,12 +731,15 @@ class XfsUndelete:
             intervals = sorted((item['startblock'], item['startblock'] + item['blockcount']) for item in owners)
             covered = 0
             union_end = agbno
+            contiguous = bool(intervals) and intervals[0][0] <= agbno
             for left, right in intervals:
+                if left > union_end:
+                    contiguous = False
                 if right > union_end:
                     covered += right - max(left, union_end)
                     union_end = right
-            owner_ok = (bool(intervals) and intervals[0][0] <= agbno and
-                        union_end >= end and all(item['offset_matches'] for item in owners))
+            owner_ok = (contiguous and union_end >= end and
+                        all(item['offset_matches'] for item in owners))
             if not owner_ok:
                 mismatches.append({'agno': agno, 'startblock': agbno,
                                    'blockcount': count, 'reason':
