@@ -114,11 +114,17 @@ def parse_record(raw, *, allow_nonresident=False, extension_records=None,
                 raise NtfsError(str(exc)) from exc
         elif kind == 0x80 and name_length == 0 and (form or attr_flags):
             raise NtfsError('nonresident, compressed, sparse or encrypted DATA not supported')
+        if kind == 0x20:
+            if attribute_list_raw is not None:
+                raise NtfsError('multiple ATTRIBUTE_LIST attributes are ambiguous')
+            attribute_list_raw = bytes(record[offset:offset + length])
         if form == 0:
             value_length, value_offset = struct.unpack_from('<IH', record, offset + 16)
             if value_offset < 24 or value_offset + value_length > length:
                 raise NtfsError('invalid resident attribute value bounds')
             value = record[offset + value_offset:offset + value_offset + value_length]
+            if kind == 0x20:
+                attribute_list_value = value
             if kind == 0x10:
                 if len(value) < 36:
                     raise NtfsError('truncated STANDARD_INFORMATION attribute')
@@ -148,12 +154,6 @@ def parse_record(raw, *, allow_nonresident=False, extension_records=None,
                     'real_size': struct.unpack_from('<Q', value, 48)[0],
                     'file_attributes': struct.unpack_from('<I', value, 56)[0],
                 })
-            if kind == 0x20:
-                if attribute_list_raw is not None:
-                    raise NtfsError('multiple ATTRIBUTE_LIST attributes are ambiguous')
-                attribute_list_raw = bytes(record[offset:offset + length])
-                if not form:
-                    attribute_list_value = value
             if kind == 0x80 and name_length == 0:
                 if data is not None or stream is not None:
                     raise NtfsError('ambiguous unnamed DATA attributes')
