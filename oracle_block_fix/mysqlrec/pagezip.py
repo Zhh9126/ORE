@@ -165,6 +165,9 @@ def reconstruct_secondary_leaf_page(raw: bytes, frame: dict) -> dict:
         raise PageZipError("non-empty Page-Zip modification log replay is not supported")
     if len(raw) != frame.get("physical_page_size"):
         raise PageZipError("Page-Zip physical frame size changed after validation")
+    if (struct.unpack_from(">I", raw, 4)[0] != frame.get("page_number") or
+            struct.unpack_from(">H", raw, FIL_PAGE_TYPE_OFFSET)[0] != FIL_PAGE_INDEX):
+        raise PageZipError("Page-Zip frame identity changed after validation")
     n_dense = frame.get("heap_records")
     n_records = frame.get("live_records")
     slots = frame.get("dense_directory")
@@ -172,6 +175,10 @@ def reconstruct_secondary_leaf_page(raw: bytes, frame: dict) -> dict:
         raise PageZipError("Page-Zip dense directory metadata is incomplete")
     if len(slots) != n_dense or n_records > n_dense:
         raise PageZipError("Page-Zip dense directory counters are inconsistent")
+    raw_heap = struct.unpack_from(">H", raw, PAGE_N_HEAP_OFFSET)[0] & 0x7FFF
+    raw_records = struct.unpack_from(">H", raw, PAGE_N_RECS_OFFSET)[0]
+    if raw_heap - PAGE_HEAP_NO_USER_LOW != n_dense or raw_records != n_records:
+        raise PageZipError("Page-Zip heap/record counters changed after validation")
     heap_top = struct.unpack_from(">H", raw, PAGE_HEAP_TOP_OFFSET)[0]
     n_slots = struct.unpack_from(">H", raw, PAGE_N_DIR_SLOTS_OFFSET)[0]
     free_head = struct.unpack_from(">H", raw, PAGE_FREE_OFFSET)[0]
@@ -201,7 +208,8 @@ def reconstruct_secondary_leaf_page(raw: bytes, frame: dict) -> dict:
     heap_status = PAGE_HEAP_NO_USER_LOW << REC_HEAP_NO_SHIFT
     for offset in physical_offsets:
         target = offset - REC_N_NEW_EXTRA_BYTES
-        if target < current_out or target > heap_top:
+        if (offset < PAGE_ZIP_START_MIN or offset > heap_top or
+                target < current_out or target > heap_top):
             raise PageZipError("Page-Zip record offset overlaps or exceeds heap top")
         length = target - current_out
         page[current_out:target] = record_stream[cursor:cursor + length]
