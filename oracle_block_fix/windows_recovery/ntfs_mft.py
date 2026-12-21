@@ -143,8 +143,6 @@ def parse_record(raw, *, allow_nonresident=False, extension_records=None,
             named_streams.append(stream_item)
         if kind == 0x20:
             if attribute_list_raw is not None:
-        if kind == 0x20:
-            if attribute_list_raw is not None:
                 raise NtfsError('multiple ATTRIBUTE_LIST attributes are ambiguous')
             attribute_list_raw = bytes(record[offset:offset + length])
         if form == 0:
