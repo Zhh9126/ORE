@@ -533,7 +533,7 @@ class InnodbScanner:
             raise InnoDBError("encrypted InnoDB page cannot be decoded without its keyring")
         try:
             return decompress_page(pg, self.page_size)
-        except PageError as exc:
+        except Exception as exc:
             if page_type == FIL_PAGE_COMPRESSED:
                 raise InnoDBError("transparent compressed page is corrupt or unsupported: %s" % exc) from exc
             raise
