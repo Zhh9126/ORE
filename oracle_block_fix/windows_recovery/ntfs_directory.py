@@ -66,7 +66,10 @@ def build_directory_tree(records, *, root_record=5):
                 visit(edge["record"], active, done)
         active.remove(node)
         done.add(node)
-    visit(root_record, set(), set())
+    done = set()
+    for number, node in indexed.items():
+        if node['directory']:
+            visit(number, set(), done)
     return {
         "format": "ntfs-directory-graph-v1",
         "root_record": root_record,
