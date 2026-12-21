@@ -56,7 +56,11 @@ def parse_record(raw, *, allow_nonresident=False, extension_records=None,
     names = []
     named_streams = []
     index_root_value = None
-    index_allocation_raw = None
+    index_allocation_raws = []
+    index_bitmap_raws = []
+    index_bitmap_value = None
+    index_attribute_records = []
+    supplied_extension_records = dict(extension_records or {})
     offset = first
     while offset + 4 <= used:
         kind = struct.unpack_from('<I', record, offset)[0]
@@ -77,12 +81,13 @@ def parse_record(raw, *, allow_nonresident=False, extension_records=None,
                             volume_image, attribute_list_raw, cluster_size=cluster_size,
                             offset=volume_offset, length=volume_length)
                     refs = parse_attribute_list(attribute_list_value)
-                    supplied = dict(extension_records or {})
+                    supplied = supplied_extension_records
                     if extension_record_loader is not None:
                         base_number = struct.unpack_from('<I', record, 44)[0]
                         for number in sorted({ref['record_number'] for ref in refs}):
                             if number != base_number and number not in supplied:
                                 supplied[number] = extension_record_loader(number)
+                    supplied_extension_records = supplied
                     resolved = resolve_nonresident_data_stream(
                         record, extension_records=supplied,
                         attribute_list_value=attribute_list_value)
@@ -99,33 +104,105 @@ def parse_record(raw, *, allow_nonresident=False, extension_records=None,
                 result['name'] = min(names, key=lambda pair: pair[0])[1]
             result['metadata']['hard_links'] = list(result['metadata']['file_names'])
             result['named_streams'] = named_streams
+            if attribute_list_value is not None:
+                from .ntfs_attribute_list import (
+                    AttributeListError, parse_attribute_list, resolve_attribute_list,
+                )
+                try:
+                    list_refs = parse_attribute_list(attribute_list_value)
+                    selected_refs = [ref for ref in list_refs
+                                     if ref['type'] in (0xA0, 0xB0)
+                                     and ref['name'].lower() == '$i30']
+                    if selected_refs:
+                        base_number = struct.unpack_from('<I', record, 44)[0]
+                        base_sequence = struct.unpack_from('<H', record, 16)[0]
+                        resolution = resolve_attribute_list(
+                            attribute_list_value, base_record_number=base_number,
+                            base_sequence=base_sequence,
+                            extension_records=supplied_extension_records)
+                        index_allocation_raws = []
+                        index_bitmap_raws = []
+                        for ref in selected_refs:
+                            if ref['record_number'] == base_number:
+                                match = next((item for item in index_attribute_records
+                                              if item['type'] == ref['type']
+                                              and item['name'] == ref['name']
+                                              and item['lowest_vcn'] == ref['lowest_vcn']
+                                              and item['attribute_id'] == ref['attribute_id']), None)
+                                raw_attr = match['raw'] if match else None
+                            else:
+                                resolved_item = next((item for item in resolution['resolved']
+                                                      if item['type'] == ref['type']
+                                                      and item['name'] == ref['name']
+                                                      and item['lowest_vcn'] == ref['lowest_vcn']
+                                                      and item['attribute_id'] == ref['attribute_id']), None)
+                                raw_attr = (resolved_item.get('extension_attribute', {}).get('raw')
+                                            if resolved_item else None)
+                            if raw_attr is None:
+                                raise AttributeListError(
+                                    'INDEX_ALLOCATION or $I30 BITMAP ATTRIBUTE_LIST extent is unresolved')
+                            if ref['type'] == 0xA0:
+                                index_allocation_raws.append(raw_attr)
+                            else:
+                                index_bitmap_raws.append(raw_attr)
+                except (AttributeListError, ValueError) as exc:
+                    result['metadata']['directory_index'] = {
+                        'verified': False, 'bitmap_verified': False,
+                        'entries': [], 'entry_count': 0,
+                        'reason': 'directory index ATTRIBUTE_LIST resolution failed: ' + str(exc)}
+                    index_allocation_raws = []
+                    index_bitmap_raws = []
             if index_root_value is not None:
                 allocation_value = b''
-                if index_allocation_raw is not None:
+
+                if index_allocation_raws:
                     if volume_image is None or cluster_size is None:
                         result['metadata']['directory_index'] = {
-                            'verified': False, 'entries': [], 'entry_count': 0,
+                            'verified': False, 'bitmap_verified': False,
+                            'entries': [], 'entry_count': 0,
                             'reason': 'INDEX_ALLOCATION requires source volume image and cluster size'}
                         allocation_value = None
                     else:
-                        from .ntfs_nonresident import read_nonresident_value
+                        from .ntfs_nonresident import read_nonresident_segments
                         try:
-                            allocation_value = read_nonresident_value(
-                                volume_image, index_allocation_raw, cluster_size=cluster_size,
+                            allocation_value = read_nonresident_segments(
+                                volume_image, index_allocation_raws, cluster_size=cluster_size,
                                 offset=volume_offset, length=volume_length,
                                 max_bytes=512 * 1024 * 1024)
                         except (ValueError, OSError) as exc:
                             result['metadata']['directory_index'] = {
-                                'verified': False, 'entries': [], 'entry_count': 0,
-                                'reason': 'INDEX_ALLOCATION read failed: ' + str(exc)}
+                                'verified': False, 'bitmap_verified': False,
+                                'entries': [], 'entry_count': 0,
+                                'reason': 'INDEX_ALLOCATION multi-extent read failed: ' + str(exc)}
                             allocation_value = None
                 if allocation_value is not None or index_allocation_raw is None:
                     from .ntfs_index import NtfsIndexError, reconstruct_directory_index
                     try:
                         index_record_size = struct.unpack_from('<I', index_root_value, 8)[0]
-                        result['metadata']['directory_index'] = reconstruct_directory_index(
+                        index_result = reconstruct_directory_index(
                             index_root_value, allocation_value or b'',
                             index_record_size=index_record_size, cluster_size=cluster_size or 1)
+                        bitmap_value = index_bitmap_value
+                        if index_bitmap_raws:
+                            if volume_image is None or cluster_size is None:
+                                bitmap_value = None
+                            else:
+                                from .ntfs_nonresident import read_nonresident_segments
+                                bitmap_value = read_nonresident_segments(
+                                    volume_image, index_bitmap_raws, cluster_size=cluster_size,
+                                    offset=volume_offset, length=volume_length,
+                                    max_bytes=64 * 1024 * 1024)
+                        if bitmap_value is not None:
+                            from .ntfs_index import apply_index_bitmap
+                            index_result = apply_index_bitmap(
+                                index_result, bitmap_value,
+                                index_record_size=index_record_size,
+                                cluster_size=cluster_size or 1)
+                        else:
+                            index_result['bitmap_verified'] = False
+                            index_result['verified'] = False
+                            index_result['reason'] = '$I30 BITMAP stream is unavailable'
+                        result['metadata']['directory_index'] = index_result
                     except (NtfsIndexError, ValueError, struct.error) as exc:
                         result['metadata']['directory_index'] = {
                             'verified': False, 'entries': [], 'entry_count': 0,
@@ -215,14 +292,24 @@ def parse_record(raw, *, allow_nonresident=False, extension_records=None,
                     'real_size': struct.unpack_from('<Q', value, 48)[0],
                     'file_attributes': struct.unpack_from('<I', value, 56)[0],
                 })
-            if kind == 0x90 and name_length == 0 and form == 0:
+            if kind == 0x90 and attr_name.lower() in ("", "$i30") and form == 0:
                 if index_root_value is not None:
                     raise NtfsError('ambiguous INDEX_ROOT attributes')
                 index_root_value = value
-            if kind == 0xA0 and name_length == 0 and form == 1:
-                if index_allocation_raw is not None:
-                    raise NtfsError('multiple INDEX_ALLOCATION extents require ATTRIBUTE_LIST assembly')
-                index_allocation_raw = record[offset:offset + length]
+            if kind in (0xA0, 0xB0) and attr_name.lower() == "$i30" and form == 1:
+                index_attribute_records.append({
+                    'type': kind, 'name': attr_name,
+                    'lowest_vcn': struct.unpack_from('<Q', record, offset + 16)[0],
+                    'attribute_id': struct.unpack_from('<H', record, offset + 14)[0],
+                    'raw': bytes(record[offset:offset + length])})
+                if kind == 0xA0:
+                    index_allocation_raws.append(bytes(record[offset:offset + length]))
+                else:
+                    index_bitmap_raws.append(bytes(record[offset:offset + length]))
+            if kind == 0xB0 and attr_name.lower() == "$i30" and form == 0:
+                if index_bitmap_value is not None:
+                    raise NtfsError('ambiguous resident INDEX bitmap attributes')
+                index_bitmap_value = bytes(value)
             if kind == 0x80 and name_length == 0:
                 if data is not None or stream is not None:
                     raise NtfsError('ambiguous unnamed DATA attributes')
