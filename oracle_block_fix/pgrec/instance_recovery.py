@@ -261,9 +261,14 @@ def inspect_recovery_instance(target_dir, *, port=55432, psql="psql", database="
     if recovery_state not in ("t", "f", "true", "false"):
         raise TimelineError("PostgreSQL recovery state is not a boolean")
     in_recovery = recovery_state in ("t", "true")
-    return {"target_data_directory": str(target), "in_recovery": in_recovery,
-            "replay_lsn": replay_lsn or None, "read_only_handoff_ready": True,
-            "write_handoff_ready": not in_recovery, "promoted": False}
+    return {"target_data_directory": str(target), "server_started": True,
+            "wal_replay_engine": "postgresql-native",
+            "log_file": str(target / "ore-recovery.log"),
+            "in_recovery": in_recovery, "replay_lsn": replay_lsn or None,
+            "read_only_handoff_ready": True,
+            "write_handoff_ready": not in_recovery, "promoted": False,
+            "warning": ("" if in_recovery else
+                        "instance has exited recovery; verify the intended target before application write handoff")}
 
 
 def stop_recovery_instance(target_dir, *, pg_ctl="pg_ctl", timeout=60):
