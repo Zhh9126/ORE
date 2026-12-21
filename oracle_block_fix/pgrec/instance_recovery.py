@@ -257,6 +257,12 @@ def start_recovery_instance(target_dir, *, pg_ctl="pg_ctl", timeout=300):
                             capture_output=True, text=True, timeout=30, check=False)
     if status.returncode != 0:
         raise TimelineError("pg_ctl start returned success but instance status is not running")
+    target_lsn_reached = None
+    if expected_target_lsn is not None:
+        target_lsn_reached = bool(replay_lsn) and _wal_lsn_value(replay_lsn) >= _wal_lsn_value(expected_target_lsn)
+        if not target_lsn_reached:
+            read_only_ready = False
+            warning = "replayed WAL LSN has not reached the requested PITR target"
     return {"target_data_directory": str(target), "server_started": True,
             "wal_replay_engine": "postgresql-native", "promoted": False,
             "log_file": str(log), "pg_ctl_output": completed.stdout.strip(),
@@ -264,8 +270,15 @@ def start_recovery_instance(target_dir, *, pg_ctl="pg_ctl", timeout=300):
             "application_handoff": "Use the isolated socket directory and configured port only after checking pg_is_in_recovery() and recovery_target_action."}
 
 
+def _wal_lsn_value(value):
+    if not isinstance(value, str) or not re.fullmatch(r"[0-9A-Fa-f]+/[0-9A-Fa-f]+", value):
+        raise TimelineError("invalid PostgreSQL WAL LSN")
+    high, low = value.split("/", 1)
+    return (int(high, 16) << 32) | int(low, 16)
+
+
 def inspect_recovery_instance(target_dir, *, port=55432, psql="psql", database="postgres",
-                              user=None, timeout=30):
+                              user=None, timeout=30, expected_target_lsn=None):
     """Query replay state over the isolated Unix socket without changing recovery."""
     target = Path(target_dir).resolve()
     if not (target / "ore-recovery.log").is_file():
@@ -274,6 +287,8 @@ def inspect_recovery_instance(target_dir, *, port=55432, psql="psql", database="
         raise TimelineError("inspection port must be between 1024 and 65535")
     if isinstance(timeout, bool) or not isinstance(timeout, int) or not 1 <= timeout <= 3600:
         raise TimelineError("inspection timeout must be between 1 and 3600 seconds")
+    if expected_target_lsn is not None:
+        _wal_lsn_value(expected_target_lsn)
     major_version = _postgres_major_version(target)
     if major_version < 12:
         raise TimelineError("native recovery inspection requires PostgreSQL 12 or later")
