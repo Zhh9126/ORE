@@ -76,7 +76,7 @@ def validate_timeline_history_file(path, *, target_timeline=None):
 
 
 def _quote_conf(value):
-    if not isinstance(value, str) or not value or "\\x00" in value or "\\n" in value or "\\r" in value:
+    if not isinstance(value, str) or not value or "\x00" in value or "\n" in value or "\r" in value:
         raise TimelineError("PostgreSQL configuration value must be a non-empty single line")
     return "'" + value.replace("\\", "\\\\").replace("'", "\\'") + "'"
 
@@ -133,8 +133,8 @@ def prepare_recovery_instance(base_backup, target_dir, *, restore_command,
             settings.append("recovery_target_name = %s" % _quote_conf(target_name))
         auto_conf = target / "postgresql.auto.conf"
         with auto_conf.open("a", encoding="utf-8") as stream:
-            stream.write("\\n# ORE isolated recovery configuration\\n")
-            stream.write("\\n".join(settings) + "\\n")
+            stream.write("\n# ORE isolated recovery configuration\n")
+            stream.write("\n".join(settings) + "\n")
             stream.flush()
             os.fsync(stream.fileno())
         signal = target / "recovery.signal"
