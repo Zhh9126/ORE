@@ -383,6 +383,15 @@ class SdiExtractor:
         cols = [c for c in cols if c is not None]
         return cols, _primary_key_count(table)
 
+    def row_format_for(self, table: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """Return the SDI logical row format and safe physical decode mode."""
+        if table is None:
+            table = self.first_table()
+        from mysqlrec.rowfmt import describe_row_format
+        value = (table.get("row_format") or table.get("row_format_name") or
+                 table.get("row_type"))
+        return describe_row_format(bytes(self.data[:self.page_size]), value)
+
     def external_lob_columns_for(self, table: Optional[Dict[str, Any]] = None) -> List[str]:
         """Return SDI-declared large-object columns eligible for reference probing.
 
@@ -403,6 +412,9 @@ class SdiExtractor:
         """Decode rows using SDI schema and automatically probe external LOB pages."""
         if table is None:
             table = self.first_table()
+        row_format = self.row_format_for(table)
+        if not row_format['ordinary_page_decode_supported']:
+            raise SdiError(row_format['reason'])
         cols, pk_count = self.columns_for(table)
         if not cols:
             raise SdiError("SDI table has no supported user columns")
@@ -452,7 +464,8 @@ class SdiExtractor:
             from disk_recovery.integrity import verify_export
             integrity = verify_export(path, digest.hexdigest(), size)
             result = {"recovered": True, "output": path, "size": size,
-                      "record_count": count, **integrity}
+                      "record_count": count, "row_format": self.row_format_for(table)['row_format'],
+                      **integrity}
             if report_path:
                 from disk_recovery.recovery_report import build_recovery_report, write_recovery_report
                 report = build_recovery_report(
