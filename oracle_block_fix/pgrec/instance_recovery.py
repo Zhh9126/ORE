@@ -118,6 +118,16 @@ def _quote_conf(value):
     return "'" + value.replace("\\", "\\\\").replace("'", "\\'") + "'"
 
 
+def _postgres_major_version(data_dir):
+    version_file = Path(data_dir) / "PG_VERSION"
+    if not version_file.is_file():
+        raise TimelineError("base backup is missing PG_VERSION")
+    version = version_file.read_text(encoding="ascii").strip()
+    if not re.fullmatch(r"\d+(?:\.\d+)?", version):
+        raise TimelineError("invalid PG_VERSION file")
+    return int(version.split(".", 1)[0])
+
+
 def prepare_recovery_instance(base_backup, target_dir, *, restore_command,
                               target_time=None, target_lsn=None, target_name=None,
                               target_timeline="latest", port=55432,
