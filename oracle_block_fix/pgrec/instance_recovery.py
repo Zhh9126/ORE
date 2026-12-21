@@ -76,6 +76,36 @@ def validate_timeline_history_file(path, *, target_timeline=None):
     return result
 
 
+def validate_timeline_history_chain(history_dir, *, target_timeline, base_timeline):
+    """Validate every .history link between a base and target timeline."""
+    if (isinstance(target_timeline, bool) or isinstance(base_timeline, bool) or
+            not isinstance(target_timeline, int) or not isinstance(base_timeline, int) or
+            base_timeline <= 0 or target_timeline < base_timeline):
+        raise TimelineError("invalid base/target timeline range")
+    if target_timeline == base_timeline:
+        return {"base_timeline": base_timeline, "target_timeline": target_timeline,
+                "history_chain": [], "validated": True}
+    directory = Path(history_dir)
+    current = target_timeline
+    chain = []
+    while current > base_timeline:
+        path = directory / ("%08X.history" % current)
+        history = validate_timeline_history_file(path, target_timeline=current)
+        chain.append(history)
+        parent = history["parent_timeline"]
+        if parent < base_timeline:
+            raise TimelineError("base timeline is not an ancestor of target timeline")
+        if parent > 1:
+            parent_path = directory / ("%08X.history" % parent)
+            parent_history = validate_timeline_history_file(parent_path, target_timeline=parent)
+            if parent_history["ancestry"] != history["ancestry"][:-1]:
+                raise TimelineError("timeline history ancestry prefix mismatch")
+        current = parent
+    if current != base_timeline:
+        raise TimelineError("base timeline is not in target ancestry")
+    return {"base_timeline": base_timeline, "target_timeline": target_timeline,
+            "history_chain": chain, "validated": True}
+
 def _quote_conf(value):
     if not isinstance(value, str) or not value or "\x00" in value or "\n" in value or "\r" in value:
         raise TimelineError("PostgreSQL configuration value must be a non-empty single line")
@@ -85,7 +115,8 @@ def _quote_conf(value):
 def prepare_recovery_instance(base_backup, target_dir, *, restore_command,
                               target_time=None, target_lsn=None, target_name=None,
                               target_timeline="latest", port=55432,
-                              target_action="pause"):
+                              target_action="pause", timeline_history_dir=None,
+                              base_timeline=None):
     """Clone a base backup and configure PostgreSQL-native WAL redo.
 
     Only recovery_target_action=pause or shutdown is accepted; promotion is
@@ -99,6 +130,8 @@ def prepare_recovery_instance(base_backup, target_dir, *, restore_command,
         raise TimelineError("source and target data directories must be separate")
     if target.exists():
         raise TimelineError("recovery target already exists; refusing overwrite")
+    if any(path.is_symlink() for path in source.rglob("*")):
+        raise TimelineError("base backup contains symlinks; clone tablespaces/pg_wal explicitly before recovery")
     if isinstance(port, bool) or not isinstance(port, int) or not 1024 <= port <= 65535:
         raise TimelineError("recovery port must be between 1024 and 65535")
     if target_action not in ("pause", "shutdown"):
@@ -114,6 +147,13 @@ def prepare_recovery_instance(base_backup, target_dir, *, restore_command,
             raise TimelineError("invalid recovery target timeline")
         target_timeline = str(int(target_timeline))
     _quote_conf(restore_command)
+    timeline_validation = None
+    if timeline_history_dir is not None:
+        if not str(target_timeline).isdigit() or base_timeline is None:
+            raise TimelineError("numeric target_timeline and base_timeline are required with history directory")
+        timeline_validation = validate_timeline_history_chain(
+            timeline_history_dir, target_timeline=int(target_timeline),
+            base_timeline=base_timeline)
     target.parent.mkdir(parents=True, exist_ok=True)
     shutil.copytree(source, target, symlinks=True)
     try:
@@ -149,6 +189,7 @@ def prepare_recovery_instance(base_backup, target_dir, *, restore_command,
             "source_backup": str(source), "target_data_directory": str(target),
             "port": port, "target_timeline": str(target_timeline),
             "target_action": target_action, "replay_engine": "postgresql-native",
+            "timeline_validation": timeline_validation,
             "recovery_signal": str(target / "recovery.signal"),
             "promoted": False, "source_modified": False,
             "next_step": "Start this isolated data directory with the matching PostgreSQL major version."}
@@ -187,6 +228,8 @@ def start_recovery_instance(target_dir, *, pg_ctl="pg_ctl", timeout=300):
 def stop_recovery_instance(target_dir, *, pg_ctl="pg_ctl", timeout=60):
     """Stop only the explicitly supplied isolated recovery data directory."""
     target = Path(target_dir).resolve()
+    if isinstance(timeout, bool) or not isinstance(timeout, int) or not 1 <= timeout <= 86400:
+        raise TimelineError("stop timeout must be between 1 and 86400 seconds")
     if not (target / "recovery.signal").exists() and not (target / "ore-recovery.log").exists():
         raise TimelineError("target does not look like an ORE recovery instance")
     executable = shutil.which(pg_ctl) if os.path.sep not in pg_ctl else pg_ctl
