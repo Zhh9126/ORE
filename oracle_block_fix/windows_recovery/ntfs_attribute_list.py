@@ -1,7 +1,7 @@
 """Conservative NTFS ATTRIBUTE_LIST parsing and extension-record resolution.
 
-Only resident ATTRIBUTE_LIST values and caller-supplied MFT records are handled.
-No volume traversal, decompression, encryption, or data export is performed.
+Resident and bounded nonresident ATTRIBUTE_LIST values are handled when source-volume geometry is supplied.
+No compression/encryption, deleted-cluster reuse or arbitrary directory index reconstruction is performed.
 """
 import struct
 
@@ -267,7 +267,7 @@ def resolve_nonresident_data_stream(base_record, *, extension_records, attribute
         "export_authorized": False,
         "limitations": [
             "Extension MFT records must be supplied by the caller.",
-            "ATTRIBUTE_LIST itself must be resident.",
+            "Nonresident ATTRIBUTE_LIST values require bounded source-volume decoding.",
             "NTFS boot-sector geometry and partition identity are not verified here.",
             "Compressed, encrypted, named streams and deleted-cluster reuse are not handled.",
         ],
