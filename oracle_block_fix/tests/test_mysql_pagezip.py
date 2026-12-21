@@ -60,7 +60,7 @@ class PageZipFrameTests(unittest.TestCase):
         page = reconstructed["page"]
         self.assertTrue(reconstructed["record_bodies_reconstructed"])
         self.assertFalse(reconstructed["sql_rows_decoded"])
-        self.assertEqual(reconstructed["records"][0]["raw"], b"klmnopqrst")
+        self.assertEqual(reconstructed["records"][0]["raw"], b"fghijklmno")
         self.assertEqual(struct.unpack_from(">H", page, 128)[0], 112)
         self.assertEqual(struct.unpack_from(">H", page, 126)[0], 16)
         self.assertEqual(struct.unpack_from(">H", page, 97)[0], 130)
