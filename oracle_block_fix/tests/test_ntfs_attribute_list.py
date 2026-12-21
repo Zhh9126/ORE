@@ -212,6 +212,34 @@ def base_with_attribute_list(number, sequence, list_value, attrs=b""):
                                        max_bytes=16)
 
 
+    def test_full_volume_mft_recovery_uses_nonresident_attribute_list(self):
+        import tempfile
+        from pathlib import Path
+        base_ref = (2 << 48) | 5
+        value = (list_entry(number=5, sequence=2, attr_id=7, lowest_vcn=0) +
+                 list_entry(number=12, sequence=4, attr_id=8, lowest_vcn=1))
+        base_attr = nonresident_data_attr(7, 0, b'\\x11\\x01\\x04', 0, size=1024)
+        ext_attr = nonresident_data_attr(8, 1, b'\\x11\\x01\\x05', 1, size=1024)
+        base = base_with_raw_attribute_list(
+            5, 2, nonresident_list_attr(value), base_attr)
+        extension = make_record(12, 4, base_ref, ext_attr)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            image = bytearray(10 * 512)
+            image[4 * 512:5 * 512] = b'A' * 512
+            image[5 * 512:6 * 512] = b'B' * 512
+            image[6 * 512:6 * 512 + len(value)] = value
+            source = root / 'volume.img'
+            source.write_bytes(image)
+            results = recover_mft(
+                None, root / 'out', record_size=1024, deleted_only=False,
+                records=[base], volume_image=source, cluster_size=512,
+                volume_length=len(image),
+                extension_record_loader=lambda number: extension if number == 12 else None)
+            self.assertTrue(results[0]['recovered'], results)
+            self.assertEqual(Path(results[0]['output']).read_bytes(), b'A' * 512 + b'B' * 512)
+
+
 class NtfsDataStreamResolutionTests(unittest.TestCase):
     def test_resolves_base_and_extension_data_extents(self):
         base_ref = (2 << 48) | 5
