@@ -23,6 +23,7 @@ class XfsBmapSeparatorTests(unittest.TestCase):
         raw, obj = self.tree(version=3, depth=1)
         node = 14 * 1024
         header = 72
+        struct.pack_into(">H", raw, node + 6, 2)
         raw[node + header:node + header + 16] = fixtures.extent(2, 19)
         raw[node + header + 16:node + header + 32] = fixtures.extent(1, 20)
         from linux_recovery.xfs_undelete import _crc32c
