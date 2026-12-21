@@ -142,6 +142,140 @@ class PageZipError(ValueError):
     """Malformed or unsupported InnoDB Page-Zip page."""
 
 
+def reconstruct_secondary_leaf_page(raw: bytes, frame: dict) -> dict:
+    """Reconstruct a secondary-index leaf page when its Page-Zip log is empty.
+
+    This restores the logical page header, infimum/supremum, record bodies,
+    compact record headers, linked lists and sparse page directory. It does
+    not decode SQL column values. Non-empty modification logs and clustered
+    leaf pages are rejected until their dedicated replay/transaction paths exist.
+    """
+    raw = bytes(raw)
+    if not isinstance(frame, dict) or frame.get("format") != "innodb-page-zip-v1":
+        raise PageZipError("validated Page-Zip frame metadata is required")
+    if not frame.get("field_descriptor_decoded"):
+        raise PageZipError("system zlib field descriptor decoding is unavailable")
+    descriptor = frame.get("field_descriptor") or {}
+    if descriptor.get("trx_id_column") is not None:
+        raise PageZipError("clustered-index leaf reconstruction requires trx/roll-pointer decoding")
+    if struct.unpack_from(">H", raw, PAGE_LEVEL_OFFSET)[0] != 0:
+        raise PageZipError("only secondary-index leaf pages are supported by this reconstruction path")
+    trailing = frame.get("post_stream_bytes", b"")
+    if not trailing or trailing[0] != 0:
+        raise PageZipError("non-empty Page-Zip modification log replay is not supported")
+    if len(raw) != frame.get("physical_page_size"):
+        raise PageZipError("Page-Zip physical frame size changed after validation")
+    n_dense = frame.get("heap_records")
+    n_records = frame.get("live_records")
+    slots = frame.get("dense_directory")
+    if not isinstance(n_dense, int) or not isinstance(n_records, int) or not isinstance(slots, list):
+        raise PageZipError("Page-Zip dense directory metadata is incomplete")
+    if len(slots) != n_dense or n_records > n_dense:
+        raise PageZipError("Page-Zip dense directory counters are inconsistent")
+    heap_top = struct.unpack_from(">H", raw, PAGE_HEAP_TOP_OFFSET)[0]
+    n_slots = struct.unpack_from(">H", raw, PAGE_N_DIR_SLOTS_OFFSET)[0]
+    free_head = struct.unpack_from(">H", raw, PAGE_FREE_OFFSET)[0]
+    if heap_top < PAGE_ZIP_START or heap_top > frame["logical_page_size"]:
+        raise PageZipError("Page-Zip PAGE_HEAP_TOP is outside logical page")
+    physical_offsets = frame.get("physical_record_offsets", [])
+    if len(physical_offsets) != n_dense or physical_offsets != sorted(physical_offsets):
+        raise PageZipError("Page-Zip physical record offset order is invalid")
+    expected_stream_length = heap_top - PAGE_ZIP_START - n_dense * REC_N_NEW_EXTRA_BYTES
+    descriptor_length = frame.get("field_descriptor_length")
+    if not isinstance(descriptor_length, int) or descriptor_length < 0:
+        raise PageZipError("Page-Zip field descriptor boundary is unavailable")
+    inflated = frame.get("record_stream", b"")
+    record_stream = inflated[descriptor_length:]
+    if len(record_stream) != expected_stream_length:
+        raise PageZipError("Page-Zip secondary record stream length does not match heap geometry")
+    page_size = frame["logical_page_size"]
+    page = bytearray(page_size)
+    page[:PAGE_DATA] = raw[:PAGE_DATA]
+    page[PAGE_NEW_INFIMUM - REC_N_NEW_EXTRA_BYTES:PAGE_NEW_INFIMUM] = bytes((1, 0, 2, 0, 0))
+    page[PAGE_NEW_INFIMUM:PAGE_NEW_INFIMUM + 8] = bytes((0x69, 0x6E, 0x66, 0x69, 0x6D, 0x75, 0x6D, 0))
+    page[PAGE_NEW_SUPREMUM - REC_N_NEW_EXTRA_BYTES + 1:
+         PAGE_NEW_SUPREMUM - REC_N_NEW_EXTRA_BYTES + 1 + 12] = bytes(
+             (0, 0x0B, 0, 0, 0x73, 0x75, 0x70, 0x72, 0x65, 0x6D, 0x75, 0x6D))
+    cursor = 0
+    current_out = PAGE_ZIP_START
+    heap_status = PAGE_HEAP_NO_USER_LOW << REC_HEAP_NO_SHIFT
+    for offset in physical_offsets:
+        target = offset - REC_N_NEW_EXTRA_BYTES
+        if target < current_out or target > heap_top:
+            raise PageZipError("Page-Zip record offset overlaps or exceeds heap top")
+        length = target - current_out
+        page[current_out:target] = record_stream[cursor:cursor + length]
+        cursor += length
+        page[target] = 0
+        struct.pack_into(">H", page, offset - 4, heap_status)
+        heap_status += 1 << REC_HEAP_NO_SHIFT
+        current_out = offset
+    tail_length = heap_top - current_out
+    page[current_out:heap_top] = record_stream[cursor:cursor + tail_length]
+    cursor += tail_length
+    if cursor != len(record_stream):
+        raise PageZipError("Page-Zip record stream was not consumed exactly")
+    live_slots = slots[:n_records]
+    free_slots = slots[n_records:]
+    if bool(free_slots) != bool(free_head):
+        raise PageZipError("Page-Zip free-list head and dense directory disagree")
+    if free_slots and free_head != free_slots[0]["offset"]:
+        raise PageZipError("Page-Zip free-list head does not match first free slot")
+    current_record = PAGE_NEW_INFIMUM
+    owned_count = 0
+    owned_count_in_group = 1
+    info_bits = 0
+    for slot in live_slots:
+        if slot["deleted"]:
+            info_bits |= REC_INFO_DELETED_FLAG
+        if slot["owned"]:
+            info_bits |= owned_count_in_group
+            owned_count_in_group = 1
+            owned_count += 1
+        else:
+            owned_count_in_group += 1
+        struct.pack_into(">H", page, current_record - 2, slot["offset"])
+        page[slot["offset"] - REC_N_NEW_EXTRA_BYTES] = info_bits
+        info_bits = 0
+        current_record = slot["offset"]
+    struct.pack_into(">H", page, current_record - 2, PAGE_NEW_SUPREMUM)
+    page[PAGE_NEW_SUPREMUM - REC_N_NEW_EXTRA_BYTES] = owned_count_in_group
+    for index, slot in enumerate(free_slots):
+        offset = slot["offset"]
+        page[offset - REC_N_NEW_EXTRA_BYTES] = 0
+        next_offset = free_slots[index + 1]["offset"] if index + 1 < len(free_slots) else 0
+        struct.pack_into(">H", page, offset - 2, next_offset)
+    expected_slots = owned_count + 2
+    if n_slots != expected_slots:
+        raise PageZipError("Page-Zip sparse directory slot count does not match owned records")
+    slot_position = page_size - PAGE_DIR_TRAILER_SIZE - 2
+    struct.pack_into(">H", page, slot_position, PAGE_NEW_INFIMUM)
+    slot_position -= 2
+    for slot in live_slots:
+        if slot["owned"]:
+            struct.pack_into(">H", page, slot_position, slot["offset"])
+            slot_position -= 2
+    struct.pack_into(">H", page, slot_position, PAGE_NEW_SUPREMUM)
+    expected_last_slot = page_size - PAGE_DIR_TRAILER_SIZE - n_slots * 2
+    if slot_position != expected_last_slot:
+        raise PageZipError("Page-Zip sparse directory bounds are inconsistent")
+    page[page_size - PAGE_DIR_TRAILER_SIZE:page_size] = bytes(PAGE_DIR_TRAILER_SIZE)
+    records = []
+    for slot in live_slots:
+        offset = slot["offset"]
+        following = [item for item in physical_offsets if item > offset]
+        end = following[0] - REC_N_NEW_EXTRA_BYTES if following else heap_top
+        if end < offset:
+            raise PageZipError("Page-Zip record body has negative length")
+        records.append({"offset": offset, "deleted": slot["deleted"],
+                        "owned": slot["owned"], "raw": bytes(page[offset:end])})
+    return {"format": "innodb-page-zip-secondary-leaf-v1",
+            "verified": True, "page": bytes(page),
+            "record_count": len(records), "records": records,
+            "record_bodies_reconstructed": True, "sql_rows_decoded": False,
+            "modification_log_replayed": False}
+
+
 def decode_page_zip_frame(raw: bytes, *, logical_page_size: int = 16384,
                           max_output: Optional[int] = None) -> dict:
     """Inflate the Page-Zip zlib stream and validate its dense page directory.
@@ -224,6 +358,7 @@ def decode_page_zip_frame(raw: bytes, *, logical_page_size: int = 16384,
         "record_stream": inflated,
         "record_stream_sha256": hashlib.sha256(inflated).hexdigest(),
         "field_descriptor": field_descriptor,
+        "field_descriptor_length": len(field_prefix) if field_prefix is not None else None,
         "field_descriptor_decoded": field_descriptor is not None,
         "post_stream_bytes": modification_log,
         "modification_log_decoded": False,
