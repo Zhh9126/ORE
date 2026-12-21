@@ -52,6 +52,47 @@ def parse_attribute(raw):
 
 
 
+
+def read_nonresident_value(image, raw, *, cluster_size, offset=0, length=None,
+                           max_bytes=64 * 1024 * 1024):
+    """Read a bounded nonresident attribute value (e.g. ATTRIBUTE_LIST).
+
+    The caller supplies validated NTFS volume geometry. Sparse runs and
+    uninitialized tails are materialized as zero bytes; compressed/encrypted
+    attributes remain unsupported.
+    """
+    if not isinstance(max_bytes, int) or isinstance(max_bytes, bool) or max_bytes < 0:
+        raise ValueError("max_bytes must be a non-negative integer")
+    spec = parse_attribute(raw, expected_type=struct.unpack_from("<I", raw)[0])
+    if spec["size"] > max_bytes:
+        raise ValueError("nonresident attribute exceeds configured read limit")
+    if length is None:
+        length = os.stat(image).st_size - offset
+    with PartitionView(image, offset, length) as view:
+        coverage = 0
+        for vcn, lcn, count in spec["runs"]:
+            if vcn != coverage or count <= 0:
+                raise ValueError("nonresident attribute has a VCN gap")
+            if lcn is not None and (lcn < 0 or (lcn + count) * cluster_size > length):
+                raise ValueError("nonresident attribute run exceeds selected volume")
+            coverage += count
+        if spec["size"] > coverage * cluster_size:
+            raise ValueError("nonresident attribute size exceeds run coverage")
+        out = bytearray(spec["size"])
+        for vcn, lcn, count in spec["runs"]:
+            start = vcn * cluster_size
+            end = min(start + count * cluster_size, spec["initialized"])
+            if lcn is None or start >= end:
+                continue
+            view.seek(lcn * cluster_size)
+            chunk = view.read(end - start)
+            if len(chunk) != end - start:
+                raise OSError("truncated nonresident attribute run")
+            out[start:end] = chunk
+        return bytes(out)
+
+
+
 def merge_nonresident_attributes(attributes):
     """Merge unnamed nonresident DATA extents, failing closed on gaps or drift."""
     if not isinstance(attributes, (list, tuple)) or not attributes:
