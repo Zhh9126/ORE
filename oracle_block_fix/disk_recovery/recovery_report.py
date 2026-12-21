@@ -47,7 +47,15 @@ def compare_table_manifests(source_tables, target_tables):
                 reason = "table SHA-256 mismatch"
             elif bool(source.get("schema_sha256")) != bool(target.get("schema_sha256")):
                 reason = "table schema SHA-256 missing from one manifest"
-            elif source.get("schema_sha256") and target.get("schema_sha256") and source["schema_sha256"] != target["schema_sha256"]:
+            elif source.get("schema_sha256") and (
+                    not isinstance(source["schema_sha256"], str) or
+                    len(source["schema_sha256"]) != 64 or
+                    any(ch not in "0123456789abcdefABCDEF" for ch in source["schema_sha256"]) or
+                    not isinstance(target["schema_sha256"], str) or
+                    len(target["schema_sha256"]) != 64 or
+                    any(ch not in "0123456789abcdefABCDEF" for ch in target["schema_sha256"])):
+                reason = "invalid table schema SHA-256 digest"
+            elif source.get("schema_sha256") and source["schema_sha256"].lower() != target["schema_sha256"].lower():
                 reason = "table schema SHA-256 mismatch"
         tables.append({"table": name, "passed": not reason, "reason": reason,
                        "source_record_count": source.get("record_count") if isinstance(source, dict) else None,
