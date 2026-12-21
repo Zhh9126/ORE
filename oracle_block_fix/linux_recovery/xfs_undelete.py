@@ -394,20 +394,34 @@ class XfsUndelete:
             raise ValueError("invalid XFS B-tree level or record count")
         if level == 0:
             result = []
+            previous_end = 0
             for index in range(count):
                 offset = header + index * 16
                 logical, block, length, flag = decode_bmbt_rec(blk[offset:offset + 16])
                 if not length:
                     raise ValueError("zero-length XFS B-tree extent")
+                if logical < previous_end:
+                    raise ValueError("XFS B-tree leaf extents overlap or are out of order")
+                previous_end = logical + length
                 if not flag:
                     result.append((logical, block, length))
             return result
+        keys_end = header + count * 8
+        keys = [_be64(blk, header + index * 8) for index in range(count)]
+        if any(keys[index] >= keys[index + 1] for index in range(len(keys) - 1)):
+            raise ValueError("XFS B-tree internal keys are not strictly increasing")
         pointers = header + capacity * 8
         seen = seen if seen is not None else set()
         result = []
         for index in range(count):
-            result += self._read_bmbt_child(_be64(blk, pointers + index * 8),
-                                             level - 1, seen, expected_owner, sibling_blocks)
+            pointer = _be64(blk, pointers + index * 8)
+            if pointer in (0, (1 << 64) - 1):
+                raise ValueError("XFS B-tree contains an invalid child pointer")
+            child_extents = self._read_bmbt_child(
+                pointer, level - 1, seen, expected_owner, sibling_blocks)
+            if child_extents and min(item[0] for item in child_extents) < keys[index]:
+                raise ValueError("XFS B-tree child extent precedes its separator key")
+            result += child_extents
         return result
 
     def inode_extents(self, ino: XfsInode,
