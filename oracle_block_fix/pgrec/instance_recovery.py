@@ -264,7 +264,7 @@ def inspect_recovery_instance(target_dir, *, port=55432, psql="psql", database="
     executable = shutil.which(psql) if os.path.sep not in psql else psql
     if not executable or not os.path.isfile(executable):
         raise TimelineError("psql executable was not found")
-    query = "SELECT pg_is_in_recovery()::text || '|' || COALESCE(pg_last_wal_replay_lsn()::text, '')"
+    query = "SELECT pg_is_in_recovery()::text || '|' || COALESCE(pg_last_wal_replay_lsn()::text, '') || '|' || CASE WHEN pg_is_in_recovery() THEN pg_get_wal_replay_pause_state() ELSE 'not in recovery' END"
     command = [executable, "-X", "-A", "-t", "-F", "|", "-h", str(target),
                "-p", str(port), "-d", database, "-c", query]
     if user:
@@ -275,20 +275,26 @@ def inspect_recovery_instance(target_dir, *, port=55432, psql="psql", database="
         raise TimelineError("cannot inspect PostgreSQL recovery instance: " +
                             (completed.stderr or completed.stdout or "psql returned non-zero"))
     lines = [line.strip() for line in completed.stdout.splitlines() if line.strip()]
-    if not lines or "|" not in lines[-1]:
+    if not lines or lines[-1].count("|") != 2:
         raise TimelineError("PostgreSQL recovery status query returned malformed output")
-    recovery_state, replay_lsn = lines[-1].split("|", 1)
+    recovery_state, replay_lsn, pause_state = lines[-1].split("|", 2)
     if recovery_state not in ("t", "f", "true", "false"):
         raise TimelineError("PostgreSQL recovery state is not a boolean")
     in_recovery = recovery_state in ("t", "true")
+    read_only_ready = not in_recovery or pause_state == "paused"
+    warning = ""
+    if in_recovery and not read_only_ready:
+        warning = "WAL replay is not paused yet; wait for a stable read-only handoff"
+    elif not in_recovery:
+        warning = "instance has exited recovery; verify the intended target before application write handoff"
     return {"target_data_directory": str(target), "server_started": True,
             "wal_replay_engine": "postgresql-native",
             "log_file": str(target / "ore-recovery.log"),
             "in_recovery": in_recovery, "replay_lsn": replay_lsn or None,
-            "read_only_handoff_ready": True,
+            "replay_pause_state": pause_state,
+            "read_only_handoff_ready": read_only_ready,
             "write_handoff_ready": not in_recovery, "promoted": False,
-            "warning": ("" if in_recovery else
-                        "instance has exited recovery; verify the intended target before application write handoff")}
+            "warning": warning}
 
 
 def stop_recovery_instance(target_dir, *, pg_ctl="pg_ctl", timeout=60):
@@ -338,6 +344,7 @@ def write_instance_recovery_report(path, instance_result, *, source_backup,
         "promoted": bool(instance_result.get("promoted", False)),
         "in_recovery": instance_result.get("in_recovery"),
         "replay_lsn": instance_result.get("replay_lsn"),
+        "replay_pause_state": instance_result.get("replay_pause_state"),
         "read_only_handoff_ready": instance_result.get("read_only_handoff_ready"),
         "write_handoff_ready": instance_result.get("write_handoff_ready"),
         "log_file": instance_result.get("log_file"),
