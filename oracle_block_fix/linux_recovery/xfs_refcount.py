@@ -85,17 +85,19 @@ def walk_refcount_tree(read_ag_block, *, root, levels, agno, ag_length,
             if count > capacity:
                 raise RefcountError("XFS refcount leaf record count exceeds capacity")
             local = []
-            previous_end = -1
+            previous_key = -1
+            previous_end = {False: -1, True: -1}
             for index in range(count):
                 start, length, refs = struct.unpack_from(
                     ">III", block, REFCOUNT_HEADER_SIZE + index * 12)
                 cow = bool(start & COW_START_FLAG)
                 agbno = start & (COW_START_FLAG - 1)
-                if (length == 0 or agbno < previous_end or
+                if (length == 0 or start <= previous_key or agbno < previous_end[cow] or
                         agbno + length > ag_length or refs < (1 if cow else 2) or
                         (cow and refs != 1)):
                     raise RefcountError("invalid, overlapping or out-of-range XFS refcount record")
-                previous_end = agbno + length
+                previous_key = start
+                previous_end[cow] = agbno + length
                 local.append({"agno": agno, "startblock": agbno,
                               "raw_startblock": start, "blockcount": length,
                               "refcount": refs, "cow_staging": cow})
