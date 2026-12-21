@@ -529,10 +529,55 @@ class InnodbScanner:
             return decompress_page(pg, self.page_size)
         except Exception:
             return pg
+    def resolve_lob_columns(self, row: Dict[str, Any], cols: Sequence[Column],
+                            external_columns: Sequence[str], *,
+                            max_lob_pages: int = 4096,
+                            max_lob_bytes: int = 256 * 1024 * 1024) -> Dict[str, Any]:
+        """Resolve only caller-designated external LOB references in one row.
+
+        Explicit column selection avoids guessing that an arbitrary 20-byte
+        inline BLOB is an external reference. A selected non-NULL value must
+        be an exact 20-byte InnoDB reference and the bounded reader must return
+        the declared complete payload.
+        """
+        if not isinstance(row, dict):
+            raise InnoDBError("LOB row must be a mapping")
+        if not isinstance(external_columns, (list, tuple)) or not external_columns:
+            raise InnoDBError("explicit external_columns are required")
+        if len(set(external_columns)) != len(external_columns):
+            raise InnoDBError("duplicate external LOB column selection")
+        by_name = {column.name: column for column in cols}
+        resolved = dict(row)
+        for name in external_columns:
+            column = by_name.get(name)
+            if column is None or column.kind not in ("blob", "json", "geometry"):
+                raise InnoDBError("external LOB column is unknown or not LOB-compatible: %s" % name)
+            value = resolved.get(name)
+            if value is None:
+                continue
+            if not isinstance(value, (bytes, bytearray, memoryview)) or len(value) != 20:
+                raise InnoDBError("selected external LOB value is not a 20-byte reference: %s" % name)
+            try:
+                from mysqlrec.lob import LobError, read_lob_checked
+                payload = read_lob_checked(
+                    self, bytes(value), page_size=self.page_size,
+                    max_pages=max_lob_pages, max_lob_bytes=max_lob_bytes)
+            except (LobError, ValueError, OSError) as exc:
+                raise InnoDBError("external LOB recovery failed for %s: %s" % (name, exc)) from exc
+            if column.kind == "blob" and getattr(column, "charset", "binary") not in (
+                    "binary", "latin1", "latin-1", "ascii"):
+                resolved[name] = decode_text(payload, column.charset)
+            else:
+                resolved[name] = payload
+        return resolved
+
     def iter_rows(self, cols: Sequence[Column], pk_count: int = 1,
                   include_deleted: bool = False, limit: int = 0,
                   pages: Optional[Sequence[int]] = None,
-                  skip_corrupt: bool = True) -> Any:
+                  skip_corrupt: bool = True,
+                  external_columns: Optional[Sequence[str]] = None,
+                  max_lob_pages: int = 4096,
+                  max_lob_bytes: int = 256 * 1024 * 1024) -> Any:
         """Streaming variant of :meth:`scan`:
 yields parsed rows lazily so callers can write them out incrementally instead of holding every row of a multi-GB salvage in memory at once (AIDBM-BUG12: list-based scan peaked >1.6 GB anon RSS and was OOM-killed on 2 GB hosts)."""
         emitted = 0
@@ -565,6 +610,11 @@ yields parsed rows lazily so callers can write them out incrementally instead of
                 parsed = self.parse_record(pn, rec["origin"], cols, pk_count)
                 if parsed is None:
                     continue
+                if external_columns:
+                    parsed = self.resolve_lob_columns(
+                        parsed, cols, external_columns,
+                        max_lob_pages=max_lob_pages,
+                        max_lob_bytes=max_lob_bytes)
                 if seen is not None:
                     key = _row_key(parsed, cols, rec["deleted"])
                     if key in seen:
@@ -814,7 +864,10 @@ yields parsed rows lazily so callers can write them out incrementally instead of
     def scan(self, cols: Sequence[Column], pk_count: int = 1,
              include_deleted: bool = False, limit: int = 0,
              pages: Optional[Sequence[int]] = None,
-             skip_corrupt: bool = True) -> List[Dict[str, Any]]:
+             skip_corrupt: bool = True,
+             external_columns: Optional[Sequence[str]] = None,
+             max_lob_pages: int = 4096,
+             max_lob_bytes: int = 256 * 1024 * 1024) -> List[Dict[str, Any]]:
         """Salvage rows from every leaf (level 0) index page.
 
         Pages whose own checksum does not validate are skipped by default:
@@ -824,7 +877,10 @@ yields parsed rows lazily so callers can write them out incrementally instead of
         return list(self.iter_rows(cols, pk_count=pk_count,
                                    include_deleted=include_deleted,
                                    limit=limit, pages=pages,
-                                   skip_corrupt=skip_corrupt))
+                                   skip_corrupt=skip_corrupt,
+                                   external_columns=external_columns,
+                                   max_lob_pages=max_lob_pages,
+                                   max_lob_bytes=max_lob_bytes))
 
 
 # ---------------------------------------------------------------------------
