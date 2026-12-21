@@ -278,6 +278,7 @@ class XfsUndelete:
         feature_info = decode_superblock_features(sb)
         self.sb_features_ro_compat = feature_info['features_ro_compat']
         self.reflink_enabled = feature_info['reflink_enabled']
+        self.rmap_enabled = feature_info['rmap_enabled']
         if self.sb_version not in (4, 5):
             raise ValueError("unsupported XFS superblock version")
         if self.sb_version == 5 and self.sb_inodesize < 512:
