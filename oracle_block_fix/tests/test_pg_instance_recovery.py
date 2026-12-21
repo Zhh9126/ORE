@@ -1,0 +1,90 @@
+import tempfile
+import unittest
+from pathlib import Path
+
+from pgrec.instance_recovery import (
+    TimelineError, parse_timeline_history, prepare_recovery_instance,
+    validate_timeline_history_file,
+)
+
+
+class TimelineHistoryTests(unittest.TestCase):
+    def test_parses_parent_chain_and_switchpoints(self):
+        result = parse_timeline_history(
+            "# PostgreSQL timeline history\n1 0/1000000 first fork\n2 0/2000000 second fork\n",
+            target_timeline=3)
+        self.assertEqual([row["parent_timeline"] for row in result["ancestry"]], [1, 2])
+        self.assertEqual(result["parent_timeline"], 2)
+        self.assertEqual(result["switch_lsn"], "0/2000000")
+
+    def test_rejects_nonmonotonic_duplicate_and_future_parent(self):
+        for content, target, reason in (
+            ("1 0/2000000 fork\n2 0/1000000 fork\n", 3, "monotonic"),
+            ("1 0/1000000 fork\n1 0/2000000 fork\n", 3, "repeated"),
+            ("4 0/1000000 fork\n", 3, "precede"),
+            ("bad line\n", 3, "invalid"),
+        ):
+            with self.subTest(content=content), self.assertRaisesRegex(TimelineError, reason):
+                parse_timeline_history(content, target_timeline=target)
+
+    def test_history_filename_must_match_target(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "00000003.history"
+            path.write_text("1 0/1000000 fork\n", encoding="utf-8")
+            self.assertEqual(validate_timeline_history_file(path)["target_timeline"], 3)
+            with self.assertRaisesRegex(TimelineError, "filename"):
+                validate_timeline_history_file(path, target_timeline=4)
+
+
+class NativeRecoveryPreparationTests(unittest.TestCase):
+    def make_backup(self, root):
+        backup = root / "base"
+        (backup / "global").mkdir(parents=True)
+        (backup / "PG_VERSION").write_text("16\n", encoding="ascii")
+        (backup / "global" / "pg_control").write_bytes(b"control")
+        (backup / "postgresql.auto.conf").write_text("# existing\n", encoding="utf-8")
+        return backup
+
+    def test_prepares_separate_native_replay_instance_without_source_mutation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            backup = self.make_backup(root)
+            original = (backup / "postgresql.auto.conf").read_bytes()
+            target = root / "recovery"
+            result = prepare_recovery_instance(
+                backup, target, restore_command="cp /archive/%f %p",
+                target_lsn="0/ABCDEF", target_timeline="latest", port=55439)
+            self.assertTrue((target / "recovery.signal").is_file())
+            config = (target / "postgresql.auto.conf").read_text(encoding="utf-8")
+            self.assertIn("recovery_target_lsn = '0/ABCDEF'", config)
+            self.assertIn("recovery_target_action = 'pause'", config)
+            self.assertIn("listen_addresses = ''", config)
+            self.assertEqual((backup / "postgresql.auto.conf").read_bytes(), original)
+            self.assertFalse(result["promoted"])
+            self.assertFalse(result["source_modified"])
+            self.assertEqual(result["replay_engine"], "postgresql-native")
+
+    def test_rejects_overwrite_and_invalid_targets(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            backup = self.make_backup(root)
+            target = root / "recovery"
+            target.mkdir()
+            with self.assertRaisesRegex(TimelineError, "already exists"):
+                prepare_recovery_instance(backup, target, restore_command="cp %f %p")
+            for kwargs, reason in (
+                ({"target_lsn": "bad"}, "LSN"),
+                ({"target_lsn": "0/1", "target_time": "2026-01-01"}, "only one"),
+                ({"target_action": "promote"}, "pause or shutdown"),
+                ({"port": 80}, "port"),
+                ({"restore_command": "cp %f %p\nrm -rf /"}, "single line"),
+            ):
+                with self.subTest(kwargs=kwargs), self.assertRaisesRegex(TimelineError, reason):
+                    prepare_recovery_instance(
+                        backup, root / ("target-" + str(len(kwargs))), **{
+                            "restore_command": kwargs.pop("restore_command", "cp %f %p"),
+                            **kwargs})
+
+
+if __name__ == "__main__":
+    unittest.main()
