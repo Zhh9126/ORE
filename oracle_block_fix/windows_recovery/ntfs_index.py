@@ -121,6 +121,19 @@ def reconstruct_directory_index(index_root: bytes, index_allocation: bytes = b""
     indexed_type, collation, block_size = struct.unpack_from("<III", index_root, 0)
     if indexed_type != 0x30 or block_size != index_record_size:
         raise NtfsIndexError("INDEX_ROOT is not a FILE_NAME index or block size mismatch")
+    clusters_per_record = struct.unpack_from("<b", index_root, 12)[0]
+    if clusters_per_record > 0:
+        if index_record_size != clusters_per_record * cluster_size:
+            raise NtfsIndexError("INDEX_ROOT clusters-per-record geometry is inconsistent")
+        vcn_unit = cluster_size
+    else:
+        if (clusters_per_record >= 0 or
+                (1 << -clusters_per_record) != index_record_size or
+                cluster_size % index_record_size):
+            raise NtfsIndexError("INDEX_ROOT sub-cluster index-record geometry is inconsistent")
+        vcn_unit = index_record_size
+    if index_record_size >= cluster_size and index_record_size % cluster_size:
+        raise NtfsIndexError("INDEX_ROOT index-record size is not cluster aligned")
     root_entries, root_children = _parse_node(index_root, 16, allow_larger_allocation=True)
     blocks = {}
     if index_allocation:
@@ -132,7 +145,7 @@ def reconstruct_directory_index(index_root: bytes, index_allocation: bytes = b""
                 continue
             fixed = _restore_indx_fixups(chunk)
             vcn = struct.unpack_from("<Q", fixed, 16)[0]
-            expected_vcn = offset // cluster_size
+            expected_vcn = offset // vcn_unit
             if vcn != expected_vcn:
                 raise NtfsIndexError("INDX VCN does not match INDEX_ALLOCATION stream position")
             if vcn in blocks:
