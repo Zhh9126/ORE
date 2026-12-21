@@ -1,0 +1,62 @@
+# ORE recovery round: Page-Zip, PostgreSQL PITR, NTFS index streams and XFS ownership
+
+## MySQL InnoDB Page-Zip
+
+The new `mysqlrec.pagezip` path is deliberately separate from transparent
+`FIL_PAGE_COMPRESSED` page compression. It validates a physical compressed
+INDEX page, checks heap/record counters and dense-directory offsets, inflates
+the Page-Zip zlib stream with the logical page's window size, and uses the
+system zlib `Z_BLOCK` boundary to decode the compact index-field descriptor
+when the system zlib ABI is available. The scanner exposes this through
+`view_page_zip`.
+
+For secondary-index leaf pages with an empty modification log, ORE now reconstructs
+raw record bodies, heap numbers, linked-list headers and the sparse page directory.
+It deliberately does not claim SQL-row decoding. Remaining work includes clustered
+leaf and internal-node reconstruction, non-empty modification-log replay,
+transaction/roll-pointer and external-LOB pointer reconstruction, then binding
+those pointers to recovered rows. The checked external-LOB reader requires a
+compressed ZLOB chain to reach zlib end-of-stream and the declared reference
+length. The real MySQL 8 integration job exercises exported secondary-index pages;
+synthetic fixtures alone do not certify production compatibility.
+
+## PostgreSQL 12/13/14+
+
+The integration harness starts a version-matched PostgreSQL container, takes a
+physical base backup, creates a named restore point, archives the exact WAL
+segment containing it, performs native PITR with recovery pause, verifies the
+target LSN, and invokes the ORE target-LSN-gated promotion API. The CI matrix is
+PostgreSQL 12, 13, 14, 16 and 17. A successful matrix run is required before
+claiming real engine validation.
+
+## NTFS directory index streams
+
+Nonresident stream extents can be merged only when their VCN ranges are
+contiguous and their stream identity/size metadata agree. MFT directory
+reconstruction now collects multiple `$I30` INDEX_ALLOCATION and BITMAP
+extents, resolves extension-record references through ATTRIBUTE_LIST, and
+checks referenced/loaded INDX VCNs against the bitmap. Root-only directories
+with no INDEX_ALLOCATION do not require a bitmap.
+
+The ATTRIBUTE_LIST itself still needs a bounded, multi-extent self-resolution
+path before every possible fragmented list can be handled.
+
+## XFS
+
+RMAPBT inventory is independent of the reflink refcount feature. Inode audits
+now check BMAP-to-RMAP and RMAP-to-BMAP ownership, including logical offsets.
+COW staging ranges are not treated as inode file data: any overlap with a
+candidate BMAP extent fails closed. Sparse logical gaps and unwritten extents
+remain zero-filled rather than being fabricated from stale physical blocks.
+
+This is metadata-based ownership validation, not a COW transaction replay
+engine. Recovery of data that exists only in an interrupted COW staging fork
+remains unsupported.
+
+## Unified acceptance
+
+A DB-API streaming adapter builds source and target table manifests using
+explicit schema/data queries and stable ORDER BY keys. The caller must establish
+equivalent consistent-read snapshots on both connections. The unified report
+requires MySQL, PostgreSQL, NTFS and XFS engine reports plus passing MySQL and
+PostgreSQL table-manifest comparisons; missing evidence cannot pass the gate.

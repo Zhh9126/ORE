@@ -537,6 +537,36 @@ class InnodbScanner:
             if page_type == FIL_PAGE_COMPRESSED:
                 raise InnoDBError("transparent compressed page is corrupt or unsupported: %s" % exc) from exc
             raise
+    def view_page_zip(self, n: int, *, logical_page_size: int = 16384,
+                      max_output: Optional[int] = None) -> Dict[str, Any]:
+        """Decode native ROW_FORMAT=COMPRESSED Page-Zip frame metadata.
+
+        Separate from view_page(), which handles transparent
+        FIL_PAGE_COMPRESSED pages. The frame decoder validates the zlib
+        stream and dense directory; it does not yet synthesize InnoDB
+        records or replay the page modification log.
+        """
+        from mysqlrec.pagezip import PageZipError, decode_page_zip_frame
+        try:
+            return decode_page_zip_frame(
+                self.page(n), logical_page_size=logical_page_size,
+                max_output=max_output)
+        except PageZipError as exc:
+            raise InnoDBError("InnoDB Page-Zip decode failed: %s" % exc) from exc
+    def view_page_zip_records(self, n: int, *, index_is_clustered: bool,
+                              logical_page_size: int = 16384,
+                              max_output: Optional[int] = None) -> Dict[str, Any]:
+        """Reconstruct raw record bodies on supported secondary Page-Zip leaf pages."""
+        from mysqlrec.pagezip import reconstruct_secondary_leaf_page
+        frame = self.view_page_zip(n, logical_page_size=logical_page_size,
+                                   max_output=max_output)
+        try:
+            result = reconstruct_secondary_leaf_page(self.page(n), frame,
+                                                     index_is_clustered=index_is_clustered)
+        except ValueError as exc:
+            raise InnoDBError("InnoDB Page-Zip record reconstruction failed: %s" % exc) from exc
+        result["frame"] = frame
+        return result
     def resolve_lob_columns(self, row: Dict[str, Any], cols: Sequence[Column],
                             external_columns: Sequence[str], *,
                             max_lob_pages: int = 4096,

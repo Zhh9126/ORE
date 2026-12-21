@@ -1,7 +1,7 @@
 import struct
 import unittest
 
-from mysqlrec.lob import LobError, PT_BLOB, read_lob_checked
+from mysqlrec.lob import LobError, PT_BLOB, PT_ZLOB_FIRST, read_lob_checked
 
 
 class Scanner:
@@ -71,6 +71,27 @@ class CheckedLobReaderTests(unittest.TestCase):
         with self.assertRaisesRegex(LobError, "max_pages"):
             read_lob_checked(Scanner({}), reference(5, 0),
                              page_size=4096, max_pages=True)
+
+    def test_reads_complete_compressed_zlob_chain(self):
+        import zlib
+        payload = b'compressed-row-format-lob' * 100
+        raw = bytearray(4096)
+        struct.pack_into('>H', raw, 24, PT_ZLOB_FIRST)
+        raw[38:38 + len(zlib.compress(payload))] = zlib.compress(payload)
+        scanner = Scanner({5: bytes(raw)})
+        self.assertEqual(read_lob_checked(scanner, reference(5, len(payload)),
+                                          page_size=4096), payload)
+
+    def test_rejects_truncated_compressed_zlob_stream_even_if_prefix_is_readable(self):
+        import zlib
+        payload = b'lob-prefix-data' * 100
+        compressed = zlib.compress(payload)[:-2]
+        raw = bytearray(4096)
+        struct.pack_into('>H', raw, 24, PT_ZLOB_FIRST)
+        raw[38:38 + len(compressed)] = compressed
+        with self.assertRaisesRegex(LobError, 'zlib stream completed'):
+            read_lob_checked(Scanner({5: bytes(raw)}), reference(5, len(payload)),
+                             page_size=4096)
 
     def test_zero_length_lob_is_empty_without_page_io(self):
         scanner = Scanner({})

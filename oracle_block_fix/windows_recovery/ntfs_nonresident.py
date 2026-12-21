@@ -66,47 +66,61 @@ def parse_attribute(raw, *, expected_type=0x80, allow_named=False):
 
 
 
-def read_nonresident_value(image, raw, *, cluster_size, offset=0, length=None,
+def _read_nonresident_spec(image, spec, *, cluster_size, offset=0, length=None,
                            max_bytes=64 * 1024 * 1024):
-    """Read a bounded nonresident attribute value (e.g. ATTRIBUTE_LIST).
-
-    The caller supplies validated NTFS volume geometry. Sparse runs and
-    uninitialized tails are materialized as zero bytes; compressed/encrypted
-    attributes remain unsupported.
-    """
     if not isinstance(max_bytes, int) or isinstance(max_bytes, bool) or max_bytes < 0:
-        raise ValueError("max_bytes must be a non-negative integer")
+        raise ValueError('max_bytes must be a non-negative integer')
     if not isinstance(cluster_size, int) or isinstance(cluster_size, bool) or cluster_size <= 0:
-        raise ValueError("cluster_size must be a positive integer")
-    spec = parse_attribute(raw, expected_type=struct.unpack_from("<I", raw)[0])
-    if spec["size"] > max_bytes:
-        raise ValueError("nonresident attribute exceeds configured read limit")
+        raise ValueError('cluster_size must be a positive integer')
+    if spec['size'] > max_bytes:
+        raise ValueError('nonresident attribute exceeds configured read limit')
     if length is None:
         length = os.stat(image).st_size - offset
     with PartitionView(image, offset, length) as view:
         coverage = 0
-        for vcn, lcn, count in spec["runs"]:
+        for vcn, lcn, count in spec['runs']:
             if vcn != coverage or count <= 0:
-                raise ValueError("nonresident attribute has a VCN gap")
+                raise ValueError('nonresident attribute has a VCN gap')
             if lcn is not None and (lcn < 0 or (lcn + count) * cluster_size > length):
-                raise ValueError("nonresident attribute run exceeds selected volume")
+                raise ValueError('nonresident attribute run exceeds selected volume')
             coverage += count
-        if spec["size"] > coverage * cluster_size:
-            raise ValueError("nonresident attribute size exceeds run coverage")
-        out = bytearray(spec["size"])
-        for vcn, lcn, count in spec["runs"]:
+        if spec['size'] > coverage * cluster_size:
+            raise ValueError('nonresident attribute size exceeds run coverage')
+        out = bytearray(spec['size'])
+        for vcn, lcn, count in spec['runs']:
             start = vcn * cluster_size
-            end = min(start + count * cluster_size, spec["initialized"])
+            end = min(start + count * cluster_size, spec['initialized'])
             if lcn is None or start >= end:
                 continue
             view.seek(lcn * cluster_size)
             chunk = view.read(end - start)
             if len(chunk) != end - start:
-                raise OSError("truncated nonresident attribute run")
+                raise OSError('truncated nonresident attribute run')
             out[start:end] = chunk
         return bytes(out)
 
 
+def read_nonresident_value(image, raw, *, cluster_size, offset=0, length=None,
+                           max_bytes=64 * 1024 * 1024):
+    """Read one bounded nonresident attribute stream."""
+    spec = parse_attribute(raw, expected_type=struct.unpack_from('<I', raw)[0],
+                           allow_named=True)
+    return _read_nonresident_spec(image, spec, cluster_size=cluster_size,
+                                  offset=offset, length=length, max_bytes=max_bytes)
+
+
+def read_nonresident_segments(image, raw_segments, *, cluster_size, offset=0,
+                              length=None, max_bytes=64 * 1024 * 1024):
+    """Read a nonresident stream assembled from ATTRIBUTE_LIST extents.
+
+    Every segment must describe the same attribute type/name and the merged
+    VCN map must be contiguous from zero. Data is streamed from the selected
+    volume with sparse and uninitialized regions represented as zeroes.
+    """
+    merged = merge_nonresident_attributes(raw_segments)
+    value = _read_nonresident_spec(image, merged, cluster_size=cluster_size,
+                                   offset=offset, length=length, max_bytes=max_bytes)
+    return value
 
 def merge_nonresident_attributes(attributes):
     """Merge unnamed nonresident DATA extents, failing closed on gaps or drift."""

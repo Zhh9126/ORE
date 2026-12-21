@@ -85,6 +85,131 @@ def build_database_manifest(tables):
             "tables_total": len(result)}
 
 
+def _dbapi_row_mapping(description, row):
+    names = [item[0] for item in description]
+    if isinstance(row, dict):
+        return row
+    if len(row) != len(names):
+        raise ValueError("DB-API row width does not match cursor description")
+    return dict(zip(names, row))
+
+
+def build_dbapi_database_manifest(connection, table_queries, *, fetch_size=1000):
+    """Stream ordered rows from a DB-API connection into a table manifest.
+
+    Each table spec supplies schema_sql, data_sql, and a stable order_by
+    expression, plus optional schema_params/data_params. The caller must hold
+    source and target connections in equivalent consistent-read snapshots;
+    this function does not silently change transaction isolation.
+    """
+    if not isinstance(table_queries, dict) or not table_queries:
+        raise ValueError("table_queries must be a non-empty mapping")
+    if isinstance(fetch_size, bool) or not isinstance(fetch_size, int) or not 1 <= fetch_size <= 100000:
+        raise ValueError("fetch_size must be between 1 and 100000")
+    tables = {}
+    for name in sorted(table_queries):
+        spec = table_queries[name]
+        if not isinstance(name, str) or not name or not isinstance(spec, dict):
+            raise ValueError("each DB-API table query requires a non-empty name and mapping")
+        for key in ("schema_sql", "data_sql", "order_by"):
+            if not isinstance(spec.get(key), str) or not spec[key].strip():
+                raise ValueError("DB-API table query requires non-empty " + key)
+        cursor = connection.cursor()
+        try:
+            cursor.execute(spec["schema_sql"], spec.get("schema_params", ()))
+            schema_description = cursor.description
+            if not schema_description:
+                raise ValueError("schema_sql must return described columns")
+            schema_rows = [_dbapi_row_mapping(schema_description, row)
+                           for row in cursor.fetchall()]
+            cursor.execute(spec["data_sql"], spec.get("data_params", ()))
+            data_description = cursor.description
+            if not data_description:
+                raise ValueError("data_sql must return described columns")
+            def rows():
+                while True:
+                    batch = cursor.fetchmany(fetch_size)
+                    if not batch:
+                        break
+                    for row in batch:
+                        yield _dbapi_row_mapping(data_description, row)
+            tables[name] = build_table_manifest(
+                name, rows(), schema=schema_rows, order_by=spec["order_by"])
+        finally:
+            close = getattr(cursor, "close", None)
+            if callable(close):
+                close()
+    return {"format": "ore-database-manifest-v1", "tables": tables,
+            "tables_total": len(tables),
+            "snapshot_contract": "caller-managed consistent read snapshot",
+            "fetch_size": fetch_size}
+
+
+def compare_database_manifests(source_manifest, target_manifest):
+    """Compare two complete database manifests table by table."""
+    if not isinstance(source_manifest, dict) or not isinstance(target_manifest, dict):
+        raise ValueError("source and target database manifests must be mappings")
+    source_tables = source_manifest.get("tables")
+    target_tables = target_manifest.get("tables")
+    for manifest, tables, label in ((source_manifest, source_tables, "source"),
+                                    (target_manifest, target_tables, "target")):
+        if (manifest.get("format") != "ore-database-manifest-v1" or
+                not isinstance(tables, dict) or
+                manifest.get("tables_total") != len(tables)):
+            raise ValueError(label + " database manifest is incomplete or malformed")
+    comparison = compare_table_manifests(source_tables, target_tables)
+    return {"format": "ore-database-validation-v1",
+            "passed": bool(comparison["passed"]),
+            "tables_total": comparison["tables_total"],
+            "tables_passed": comparison["tables_passed"],
+            "tables_failed": comparison["tables_failed"],
+            "tables": comparison["tables"],
+            "source_snapshot_contract": source_manifest.get("snapshot_contract"),
+            "target_snapshot_contract": target_manifest.get("snapshot_contract")}
+
+
+def build_unified_acceptance_report(engine_reports, database_validations):
+    """Combine MySQL, PostgreSQL, NTFS and XFS evidence without inferred passes."""
+    required_engines = ("mysql", "postgresql", "ntfs", "xfs")
+    required_databases = ("mysql", "postgresql")
+    if not isinstance(engine_reports, dict) or not isinstance(database_validations, dict):
+        raise ValueError("engine_reports and database_validations must be mappings")
+    engines = {}
+    for name in required_engines:
+        report = engine_reports.get(name)
+        passed = bool(isinstance(report, dict) and report.get("acceptance_passed") is True)
+        engines[name] = {"present": isinstance(report, dict), "passed": passed,
+                         "acceptance_level": report.get("acceptance_level") if isinstance(report, dict) else None}
+    databases = {}
+    for name in required_databases:
+        result = database_validations.get(name)
+        total = result.get("tables_total", 0) if isinstance(result, dict) else 0
+        passed_count = result.get("tables_passed", 0) if isinstance(result, dict) else 0
+        failed = result.get("tables_failed", 0) if isinstance(result, dict) else 0
+        table_results = result.get("tables", []) if isinstance(result, dict) else []
+        passed = bool(isinstance(result, dict) and result.get("passed") is True
+                      and isinstance(total, int) and not isinstance(total, bool)
+                      and isinstance(passed_count, int) and not isinstance(passed_count, bool)
+                      and isinstance(failed, int) and not isinstance(failed, bool)
+                      and total > 0 and passed_count == total and failed == 0
+                      and isinstance(table_results, list) and len(table_results) == total)
+        databases[name] = {"present": isinstance(result, dict), "passed": passed,
+                           "tables_total": total, "tables_passed": passed_count,
+                           "tables_failed": failed, "table_results": table_results}
+    passed = all(item["passed"] for item in engines.values()) and all(
+        item["passed"] for item in databases.values())
+    return {"format": "ore-unified-acceptance-v1", "required_engines": list(required_engines),
+            "engines": engines, "database_validations": databases,
+            "acceptance_passed": passed,
+            "acceptance_level": "full-end-to-end" if passed else "incomplete-or-failed"}
+
+
+def write_unified_acceptance_report(path, engine_reports, database_validations):
+    """Build and atomically persist the four-engine end-to-end acceptance report."""
+    report = build_unified_acceptance_report(engine_reports, database_validations)
+    return write_recovery_report(path, report)
+
+
 def compare_table_manifests(source_tables, target_tables):
     """Compare table-level row counts and canonical SHA-256 data digests."""
     if not isinstance(source_tables, dict) or not isinstance(target_tables, dict):
@@ -207,7 +332,6 @@ def write_recovery_report(path, report):
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
     temporary = target.with_name(target.name + ".tmp")
-    created = False
     created = False
     try:
         with temporary.open("x", encoding="utf-8") as stream:

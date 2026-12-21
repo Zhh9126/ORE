@@ -1,0 +1,105 @@
+import struct
+import unittest
+import zlib
+
+from mysqlrec.pagezip import (PageZipError, decode_page_zip_frame, reconstruct_secondary_leaf_page, _decode_field_descriptor)
+
+
+def pagezip_frame(*, slots=(0x4000 | 130,), records=1, heap=None,
+                  stream=b"\x01\x02\x03", modification_log=b"\x00",
+                  heap_top=140, page_dir_slots=None, free_head=0, page_level=0):
+    heap = heap if heap is not None else len(slots) + 2
+    raw = bytearray(1024)
+    struct.pack_into(">I", raw, 4, 7)
+    struct.pack_into(">H", raw, 24, 0x45BF)
+    owned = sum(bool(slot & 0x4000) for slot in slots[:records])
+    struct.pack_into(">H", raw, 38, page_dir_slots if page_dir_slots is not None else owned + 2)
+    struct.pack_into(">H", raw, 40, heap_top)
+    struct.pack_into(">H", raw, 42, heap | 0x8000)
+    struct.pack_into(">H", raw, 44, free_head)
+    struct.pack_into(">H", raw, 64, page_level)
+    struct.pack_into(">H", raw, 54, records)
+    struct.pack_into(">Q", raw, 66, 1234)
+    compressor = zlib.compressobj(wbits=14)
+    descriptor = bytes((3, 3, 0))
+    compressed = (compressor.compress(descriptor) + compressor.flush(zlib.Z_BLOCK) +
+                  compressor.compress(stream) + compressor.flush())
+    raw[94:94 + len(compressed)] = compressed
+    raw[94 + len(compressed):94 + len(compressed) + len(modification_log)] = modification_log
+    directory_start = len(raw) - len(slots) * 2
+    for i, slot in enumerate(slots):
+        struct.pack_into(">H", raw, len(raw) - (i + 1) * 2, slot)
+    return bytes(raw)
+
+
+class PageZipFrameTests(unittest.TestCase):
+    def test_inflates_pagezip_stream_and_dense_directory(self):
+        result = decode_page_zip_frame(pagezip_frame())
+        self.assertEqual(result["format"], "innodb-page-zip-v1")
+        self.assertEqual(result["page_number"], 7)
+        self.assertEqual(result["index_id"], 1234)
+        self.assertEqual(result["record_stream"], bytes((3, 3, 0, 1, 2, 3)))
+        self.assertTrue(result["dense_directory"][0]["owned"])
+        self.assertFalse(result["record_stream_decoded"])
+        if result["field_descriptor_decoded"]:
+            self.assertEqual(result["field_descriptor"]["field_count"], 2)
+            self.assertIsNone(result["field_descriptor"]["trx_id_column"])
+
+    def test_decodes_large_fixed_and_variable_field_descriptors(self):
+        decoded = _decode_field_descriptor(bytes((0x80, 127, 126, 0)), leaf=True)
+        self.assertEqual(decoded['field_count'], 2)
+        self.assertEqual(decoded['fields'][0], {'kind': 'fixed', 'length': 63, 'not_null': True})
+        self.assertEqual(decoded['fields'][1], {'kind': 'variable', 'max_length': 0x7FFF, 'not_null': False})
+    def test_reconstructs_secondary_leaf_record_bodies_and_sparse_directory(self):
+        record_data = b"abcdefghijklmno"
+        raw = pagezip_frame(stream=record_data, heap_top=140,
+                            slots=(0x4000 | 130,), records=1, heap=3,
+                            page_dir_slots=3)
+        frame = decode_page_zip_frame(raw)
+        if not frame["field_descriptor_decoded"]:
+            self.skipTest("system zlib Z_BLOCK ABI is unavailable")
+        reconstructed = reconstruct_secondary_leaf_page(raw, frame, index_is_clustered=False)
+        page = reconstructed["page"]
+        self.assertTrue(reconstructed["record_bodies_reconstructed"])
+        self.assertFalse(reconstructed["sql_rows_decoded"])
+        self.assertEqual(reconstructed["records"][0]["raw"], b"fghijklmno")
+        self.assertEqual(struct.unpack_from(">H", page, 128)[0], 112)
+        self.assertEqual(struct.unpack_from(">H", page, 126)[0], 16)
+        self.assertEqual(struct.unpack_from(">H", page, 97)[0], 130)
+        self.assertEqual(struct.unpack_from(">H", page, len(page) - 10)[0], 99)
+        self.assertEqual(struct.unpack_from(">H", page, len(page) - 12)[0], 130)
+        self.assertEqual(struct.unpack_from(">H", page, len(page) - 14)[0], 112)
+        self.assertEqual(page[-8:], bytes(8))
+
+    def test_rejects_wrong_fil_page_type(self):
+        raw = bytearray(pagezip_frame())
+        struct.pack_into(">H", raw, 24, 0x000E)
+        with self.assertRaisesRegex(PageZipError, "INDEX page"):
+            decode_page_zip_frame(raw)
+
+    def test_rejects_invalid_heap_record_counters(self):
+        with self.assertRaisesRegex(PageZipError, "PAGE_N_HEAP"):
+            decode_page_zip_frame(pagezip_frame(heap=2, records=1))
+
+    def test_rejects_flags_on_free_list_dense_directory_slots(self):
+        raw = pagezip_frame(slots=(130, 0x4000 | 140), records=1)
+        with self.assertRaisesRegex(PageZipError, 'free-list dense-directory'):
+            decode_page_zip_frame(raw)
+    def test_rejects_duplicate_dense_directory_offsets(self):
+        raw = pagezip_frame(slots=(130, 130), records=2)
+        with self.assertRaisesRegex(PageZipError, "duplicate"):
+            decode_page_zip_frame(raw)
+
+    def test_directory_is_reported_in_heap_order_and_physical_order_separately(self):
+        raw = pagezip_frame(slots=(140, 130), records=2)
+        result = decode_page_zip_frame(raw)
+        self.assertEqual([slot['offset'] for slot in result['dense_directory']], [140, 130])
+        self.assertEqual(result['physical_record_offsets'], [130, 140])
+
+    def test_rejects_corrupt_zlib_stream(self):
+        raw = bytearray(pagezip_frame())
+        raw[94:102] = b"badzlib!"
+        with self.assertRaises(PageZipError):
+            decode_page_zip_frame(raw)
+
+
