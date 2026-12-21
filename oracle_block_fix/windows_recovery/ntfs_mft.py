@@ -147,7 +147,8 @@ def parse_record(raw, *, allow_nonresident=False, extension_records=None,
             attribute_list_raw = bytes(record[offset:offset + length])
         if form == 0:
             value_length, value_offset = struct.unpack_from('<IH', record, offset + 16)
-            if value_offset < 24 or value_offset + value_length > length:
+            minimum_value_offset = max(24, name_offset + name_length * 2 if name_length else 24)
+            if value_offset < minimum_value_offset or value_offset + value_length > length:
                 raise NtfsError('invalid resident attribute value bounds')
             value = record[offset + value_offset:offset + value_offset + value_length]
             if kind == 0x20:
