@@ -725,15 +725,18 @@ class XfsUndelete:
                 right = min(end, record['startblock'] + record['blockcount'])
                 if left < right:
                     owners.append({'startblock': left, 'blockcount': right - left,
-                                   'logical_offset': record['logical_offset']})
+                                   'logical_offset': record['logical_offset'],
+                                   'expected_logical_offset': logical + left - agbno,
+                                   'offset_matches': record['logical_offset'] == logical + left - agbno})
             intervals = sorted((item['startblock'], item['startblock'] + item['blockcount']) for item in owners)
             covered = 0
-            union_end = -1
+            union_end = agbno
             for left, right in intervals:
                 if right > union_end:
                     covered += right - max(left, union_end)
                     union_end = right
-            owner_ok = covered >= count
+            owner_ok = (bool(intervals) and intervals[0][0] <= agbno and
+                        union_end >= end and all(item['offset_matches'] for item in owners))
             if not owner_ok:
                 mismatches.append({'agno': agno, 'startblock': agbno,
                                    'blockcount': count, 'reason':
