@@ -125,8 +125,8 @@ class NativeRecoveryPreparationTests(unittest.TestCase):
     def test_validates_full_timeline_history_chain(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            (root / '00000002.history').write_text('1 0/1000000 fork-2\\n', encoding='utf-8')
-            (root / '00000003.history').write_text('1 0/1000000 fork-2\\n2 0/2000000 fork-3\\n', encoding='utf-8')
+            (root / '00000002.history').write_text('1 0/1000000 fork-2\n', encoding='utf-8')
+            (root / '00000003.history').write_text('1 0/1000000 fork-2\n2 0/2000000 fork-3\n', encoding='utf-8')
             result = validate_timeline_history_chain(
                 root, target_timeline=3, base_timeline=1)
             self.assertTrue(result['validated'])
@@ -135,8 +135,8 @@ class NativeRecoveryPreparationTests(unittest.TestCase):
     def test_rejects_timeline_history_prefix_mismatch(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            (root / '00000002.history').write_text('1 0/1100000 wrong\\n', encoding='utf-8')
-            (root / '00000003.history').write_text('1 0/1000000 fork-2\\n2 0/2000000 fork-3\\n', encoding='utf-8')
+            (root / '00000002.history').write_text('1 0/1100000 wrong\n', encoding='utf-8')
+            (root / '00000003.history').write_text('1 0/1000000 fork-2\n2 0/2000000 fork-3\n', encoding='utf-8')
             with self.assertRaisesRegex(TimelineError, 'prefix mismatch'):
                 validate_timeline_history_chain(root, target_timeline=3, base_timeline=1)
 
