@@ -80,6 +80,39 @@ XLOG_HEAP2_LOGICAL_MSG = 0x10
 SIZEOF_XLOG_RECORD = 24
 
 
+def validate_segment_filename(path, timeline, segment_size, first_page_address):
+    """Match a PostgreSQL 24-hex WAL filename to its first page header.
+
+    The filename encodes timeline, log-id and segment-id. This check catches
+    mislabelled, reordered or cross-timeline archive files before parsing.
+    """
+    name = os.path.basename(os.fspath(path))
+    if len(name) != 24 or any(ch not in "0123456789abcdefABCDEF" for ch in name):
+        raise ValueError("WAL segment filename must be 24 hexadecimal characters")
+    if (type(timeline) is not int or timeline <= 0 or
+            type(segment_size) is not int or segment_size <= 0 or
+            (1 << 32) % segment_size):
+        raise ValueError("invalid WAL segment identity geometry")
+    file_timeline = int(name[:8], 16)
+    log_id = int(name[8:16], 16)
+    segment_id = int(name[16:24], 16)
+    segments_per_log = (1 << 32) // segment_size
+    if segment_id >= segments_per_log:
+        raise ValueError("WAL filename segment index exceeds segment size")
+    expected_address = (log_id * segments_per_log + segment_id) * segment_size
+    if file_timeline != timeline:
+        raise ValueError("WAL filename timeline does not match page header")
+    if first_page_address != expected_address:
+        raise ValueError("WAL filename segment address does not match page header")
+    return {
+        "timeline": file_timeline,
+        "log_id": log_id,
+        "segment_id": segment_id,
+        "segment_size": segment_size,
+        "first_page_address": expected_address,
+    }
+
+
 class WalError(Exception):
     pass
 
@@ -124,14 +157,16 @@ class WalReader:
             paths = list(paths)
             if not paths:
                 raise WalError("at least one WAL segment is required")
-            return self._parse_pages(self._pages(paths, strict=True), verify_records)
+            return self._parse_pages(self._pages(paths, strict=True,
+                                                  verify_filenames=verify_filenames),
+                                     verify_records)
         except (WalError, OSError, TypeError):
             self.records.clear()
             self.fpis.clear()
             self.stats.clear()
             raise
 
-    def _pages(self, paths, strict):
+    def _pages(self, paths, strict, verify_filenames=False):
         identity = None
         expected = None
         for path in paths:
@@ -169,6 +204,12 @@ class WalReader:
                                 raise WalError("invalid WAL segment dimensions")
                             if system_id == 0:
                                 raise WalError("invalid zero WAL system identifier")
+                            if verify_filenames:
+                                try:
+                                    validate_segment_filename(path, timeline,
+                                                              segment_size, address)
+                                except ValueError as exc:
+                                    raise WalError(str(exc)) from exc
                             current = (magic, timeline, system_id, segment_size)
                             if identity is not None and identity != current:
                                 raise WalError("WAL cluster, timeline or format mismatch")
