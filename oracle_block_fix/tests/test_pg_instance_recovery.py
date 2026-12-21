@@ -7,7 +7,7 @@ import subprocess
 from pgrec.instance_recovery import (
     TimelineError, parse_timeline_history, prepare_recovery_instance,
     validate_timeline_history_file, validate_timeline_history_chain,
-    start_recovery_instance, stop_recovery_instance,
+    start_recovery_instance, stop_recovery_instance, write_instance_recovery_report,
 )
 
 
@@ -150,6 +150,23 @@ class NativeRecoveryPreparationTests(unittest.TestCase):
             (backup / 'pg_tblspc' / '1').symlink_to(external, target_is_directory=True)
             with self.assertRaisesRegex(TimelineError, 'symlinks'):
                 prepare_recovery_instance(backup, root / 'isolated', restore_command='cp %f %p')
+
+
+    def test_writes_postgres_native_replay_report_with_data_validation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            digest = 'a' * 64
+            validation = {"passed": True, "tables_total": 1, "tables_passed": 1,
+                          "tables_failed": 0, "tables": []}
+            report = write_instance_recovery_report(
+                root / 'pg-recovery.json',
+                {"target_data_directory": str(root / 'target'),
+                 "server_started": True, "wal_replay_engine": "postgresql-native",
+                 "promoted": False},
+                source_backup=root / 'base', data_validation=validation)
+            self.assertEqual(report['acceptance_level'], 'data-and-file')
+            self.assertFalse(report['instance_recovery']['promoted'])
+            self.assertTrue((root / 'pg-recovery.json').is_file())
 
 
 if __name__ == "__main__":
