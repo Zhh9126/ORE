@@ -175,9 +175,9 @@ class NativeRecoveryPreparationTests(unittest.TestCase):
             target = Path(tmp) / 'recovery'
             target.mkdir()
             (target / 'ore-recovery.log').write_text('', encoding='utf-8')
-            completed = subprocess.CompletedProcess([], 0, 't|0/ABCDEF\\n', '')
-            with patch('pgrec.instance_recovery.shutil.which', return_value='/usr/bin/psql'), \\
-                 patch('pgrec.instance_recovery.os.path.isfile', return_value=True), \\
+            completed = subprocess.CompletedProcess([], 0, 't|0/ABCDEF\n', '')
+            with patch('pgrec.instance_recovery.shutil.which', return_value='/usr/bin/psql'), \
+                 patch('pgrec.instance_recovery.os.path.isfile', return_value=True), \
                  patch('pgrec.instance_recovery.subprocess.run', return_value=completed) as run:
                 result = inspect_recovery_instance(target, port=55439)
             self.assertTrue(result['in_recovery'])
@@ -192,8 +192,8 @@ class NativeRecoveryPreparationTests(unittest.TestCase):
             target.mkdir()
             (target / 'ore-recovery.log').write_text('', encoding='utf-8')
             completed = subprocess.CompletedProcess([], 0, 'unknown', '')
-            with patch('pgrec.instance_recovery.shutil.which', return_value='/usr/bin/psql'), \\
-                 patch('pgrec.instance_recovery.os.path.isfile', return_value=True), \\
+            with patch('pgrec.instance_recovery.shutil.which', return_value='/usr/bin/psql'), \
+                 patch('pgrec.instance_recovery.os.path.isfile', return_value=True), \
                  patch('pgrec.instance_recovery.subprocess.run', return_value=completed):
                 with self.assertRaisesRegex(TimelineError, 'malformed output'):
                     inspect_recovery_instance(target)
