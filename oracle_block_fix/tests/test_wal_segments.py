@@ -114,6 +114,24 @@ class SegmentTests(unittest.TestCase):
         self.assertEqual(reader.fpis, [])
         self.assertEqual(reader.stats, {})
 
+    def test_strict_filename_identity_is_checked_across_segments(self):
+        first, second, _ = self.pair()
+        first_path = self.save("000000010000000000000000", first)
+        second_path = self.save("000000010000000000000001", second)
+        reader = WalReader(first_path)
+        reader.parse_segments([first_path, second_path], verify_filenames=True)
+        self.assertFalse(reader.warnings)
+
+    def test_strict_filename_identity_rejects_mislabeled_segment(self):
+        first, second, _ = self.pair()
+        first_path = self.save("000000010000000000000000", first)
+        second_path = self.save("000000010000000000000002", second)
+        reader = WalReader(first_path)
+        with self.assertRaisesRegex(WalError, "address"):
+            reader.parse_segments([first_path, second_path],
+                                  verify_filenames=True)
+        self.assertEqual(reader.records, [])
+
     def test_strict_page_boundary_faults(self):
         for fault, message in (
             ("timeline", "zero WAL timeline"),
