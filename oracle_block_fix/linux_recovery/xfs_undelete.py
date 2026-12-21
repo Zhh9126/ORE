@@ -721,7 +721,7 @@ class XfsUndelete:
             ref_by_ag.setdefault(record['agno'], []).append(record)
         for record in inventory.get('rmap_records', []):
             rmap_by_ag.setdefault(record['agno'], []).append(record)
-        results, mismatches, reverse_mismatches = [], [], []
+        results, mismatches, reverse_mismatches, cow_mismatches = [], [], [], []
         inode_number = ino.ino
         attr_flag, bmbt_flag, unwritten_flag = 1 << 63, 1 << 62, 1 << 61
         bmap_ranges = []
@@ -740,6 +740,10 @@ class XfsUndelete:
                 item = {'startblock': left, 'blockcount': right - left,
                         'refcount': record['refcount']}
                 (cow if record['cow_staging'] else shared).append(item)
+            if cow:
+                cow_mismatches.append({'agno': agno, 'startblock': agbno,
+                                       'blockcount': count,
+                                       'reason': 'BMAP overlaps COW staging and cannot be emitted as file data'})
             for record in rmap_by_ag.get(agno, []):
                 if record['owner'] != inode_number or record['flags'] & (attr_flag | bmbt_flag | unwritten_flag):
                     continue
@@ -806,10 +810,12 @@ class XfsUndelete:
                         'agno': agno, 'startblock': start,
                         'blockcount': record['blockcount'],
                         'reason': 'rmap data ownership is not represented by inode BMAP'})
-        return {'verified': not mismatches and not reverse_mismatches, 'reason': '',
+        return {'verified': not mismatches and not reverse_mismatches and not cow_mismatches,
+                'reason': 'COW staging overlaps an inode data extent' if cow_mismatches else '',
                 'inode': inode_number, 'extents': results,
                 'owner_mismatches': mismatches,
                 'rmap_orphan_ranges': reverse_mismatches,
+                'cow_staging_mismatches': cow_mismatches,
                 'rmap_cross_check': 'bidirectional'}
 
 
