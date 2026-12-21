@@ -58,7 +58,7 @@ def parse_record(raw, *, allow_nonresident=False, extension_records=None,
     while offset + 4 <= used:
         kind = struct.unpack_from('<I', record, offset)[0]
         if kind == 0xFFFFFFFF:
-            if attribute_list_value is not None:
+            if attribute_list_raw is not None:
                 if not allow_nonresident:
                     raise NtfsError('ATTRIBUTE_LIST DATA recovery requires a source volume image')
                 from .ntfs_attribute_list import (
