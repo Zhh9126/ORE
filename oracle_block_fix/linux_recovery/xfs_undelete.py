@@ -719,13 +719,16 @@ class XfsUndelete:
             ref_by_ag.setdefault(record['agno'], []).append(record)
         for record in inventory.get('rmap_records', []):
             rmap_by_ag.setdefault(record['agno'], []).append(record)
-        results, mismatches = [], []
+        results, mismatches, reverse_mismatches = [], [], []
         inode_number = ino.ino
-        attr_flag, bmbt_flag = 1 << 63, 1 << 62
+        attr_flag, bmbt_flag, unwritten_flag = 1 << 63, 1 << 62, 1 << 61
+        bmap_ranges = []
         for logical, physical, count in self.inode_extents(ino):
             agno = physical >> self.sb_agblklog
             agbno = physical & ((1 << self.sb_agblklog) - 1)
             end = agbno + count
+            bmap_ranges.append({'agno': agno, 'startblock': agbno, 'endblock': end,
+                                'logical': logical})
             shared, cow, owners = [], [], []
             for record in ref_by_ag.get(agno, []):
                 left = max(agbno, record['startblock'])
@@ -736,7 +739,7 @@ class XfsUndelete:
                         'refcount': record['refcount']}
                 (cow if record['cow_staging'] else shared).append(item)
             for record in rmap_by_ag.get(agno, []):
-                if record['owner'] != inode_number or record['flags'] & (attr_flag | bmbt_flag):
+                if record['owner'] != inode_number or record['flags'] & (attr_flag | bmbt_flag | unwritten_flag):
                     continue
                 left = max(agbno, record['startblock'])
                 right = min(end, record['startblock'] + record['blockcount'])
@@ -769,9 +772,43 @@ class XfsUndelete:
                             'rmap_owner_ranges': owners,
                             'rmap_owner_covered_blocks': covered,
                             'rmap_owner_verified': owner_ok})
-        return {'verified': not mismatches, 'reason': '', 'inode': inode_number,
-                'extents': results, 'owner_mismatches': mismatches,
-                'rmap_cross_check': True}
+        for agno, records in rmap_by_ag.items():
+            for record in records:
+                if (record['owner'] != inode_number or
+                        record['flags'] & (attr_flag | bmbt_flag | unwritten_flag)):
+                    continue
+                start = record['startblock']
+                end = start + record['blockcount']
+                intersections = []
+                offset_matches = True
+                for bmap in bmap_ranges:
+                    if bmap['agno'] != agno:
+                        continue
+                    left = max(start, bmap['startblock'])
+                    right = min(end, bmap['endblock'])
+                    if left >= right:
+                        continue
+                    intersections.append((left, right))
+                    mapped = record['logical_offset'] + left - start
+                    expected = bmap['logical'] + left - bmap['startblock']
+                    if mapped != expected:
+                        offset_matches = False
+                intersections.sort()
+                cursor = start
+                for left, right in intersections:
+                    if left > cursor:
+                        break
+                    cursor = max(cursor, right)
+                if cursor < end or not offset_matches:
+                    reverse_mismatches.append({
+                        'agno': agno, 'startblock': start,
+                        'blockcount': record['blockcount'],
+                        'reason': 'rmap data ownership is not represented by inode BMAP'})
+        return {'verified': not mismatches and not reverse_mismatches, 'reason': '',
+                'inode': inode_number, 'extents': results,
+                'owner_mismatches': mismatches,
+                'rmap_orphan_ranges': reverse_mismatches,
+                'rmap_cross_check': 'bidirectional'}
 
 
     # ---------------------------------------------------------------- scan
