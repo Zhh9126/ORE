@@ -388,8 +388,11 @@ class SdiExtractor:
         if table is None:
             table = self.first_table()
         from mysqlrec.rowfmt import describe_row_format
-        value = (table.get("row_format") or table.get("row_format_name") or
-                 table.get("row_type"))
+        value = table.get("row_format")
+        if value is None:
+            value = table.get("row_format_name")
+        if value is None:
+            value = table.get("row_type")
         return describe_row_format(bytes(self.data[:self.page_size]), value)
 
     def external_lob_columns_for(self, table: Optional[Dict[str, Any]] = None) -> List[str]:
