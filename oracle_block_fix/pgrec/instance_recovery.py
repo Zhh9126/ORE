@@ -307,13 +307,14 @@ def inspect_recovery_instance(target_dir, *, port=55432, psql="psql", database="
         warning = ("WAL replay is not paused yet; wait for a stable read-only handoff"
                    if in_recovery and not read_only_ready else "")
     else:
-        pause_requested = pause_value in ("t", "true")
-        pause_state = "pause-requested-or-paused" if pause_requested else "not paused"
-        read_only_ready = not in_recovery
-        pause_confirmation = "boolean-only"
-        warning = ("PostgreSQL 12/13 exposes only the pause-request boolean; "
-                   "stable paused state cannot be confirmed automatically"
-                   if in_recovery else "")
+        if pause_value not in ("t", "f", "true", "false"):
+            raise TimelineError("PostgreSQL 12/13 replay-pause result is not a boolean")
+        replay_paused = pause_value in ("t", "true")
+        pause_state = "paused" if replay_paused else "not paused"
+        read_only_ready = not in_recovery or replay_paused
+        pause_confirmation = "pg_is_wal_replay_paused"
+        warning = ("WAL replay is not paused yet; wait for pg_is_wal_replay_paused() to return true"
+                   if in_recovery and not replay_paused else "")
     if not in_recovery:
         warning = "instance has exited recovery; verify the intended target before application write handoff"
     return {"target_data_directory": str(target), "server_started": True,
