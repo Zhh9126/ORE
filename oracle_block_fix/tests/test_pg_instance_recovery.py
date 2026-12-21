@@ -191,6 +191,7 @@ class NativeRecoveryPreparationTests(unittest.TestCase):
             self.assertTrue(result['read_only_handoff_ready'])
             self.assertFalse(result['write_handoff_ready'])
             self.assertIn('pg_is_in_recovery()', run.call_args.args[0][-1])
+            self.assertIn('pg_get_wal_replay_pause_state()', run.call_args.args[0][-1])
 
     def test_rejects_malformed_replay_status(self):
         with tempfile.TemporaryDirectory() as tmp:
