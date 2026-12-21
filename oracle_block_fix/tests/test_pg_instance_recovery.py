@@ -7,7 +7,8 @@ import subprocess
 from pgrec.instance_recovery import (
     TimelineError, parse_timeline_history, prepare_recovery_instance,
     validate_timeline_history_file, validate_timeline_history_chain,
-    start_recovery_instance, stop_recovery_instance, write_instance_recovery_report,
+    start_recovery_instance, stop_recovery_instance, inspect_recovery_instance,
+    write_instance_recovery_report,
 )
 
 
@@ -167,6 +168,35 @@ class NativeRecoveryPreparationTests(unittest.TestCase):
             self.assertEqual(report['acceptance_level'], 'data-and-file')
             self.assertFalse(report['instance_recovery']['promoted'])
             self.assertTrue((root / 'pg-recovery.json').is_file())
+
+
+    def test_inspects_paused_replay_lsn_and_read_only_handoff(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / 'recovery'
+            target.mkdir()
+            (target / 'ore-recovery.log').write_text('', encoding='utf-8')
+            completed = subprocess.CompletedProcess([], 0, 't|0/ABCDEF\\n', '')
+            with patch('pgrec.instance_recovery.shutil.which', return_value='/usr/bin/psql'), \\
+                 patch('pgrec.instance_recovery.os.path.isfile', return_value=True), \\
+                 patch('pgrec.instance_recovery.subprocess.run', return_value=completed) as run:
+                result = inspect_recovery_instance(target, port=55439)
+            self.assertTrue(result['in_recovery'])
+            self.assertEqual(result['replay_lsn'], '0/ABCDEF')
+            self.assertTrue(result['read_only_handoff_ready'])
+            self.assertFalse(result['write_handoff_ready'])
+            self.assertIn('pg_is_in_recovery()', run.call_args.args[0][-1])
+
+    def test_rejects_malformed_replay_status(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / 'recovery'
+            target.mkdir()
+            (target / 'ore-recovery.log').write_text('', encoding='utf-8')
+            completed = subprocess.CompletedProcess([], 0, 'unknown', '')
+            with patch('pgrec.instance_recovery.shutil.which', return_value='/usr/bin/psql'), \\
+                 patch('pgrec.instance_recovery.os.path.isfile', return_value=True), \\
+                 patch('pgrec.instance_recovery.subprocess.run', return_value=completed):
+                with self.assertRaisesRegex(TimelineError, 'malformed output'):
+                    inspect_recovery_instance(target)
 
 
 if __name__ == "__main__":
