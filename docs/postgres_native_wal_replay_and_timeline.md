@@ -4,7 +4,7 @@ The timeline parser validates .history syntax, parent IDs and monotonic switch
 LSNs. When a history directory and base timeline are supplied, the chain
 validator checks every parent history file and verifies ancestry prefixes.
 
-The recovery-instance workflow currently requires PostgreSQL 12 or later (the recovery.signal-based configuration format); older recovery.conf-based releases are rejected rather than silently starting outside recovery. For PostgreSQL 12/13, pause inspection exposes only the pause-request boolean, so stable read-only handoff is not automatically certified. PostgreSQL 14 and later use the exact replay-pause state. The workflow clones a physical base backup into a new,
+The recovery-instance workflow currently requires PostgreSQL 12 or later (the recovery.signal-based configuration format); older recovery.conf-based releases are rejected rather than silently starting outside recovery. For PostgreSQL 12/13, pg_is_wal_replay_paused() is used as the actual paused-state check (these releases document true as recovery paused). PostgreSQL 14 and later use pg_get_wal_replay_pause_state() to distinguish not-paused, pause-requested and paused states. The workflow clones a physical base backup into a new,
 nonexistent data directory, writes recovery.signal and recovery settings, and
 starts it with pg_ctl. PostgreSQL itself performs WAL record redo, including
 resource-manager-specific recovery logic. The workflow supports a recovery
