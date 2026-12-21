@@ -79,7 +79,7 @@ class XfsRefcountTests(unittest.TestCase):
         self.assertEqual(parsed['rmap_root'], 7)
         self.assertEqual(parsed['rmap_levels'], 2)
 
-    def test_    def test_agf_identity_crc_and_root(self):
+    def test_agf_identity_crc_and_root(self):
         result = parse_agf(agf(), agno=0, expected_uuid=UUID,
                            sector_size=512, expected_length=100)
         self.assertEqual((result["root"], result["levels"]), (5, 1))
