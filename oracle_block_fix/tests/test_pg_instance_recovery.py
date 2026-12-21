@@ -165,7 +165,7 @@ class NativeRecoveryPreparationTests(unittest.TestCase):
                  "server_started": True, "wal_replay_engine": "postgresql-native",
                  "promoted": False},
                 source_backup=root / 'base', data_validation=validation)
-            self.assertEqual(report['acceptance_level'], 'data-and-file')
+            self.assertEqual(report['acceptance_level'], 'data-and-instance')
             self.assertFalse(report['instance_recovery']['promoted'])
             self.assertIsNone(report['records_seen'])
             self.assertEqual(report['records_seen_kind'], 'wal-records-replayed')
