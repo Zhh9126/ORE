@@ -2,16 +2,22 @@ import struct
 import unittest
 import zlib
 
-from mysqlrec.pagezip import PageZipError, decode_page_zip_frame, _decode_field_descriptor
+from mysqlrec.pagezip import (PageZipError, decode_page_zip_frame, reconstruct_secondary_leaf_page, _decode_field_descriptor)
 
 
 def pagezip_frame(*, slots=(0x4000 | 130,), records=1, heap=None,
-                  stream=b"\x01\x02\x03", modification_log=b"\x00"):
+                  stream=b"\x01\x02\x03", modification_log=b"\x00",
+                  heap_top=140, page_dir_slots=None, free_head=0, page_level=0):
     heap = heap if heap is not None else len(slots) + 2
     raw = bytearray(1024)
     struct.pack_into(">I", raw, 4, 7)
     struct.pack_into(">H", raw, 24, 0x45BF)
+    owned = sum(bool(slot & 0x4000) for slot in slots[:records])
+    struct.pack_into(">H", raw, 38, page_dir_slots if page_dir_slots is not None else owned + 2)
+    struct.pack_into(">H", raw, 40, heap_top)
     struct.pack_into(">H", raw, 42, heap | 0x8000)
+    struct.pack_into(">H", raw, 44, free_head)
+    struct.pack_into(">H", raw, 64, page_level)
     struct.pack_into(">H", raw, 54, records)
     struct.pack_into(">Q", raw, 66, 1234)
     compressor = zlib.compressobj(wbits=14)
@@ -44,6 +50,24 @@ class PageZipFrameTests(unittest.TestCase):
         self.assertEqual(decoded['field_count'], 2)
         self.assertEqual(decoded['fields'][0], {'kind': 'fixed', 'length': 63, 'not_null': True})
         self.assertEqual(decoded['fields'][1], {'kind': 'variable', 'max_length': 0x7FFF, 'not_null': False})
+    def test_reconstructs_secondary_leaf_record_bodies_and_sparse_directory(self):
+        record_data = b"abcdefghijklmno"
+        raw = pagezip_frame(stream=record_data, heap_top=140,
+                            slots=(0x4000 | 130,), records=1, heap=3,
+                            page_dir_slots=3)
+        frame = decode_page_zip_frame(raw)
+        reconstructed = reconstruct_secondary_leaf_page(raw, frame)
+        page = reconstructed["page"]
+        self.assertTrue(reconstructed["record_bodies_reconstructed"])
+        self.assertFalse(reconstructed["sql_rows_decoded"])
+        self.assertEqual(reconstructed["records"][0]["raw"], b"klmnopqrst")
+        self.assertEqual(struct.unpack_from(">H", page, 128)[0], 112)
+        self.assertEqual(struct.unpack_from(">H", page, 126)[0], 16)
+        self.assertEqual(struct.unpack_from(">H", page, 97)[0], 130)
+        self.assertEqual(struct.unpack_from(">H", page, len(page) - 4)[0], 99)
+        self.assertEqual(struct.unpack_from(">H", page, len(page) - 6)[0], 130)
+        self.assertEqual(struct.unpack_from(">H", page, len(page) - 8)[0], 112)
+
     def test_rejects_wrong_fil_page_type(self):
         raw = bytearray(pagezip_frame())
         struct.pack_into(">H", raw, 24, 0x000E)
