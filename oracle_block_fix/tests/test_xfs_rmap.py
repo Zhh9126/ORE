@@ -29,6 +29,23 @@ def rmap_leaf(blockno=5, agno=0, records=((10, 3, 42, 0),),
     return seal(raw)
 
 
+
+def rmap_node(blockno=4, agno=0, child=5, key=(10, 42, 0)):
+    raw = bytearray(BLOCK_SIZE)
+    raw[:4] = RMAP_MAGIC
+    struct.pack_into(">HHII", raw, 4, 1, 1, NULL_AGBLOCK, NULL_AGBLOCK)
+    struct.pack_into(">QQ", raw, 16, blockno, 0)
+    raw[32:48] = UUID
+    struct.pack_into(">I", raw, 48, agno)
+    capacity = (BLOCK_SIZE - 56) // 44
+    struct.pack_into(">IQQ", raw, 56, *key)
+    high_offset = 56 + capacity * 20
+    struct.pack_into(">IQQ", raw, high_offset, *key)
+    pointer_base = 56 + capacity * 40
+    struct.pack_into(">I", raw, pointer_base, child)
+    return seal(raw)
+
+
 class XfsRmapTests(unittest.TestCase):
     def test_walks_and_decodes_inode_owner_ranges(self):
         leaf = rmap_leaf(records=((10, 3, 42, 0), (10, 3, 43, 0)))
@@ -59,6 +76,24 @@ class XfsRmapTests(unittest.TestCase):
     def test_rejects_out_of_range_physical_extent(self):
         leaf = rmap_leaf(records=((99, 2, 42, 0),))
         with self.assertRaisesRegex(RmapError, "out-of-range"):
+            walk_rmap_tree(lambda agno, block: leaf, root=5, levels=1,
+                           agno=0, ag_length=100, block_size=BLOCK_SIZE,
+                           expected_uuid=UUID)
+
+
+    def test_walks_internal_node_with_low_and_high_keys(self):
+        leaf = rmap_leaf(records=((10, 3, 42, 0),))
+        node = rmap_node()
+        blocks = {4: node, 5: leaf}
+        result = walk_rmap_tree(
+            lambda agno, block: blocks[block], root=4, levels=2, agno=0,
+            ag_length=100, block_size=BLOCK_SIZE, expected_uuid=UUID)
+        self.assertEqual(len(result), 1)
+        self.assertEqual(result[0]['owner'], 42)
+
+    def test_rejects_nonzero_reserved_rmap_offset_bits(self):
+        leaf = rmap_leaf(records=((10, 3, 42, (1 << 60) | 0),))
+        with self.assertRaisesRegex(RmapError, 'invalid, unordered'):
             walk_rmap_tree(lambda agno, block: leaf, root=5, levels=1,
                            agno=0, ag_length=100, block_size=BLOCK_SIZE,
                            expected_uuid=UUID)
