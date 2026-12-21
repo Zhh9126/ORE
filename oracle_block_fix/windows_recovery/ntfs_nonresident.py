@@ -76,6 +76,8 @@ def read_nonresident_value(image, raw, *, cluster_size, offset=0, length=None,
     """
     if not isinstance(max_bytes, int) or isinstance(max_bytes, bool) or max_bytes < 0:
         raise ValueError("max_bytes must be a non-negative integer")
+    if not isinstance(cluster_size, int) or isinstance(cluster_size, bool) or cluster_size <= 0:
+        raise ValueError("cluster_size must be a positive integer")
     spec = parse_attribute(raw, expected_type=struct.unpack_from("<I", raw)[0])
     if spec["size"] > max_bytes:
         raise ValueError("nonresident attribute exceeds configured read limit")
