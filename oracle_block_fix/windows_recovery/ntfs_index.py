@@ -197,33 +197,47 @@ def apply_index_bitmap(index_result, bitmap_value: bytes, *,
         raise NtfsIndexError("INDEX bitmap must be bytes-like")
     if (not isinstance(index_record_size, int) or isinstance(index_record_size, bool)
             or not isinstance(cluster_size, int) or isinstance(cluster_size, bool)
-            or cluster_size <= 0 or index_record_size < cluster_size
-            or index_record_size % cluster_size):
-        raise NtfsIndexError("index record size must be an integral multiple of cluster size")
-    clusters_per_record = index_record_size // cluster_size
+            or cluster_size <= 0 or cluster_size & (cluster_size - 1)
+            or index_record_size < 512 or index_record_size & (index_record_size - 1)):
+        raise NtfsIndexError("index record and cluster sizes must be powers of two")
+    if index_record_size >= cluster_size:
+        if index_record_size % cluster_size:
+            raise NtfsIndexError("index record size must be cluster aligned")
+        clusters_per_record = index_record_size // cluster_size
+        bitmap_bit = lambda vcn: vcn // clusters_per_record
+        bitmap_geometry = {"vcn_unit": "cluster",
+                           "clusters_per_index_record": clusters_per_record}
+    else:
+        if cluster_size % index_record_size:
+            raise NtfsIndexError("sub-cluster index record size must divide cluster size")
+        bitmap_bit = lambda vcn: vcn
+        bitmap_geometry = {"vcn_unit": "index-record",
+                           "clusters_per_index_record": None,
+                           "index_records_per_cluster": cluster_size // index_record_size}
     referenced = list(index_result.get("referenced_block_vcns", []))
     allocated = list(index_result.get("index_block_vcns", []))
-    required_bits = max(allocated + referenced, default=-1) // clusters_per_record + 1
+    referenced_bits = {bitmap_bit(vcn) for vcn in referenced}
+    allocated_bits = {bitmap_bit(vcn) for vcn in allocated}
+    required_bits = max(referenced_bits | allocated_bits, default=-1) + 1
     if required_bits > len(bitmap_value) * 8:
         raise NtfsIndexError("INDEX bitmap does not cover all allocated index records")
     def is_set(bit):
         return bool(bitmap_value[bit // 8] & (1 << (bit % 8)))
-    referenced_free = [vcn for vcn in referenced
-                       if not is_set(vcn // clusters_per_record)]
-    allocated_clear = [vcn for vcn in allocated
-                       if not is_set(vcn // clusters_per_record)]
+    referenced_free = [vcn for vcn in referenced if not is_set(bitmap_bit(vcn))]
+    allocated_clear = [vcn for vcn in allocated if not is_set(bitmap_bit(vcn))]
     if referenced_free or allocated_clear:
         raise NtfsIndexError("INDEX_ALLOCATION contains a block marked free by $I30 bitmap")
     result = dict(index_result)
     result["bitmap"] = {
         "verified": True,
-        "clusters_per_index_record": clusters_per_record,
+        **bitmap_geometry,
         "referenced_vcns": referenced,
         "allocated_vcns": allocated,
-        "allocated_bits": [bit for bit in range(required_bits) if is_set(bit)],
+        "referenced_bits": sorted(referenced_bits),
+        "allocated_bits": sorted(bit for bit in allocated_bits if is_set(bit)),
         "unreferenced_allocated_bits": [
             bit for bit in range(required_bits)
-            if is_set(bit) and bit not in {vcn // clusters_per_record for vcn in referenced}],
+            if is_set(bit) and bit not in referenced_bits],
     }
     result["bitmap_verified"] = True
     return result
