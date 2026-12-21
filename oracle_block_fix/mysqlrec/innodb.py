@@ -522,13 +522,21 @@ class InnodbScanner:
         hold a valid INDEX page see no difference.  Encrypted pages are
         returned as-is (decryption needs the keyring - reported separately)."""
         pg = self.page(n)
+        from mysqlrec.pagereader import (
+            decompress_page, is_encrypted, FIL_PAGE_COMPRESSED,
+            FIL_PAGE_ENCRYPTED, FIL_PAGE_COMPRESSED_ENCRYPTED, PageError,
+        )
+        if is_encrypted(pg):
+            raise InnoDBError("encrypted InnoDB page requires tablespace keyring decryption")
+        page_type = struct.unpack_from(">H", pg, 24)[0] if len(pg) >= 26 else 0
+        if page_type in (FIL_PAGE_ENCRYPTED, FIL_PAGE_COMPRESSED_ENCRYPTED):
+            raise InnoDBError("encrypted InnoDB page cannot be decoded without its keyring")
         try:
-            from mysqlrec.pagereader import decompress_page, is_encrypted
-            if is_encrypted(pg):
-                return pg
             return decompress_page(pg, self.page_size)
-        except Exception:
-            return pg
+        except PageError as exc:
+            if page_type == FIL_PAGE_COMPRESSED:
+                raise InnoDBError("transparent compressed page is corrupt or unsupported: %s" % exc) from exc
+            raise
     def resolve_lob_columns(self, row: Dict[str, Any], cols: Sequence[Column],
                             external_columns: Sequence[str], *,
                             max_lob_pages: int = 4096,
