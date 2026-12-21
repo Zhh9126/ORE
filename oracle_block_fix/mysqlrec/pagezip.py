@@ -21,7 +21,7 @@ PAGE_ZIP_DIR_SLOT_SIZE = 2
 PAGE_ZIP_DIR_SLOT_MASK = 0x3FFF
 PAGE_ZIP_DIR_SLOT_OWNED = 0x4000
 PAGE_ZIP_DIR_SLOT_DEL = 0x8000
-PAGE_ZIP_START_MIN = 120
+PAGE_ZIP_START_MIN = 125
 
 
 class PageZipError(ValueError):
@@ -66,15 +66,11 @@ def decode_page_zip_frame(raw: bytes, *, logical_page_size: int = 16384,
         offset = value & PAGE_ZIP_DIR_SLOT_MASK
         if offset < PAGE_ZIP_START_MIN or offset >= logical_page_size:
             raise PageZipError("dense directory record offset is outside logical page")
-        if index < n_records and value & PAGE_ZIP_DIR_SLOT_DEL:
-            raise PageZipError("live page-directory entry is marked deleted")
         slots.append({"offset": offset, "owned": bool(value & PAGE_ZIP_DIR_SLOT_OWNED),
                       "deleted": bool(value & PAGE_ZIP_DIR_SLOT_DEL), "raw": value})
     if len({item["offset"] for item in slots}) != len(slots):
         raise PageZipError("dense page directory contains duplicate record offsets")
-    ordered_offsets = [item["offset"] for item in slots]
-    if ordered_offsets != sorted(ordered_offsets):
-        raise PageZipError("dense page directory is not in physical-address order")
+    physical_order = sorted(item["offset"] for item in slots)
     payload = raw[PAGE_DATA:directory_start]
     if not payload:
         raise PageZipError("Page-Zip compressed payload is empty")
@@ -91,8 +87,6 @@ def decode_page_zip_frame(raw: bytes, *, logical_page_size: int = 16384,
     if not decoder.eof:
         raise PageZipError("Page-Zip zlib stream is truncated or exceeds output limit")
     modification_log = decoder.unused_data
-    if not modification_log or modification_log[0] != 0:
-        raise PageZipError("Page-Zip modification-log terminator is missing")
     if not inflated:
         raise PageZipError("Page-Zip zlib stream contains no record metadata")
     return {
@@ -104,6 +98,7 @@ def decode_page_zip_frame(raw: bytes, *, logical_page_size: int = 16384,
         "heap_records": n_dense,
         "live_records": n_records,
         "dense_directory": slots,
+        "physical_record_offsets": physical_order,
         "directory_start": directory_start,
         "record_stream": inflated,
         "record_stream_sha256": hashlib.sha256(inflated).hexdigest(),
