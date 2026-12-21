@@ -145,6 +145,7 @@ def verify_xfs_crc32c(raw: bytes, crc_offset: int) -> bool:
     checked[crc_offset:crc_offset + 4] = bytes(4)
     return _crc32c(checked) == expected
 
+XFS_SB_FEAT_RO_COMPAT_RMAPBT = 1 << 0
 XFS_SB_FEAT_RO_COMPAT_REFLINK = 1 << 2
 
 def decode_superblock_features(sb: bytes) -> Dict[str, object]:
