@@ -21,7 +21,10 @@ Verified against MySQL 8.0.46 (``dd_version`` 80023).
 """
 from __future__ import annotations
 
+import base64
+import hashlib
 import json
+import os
 import struct
 import zlib
 from typing import Any, Dict, List, Optional, Tuple
@@ -410,6 +413,60 @@ class SdiExtractor:
             limit=limit, skip_corrupt=skip_corrupt,
             external_columns=external_columns or None,
             max_lob_pages=max_lob_pages, max_lob_bytes=max_lob_bytes)
+
+    def export_rows(self, target: str, table: Optional[Dict[str, Any]] = None, *,
+                    include_deleted: bool = False, limit: int = 0,
+                    skip_corrupt: bool = True,
+                    max_lob_pages: int = 4096,
+                    max_lob_bytes: int = 256 * 1024 * 1024,
+                    report_path: Optional[str] = None) -> Dict[str, Any]:
+        """Stream SDI-decoded rows to JSONL with readback SHA-256 acceptance."""
+        path = os.fspath(target)
+        digest = hashlib.sha256()
+        count = 0
+        size = 0
+
+        def json_default(value):
+            if isinstance(value, (bytes, bytearray, memoryview)):
+                return {"$binary_base64": base64.b64encode(bytes(value)).decode("ascii")}
+            raise TypeError("unsupported recovered row value: %s" % type(value).__name__)
+
+        created = False
+        try:
+            with open(path, "xb") as stream:
+                created = True
+                for row in self.iter_rows(
+                        table, include_deleted=include_deleted, limit=limit,
+                        skip_corrupt=skip_corrupt, max_lob_pages=max_lob_pages,
+                        max_lob_bytes=max_lob_bytes):
+                    line = (json.dumps(row, ensure_ascii=False,
+                                       default=json_default, separators=(",", ":")) + "\\n").encode("utf-8")
+                    if stream.write(line) != len(line):
+                        raise OSError("short MySQL row export write")
+                    digest.update(line)
+                    size += len(line)
+                    count += 1
+                stream.flush()
+                os.fsync(stream.fileno())
+            from disk_recovery.integrity import verify_export
+            integrity = verify_export(path, digest.hexdigest(), size)
+            result = {"recovered": True, "output": path, "size": size,
+                      "record_count": count, **integrity}
+            if report_path:
+                from disk_recovery.recovery_report import build_recovery_report, write_recovery_report
+                report = build_recovery_report(
+                    "mysql-innodb-sdi", self.path, [result], records_seen=count)
+                write_recovery_report(report_path, report)
+            return result
+        except Exception as exc:
+            if created:
+                try:
+                    os.unlink(path)
+                except OSError:
+                    pass
+            if isinstance(exc, SdiError):
+                raise
+            raise SdiError("MySQL SDI row export failed: %s" % exc) from exc
 
     def ddl(self, table: Optional[Dict[str, Any]] = None) -> str:
         if table is None:
