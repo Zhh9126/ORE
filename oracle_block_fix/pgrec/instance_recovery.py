@@ -345,6 +345,55 @@ def inspect_recovery_instance(target_dir, *, port=55432, psql="psql", database="
             "warning": warning}
 
 
+def promote_recovery_instance(target_dir, *, port=55432, pg_ctl="pg_ctl",
+                              psql="psql", database="postgres", user=None,
+                              expected_target_lsn=None, timeout=60):
+    """Promote an isolated PITR instance only after its target LSN is verified.
+
+    This is an explicit write/takeover operation. A caller must supply the
+    intended target LSN; the instance must still be in recovery and paused at
+    or beyond that LSN. Promotion is then confirmed with pg_is_in_recovery().
+    """
+    if expected_target_lsn is None:
+        raise TimelineError("expected_target_lsn is required for recovery takeover")
+    if isinstance(timeout, bool) or not isinstance(timeout, int) or not 1 <= timeout <= 86400:
+        raise TimelineError("promotion timeout must be between 1 and 86400 seconds")
+    before = inspect_recovery_instance(
+        target_dir, port=port, psql=psql, database=database, user=user,
+        timeout=min(timeout, 3600), expected_target_lsn=expected_target_lsn)
+    if not before.get("in_recovery"):
+        raise TimelineError("recovery instance has already left recovery; refusing implicit re-promotion")
+    if before.get("target_lsn_reached") is not True:
+        raise TimelineError("requested PITR target LSN has not been reached")
+    pause_state = before.get("replay_pause_state")
+    if pause_state not in ("paused", "true", "t"):
+        raise TimelineError("WAL replay is not paused at a stable PITR handoff point")
+    executable = shutil.which(pg_ctl) if os.path.sep not in pg_ctl else pg_ctl
+    if not executable or not os.path.isfile(executable):
+        raise TimelineError("pg_ctl executable was not found")
+    target = Path(target_dir).resolve()
+    _ensure_pg_ctl_matches(target, executable)
+    completed = subprocess.run([executable, "-D", str(target), "-w",
+                                "-t", str(timeout), "promote"],
+                               capture_output=True, text=True,
+                               timeout=timeout + 10, check=False)
+    if completed.returncode != 0:
+        raise TimelineError("PostgreSQL recovery promotion failed: " +
+                            (completed.stderr or completed.stdout or "pg_ctl returned non-zero"))
+    query = "SELECT pg_is_in_recovery()::text"
+    command = [psql, "-X", "-A", "-t", "-h", str(target), "-p", str(port),
+               "-d", database, "-c", query]
+    if user:
+        command.extend(["-U", user])
+    verified = subprocess.run(command, capture_output=True, text=True,
+                              timeout=timeout, check=False)
+    if verified.returncode != 0 or verified.stdout.strip().lower() not in ("f", "false"):
+        raise TimelineError("promotion command returned but instance is not confirmed writable")
+    return {"target_data_directory": str(target), "promoted": True,
+            "target_lsn": expected_target_lsn, "target_lsn_reached": True,
+            "in_recovery": False, "output": completed.stdout.strip()}
+
+
 def stop_recovery_instance(target_dir, *, pg_ctl="pg_ctl", timeout=60):
     """Stop only the explicitly supplied isolated recovery data directory."""
     target = Path(target_dir).resolve()
