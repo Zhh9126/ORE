@@ -54,6 +54,7 @@ def parse_record(raw, *, allow_nonresident=False, extension_records=None,
     attribute_list_value = None
     attribute_list_raw = None
     names = []
+    named_streams = []
     offset = first
     while offset + 4 <= used:
         kind = struct.unpack_from('<I', record, offset)[0]
@@ -94,6 +95,8 @@ def parse_record(raw, *, allow_nonresident=False, extension_records=None,
                 result['stream'] = stream
             if names:
                 result['name'] = min(names, key=lambda pair: pair[0])[1]
+            result['metadata']['hard_links'] = list(result['metadata']['file_names'])
+            result['named_streams'] = named_streams
             return result
         if offset + 16 > used:
             raise NtfsError('truncated attribute header')
@@ -102,7 +105,7 @@ def parse_record(raw, *, allow_nonresident=False, extension_records=None,
         name_offset, attr_flags = struct.unpack_from('<HH', record, offset + 10)
         if form not in (0, 1) or length < (24 if form == 0 else 64) or length % 8 or offset + length > used:
             raise NtfsError('invalid attribute bounds or form')
-        if name_length and (name_offset < 16 or name_offset + name_length * 2 > length):
+        if name_length and (name_offset < (64 if form else 24) or name_offset % 2 or name_offset + name_length * 2 > length):
             raise NtfsError('invalid attribute name bounds')
         if kind == 0x80 and name_length == 0 and form and allow_nonresident:
             if stream is not None or data is not None:
@@ -114,6 +117,32 @@ def parse_record(raw, *, allow_nonresident=False, extension_records=None,
                 raise NtfsError(str(exc)) from exc
         elif kind == 0x80 and name_length == 0 and (form or attr_flags):
             raise NtfsError('nonresident, compressed, sparse or encrypted DATA not supported')
+        attr_name = ''
+        if name_length:
+            try:
+                attr_name = record[offset + name_offset:
+                                   offset + name_offset + name_length * 2].decode('utf-16-le')
+            except UnicodeDecodeError as exc:
+                raise NtfsError('invalid UTF-16 attribute name') from exc
+        if kind == 0x80 and attr_name:
+            stream_item = {'name': attr_name, 'nonresident': bool(form),
+                           'flags': attr_flags, 'data': None, 'stream': None}
+            if form:
+                from .ntfs_nonresident import parse_attribute
+                try:
+                    stream_item['stream'] = parse_attribute(
+                        record[offset:offset + length], allow_named=True)
+                except ValueError as exc:
+                    stream_item['error'] = str(exc)
+            else:
+                value_length, value_offset = struct.unpack_from('<IH', record, offset + 16)
+                if value_offset < 24 or value_offset + value_length > length:
+                    raise NtfsError('invalid named DATA resident value bounds')
+                stream_item['data'] = bytes(record[offset + value_offset:
+                                                    offset + value_offset + value_length])
+            named_streams.append(stream_item)
+        if kind == 0x20:
+            if attribute_list_raw is not None:
         if kind == 0x20:
             if attribute_list_raw is not None:
                 raise NtfsError('multiple ATTRIBUTE_LIST attributes are ambiguous')
@@ -226,6 +255,31 @@ def recover_mft(source, outdir, *, record_size=1024, deleted_only=True,
                                    if mapping is not None else {})
                 entry.update(recovered=True, output=str(target), size=size,
                              stream_metadata=stream_metadata, **integrity)
+                named_results = []
+                for stream_index, named in enumerate(item.get('named_streams', [])):
+                    stream_target = output / ('ntfs_record_%d_stream_%d.bin' %
+                                              (entry['record'], stream_index))
+                    try:
+                        if named.get('error'):
+                            raise NtfsError(named['error'])
+                        if named.get('stream') is not None:
+                            from .ntfs_nonresident import export_stream
+                            stream_size = export_stream(
+                                volume_image, stream_target, named['stream'],
+                                cluster_size=cluster_size, offset=volume_offset,
+                                length=volume_length, cancelled=cancelled)
+                        elif named.get('data') is not None:
+                            from disk_recovery.integrity import write_verified
+                            write_verified(stream_target, named['data'])
+                            stream_size = len(named['data'])
+                        else:
+                            raise NtfsError('named DATA stream has no recoverable content')
+                        named_results.append({'name': named['name'], 'recovered': True,
+                                               'output': str(stream_target), 'size': stream_size})
+                    except (ValueError, OSError) as stream_exc:
+                        named_results.append({'name': named['name'], 'recovered': False,
+                                               'output': '', 'error': str(stream_exc)})
+                entry['named_stream_results'] = named_results
             except (ValueError, OSError) as exc:
                 entry['error'] = str(exc)
             results.append(entry)
