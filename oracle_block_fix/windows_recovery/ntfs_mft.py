@@ -231,6 +231,7 @@ def recover_mft(source, outdir, *, record_size=1024, deleted_only=True,
                                     volume_offset=volume_offset, volume_length=volume_length)
                 payload = item.pop('data')
                 mapping = item.pop('stream', None)
+                named_streams = item.pop('named_streams', [])
                 entry.update(item)
                 if item['directory'] or (deleted_only and not item['deleted']):
                     continue
@@ -256,7 +257,7 @@ def recover_mft(source, outdir, *, record_size=1024, deleted_only=True,
                 entry.update(recovered=True, output=str(target), size=size,
                              stream_metadata=stream_metadata, **integrity)
                 named_results = []
-                for stream_index, named in enumerate(item.get('named_streams', [])):
+                for stream_index, named in enumerate(named_streams):
                     stream_target = output / ('ntfs_record_%d_stream_%d.bin' %
                                               (entry['record'], stream_index))
                     try:
