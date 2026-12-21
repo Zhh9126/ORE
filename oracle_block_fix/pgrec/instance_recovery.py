@@ -229,6 +229,41 @@ def start_recovery_instance(target_dir, *, pg_ctl="pg_ctl", timeout=300):
             "application_handoff": "Use the isolated socket directory and configured port only after checking pg_is_in_recovery() and recovery_target_action."}
 
 
+def inspect_recovery_instance(target_dir, *, port=55432, psql="psql", database="postgres",
+                              user=None, timeout=30):
+    """Query replay state over the isolated Unix socket without changing recovery."""
+    target = Path(target_dir).resolve()
+    if not (target / "ore-recovery.log").is_file():
+        raise TimelineError("target does not look like a started ORE recovery instance")
+    if isinstance(port, bool) or not isinstance(port, int) or not 1024 <= port <= 65535:
+        raise TimelineError("inspection port must be between 1024 and 65535")
+    if isinstance(timeout, bool) or not isinstance(timeout, int) or not 1 <= timeout <= 3600:
+        raise TimelineError("inspection timeout must be between 1 and 3600 seconds")
+    executable = shutil.which(psql) if os.path.sep not in psql else psql
+    if not executable or not os.path.isfile(executable):
+        raise TimelineError("psql executable was not found")
+    query = "SELECT pg_is_in_recovery()::text || '|' || COALESCE(pg_last_wal_replay_lsn()::text, '')"
+    command = [executable, "-X", "-A", "-t", "-F", "|", "-h", str(target),
+               "-p", str(port), "-d", database, "-c", query]
+    if user:
+        command.extend(["-U", user])
+    completed = subprocess.run(command, capture_output=True, text=True,
+                               timeout=timeout, check=False)
+    if completed.returncode != 0:
+        raise TimelineError("cannot inspect PostgreSQL recovery instance: " +
+                            (completed.stderr or completed.stdout or "psql returned non-zero"))
+    lines = [line.strip() for line in completed.stdout.splitlines() if line.strip()]
+    if not lines or "|" not in lines[-1]:
+        raise TimelineError("PostgreSQL recovery status query returned malformed output")
+    recovery_state, replay_lsn = lines[-1].split("|", 1)
+    if recovery_state not in ("t", "f", "true", "false"):
+        raise TimelineError("PostgreSQL recovery state is not a boolean")
+    in_recovery = recovery_state in ("t", "true")
+    return {"target_data_directory": str(target), "in_recovery": in_recovery,
+            "replay_lsn": replay_lsn or None, "read_only_handoff_ready": True,
+            "write_handoff_ready": not in_recovery, "promoted": False}
+
+
 def stop_recovery_instance(target_dir, *, pg_ctl="pg_ctl", timeout=60):
     """Stop only the explicitly supplied isolated recovery data directory."""
     target = Path(target_dir).resolve()
@@ -267,6 +302,10 @@ def write_instance_recovery_report(path, instance_result, *, source_backup,
         "server_stopped": bool(instance_result.get("server_stopped")),
         "wal_replay_engine": instance_result.get("wal_replay_engine", "postgresql-native"),
         "promoted": bool(instance_result.get("promoted", False)),
+        "in_recovery": instance_result.get("in_recovery"),
+        "replay_lsn": instance_result.get("replay_lsn"),
+        "read_only_handoff_ready": instance_result.get("read_only_handoff_ready"),
+        "write_handoff_ready": instance_result.get("write_handoff_ready"),
         "log_file": instance_result.get("log_file"),
     }
     write_recovery_report(path, report)
