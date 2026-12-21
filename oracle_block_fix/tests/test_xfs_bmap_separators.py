@@ -8,13 +8,13 @@ class XfsBmapSeparatorTests(unittest.TestCase):
     tree = fixtures.XfsBtreeTests.tree
 
     def test_rejects_root_separator_that_disagrees_with_child(self):
-        raw, _ = self.tree(version=3, depth=2)
+        raw, obj = self.tree(version=3, depth=2)
         root = 2 * 1024
         # The fixture has a single root key for a child whose first extent is VCN 0.
         raw[root + 176 + 4:root + 176 + 12] = (1).to_bytes(8, "big")
         reader, _, _ = self.open_image(raw)
         with self.assertRaisesRegex(ValueError, "root separator key"):
-            reader.read_file_data(fixtures.XfsInode(root, raw[root:root + 512]))
+            reader.read_file_data(obj)
 
     def test_rejects_leaf_extents_out_of_logical_order(self):
         raw, obj = self.tree(version=3, depth=1)
