@@ -43,8 +43,7 @@ def parse_agf(raw, *, agno, expected_uuid, sector_size, expected_length=None):
 
 
 def walk_refcount_tree(read_ag_block, *, root, levels, agno, ag_length,
-                       block_size, expected_uuid, ag_start_block=0,
-                       max_blocks=100000):
+                       block_size, expected_uuid, agblklog=0, max_blocks=100000):
     """Walk one short-format R3FC tree, validating CRC, owner, keys and siblings."""
     if root == NULL_AGBLOCK and levels == 0:
         return []
@@ -74,7 +73,7 @@ def walk_refcount_tree(read_ag_block, *, root, levels, agno, ag_length,
         recorded_block = struct.unpack_from(">Q", block, 16)[0]
         recorded_uuid = bytes(block[32:48])
         owner = struct.unpack_from(">I", block, 48)[0]
-        if (level != expected_level or recorded_block != ag_start_block + pointer or
+        if (level != expected_level or recorded_block != ((agno << agblklog) | pointer) or
                 recorded_uuid != expected_uuid or owner != agno):
             raise RefcountError("XFS refcount block level, address, UUID or owner mismatch")
         if count == 0:
