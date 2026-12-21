@@ -10,12 +10,15 @@ system zlib `Z_BLOCK` boundary to decode the compact index-field descriptor
 when the system zlib ABI is available. The scanner exposes this through
 `view_page_zip`.
 
-The native record bitstream is **not yet fully reconstructed**. The remaining
-work is decoding clustered/secondary record variants, modification-log replay,
-transaction/roll-pointer reconstruction and binding external LOB references
-to recovered rows. The checked external-LOB reader now also requires a
+For secondary-index leaf pages with an empty modification log, ORE now reconstructs
+raw record bodies, heap numbers, linked-list headers and the sparse page directory.
+It deliberately does not claim SQL-row decoding. Remaining work includes clustered
+leaf and internal-node reconstruction, non-empty modification-log replay,
+transaction/roll-pointer and external-LOB pointer reconstruction, then binding
+those pointers to recovered rows. The checked external-LOB reader requires a
 compressed ZLOB chain to reach zlib end-of-stream and the declared reference
-length. Synthetic fixtures do not certify production Page-Zip compatibility.
+length. The real MySQL 8 integration job exercises exported secondary-index pages;
+synthetic fixtures alone do not certify production compatibility.
 
 ## PostgreSQL 12/13/14+
 
