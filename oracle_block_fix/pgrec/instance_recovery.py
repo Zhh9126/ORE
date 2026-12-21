@@ -271,10 +271,16 @@ def inspect_recovery_instance(target_dir, *, port=55432, psql="psql", database="
         raise TimelineError("inspection port must be between 1024 and 65535")
     if isinstance(timeout, bool) or not isinstance(timeout, int) or not 1 <= timeout <= 3600:
         raise TimelineError("inspection timeout must be between 1 and 3600 seconds")
+    major_version = _postgres_major_version(target)
+    if major_version < 12:
+        raise TimelineError("native recovery inspection requires PostgreSQL 12 or later")
     executable = shutil.which(psql) if os.path.sep not in psql else psql
     if not executable or not os.path.isfile(executable):
         raise TimelineError("psql executable was not found")
-    query = "SELECT pg_is_in_recovery()::text || '|' || COALESCE(pg_last_wal_replay_lsn()::text, '') || '|' || CASE WHEN pg_is_in_recovery() THEN pg_get_wal_replay_pause_state() ELSE 'not in recovery' END"
+    if major_version >= 14:
+        query = "SELECT pg_is_in_recovery()::text || '|' || COALESCE(pg_last_wal_replay_lsn()::text, '') || '|' || CASE WHEN pg_is_in_recovery() THEN pg_get_wal_replay_pause_state() ELSE 'not in recovery' END"
+    else:
+        query = "SELECT pg_is_in_recovery()::text || '|' || COALESCE(pg_last_wal_replay_lsn()::text, '') || '|' || pg_is_wal_replay_paused()::text"
     command = [executable, "-X", "-A", "-t", "-F", "|", "-h", str(target),
                "-p", str(port), "-d", database, "-c", query]
     if user:
@@ -287,15 +293,25 @@ def inspect_recovery_instance(target_dir, *, port=55432, psql="psql", database="
     lines = [line.strip() for line in completed.stdout.splitlines() if line.strip()]
     if not lines or lines[-1].count("|") != 2:
         raise TimelineError("PostgreSQL recovery status query returned malformed output")
-    recovery_state, replay_lsn, pause_state = lines[-1].split("|", 2)
+    recovery_state, replay_lsn, pause_value = lines[-1].split("|", 2)
     if recovery_state not in ("t", "f", "true", "false"):
         raise TimelineError("PostgreSQL recovery state is not a boolean")
     in_recovery = recovery_state in ("t", "true")
-    read_only_ready = not in_recovery or pause_state == "paused"
-    warning = ""
-    if in_recovery and not read_only_ready:
-        warning = "WAL replay is not paused yet; wait for a stable read-only handoff"
-    elif not in_recovery:
+    if major_version >= 14:
+        pause_state = pause_value
+        read_only_ready = not in_recovery or pause_state == "paused"
+        pause_confirmation = "exact-state"
+        warning = ("WAL replay is not paused yet; wait for a stable read-only handoff"
+                   if in_recovery and not read_only_ready else "")
+    else:
+        pause_requested = pause_value in ("t", "true")
+        pause_state = "pause-requested-or-paused" if pause_requested else "not paused"
+        read_only_ready = not in_recovery
+        pause_confirmation = "boolean-only"
+        warning = ("PostgreSQL 12/13 exposes only the pause-request boolean; "
+                   "stable paused state cannot be confirmed automatically"
+                   if in_recovery else "")
+    if not in_recovery:
         warning = "instance has exited recovery; verify the intended target before application write handoff"
     return {"target_data_directory": str(target), "server_started": True,
             "wal_replay_engine": "postgresql-native",
@@ -355,6 +371,7 @@ def write_instance_recovery_report(path, instance_result, *, source_backup,
         "in_recovery": instance_result.get("in_recovery"),
         "replay_lsn": instance_result.get("replay_lsn"),
         "replay_pause_state": instance_result.get("replay_pause_state"),
+        "pause_confirmation": instance_result.get("pause_confirmation"),
         "read_only_handoff_ready": instance_result.get("read_only_handoff_ready"),
         "write_handoff_ready": instance_result.get("write_handoff_ready"),
         "log_file": instance_result.get("log_file"),
