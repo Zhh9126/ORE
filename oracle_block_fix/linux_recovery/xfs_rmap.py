@@ -2,12 +2,14 @@
 import struct
 
 
-RMAP_MAGIC = b"RMA3"
+RMAP_MAGIC = b"RMB3"
 RMAP_HEADER_SIZE = 56
 RMAP_CRC_OFFSET = 52
 NULL_AGBLOCK = 0xFFFFFFFF
-RMAP_FLAG_MASK = 0xF << 60
-RMAP_OFFSET_MASK = (1 << 60) - 1
+RMAP_FLAG_MASK = 0x7 << 61
+RMAP_OFFSET_MASK = (1 << 54) - 1
+RMAP_RESERVED_MASK = ((1 << 61) - 1) ^ RMAP_OFFSET_MASK
+RMAP_OWNER_COW = (1 << 64) - 9
 
 
 class RmapError(ValueError):
@@ -70,14 +72,14 @@ def walk_rmap_tree(read_ag_block, *, root, levels, agno, ag_length,
                 logical_offset = offset & RMAP_OFFSET_MASK
                 key = _key_tuple(start, inode_owner, offset)
                 if (length == 0 or start + length > ag_length or
-                        (flags & ~RMAP_FLAG_MASK) or
+                        offset & RMAP_RESERVED_MASK or
                         (previous_key is not None and key <= previous_key)):
                     raise RmapError("invalid, unordered or out-of-range XFS rmap record")
                 previous_key = key
                 local.append({"agno": agno, "startblock": start,
                               "blockcount": length, "owner": inode_owner,
                               "logical_offset": logical_offset,
-                              "flags": flags})
+                              "flags": flags, "cow_owner": inode_owner == RMAP_OWNER_COW})
             if local:
                 siblings[level][-1] = (pointer, left, right,
                                        _key_tuple(local[0]["startblock"],
