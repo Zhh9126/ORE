@@ -251,6 +251,33 @@ class NativeRecoveryPreparationTests(unittest.TestCase):
             self.assertIn('not paused yet', result['warning'])
 
 
+    def test_pitr_lsn_target_must_be_reached_before_read_only_handoff(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / 'recovery'
+            target.mkdir()
+            (target / 'ore-recovery.log').write_text('', encoding='utf-8')
+            (target / 'PG_VERSION').write_text('16', encoding='ascii')
+            completed = subprocess.CompletedProcess([], 0, 't|0/ABCDEF|paused\n', '')
+            with patch('pgrec.instance_recovery.shutil.which', return_value='/usr/bin/psql'), \
+                 patch('pgrec.instance_recovery.os.path.isfile', return_value=True), \
+                 patch('pgrec.instance_recovery.subprocess.run', return_value=completed):
+                reached = inspect_recovery_instance(target, expected_target_lsn='0/ABCDEF')
+                not_reached = inspect_recovery_instance(target, expected_target_lsn='0/ABCFF0')
+            self.assertTrue(reached['target_lsn_reached'])
+            self.assertTrue(reached['read_only_handoff_ready'])
+            self.assertFalse(not_reached['target_lsn_reached'])
+            self.assertFalse(not_reached['read_only_handoff_ready'])
+            self.assertIn('has not reached', not_reached['warning'])
+
+    def test_rejects_invalid_expected_pitr_lsn(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / 'recovery'
+            target.mkdir()
+            (target / 'ore-recovery.log').write_text('', encoding='utf-8')
+            (target / 'PG_VERSION').write_text('16', encoding='ascii')
+            with self.assertRaisesRegex(TimelineError, 'invalid PostgreSQL WAL LSN'):
+                inspect_recovery_instance(target, expected_target_lsn='not-an-lsn')
+
     def test_postgres_12_13_pause_boolean_confirms_actual_paused_state(self):
         with tempfile.TemporaryDirectory() as tmp:
             target = Path(tmp) / 'recovery'
