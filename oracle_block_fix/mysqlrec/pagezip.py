@@ -175,7 +175,7 @@ def decode_page_zip_frame(raw: bytes, *, logical_page_size: int = 16384,
     directory_start = len(raw) - directory_bytes
     slots = []
     for index in range(n_dense):
-        value = struct.unpack_from(">H", raw, directory_start + index * 2)[0]
+        value = struct.unpack_from(">H", raw, len(raw) - (index + 1) * PAGE_ZIP_DIR_SLOT_SIZE)[0]
         offset = value & PAGE_ZIP_DIR_SLOT_MASK
         if offset < PAGE_ZIP_START_MIN or offset >= logical_page_size:
             raise PageZipError("dense directory record offset is outside logical page")
