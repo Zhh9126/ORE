@@ -337,6 +337,9 @@ def inspect_recovery_instance(target_dir, *, port=55432, psql="psql", database="
             "log_file": str(target / "ore-recovery.log"),
             "in_recovery": in_recovery, "replay_lsn": replay_lsn or None,
             "replay_pause_state": pause_state,
+            "pause_confirmation": pause_confirmation,
+            "expected_target_lsn": expected_target_lsn,
+            "target_lsn_reached": target_lsn_reached,
             "read_only_handoff_ready": read_only_ready,
             "write_handoff_ready": not in_recovery, "promoted": False,
             "warning": warning}
