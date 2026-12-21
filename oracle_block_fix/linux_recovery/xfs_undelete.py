@@ -154,6 +154,7 @@ def decode_superblock_features(sb: bytes) -> Dict[str, object]:
     version = _be16(sb, 100) & 0x0F
     features = _be32(sb, 212) if version == 5 else 0
     return {"version": version, "features_ro_compat": features,
+            "rmap_enabled": bool(features & XFS_SB_FEAT_RO_COMPAT_RMAPBT),
             "reflink_enabled": bool(features & XFS_SB_FEAT_RO_COMPAT_REFLINK),
             "refcount_btree_required": bool(features & XFS_SB_FEAT_RO_COMPAT_REFLINK),
             "refcount_btree_verified": False}
@@ -610,6 +611,7 @@ class XfsUndelete:
             return {"enabled": False, "verified": True, "records": [], "errors": []}
         from linux_recovery.xfs_refcount import parse_agf, walk_refcount_tree
         records, errors = [], []
+        rmap_records, rmap_errors = [], []
         for agno in range(self.sb_agcount):
             ag_start = agno * self.sb_agblocks
             expected_length = min(self.sb_agblocks, self.sb_dblocks - ag_start)
@@ -619,6 +621,18 @@ class XfsUndelete:
                 agf = parse_agf(agf_raw, agno=agno, expected_uuid=self.sb_uuid,
                                 sector_size=self.sb_sectsize,
                                 expected_length=expected_length)
+                if self.rmap_enabled and agf.get('rmap_levels', 0):
+                    from linux_recovery.xfs_rmap import walk_rmap_tree
+                    try:
+                        rmap_records.extend(walk_rmap_tree(
+                            lambda group, block: self.read_block(self._physical_block(
+                                (group << self.sb_agblklog) | block)),
+                            root=agf['rmap_root'], levels=agf['rmap_levels'],
+                            agno=agno, ag_length=expected_length,
+                            block_size=self.block_size, expected_uuid=self.sb_uuid,
+                            agblklog=self.sb_agblklog))
+                    except (ValueError, OSError) as exc:
+                        rmap_errors.append({'agno': agno, 'reason': str(exc)})
                 if agf['levels'] == 0:
                     continue
                 ag_records = walk_refcount_tree(
@@ -632,9 +646,12 @@ class XfsUndelete:
                 errors.append({"agno": agno, "reason": str(exc)})
                 if strict:
                     raise
-        return {"enabled": True, "verified": not errors,
-                "records": records, "errors": errors,
-                "allocation_groups_checked": self.sb_agcount}
+        return {'enabled': self.reflink_enabled, 'verified': not errors,
+                'records': records, 'errors': errors,
+                'rmap_enabled': self.rmap_enabled,
+                'rmap_verified': self.rmap_enabled and not rmap_errors,
+                'rmap_records': rmap_records, 'rmap_errors': rmap_errors,
+                'allocation_groups_checked': self.sb_agcount}
 
     def shared_extent_ranges(self, ino: XfsInode, inventory=None):
         """Map an inode's physical extents to refcounted shared block ranges."""
