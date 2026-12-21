@@ -704,7 +704,7 @@ class XfsUndelete:
             rmap_by_ag.setdefault(record['agno'], []).append(record)
         results, mismatches = [], []
         inode_number = ino.ino
-        attr_flag, bmbt_flag, cow_flag = 1 << 63, 1 << 62, 1 << 60
+        attr_flag, bmbt_flag = 1 << 63, 1 << 62
         for logical, physical, count in self.inode_extents(ino):
             agno = physical >> self.sb_agblklog
             agbno = physical & ((1 << self.sb_agblklog) - 1)
@@ -719,7 +719,7 @@ class XfsUndelete:
                         'refcount': record['refcount']}
                 (cow if record['cow_staging'] else shared).append(item)
             for record in rmap_by_ag.get(agno, []):
-                if record['owner'] != inode_number or record['flags'] & (attr_flag | bmbt_flag | cow_flag):
+                if record['owner'] != inode_number or record['flags'] & (attr_flag | bmbt_flag):
                     continue
                 left = max(agbno, record['startblock'])
                 right = min(end, record['startblock'] + record['blockcount'])
