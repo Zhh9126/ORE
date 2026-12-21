@@ -37,11 +37,11 @@ def last_entry(child_vcn=None):
     return bytes(raw)
 
 
-def index_root(entries):
+def index_root(entries, clusters_per_record=1):
     node = b"".join(entries)
     raw = bytearray(32 + len(node))
     struct.pack_into("<III", raw, 0, 0x30, 1, 1024)
-    raw[12] = 1
+    raw[12] = clusters_per_record & 0xFF
     struct.pack_into("<III", raw, 16, 16, 16 + len(node), 16 + len(node))
     raw[32:] = node
     return bytes(raw)
@@ -81,6 +81,16 @@ class NtfsDirectoryIndexTests(unittest.TestCase):
                          ["before", "middle"])
         self.assertEqual(result["visited_blocks"], 1)
 
+    def test_subcluster_index_records_use_record_size_vcn_units(self):
+        root = index_root([index_entry('middle', child_vcn=1), last_entry()],
+                          clusters_per_record=-10)
+        allocation = indx_block(0, [index_entry('unused'), last_entry()]) + indx_block(
+            1, [index_entry('before'), last_entry()])
+        result = reconstruct_directory_index(
+            root, allocation, index_record_size=1024, cluster_size=4096)
+        self.assertEqual([item['name'] for item in result['entries']],
+                         ['before', 'middle'])
+        self.assertEqual(result['visited_blocks'], 1)
     def test_rejects_missing_child_block(self):
         root = index_root([index_entry("middle", child_vcn=7), last_entry()])
         with self.assertRaisesRegex(NtfsIndexError, "missing INDX"):
