@@ -13,11 +13,16 @@ class InnoDBRowFormatTests(unittest.TestCase):
         self.assertTrue(result["ordinary_page_decode_supported"])
 
     def test_compressed_is_identified_but_not_misdecoded_as_plain_index_page(self):
-        result = describe_row_format(bytes(4096), 3)
+        result = describe_row_format(bytes(4096), 2)
         self.assertEqual(result["row_format"], "COMPRESSED")
         self.assertTrue(result["compressed_page_layout"])
         self.assertFalse(result["ordinary_page_decode_supported"])
         self.assertIn("page-zip", result["reason"])
+
+    def test_numeric_sdi_dynamic_enum_is_detected(self):
+        result = describe_row_format(bytes(4096), 3)
+        self.assertEqual(result["row_format"], "DYNAMIC")
+        self.assertTrue(result["dynamic_off_page_lob"])
 
     def test_unknown_sdi_row_format_is_not_guessed(self):
         result = describe_row_format(bytes(4096), "future-format")
