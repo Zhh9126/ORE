@@ -216,5 +216,19 @@ class NativeRecoveryPreparationTests(unittest.TestCase):
                                           target_lsn='0/1', target_name='consistent-point')
 
 
+    def test_refuses_pg_ctl_major_version_mismatch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            backup = self.make_backup(root)
+            target = root / 'recovery'
+            prepare_recovery_instance(backup, target, restore_command='cp %f %p', target_lsn='0/ABCDEF')
+            version = subprocess.CompletedProcess([], 0, 'pg_ctl (PostgreSQL) 15.8', '')
+            with patch('pgrec.instance_recovery.shutil.which', return_value='/usr/bin/pg_ctl'), \
+                 patch('pgrec.instance_recovery.os.path.isfile', return_value=True), \
+                 patch('pgrec.instance_recovery.subprocess.run', return_value=version):
+                with self.assertRaisesRegex(TimelineError, 'major version'):
+                    start_recovery_instance(target)
+
+
 if __name__ == "__main__":
     unittest.main()
