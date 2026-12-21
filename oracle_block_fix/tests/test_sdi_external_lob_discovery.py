@@ -29,7 +29,7 @@ class SdiExternalLobDiscoveryTests(unittest.TestCase):
             root = Path(tmp)
             extractor = SdiExtractor(data=b"", page_size=4096)
             extractor.iter_rows = lambda *args, **kwargs: iter([
-                {"id": 1, "payload": b"\\x00\\xff"}
+                {"id": 1, "payload": b"\x00\xff"}
             ])
             target = root / "rows.jsonl"
             report = root / "acceptance.json"
