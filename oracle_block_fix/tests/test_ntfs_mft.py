@@ -65,12 +65,12 @@ def file_record_with_attrs(attrs, number=20, sequence=7):
     struct.pack_into('<HHII', raw, 20, 56, 1, 56 + len(attrs) + 4, 1024)
     struct.pack_into('<I', raw, 44, number)
     raw[56:56 + len(attrs)] = attrs
-    raw[56 + len(attrs):60 + len(attrs)] = b'\\xff' * 4
-    raw[48:50] = b'\\xab\\xcd'
+    raw[56 + len(attrs):60 + len(attrs)] = b'\xff' * 4
+    raw[48:50] = b'\xab\xcd'
     for index in (1, 2):
         end = index * 512
         raw[48 + index * 2:50 + index * 2] = raw[end - 2:end]
-        raw[end - 2:end] = b'\\xab\\xcd'
+        raw[end - 2:end] = b'\xab\xcd'
     return bytes(raw)
 
 
@@ -123,7 +123,7 @@ class NtfsMftTests(unittest.TestCase):
         attrs = (attribute(0x30, filename_value('primary.db', (1 << 48) | 5)) +
                  attribute(0x30, filename_value('hardlink.db', (2 << 48) | 10)) +
                  attribute(0x80, b'base-data') +
-                 named_attribute(0x80, 'secret', b'named-stream') + b'\\xff' * 4)
+                 named_attribute(0x80, 'secret', b'named-stream') + b'\xff' * 4)
         item = parse_record(file_record_with_attrs(attrs))
         self.assertEqual(len(item['metadata']['file_names']), 2)
         self.assertEqual(len(item['metadata']['hard_links']), 2)
