@@ -298,6 +298,8 @@ def write_instance_recovery_report(path, instance_result, *, source_backup,
         "postgresql-native-wal-replay", source_backup, [],
         records_seen=instance_result.get("wal_records_replayed"),
         data_validation=data_validation)
+    report["records_seen"] = instance_result.get("wal_records_replayed")
+    report["records_seen_kind"] = "wal-records-replayed"
     report["instance_recovery"] = {
         "target_data_directory": instance_result.get("target_data_directory"),
         "server_started": bool(instance_result.get("server_started")),
