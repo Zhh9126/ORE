@@ -116,6 +116,7 @@ class NativeRecoveryPreparationTests(unittest.TestCase):
             target = root / 'recovery'
             prepare_recovery_instance(backup, target, restore_command='cp %f %p', target_lsn='0/ABCDEF')
             (target / 'ore-recovery.log').write_text('', encoding='utf-8')
+            (target / 'PG_VERSION').write_text('16', encoding='ascii')
             version = subprocess.CompletedProcess([], 0, 'pg_ctl (PostgreSQL) 16.4', '')
             stopped = subprocess.CompletedProcess([], 0, 'server stopped', '')
             with patch('pgrec.instance_recovery.shutil.which', return_value='/usr/bin/pg_ctl'), \
@@ -245,6 +246,34 @@ class NativeRecoveryPreparationTests(unittest.TestCase):
             self.assertFalse(result['read_only_handoff_ready'])
             self.assertFalse(result['write_handoff_ready'])
             self.assertIn('not paused yet', result['warning'])
+
+
+    def test_postgres_12_13_pause_boolean_is_not_claimed_as_confirmed_pause(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / 'recovery'
+            target.mkdir()
+            (target / 'ore-recovery.log').write_text('', encoding='utf-8')
+            (target / 'PG_VERSION').write_text('13', encoding='ascii')
+            completed = subprocess.CompletedProcess([], 0, 't|0/ABCDEF|t\n', '')
+            with patch('pgrec.instance_recovery.shutil.which', return_value='/usr/bin/psql'), \
+                 patch('pgrec.instance_recovery.os.path.isfile', return_value=True), \
+                 patch('pgrec.instance_recovery.subprocess.run', return_value=completed) as run:
+                result = inspect_recovery_instance(target)
+            self.assertFalse(result['read_only_handoff_ready'])
+            self.assertEqual(result['pause_confirmation'], 'boolean-only')
+            self.assertEqual(result['replay_pause_state'], 'pause-requested-or-paused')
+            self.assertIn('cannot be confirmed automatically', result['warning'])
+            self.assertIn('pg_is_wal_replay_paused()', run.call_args.args[0][-1])
+            self.assertNotIn('pg_get_wal_replay_pause_state()', run.call_args.args[0][-1])
+
+    def test_rejects_pre_postgresql_12_recovery_signal_workflow(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            backup = self.make_backup(root)
+            (backup / 'PG_VERSION').write_text('11', encoding='ascii')
+            with self.assertRaisesRegex(TimelineError, 'PostgreSQL 12 or later'):
+                prepare_recovery_instance(backup, root / 'recovery',
+                                          restore_command='cp %f %p', target_lsn='0/1')
 
 
 if __name__ == "__main__":
