@@ -1,0 +1,153 @@
+"""PostgreSQL timeline history validation and isolated native WAL replay.
+
+This module delegates WAL redo to the PostgreSQL server itself. It prepares a
+separate copy of a physical base backup and never edits the source backup or
+promotes a primary/standby. A restored instance can be inspected while paused
+at a recovery target and handed to an application as a separate endpoint.
+"""
+import os
+import re
+import shutil
+from pathlib import Path
+
+
+_LSN = re.compile(r"^[0-9A-Fa-f]+/[0-9A-Fa-f]+$")
+_HISTORY_NAME = re.compile(r"^[0-9A-Fa-f]{8}\.history$")
+
+
+class TimelineError(ValueError):
+    pass
+
+
+def parse_timeline_history(content, *, target_timeline=None):
+    """Parse PostgreSQL .history rows and reject malformed ancestry."""
+    if isinstance(content, bytes):
+        try:
+            content = content.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise TimelineError("timeline history is not UTF-8") from exc
+    if not isinstance(content, str):
+        raise TimelineError("timeline history must be text or bytes")
+    rows = []
+    previous_lsn = -1
+    seen = set()
+    for line_number, line in enumerate(content.splitlines(), 1):
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        fields = stripped.split(None, 2)
+        if len(fields) < 2:
+            raise TimelineError("malformed timeline history line %d" % line_number)
+        try:
+            parent = int(fields[0], 10)
+            hi, lo = fields[1].split("/", 1)
+            switch_lsn = (int(hi, 16) << 32) | int(lo, 16)
+        except (ValueError, TypeError) as exc:
+            raise TimelineError("invalid timeline ancestry on line %d" % line_number) from exc
+        if parent <= 0 or parent in seen:
+            raise TimelineError("invalid or repeated parent timeline on line %d" % line_number)
+        if switch_lsn < previous_lsn:
+            raise TimelineError("timeline switchpoints are not monotonic")
+        if target_timeline is not None and parent >= target_timeline:
+            raise TimelineError("parent timeline must precede target timeline")
+        seen.add(parent)
+        previous_lsn = switch_lsn
+        rows.append({"parent_timeline": parent, "switch_lsn": fields[1],
+                     "reason": fields[2] if len(fields) == 3 else ""})
+    if not rows:
+        raise TimelineError("timeline history has no ancestry entries")
+    return {"format": "postgres-timeline-history-v1",
+            "target_timeline": target_timeline, "ancestry": rows,
+            "parent_timeline": rows[-1]["parent_timeline"],
+            "switch_lsn": rows[-1]["switch_lsn"]}
+
+
+def validate_timeline_history_file(path, *, target_timeline=None):
+    name = Path(path).name
+    if not _HISTORY_NAME.fullmatch(name):
+        raise TimelineError("timeline history filename must be eight hex digits plus .history")
+    file_timeline = int(name[:8], 16)
+    if file_timeline <= 1 or (target_timeline is not None and file_timeline != target_timeline):
+        raise TimelineError("timeline history filename does not match requested target")
+    result = parse_timeline_history(Path(path).read_bytes(), target_timeline=file_timeline)
+    result["history_file"] = str(path)
+    result["target_timeline"] = file_timeline
+    return result
+
+
+def _quote_conf(value):
+    if not isinstance(value, str) or not value or "\\x00" in value or "\\n" in value or "\\r" in value:
+        raise TimelineError("PostgreSQL configuration value must be a non-empty single line")
+    return "'" + value.replace("\\", "\\\\").replace("'", "\\'") + "'"
+
+
+def prepare_recovery_instance(base_backup, target_dir, *, restore_command,
+                              target_time=None, target_lsn=None, target_name=None,
+                              target_timeline="latest", port=55432,
+                              target_action="pause"):
+    """Clone a base backup and configure PostgreSQL-native WAL redo.
+
+    Only recovery_target_action=pause or shutdown is accepted; promotion is
+    deliberately not part of this file-recovery workflow.
+    """
+    source = Path(base_backup).resolve()
+    target = Path(target_dir).resolve()
+    if not (source / "PG_VERSION").is_file() or not (source / "global" / "pg_control").is_file():
+        raise TimelineError("source must be a PostgreSQL physical base backup")
+    if source == target or source in target.parents or target in source.parents:
+        raise TimelineError("source and target data directories must be separate")
+    if target.exists():
+        raise TimelineError("recovery target already exists; refusing overwrite")
+    if isinstance(port, bool) or not isinstance(port, int) or not 1024 <= port <= 65535:
+        raise TimelineError("recovery port must be between 1024 and 65535")
+    if target_action not in ("pause", "shutdown"):
+        raise TimelineError("only pause or shutdown recovery target actions are supported")
+    if target_time and sum(bool(x) for x in (target_lsn, target_name)):
+        raise TimelineError("specify only one recovery target")
+    if target_lsn and not _LSN.fullmatch(target_lsn):
+        raise TimelineError("recovery target LSN must use X/Y notation")
+    if target_name and not re.fullmatch(r"[A-Za-z0-9_.-]{1,63}", target_name):
+        raise TimelineError("invalid recovery target name")
+    if target_timeline != "latest" and target_timeline != "current":
+        if isinstance(target_timeline, bool) or not str(target_timeline).isdigit() or int(target_timeline) <= 0:
+            raise TimelineError("invalid recovery target timeline")
+        target_timeline = str(int(target_timeline))
+    _quote_conf(restore_command)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(source, target, symlinks=True)
+    try:
+        settings = [
+            "restore_command = %s" % _quote_conf(restore_command),
+            "recovery_target_timeline = %s" % _quote_conf(str(target_timeline)),
+            "recovery_target_action = %s" % _quote_conf(target_action),
+            "hot_standby = on",
+            "listen_addresses = ''",
+            "port = %d" % port,
+            "unix_socket_directories = %s" % _quote_conf(str(target)),
+        ]
+        if target_time:
+            settings.append("recovery_target_time = %s" % _quote_conf(target_time))
+        if target_lsn:
+            settings.append("recovery_target_lsn = %s" % _quote_conf(target_lsn))
+        if target_name:
+            settings.append("recovery_target_name = %s" % _quote_conf(target_name))
+        auto_conf = target / "postgresql.auto.conf"
+        with auto_conf.open("a", encoding="utf-8") as stream:
+            stream.write("\\n# ORE isolated recovery configuration\\n")
+            stream.write("\\n".join(settings) + "\\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+        signal = target / "recovery.signal"
+        with signal.open("x", encoding="ascii") as stream:
+            stream.flush()
+            os.fsync(stream.fileno())
+    except Exception:
+        shutil.rmtree(target, ignore_errors=True)
+        raise
+    return {"format": "ore-postgres-native-recovery-v1",
+            "source_backup": str(source), "target_data_directory": str(target),
+            "port": port, "target_timeline": str(target_timeline),
+            "target_action": target_action, "replay_engine": "postgresql-native",
+            "recovery_signal": str(target / "recovery.signal"),
+            "promoted": False, "source_modified": False,
+            "next_step": "Start this isolated data directory with the matching PostgreSQL major version."}
