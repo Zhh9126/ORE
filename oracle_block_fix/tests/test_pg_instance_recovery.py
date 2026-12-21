@@ -251,11 +251,10 @@ class NativeRecoveryPreparationTests(unittest.TestCase):
             self.assertIn('not paused yet', result['warning'])
 
 
-    def test_postgres_12_13_pause_boolean_is_not_claimed_as_confirmed_pause(self):
+    def test_postgres_12_13_pause_boolean_confirms_actual_paused_state(self):
         with tempfile.TemporaryDirectory() as tmp:
             target = Path(tmp) / 'recovery'
             target.mkdir()
-            (target / 'PG_VERSION').write_text('16', encoding='ascii')
             (target / 'ore-recovery.log').write_text('', encoding='utf-8')
             (target / 'PG_VERSION').write_text('13', encoding='ascii')
             completed = subprocess.CompletedProcess([], 0, 't|0/ABCDEF|t\n', '')
@@ -263,12 +262,27 @@ class NativeRecoveryPreparationTests(unittest.TestCase):
                  patch('pgrec.instance_recovery.os.path.isfile', return_value=True), \
                  patch('pgrec.instance_recovery.subprocess.run', return_value=completed) as run:
                 result = inspect_recovery_instance(target)
-            self.assertFalse(result['read_only_handoff_ready'])
-            self.assertEqual(result['pause_confirmation'], 'boolean-only')
-            self.assertEqual(result['replay_pause_state'], 'pause-requested-or-paused')
-            self.assertIn('cannot be confirmed automatically', result['warning'])
+            self.assertTrue(result['read_only_handoff_ready'])
+            self.assertEqual(result['pause_confirmation'], 'pg_is_wal_replay_paused')
+            self.assertEqual(result['replay_pause_state'], 'paused')
+            self.assertEqual(result['warning'], '')
             self.assertIn('pg_is_wal_replay_paused()', run.call_args.args[0][-1])
             self.assertNotIn('pg_get_wal_replay_pause_state()', run.call_args.args[0][-1])
+
+    def test_postgres_12_13_active_replay_is_not_read_only_ready(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / 'recovery'
+            target.mkdir()
+            (target / 'ore-recovery.log').write_text('', encoding='utf-8')
+            (target / 'PG_VERSION').write_text('12', encoding='ascii')
+            completed = subprocess.CompletedProcess([], 0, 't|0/ABCDEF|f\n', '')
+            with patch('pgrec.instance_recovery.shutil.which', return_value='/usr/bin/psql'), \
+                 patch('pgrec.instance_recovery.os.path.isfile', return_value=True), \
+                 patch('pgrec.instance_recovery.subprocess.run', return_value=completed):
+                result = inspect_recovery_instance(target)
+            self.assertFalse(result['read_only_handoff_ready'])
+            self.assertEqual(result['replay_pause_state'], 'not paused')
+            self.assertIn('return true', result['warning'])
 
     def test_rejects_pre_postgresql_12_recovery_signal_workflow(self):
         with tempfile.TemporaryDirectory() as tmp:
