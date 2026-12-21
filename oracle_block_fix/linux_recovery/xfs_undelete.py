@@ -622,11 +622,11 @@ class XfsUndelete:
                 if agf['levels'] == 0:
                     continue
                 ag_records = walk_refcount_tree(
-                    lambda group, block: self.read_block(
-                        (group << self.sb_agblklog) | block),
+                    lambda group, block: self.read_block(self._physical_block(
+                        (group << self.sb_agblklog) | block)),
                     root=agf['root'], levels=agf['levels'], agno=agno,
                     ag_length=expected_length, block_size=self.block_size,
-                    expected_uuid=self.sb_uuid, ag_start_block=ag_start)
+                    expected_uuid=self.sb_uuid, agblklog=self.sb_agblklog)
                 records.extend(ag_records)
             except (ValueError, OSError) as exc:
                 errors.append({"agno": agno, "reason": str(exc)})
