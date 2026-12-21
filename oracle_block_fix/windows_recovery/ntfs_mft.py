@@ -156,6 +156,11 @@ def recover_mft(source, outdir, *, record_size=1024, deleted_only=True,
             try:
                 if len(raw) != record_size:
                     raise NtfsError('truncated MFT record at end of stream')
+                normalized = restore_fixups(raw)
+                if struct.unpack_from('<Q', normalized, 32)[0]:
+                    # Extension records are consumed only through their base
+                    # record's ATTRIBUTE_LIST reference, never exported alone.
+                    continue
                 item = parse_record(raw, allow_nonresident=volume_image is not None,
                                     extension_records=extension_records,
                                     extension_record_loader=extension_record_loader)
