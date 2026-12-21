@@ -1,7 +1,7 @@
 import struct
 import unittest
 
-from windows_recovery.ntfs_mft import restore_fixups
+from windows_recovery.ntfs_mft import restore_fixups, recover_mft
 from windows_recovery.ntfs_attribute_list import (
     AttributeListError, parse_attribute_list, resolve_attribute_list,
     resolve_nonresident_data_stream,
@@ -176,6 +176,38 @@ class NtfsDataStreamResolutionTests(unittest.TestCase):
         extension = make_record(12, 4, base_ref, ext_attr)
         with self.assertRaisesRegex(AttributeListError, "VCN gap"):
             resolve_nonresident_data_stream(base, extension_records={12: extension})
+
+    def test_mft_recovery_exports_merged_attribute_list_data_extents(self):
+        import tempfile
+        from pathlib import Path
+
+        base_ref = (2 << 48) | 5
+        base_attr = nonresident_data_attr(7, 0, b"\x11\x01\x04", 0)
+        ext_attr = nonresident_data_attr(8, 1, b"\x11\x01\x05", 1)
+        list_value = (list_entry(number=5, sequence=2, attr_id=7, lowest_vcn=0) +
+                      list_entry(number=12, sequence=4, attr_id=8, lowest_vcn=1))
+        base = base_with_attribute_list(5, 2, list_value, base_attr)
+        extension = make_record(12, 4, base_ref, ext_attr)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "ntfs-volume.img"
+            image = bytearray(8 * 512)
+            image[4 * 512:5 * 512] = b"A" * 512
+            image[5 * 512:6 * 512] = b"B" * 512
+            source.write_bytes(image)
+
+            result = recover_mft(
+                None, root / "out", record_size=1024, deleted_only=False,
+                records=[base], volume_image=source, cluster_size=512,
+                volume_length=len(image),
+                extension_record_loader=lambda number: extension if number == 12 else None,
+            )
+            self.assertEqual(len(result), 1)
+            self.assertTrue(result[0]["recovered"], result)
+            self.assertEqual(Path(result[0]["output"]).read_bytes(), b"A" * 512 + b"B" * 512)
+            self.assertEqual(result[0]["size"], 1024)
+            self.assertEqual(len(result[0]["sha256"]), 64)
 
 
 if __name__ == "__main__":
