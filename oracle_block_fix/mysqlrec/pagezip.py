@@ -155,10 +155,10 @@ def decode_page_zip_frame(raw: bytes, *, logical_page_size: int = 16384,
     raw = bytes(raw)
     if len(raw) < PAGE_DATA + 8 or len(raw) & (len(raw) - 1):
         raise PageZipError("physical Page-Zip page size must be a power of two")
-    if len(raw) not in (1024, 2048, 4096, 8192, 16384):
-        raise PageZipError("unsupported physical Page-Zip page size")
-    if logical_page_size not in (4096, 8192, 16384, 32768, 65536):
-        raise PageZipError("unsupported logical InnoDB page size")
+    if len(raw) not in (1024, 2048, 4096, 8192):
+        raise PageZipError("unsupported physical Page-Zip key-block size")
+    if logical_page_size != 16384:
+        raise PageZipError("ROW_FORMAT=COMPRESSED Page-Zip currently requires a 16KB logical page")
     if len(raw) >= logical_page_size:
         raise PageZipError("physical compressed page must be smaller than logical page")
     if struct.unpack_from(">H", raw, FIL_PAGE_TYPE_OFFSET)[0] != FIL_PAGE_INDEX:
