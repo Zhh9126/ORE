@@ -433,6 +433,7 @@ class SdiExtractor:
 
         created = False
         try:
+            os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
             with open(path, "xb") as stream:
                 created = True
                 for row in self.iter_rows(
@@ -440,7 +441,7 @@ class SdiExtractor:
                         skip_corrupt=skip_corrupt, max_lob_pages=max_lob_pages,
                         max_lob_bytes=max_lob_bytes):
                     line = (json.dumps(row, ensure_ascii=False,
-                                       default=json_default, separators=(",", ":")) + "\\n").encode("utf-8")
+                                       default=json_default, separators=(",", ":")) + "\n").encode("utf-8")
                     if stream.write(line) != len(line):
                         raise OSError("short MySQL row export write")
                     digest.update(line)
