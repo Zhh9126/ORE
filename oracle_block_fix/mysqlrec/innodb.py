@@ -537,6 +537,22 @@ class InnodbScanner:
             if page_type == FIL_PAGE_COMPRESSED:
                 raise InnoDBError("transparent compressed page is corrupt or unsupported: %s" % exc) from exc
             raise
+    def view_page_zip(self, n: int, *, logical_page_size: int = 16384,
+                      max_output: Optional[int] = None) -> Dict[str, Any]:
+        """Decode native ROW_FORMAT=COMPRESSED Page-Zip frame metadata.
+
+        Separate from view_page(), which handles transparent
+        FIL_PAGE_COMPRESSED pages. The frame decoder validates the zlib
+        stream and dense directory; it does not yet synthesize InnoDB
+        records or replay the page modification log.
+        """
+        from mysqlrec.pagezip import PageZipError, decode_page_zip_frame
+        try:
+            return decode_page_zip_frame(
+                self.page(n), logical_page_size=logical_page_size,
+                max_output=max_output)
+        except PageZipError as exc:
+            raise InnoDBError("InnoDB Page-Zip decode failed: %s" % exc) from exc
     def resolve_lob_columns(self, row: Dict[str, Any], cols: Sequence[Column],
                             external_columns: Sequence[str], *,
                             max_lob_pages: int = 4096,
