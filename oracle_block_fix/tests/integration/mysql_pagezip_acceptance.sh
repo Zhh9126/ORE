@@ -23,7 +23,8 @@ CREATE DATABASE ore;
 CREATE TABLE ore.zip_test (
   id BIGINT NOT NULL PRIMARY KEY,
   payload VARCHAR(2000) NOT NULL,
-  filler VARBINARY(400) NOT NULL
+  filler VARBINARY(400) NOT NULL,
+  KEY payload_idx (payload(100))
 ) ENGINE=InnoDB ROW_FORMAT=COMPRESSED KEY_BLOCK_SIZE=8;
 SET SESSION cte_max_recursion_depth=2000;
 INSERT INTO ore.zip_test (id, payload, filler)
@@ -46,6 +47,7 @@ candidates = scanner.index_pages()
 if not candidates:
     raise SystemExit("MySQL generated no compressed INDEX pages")
 decoded = []
+reconstructed = []
 failures = []
 for page_number in candidates:
     try:
@@ -55,11 +57,22 @@ for page_number in candidates:
         continue
     if frame["field_descriptor_decoded"]:
         decoded.append(frame)
+        if frame["field_descriptor"].get("trx_id_column") is None:
+            try:
+                page_result = scanner.view_page_zip_records(
+                    page_number, logical_page_size=16384)
+            except InnoDBError as exc:
+                failures.append((page_number, str(exc)))
+                continue
+            if page_result["record_bodies_reconstructed"] and page_result["record_count"]:
+                reconstructed.append(page_result)
 if not decoded:
     raise SystemExit("No real MySQL Page-Zip field descriptor decoded; candidates=%r failures=%r" %
                      (candidates[:10], failures[:10]))
-if any(frame["record_stream_decoded"] for frame in decoded):
-    raise SystemExit("record decoder capability must not be overstated")
-print("ORE_MYSQL_REAL_PAGEZIP_FRAME_OK pages=%d decoded_descriptors=%d" %
-      (len(candidates), len(decoded)))
+if not reconstructed:
+    raise SystemExit("No real secondary Page-Zip leaf record bodies reconstructed; failures=%r" %
+                     (failures[:10],))
+print("ORE_MYSQL_REAL_PAGEZIP_OK pages=%d decoded_descriptors=%d secondary_leaf_pages=%d records=%d" %
+      (len(candidates), len(decoded), len(reconstructed),
+       sum(item["record_count"] for item in reconstructed)))
 PY
