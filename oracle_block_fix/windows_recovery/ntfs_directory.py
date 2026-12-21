@@ -82,15 +82,15 @@ def build_directory_tree(records, *, root_record=5):
     }
 
 
-def write_directory_tree(path, records, *, root_record=5):
+def write_directory_graph(path, report):
+    """Atomically persist an already reconstructed directory graph."""
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
-    report = build_directory_tree(records, root_record=root_record)
     temporary = target.with_name(target.name + ".tmp")
     try:
         with temporary.open("x", encoding="utf-8") as stream:
             json.dump(report, stream, ensure_ascii=False, indent=2, sort_keys=True)
-            stream.write("\\n")
+            stream.write("\n")
             stream.flush()
             os.fsync(stream.fileno())
         os.replace(temporary, target)
@@ -98,3 +98,8 @@ def write_directory_tree(path, records, *, root_record=5):
         temporary.unlink(missing_ok=True)
         raise
     return report
+
+
+def write_directory_tree(path, records, *, root_record=5):
+    return write_directory_graph(
+        path, build_directory_tree(records, root_record=root_record))
