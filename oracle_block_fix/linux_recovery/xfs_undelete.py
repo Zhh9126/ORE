@@ -145,6 +145,22 @@ def verify_xfs_crc32c(raw: bytes, crc_offset: int) -> bool:
     checked[crc_offset:crc_offset + 4] = bytes(4)
     return _crc32c(checked) == expected
 
+XFS_SB_FEAT_RO_COMPAT_REFLINK = 1 << 2
+
+
+def decode_superblock_features(sb: bytes) -> Dict[str, object]:
+    """Decode v5 read-only-compatible features relevant to recovery."""
+    if len(sb) < 224 or _be32(sb, 0) != XFS_SB_MAGIC:
+        raise ValueError("invalid XFS superblock feature buffer")
+    version = _be16(sb, 100) & 0x0F
+    features = _be32(sb, 212) if version == 5 else 0
+    return {
+        "version": version,
+        "features_ro_compat": features,
+        "reflink_enabled": bool(features & XFS_SB_FEAT_RO_COMPAT_REFLINK),
+        "refcount_btree_required": bool(features & XFS_SB_FEAT_RO_COMPAT_REFLINK),
+        "refcount_btree_verified": False,
+    }
 def validate_inode_candidate(raw: bytes, inode_size: int, max_size: int = 1 << 40) -> None:
     """Validate an XFS inode core and inline fork before admitting a scan candidate."""
     if (not isinstance(raw, (bytes, bytearray)) or isinstance(inode_size, bool)
@@ -260,6 +276,9 @@ class XfsUndelete:
                 self.sb_inopblock != self.sb_blocksize // self.sb_inodesize):
             raise ValueError("invalid XFS sector or inode size")
         self.sb_version = self.sb_versionnum & 0x0F
+        feature_info = decode_superblock_features(sb)
+        self.sb_features_ro_compat = feature_info['features_ro_compat']
+        self.reflink_enabled = feature_info['reflink_enabled']
         if self.sb_version not in (4, 5):
             raise ValueError("unsupported XFS superblock version")
         if self.sb_version == 5 and self.sb_inodesize < 512:
@@ -624,6 +643,8 @@ class XfsUndelete:
                 "error": "freed on disk: extent fork zeroed by xfs_ifree; "
                          "data blocks carved separately if signature known",
                 "source": "disk",
+                "reflink_enabled": self.reflink_enabled,
+                "refcount_btree_verified": False,
             })
 
         for ino in live:
@@ -645,6 +666,8 @@ class XfsUndelete:
                 "error": err,
                 "source": "disk",
                 **(integrity if ok else {}),
+                "reflink_enabled": self.reflink_enabled,
+                "refcount_btree_verified": not self.reflink_enabled,
             })
 
         # deleted: log images whose current on-disk inode is freed
