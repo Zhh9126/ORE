@@ -19,14 +19,14 @@ class RefcountError(ValueError):
     pass
 
 
-def parse_agf(raw, *, agno, expected_uuid, sector_size):
+def parse_agf(raw, *, agno, expected_uuid, sector_size, expected_length=None):
     """Validate the v5 AGF identity/checksum and return refcount root geometry."""
     from linux_recovery.xfs_undelete import verify_xfs_crc32c
     if len(raw) < AGF_MIN_SIZE or struct.unpack_from(">I", raw, 0)[0] != AGF_MAGIC:
         raise RefcountError("invalid XFS AGF magic or truncated header")
     version = struct.unpack_from(">I", raw, 4)[0]
     seqno, length = struct.unpack_from(">II", raw, 8)
-    if version != 1 or seqno != agno or length <= 0:
+    if version != 1 or seqno != agno or length <= 0 or (expected_length is not None and length != expected_length):
         raise RefcountError("XFS AGF version, sequence or length mismatch")
     if bytes(raw[AGF_UUID_OFFSET:AGF_UUID_OFFSET + 16]) != expected_uuid:
         raise RefcountError("XFS AGF UUID mismatch")
@@ -42,7 +42,7 @@ def parse_agf(raw, *, agno, expected_uuid, sector_size):
 
 
 def walk_refcount_tree(read_ag_block, *, root, levels, agno, ag_length,
-                       block_size, expected_uuid, max_blocks=100000):
+                       block_size, expected_uuid, ag_start_block=0, max_blocks=100000):
     """Walk one AG's R3FC tree and verify CRC, identity, keys, records and siblings."""
     if root == NULL_AGBLOCK and levels == 0:
         return []
@@ -71,9 +71,9 @@ def walk_refcount_tree(read_ag_block, *, root, levels, agno, ag_length,
         left, right = struct.unpack_from(">II", block, 8)
         recorded_block = struct.unpack_from(">Q", block, 24)[0]
         recorded_uuid = bytes(block[40:56])
-        owner = struct.unpack_from(">Q", block, 56)[0]
-        if (level != expected_level or recorded_block != pointer or
-                recorded_uuid != expected_uuid or owner != 0):
+        owner = struct.unpack_from(">I", block, 56)[0]
+        if (level != expected_level or recorded_block != ag_start_block + pointer or
+                recorded_uuid != expected_uuid or owner != agno):
             raise RefcountError("XFS refcount block level, address, UUID or owner mismatch")
         if count == 0:
             raise RefcountError("empty XFS refcount B+Tree node")
@@ -95,10 +95,10 @@ def walk_refcount_tree(read_ag_block, *, root, levels, agno, ag_length,
                     raise RefcountError("invalid, overlapping or out-of-range XFS refcount record")
                 previous_end = agbno + length
                 local.append({"agno": agno, "startblock": agbno,
-                              "blockcount": length, "refcount": refs,
-                              "cow_staging": cow})
+                              "raw_startblock": start, "blockcount": length,
+                              "refcount": refs, "cow_staging": cow})
             if local:
-                siblings[level][-1] = (pointer, left, right, local[0]["startblock"])
+                siblings[level][-1] = (pointer, left, right, local[0]["raw_startblock"])
             records.extend(local)
             return local
         capacity = (block_size - REFCOUNT_HEADER_SIZE) // 8
@@ -114,7 +114,7 @@ def walk_refcount_tree(read_ag_block, *, root, levels, agno, ag_length,
         for index, key in enumerate(keys):
             child = struct.unpack_from(">I", block, ptr_base + index * 4)[0]
             child_records = walk(child, level - 1)
-            if not child_records or child_records[0]["startblock"] != (key & (COW_START_FLAG - 1)):
+            if not child_records or child_records[0]["raw_startblock"] != key:
                 raise RefcountError("XFS refcount separator key does not match child")
             subtree.extend(child_records)
         if subtree:
