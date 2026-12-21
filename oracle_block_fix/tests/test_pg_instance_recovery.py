@@ -180,6 +180,7 @@ class NativeRecoveryPreparationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             target = Path(tmp) / 'recovery'
             target.mkdir()
+            (target / 'PG_VERSION').write_text('16', encoding='ascii')
             (target / 'ore-recovery.log').write_text('', encoding='utf-8')
             completed = subprocess.CompletedProcess([], 0, 't|0/ABCDEF|paused\n', '')
             with patch('pgrec.instance_recovery.shutil.which', return_value='/usr/bin/psql'), \
@@ -198,6 +199,7 @@ class NativeRecoveryPreparationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             target = Path(tmp) / 'recovery'
             target.mkdir()
+            (target / 'PG_VERSION').write_text('16', encoding='ascii')
             (target / 'ore-recovery.log').write_text('', encoding='utf-8')
             completed = subprocess.CompletedProcess([], 0, 'unknown', '')
             with patch('pgrec.instance_recovery.shutil.which', return_value='/usr/bin/psql'), \
@@ -237,6 +239,7 @@ class NativeRecoveryPreparationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             target = Path(tmp) / 'recovery'
             target.mkdir()
+            (target / 'PG_VERSION').write_text('16', encoding='ascii')
             (target / 'ore-recovery.log').write_text('', encoding='utf-8')
             completed = subprocess.CompletedProcess([], 0, 't|0/ABCDEF|not paused\n', '')
             with patch('pgrec.instance_recovery.shutil.which', return_value='/usr/bin/psql'), \
@@ -252,6 +255,7 @@ class NativeRecoveryPreparationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             target = Path(tmp) / 'recovery'
             target.mkdir()
+            (target / 'PG_VERSION').write_text('16', encoding='ascii')
             (target / 'ore-recovery.log').write_text('', encoding='utf-8')
             (target / 'PG_VERSION').write_text('13', encoding='ascii')
             completed = subprocess.CompletedProcess([], 0, 't|0/ABCDEF|t\n', '')
