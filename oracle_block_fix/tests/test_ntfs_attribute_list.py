@@ -45,7 +45,7 @@ def list_entry(kind=0x80, number=12, sequence=4, attr_id=7, lowest_vcn=0, name="
 
 
 def nonresident_list_attr(value, attr_id=6, lcn=6):
-    encoded = b"\x11" + bytes([len(value)]) + bytes([lcn]) + b"\x00"
+    encoded = b"\x11\x01" + bytes([lcn]) + b"\x00"
     raw = bytearray((72 + len(encoded) + 7) & ~7)
     struct.pack_into("<IIBBHHH", raw, 0, 0x20, len(raw), 1, 0, 0, 0, attr_id)
     struct.pack_into("<QQH", raw, 16, 0, 0, 72)
