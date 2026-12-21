@@ -72,15 +72,15 @@ def _decode_field_descriptor(prefix: bytes, *, leaf: bool) -> dict:
     if position != len(prefix):
         raise PageZipError("Page-Zip field descriptor has trailing bytes")
     if leaf:
-        if final_value and final_value >= field_count:
-            raise PageZipError("Page-Zip transaction-id field position is out of range")
+        if final_value > field_count:
+            raise PageZipError("Page-Zip leaf field marker is out of range")
         return {"fields": fields, "field_count": field_count,
-                "trx_id_column": None if final_value == 0 else final_value,
+                "field_marker": final_value,
                 "nullable_fields": nullable_count}
     if final_value < nullable_count:
         raise PageZipError("Page-Zip nullable-field count is inconsistent")
     return {"fields": fields, "field_count": field_count,
-            "nullable_fields": final_value}
+            "field_marker": final_value, "nullable_fields": final_value}
 
 
 def _inflate_field_descriptor_block(payload: bytes, *, logical_page_size: int):
@@ -142,7 +142,7 @@ class PageZipError(ValueError):
     """Malformed or unsupported InnoDB Page-Zip page."""
 
 
-def reconstruct_secondary_leaf_page(raw: bytes, frame: dict) -> dict:
+def reconstruct_secondary_leaf_page(raw: bytes, frame: dict, *, index_is_clustered: bool) -> dict:
     """Reconstruct a secondary-index leaf page when its Page-Zip log is empty.
 
     This restores the logical page header, infimum/supremum, record bodies,
@@ -156,8 +156,10 @@ def reconstruct_secondary_leaf_page(raw: bytes, frame: dict) -> dict:
     if not frame.get("field_descriptor_decoded"):
         raise PageZipError("system zlib field descriptor decoding is unavailable")
     descriptor = frame.get("field_descriptor") or {}
-    if descriptor.get("trx_id_column") is not None:
+    if index_is_clustered:
         raise PageZipError("clustered-index leaf reconstruction requires trx/roll-pointer decoding")
+    if descriptor.get("field_marker") != descriptor.get("nullable_fields"):
+        raise PageZipError("secondary-index field marker does not match nullable-field count")
     if struct.unpack_from(">H", raw, PAGE_LEVEL_OFFSET)[0] != 0:
         raise PageZipError("only secondary-index leaf pages are supported by this reconstruction path")
     trailing = frame.get("post_stream_bytes", b"")
@@ -357,6 +359,7 @@ def decode_page_zip_frame(raw: bytes, *, logical_page_size: int = 16384,
         "physical_page_size": len(raw),
         "logical_page_size": logical_page_size,
         "page_number": struct.unpack_from(">I", raw, 4)[0],
+        "page_level": struct.unpack_from(">H", raw, PAGE_LEVEL_OFFSET)[0],
         "index_id": struct.unpack_from(">Q", raw, 66)[0],
         "heap_records": n_dense,
         "live_records": n_records,
