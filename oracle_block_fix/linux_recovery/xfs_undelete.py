@@ -678,6 +678,66 @@ class XfsUndelete:
                                    "refcount": record['refcount']})
         return output
 
+    def audit_reflink_extents(self, ino: XfsInode, inventory=None):
+        """Cross-check inode BMAP ranges against refcount and reverse-map metadata.
+
+        COW staging ranges are reported separately and are never exposed as
+        recovered file data. Missing or inconsistent rmap ownership lowers
+        the audit result instead of silently accepting a shared extent.
+        """
+        inventory = inventory or self.scan_refcount_btrees()
+        if not inventory.get('enabled') or not inventory.get('verified'):
+            return {'verified': False, 'reason': 'refcount inventory is incomplete',
+                    'extents': [], 'owner_mismatches': []}
+        if not inventory.get('rmap_enabled') or not inventory.get('rmap_verified'):
+            return {'verified': False, 'reason': 'rmap inventory is unavailable or incomplete',
+                    'extents': [], 'owner_mismatches': []}
+        ref_by_ag, rmap_by_ag = {}, {}
+        for record in inventory.get('records', []):
+            ref_by_ag.setdefault(record['agno'], []).append(record)
+        for record in inventory.get('rmap_records', []):
+            rmap_by_ag.setdefault(record['agno'], []).append(record)
+        results, mismatches = [], []
+        inode_number = ino.ino
+        attr_flag, bmbt_flag, cow_flag = 1 << 63, 1 << 62, 1 << 60
+        for logical, physical, count in self.inode_extents(ino):
+            agno = physical >> self.sb_agblklog
+            agbno = physical & ((1 << self.sb_agblklog) - 1)
+            end = agbno + count
+            shared, cow, owners = [], [], []
+            for record in ref_by_ag.get(agno, []):
+                left = max(agbno, record['startblock'])
+                right = min(end, record['startblock'] + record['blockcount'])
+                if left >= right:
+                    continue
+                item = {'startblock': left, 'blockcount': right - left,
+                        'refcount': record['refcount']}
+                (cow if record['cow_staging'] else shared).append(item)
+            for record in rmap_by_ag.get(agno, []):
+                if record['owner'] != inode_number or record['flags'] & (attr_flag | bmbt_flag | cow_flag):
+                    continue
+                left = max(agbno, record['startblock'])
+                right = min(end, record['startblock'] + record['blockcount'])
+                if left < right:
+                    owners.append({'startblock': left, 'blockcount': right - left,
+                                   'logical_offset': record['logical_offset']})
+            covered = sum(item['blockcount'] for item in owners)
+            owner_ok = covered >= count
+            if not owner_ok:
+                mismatches.append({'agno': agno, 'startblock': agbno,
+                                   'blockcount': count, 'reason':
+                                   'rmap does not fully attribute extent to this inode'})
+            results.append({'logical_block': logical, 'agno': agno,
+                            'startblock': agbno, 'blockcount': count,
+                            'shared_ranges': shared, 'cow_staging_ranges': cow,
+                            'rmap_owner_ranges': owners,
+                            'rmap_owner_covered_blocks': covered,
+                            'rmap_owner_verified': owner_ok})
+        return {'verified': not mismatches, 'reason': '', 'inode': inode_number,
+                'extents': results, 'owner_mismatches': mismatches,
+                'rmap_cross_check': True}
+
+
     # ---------------------------------------------------------------- scan
     def scan(self, outdir: str, progress: Optional[callable] = None,
              report_path: Optional[str] = None) -> List[Dict[str, object]]:
