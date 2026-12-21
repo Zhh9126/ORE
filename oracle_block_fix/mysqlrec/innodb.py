@@ -557,9 +557,21 @@ class InnodbScanner:
             if value is None:
                 continue
             if not isinstance(value, (bytes, bytearray, memoryview)) or len(value) != 20:
-                raise InnoDBError("selected external LOB value is not a 20-byte reference: %s" % name)
+                # A large-object column can still be stored inline. Only the
+                # exact 20-byte representation is a candidate reference.
+                continue
             try:
-                from mysqlrec.lob import LobError, read_lob_checked
+                from mysqlrec.lob import LobError, read_lob_checked, _LOB_TYPES
+                space_id, page_no = struct.unpack_from(">II", bytes(value), 0)
+                if page_no >= self.num_pages:
+                    continue
+                root = self.page(page_no)
+                if (len(root) != self.page_size or
+                        struct.unpack_from(">I", root, F_PAGE_NO)[0] != page_no or
+                        struct.unpack_from(">I", root, F_SPACE_ID)[0] != space_id):
+                    continue
+                if struct.unpack_from(">H", root, F_PAGE_TYPE)[0] not in _LOB_TYPES:
+                    raise InnoDBError("selected external LOB root has an invalid page type: %s" % name)
                 payload = read_lob_checked(
                     self, bytes(value), page_size=self.page_size,
                     max_pages=max_lob_pages, max_lob_bytes=max_lob_bytes)
