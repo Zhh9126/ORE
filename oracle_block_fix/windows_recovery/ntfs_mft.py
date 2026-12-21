@@ -103,23 +103,33 @@ def parse_record(raw, *, allow_nonresident=False, extension_records=None,
                 allocation_value = b''
                 if index_allocation_raw is not None:
                     if volume_image is None or cluster_size is None:
-                        raise NtfsError('INDEX_ALLOCATION requires source volume image and cluster size')
-                    from .ntfs_nonresident import read_nonresident_value
+                        result['metadata']['directory_index'] = {
+                            'verified': False, 'entries': [], 'entry_count': 0,
+                            'reason': 'INDEX_ALLOCATION requires source volume image and cluster size'}
+                        allocation_value = None
+                    else:
+                        from .ntfs_nonresident import read_nonresident_value
+                        try:
+                            allocation_value = read_nonresident_value(
+                                volume_image, index_allocation_raw, cluster_size=cluster_size,
+                                offset=volume_offset, length=volume_length,
+                                max_bytes=512 * 1024 * 1024)
+                        except (ValueError, OSError) as exc:
+                            result['metadata']['directory_index'] = {
+                                'verified': False, 'entries': [], 'entry_count': 0,
+                                'reason': 'INDEX_ALLOCATION read failed: ' + str(exc)}
+                            allocation_value = None
+                if allocation_value is not None or index_allocation_raw is None:
+                    from .ntfs_index import NtfsIndexError, reconstruct_directory_index
                     try:
-                        allocation_value = read_nonresident_value(
-                            volume_image, index_allocation_raw, cluster_size=cluster_size,
-                            offset=volume_offset, length=volume_length,
-                            max_bytes=512 * 1024 * 1024)
-                    except (ValueError, OSError) as exc:
-                        raise NtfsError('INDEX_ALLOCATION read failed: ' + str(exc)) from exc
-                from .ntfs_index import NtfsIndexError, reconstruct_directory_index
-                try:
-                    index_record_size = struct.unpack_from('<I', index_root_value, 8)[0]
-                    result['metadata']['directory_index'] = reconstruct_directory_index(
-                        index_root_value, allocation_value,
-                        index_record_size=index_record_size, cluster_size=cluster_size or 1)
-                except (NtfsIndexError, ValueError, struct.error) as exc:
-                    raise NtfsError('directory index reconstruction failed: ' + str(exc)) from exc
+                        index_record_size = struct.unpack_from('<I', index_root_value, 8)[0]
+                        result['metadata']['directory_index'] = reconstruct_directory_index(
+                            index_root_value, allocation_value or b'',
+                            index_record_size=index_record_size, cluster_size=cluster_size or 1)
+                    except (NtfsIndexError, ValueError, struct.error) as exc:
+                        result['metadata']['directory_index'] = {
+                            'verified': False, 'entries': [], 'entry_count': 0,
+                            'reason': 'directory index reconstruction failed: ' + str(exc)}
             return result
         if offset + 16 > used:
             raise NtfsError('truncated attribute header')
