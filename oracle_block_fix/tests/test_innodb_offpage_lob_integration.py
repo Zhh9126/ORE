@@ -5,11 +5,11 @@ from mysqlrec.innodb import Column, InnoDBError, InnodbScanner
 from mysqlrec.lob import PT_BLOB
 
 
-def blob_page(payload, page_size=4096):
+def blob_page(payload, page_size=4096, next_page=0xFFFFFFFF):
     page = bytearray(page_size)
     struct.pack_into(">H", page, 24, PT_BLOB)
     struct.pack_into(">I", page, 38, len(payload))
-    struct.pack_into(">I", page, 42, 0xFFFFFFFF)
+    struct.pack_into(">I", page, 42, next_page)
     page[46:46 + len(payload)] = payload
     return bytes(page)
 
@@ -19,9 +19,11 @@ def reference(page_no, size):
 
 
 class InnoDBOffPageLobIntegrationTests(unittest.TestCase):
-    def scanner(self, payload):
-        return InnodbScanner.from_bytes(
-            bytes(4096) + blob_page(payload), page_size=4096)
+    def scanner(self, payload, next_page=0xFFFFFFFF, second_payload=None):
+        data = bytes(4096) + blob_page(payload, next_page=next_page)
+        if second_payload is not None:
+            data += blob_page(second_payload)
+        return InnodbScanner.from_bytes(data, page_size=4096)
 
     def test_resolves_explicit_binary_blob_reference(self):
         payload = b"\x00large-binary\xff"
@@ -61,12 +63,12 @@ class InnoDBOffPageLobIntegrationTests(unittest.TestCase):
                 {"id": reference(1, 7)}, columns, ["id"])
 
     def test_enforces_lob_read_budget(self):
-        scanner = self.scanner(b"payload")
+        scanner = self.scanner(b"a", next_page=2, second_payload=b"b")
         columns = [Column("payload", "blob", size=4096, collation_id=63)]
         with self.assertRaisesRegex(InnoDBError, "read budget"):
             scanner.resolve_lob_columns(
-                {"payload": reference(1, 7)}, columns, ["payload"],
-                max_lob_pages=0)
+                {"payload": reference(1, 2)}, columns, ["payload"],
+                max_lob_pages=1)
 
 
 if __name__ == "__main__":
