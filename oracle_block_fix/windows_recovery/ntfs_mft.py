@@ -34,7 +34,8 @@ def restore_fixups(raw):
 
 
 def parse_record(raw, *, allow_nonresident=False, extension_records=None,
-                 extension_record_loader=None):
+                 extension_record_loader=None, volume_image=None, cluster_size=None,
+                 volume_offset=0, volume_length=None):
     record = restore_fixups(raw)
     first, flags = struct.unpack_from('<HH', record, 20)
     used, allocated = struct.unpack_from('<II', record, 24)
@@ -51,6 +52,7 @@ def parse_record(raw, *, allow_nonresident=False, extension_records=None,
     data = None
     stream = None
     attribute_list_value = None
+    attribute_list_raw = None
     names = []
     offset = first
     while offset + 4 <= used:
@@ -64,6 +66,13 @@ def parse_record(raw, *, allow_nonresident=False, extension_records=None,
                     resolve_nonresident_data_stream,
                 )
                 try:
+                    if attribute_list_raw is not None and attribute_list_raw[8] == 1:
+                        if volume_image is None or cluster_size is None:
+                            raise NtfsError("nonresident ATTRIBUTE_LIST requires source volume geometry")
+                        from .ntfs_nonresident import read_nonresident_value
+                        attribute_list_value = read_nonresident_value(
+                            volume_image, attribute_list_raw, cluster_size=cluster_size,
+                            offset=volume_offset, length=volume_length)
                     refs = parse_attribute_list(attribute_list_value)
                     supplied = dict(extension_records or {})
                     if extension_record_loader is not None:
@@ -72,7 +81,8 @@ def parse_record(raw, *, allow_nonresident=False, extension_records=None,
                             if number != base_number and number not in supplied:
                                 supplied[number] = extension_record_loader(number)
                     resolved = resolve_nonresident_data_stream(
-                        record, extension_records=supplied)
+                        record, extension_records=supplied,
+                        attribute_list_value=attribute_list_value)
                     stream = resolved['stream']
                     data = None
                 except (AttributeListError, ValueError, OSError) as exc:
@@ -94,8 +104,6 @@ def parse_record(raw, *, allow_nonresident=False, extension_records=None,
             raise NtfsError('invalid attribute bounds or form')
         if name_length and (name_offset < 16 or name_offset + name_length * 2 > length):
             raise NtfsError('invalid attribute name bounds')
-        if kind == 0x20 and form:
-            raise NtfsError('nonresident ATTRIBUTE_LIST is not supported')
         if kind == 0x80 and name_length == 0 and form and allow_nonresident:
             if stream is not None or data is not None:
                 raise NtfsError('ambiguous unnamed DATA attributes')
@@ -141,9 +149,11 @@ def parse_record(raw, *, allow_nonresident=False, extension_records=None,
                     'file_attributes': struct.unpack_from('<I', value, 56)[0],
                 })
             if kind == 0x20:
-                if attribute_list_value is not None:
+                if attribute_list_raw is not None:
                     raise NtfsError('multiple ATTRIBUTE_LIST attributes are ambiguous')
-                attribute_list_value = value
+                attribute_list_raw = bytes(record[offset:offset + length])
+                if not form:
+                    attribute_list_value = value
             if kind == 0x80 and name_length == 0:
                 if data is not None or stream is not None:
                     raise NtfsError('ambiguous unnamed DATA attributes')
@@ -187,7 +197,9 @@ def recover_mft(source, outdir, *, record_size=1024, deleted_only=True,
                     continue
                 item = parse_record(raw, allow_nonresident=volume_image is not None,
                                     extension_records=extension_records,
-                                    extension_record_loader=extension_record_loader)
+                                    extension_record_loader=extension_record_loader,
+                                    volume_image=volume_image, cluster_size=cluster_size,
+                                    volume_offset=volume_offset, volume_length=volume_length)
                 payload = item.pop('data')
                 mapping = item.pop('stream', None)
                 entry.update(item)
