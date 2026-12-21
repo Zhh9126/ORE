@@ -257,12 +257,6 @@ def start_recovery_instance(target_dir, *, pg_ctl="pg_ctl", timeout=300):
                             capture_output=True, text=True, timeout=30, check=False)
     if status.returncode != 0:
         raise TimelineError("pg_ctl start returned success but instance status is not running")
-    target_lsn_reached = None
-    if expected_target_lsn is not None:
-        target_lsn_reached = bool(replay_lsn) and _wal_lsn_value(replay_lsn) >= _wal_lsn_value(expected_target_lsn)
-        if not target_lsn_reached:
-            read_only_ready = False
-            warning = "replayed WAL LSN has not reached the requested PITR target"
     return {"target_data_directory": str(target), "server_started": True,
             "wal_replay_engine": "postgresql-native", "promoted": False,
             "log_file": str(log), "pg_ctl_output": completed.stdout.strip(),
@@ -332,6 +326,12 @@ def inspect_recovery_instance(target_dir, *, port=55432, psql="psql", database="
                    if in_recovery and not replay_paused else "")
     if not in_recovery:
         warning = "instance has exited recovery; verify the intended target before application write handoff"
+    target_lsn_reached = None
+    if expected_target_lsn is not None:
+        target_lsn_reached = bool(replay_lsn) and _wal_lsn_value(replay_lsn) >= _wal_lsn_value(expected_target_lsn)
+        if not target_lsn_reached:
+            read_only_ready = False
+            warning = "replayed WAL LSN has not reached the requested PITR target"
     return {"target_data_directory": str(target), "server_started": True,
             "wal_replay_engine": "postgresql-native",
             "log_file": str(target / "ore-recovery.log"),
