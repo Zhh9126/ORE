@@ -621,9 +621,11 @@ class XfsUndelete:
 
     def scan_refcount_btrees(self, *, strict=False):
         """Validate every AG refcount tree on reflink-enabled v5 filesystems."""
-        if not self.reflink_enabled:
-            rmap_enabled = getattr(self, 'rmap_enabled', False)
-            return {'enabled': False, 'verified': True, 'records': [], 'errors': [], 'rmap_enabled': rmap_enabled, 'rmap_verified': not rmap_enabled, 'rmap_records': [], 'rmap_errors': []}
+        rmap_enabled = getattr(self, 'rmap_enabled', False)
+        if not self.reflink_enabled and not rmap_enabled:
+            return {'enabled': False, 'verified': True, 'records': [], 'errors': [],
+                    'rmap_enabled': False, 'rmap_verified': False,
+                    'rmap_records': [], 'rmap_errors': []}
         from linux_recovery.xfs_refcount import parse_agf, walk_refcount_tree
         records, errors = [], []
         rmap_records, rmap_errors = [], []
@@ -650,7 +652,7 @@ class XfsUndelete:
                             agblklog=self.sb_agblklog))
                     except (ValueError, OSError) as exc:
                         rmap_errors.append({'agno': agno, 'reason': str(exc)})
-                if agf['levels'] == 0:
+                if not self.reflink_enabled or agf['levels'] == 0:
                     continue
                 ag_records = walk_refcount_tree(
                     lambda group, block: self.read_block(self._physical_block(
@@ -660,7 +662,10 @@ class XfsUndelete:
                     expected_uuid=self.sb_uuid, agblklog=self.sb_agblklog)
                 records.extend(ag_records)
             except (ValueError, OSError) as exc:
-                errors.append({"agno": agno, "reason": str(exc)})
+                if self.reflink_enabled:
+                    errors.append({"agno": agno, "reason": str(exc)})
+                if rmap_enabled:
+                    rmap_errors.append({"agno": agno, "reason": str(exc)})
                 if strict:
                     raise
         return {'enabled': self.reflink_enabled, 'verified': not errors,
