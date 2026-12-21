@@ -169,8 +169,10 @@ def read_zblob(scanner, first_page: int, real_size: int,
         page = nxt
     try:
         out += dec.flush()
-    except zlib.error:
-        pass
+    except zlib.error as exc:
+        raise LobError("compressed LOB stream finalization failed: %s" % exc) from exc
+    if not dec.eof:
+        raise LobError("compressed LOB chain ended before the zlib stream completed")
     if real_size and len(out) > real_size:
         out = out[:real_size]
     return bytes(out) if out else None
