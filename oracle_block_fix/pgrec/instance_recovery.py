@@ -300,6 +300,10 @@ def write_instance_recovery_report(path, instance_result, *, source_backup,
         data_validation=data_validation)
     report["records_seen"] = instance_result.get("wal_records_replayed")
     report["records_seen_kind"] = "wal-records-replayed"
+    report["acceptance_level"] = (
+        "failed" if data_validation is not None and not data_validation.get("passed")
+        else "data-and-instance" if data_validation is not None
+        else "instance-recovery-only")
     report["instance_recovery"] = {
         "target_data_directory": instance_result.get("target_data_directory"),
         "server_started": bool(instance_result.get("server_started")),
