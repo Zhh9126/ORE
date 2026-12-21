@@ -1,6 +1,6 @@
 # MySQL DYNAMIC and COMPRESSED row-format handling
 
-SDI row-format metadata is normalized before row scanning. DYNAMIC and COMPACT
+SDI row-format metadata is normalized before row scanning. Numeric InnoDB row-format enums are mapped as REDUNDANT=0, COMPACT=1, COMPRESSED=2 and DYNAMIC=3. DYNAMIC and COMPACT
 use the compact record header parser; DYNAMIC BLOB/JSON/GEOMETRY columns are
 automatically selected for external LOB reference probing. Page identity,
 tablespace identity and LOB page type are checked before following a
