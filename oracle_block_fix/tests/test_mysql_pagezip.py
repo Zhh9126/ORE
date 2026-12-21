@@ -22,7 +22,7 @@ def pagezip_frame(*, slots=(0x4000 | 130,), records=1, heap=None,
     raw[94 + len(compressed):94 + len(compressed) + len(modification_log)] = modification_log
     directory_start = len(raw) - len(slots) * 2
     for i, slot in enumerate(slots):
-        struct.pack_into(">H", raw, directory_start + i * 2, slot)
+        struct.pack_into(">H", raw, len(raw) - (i + 1) * 2, slot)
     return bytes(raw)
 
 
