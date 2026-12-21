@@ -202,6 +202,25 @@ def prepare_recovery_instance(base_backup, target_dir, *, restore_command,
 
 
 
+def _ensure_pg_ctl_matches(target, executable):
+    version_file = target / "PG_VERSION"
+    if not version_file.is_file():
+        raise TimelineError("recovery target is missing PG_VERSION")
+    expected = version_file.read_text(encoding="ascii").strip()
+    completed = subprocess.run([executable, "--version"], capture_output=True,
+                               text=True, timeout=30, check=False)
+    if completed.returncode != 0:
+        raise TimelineError("cannot query pg_ctl version")
+    match = re.search(r"PostgreSQL\)\s+(\d+)(?:\.(\d+))?",
+                      completed.stdout + " " + completed.stderr)
+    if not match:
+        raise TimelineError("cannot parse pg_ctl version output")
+    actual = match.group(1) + ("." + match.group(2) if match.group(1) == "9" and match.group(2) else "")
+    expected_major = expected if expected.startswith("9.") else expected.split(".", 1)[0]
+    if actual != expected_major:
+        raise TimelineError("pg_ctl major version does not match the base backup PG_VERSION")
+
+
 def start_recovery_instance(target_dir, *, pg_ctl="pg_ctl", timeout=300):
     """Start an isolated recovery copy; PostgreSQL performs native WAL redo."""
     target = Path(target_dir).resolve()
@@ -212,6 +231,7 @@ def start_recovery_instance(target_dir, *, pg_ctl="pg_ctl", timeout=300):
     executable = shutil.which(pg_ctl) if os.path.sep not in pg_ctl else pg_ctl
     if not executable or not os.path.isfile(executable):
         raise TimelineError("pg_ctl executable was not found")
+    _ensure_pg_ctl_matches(target, executable)
     log = target / "ore-recovery.log"
     command = [executable, "-D", str(target), "-l", str(log),
                "-w", "-t", str(timeout), "start"]
@@ -281,6 +301,7 @@ def stop_recovery_instance(target_dir, *, pg_ctl="pg_ctl", timeout=60):
     executable = shutil.which(pg_ctl) if os.path.sep not in pg_ctl else pg_ctl
     if not executable or not os.path.isfile(executable):
         raise TimelineError("pg_ctl executable was not found")
+    _ensure_pg_ctl_matches(target, executable)
     completed = subprocess.run([executable, "-D", str(target), "-m", "fast",
                                 "-w", "-t", str(timeout), "stop"],
                                capture_output=True, text=True,
