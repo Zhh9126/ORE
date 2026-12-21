@@ -639,7 +639,8 @@ class XfsUndelete:
     def shared_extent_ranges(self, ino: XfsInode, inventory=None):
         """Map an inode's physical extents to refcounted shared block ranges."""
         inventory = inventory or self.scan_refcount_btrees()
-        if not inventory.get('enabled') or not inventory.get('records'):
+        if (not inventory.get('enabled') or not inventory.get('verified') or
+                not inventory.get('records')):
             return []
         by_ag = {}
         for record in inventory['records']:
