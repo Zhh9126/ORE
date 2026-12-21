@@ -164,4 +164,52 @@ def reconstruct_directory_index(index_root: bytes, index_allocation: bytes = b""
     walk(root_entries, root_children)
     return {"entries": output, "entry_count": len(output),
             "index_blocks": len(blocks), "visited_blocks": len(visited),
+            "index_block_vcns": sorted(blocks),
+            "referenced_block_vcns": sorted(visited),
             "collation_rule": collation, "verified": True}
+
+
+def apply_index_bitmap(index_result, bitmap_value: bytes, *,
+                       index_record_size: int, cluster_size: int):
+    """Bind INDEX_ALLOCATION VCNs to the $I30 bitmap allocation bits.
+
+    An index record must be an integral number of clusters so each INDX VCN
+    maps to one unambiguous bitmap bit. Missing bits and referenced-free blocks
+    fail closed rather than treating stale directory entries as live.
+    """
+    if not isinstance(index_result, dict) or not index_result.get("verified"):
+        raise NtfsIndexError("verified directory index result is required")
+    if not isinstance(bitmap_value, (bytes, bytearray, memoryview)):
+        raise NtfsIndexError("INDEX bitmap must be bytes-like")
+    if (not isinstance(index_record_size, int) or isinstance(index_record_size, bool)
+            or not isinstance(cluster_size, int) or isinstance(cluster_size, bool)
+            or cluster_size <= 0 or index_record_size < cluster_size
+            or index_record_size % cluster_size):
+        raise NtfsIndexError("index record size must be an integral multiple of cluster size")
+    clusters_per_record = index_record_size // cluster_size
+    referenced = list(index_result.get("referenced_block_vcns", []))
+    allocated = list(index_result.get("index_block_vcns", []))
+    required_bits = max(allocated + referenced, default=-1) // clusters_per_record + 1
+    if required_bits > len(bitmap_value) * 8:
+        raise NtfsIndexError("INDEX bitmap does not cover all allocated index records")
+    def is_set(bit):
+        return bool(bitmap_value[bit // 8] & (1 << (bit % 8)))
+    referenced_free = [vcn for vcn in referenced
+                       if not is_set(vcn // clusters_per_record)]
+    allocated_clear = [vcn for vcn in allocated
+                       if not is_set(vcn // clusters_per_record)]
+    if referenced_free or allocated_clear:
+        raise NtfsIndexError("INDEX_ALLOCATION contains a block marked free by $I30 bitmap")
+    result = dict(index_result)
+    result["bitmap"] = {
+        "verified": True,
+        "clusters_per_index_record": clusters_per_record,
+        "referenced_vcns": referenced,
+        "allocated_vcns": allocated,
+        "allocated_bits": [bit for bit in range(required_bits) if is_set(bit)],
+        "unreferenced_allocated_bits": [
+            bit for bit in range(required_bits)
+            if is_set(bit) and bit not in {vcn // clusters_per_record for vcn in referenced}],
+    }
+    result["bitmap_verified"] = True
+    return result
