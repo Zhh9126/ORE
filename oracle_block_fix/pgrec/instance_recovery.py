@@ -48,14 +48,14 @@ def parse_timeline_history(content, *, target_timeline=None):
             switch_lsn = (int(hi, 16) << 32) | int(lo, 16)
         except (ValueError, TypeError) as exc:
             raise TimelineError("invalid timeline ancestry on line %d" % line_number) from exc
+        if target_timeline is not None and parent >= target_timeline:
+            raise TimelineError("parent timeline must precede target timeline")
         if parent <= previous_parent or parent in seen:
             raise TimelineError("invalid, out-of-order or repeated parent timeline on line %d" % line_number)
         if switch_lsn < 0:
             raise TimelineError("negative timeline switch LSN")
         if switch_lsn < previous_lsn:
             raise TimelineError("timeline switchpoints are not monotonic")
-        if target_timeline is not None and parent >= target_timeline:
-            raise TimelineError("parent timeline must precede target timeline")
         seen.add(parent)
         previous_parent = parent
         previous_lsn = switch_lsn
