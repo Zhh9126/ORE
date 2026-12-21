@@ -18,7 +18,9 @@ SQL
 
 pg_basebackup -h 127.0.0.1 -U postgres -D "$BASE" -Fp -Xs -P
 TARGET_LSN=$(psql -X -A -t -h /var/run/postgresql -U postgres -d postgres -c "SELECT pg_create_restore_point('ore_pitr_acceptance_target')::text")
+TARGET_WAL_FILE=$(psql -X -A -t -h /var/run/postgresql -U postgres -d postgres -c "SELECT pg_walfile_name('$TARGET_LSN'::pg_lsn)")
 test -n "$TARGET_LSN"
+test -n "$TARGET_WAL_FILE"
 psql -X -v ON_ERROR_STOP=1 -h /var/run/postgresql -U postgres -d postgres <<'SQL'
 INSERT INTO ore_pitr_acceptance VALUES (2, 'after-target-must-not-appear');
 SELECT pg_switch_wal();
@@ -26,12 +28,12 @@ SQL
 
 for attempt in $(seq 1 60); do
   archived=$(psql -X -A -t -h /var/run/postgresql -U postgres -d postgres -c "SELECT archived_count FROM pg_stat_archiver")
-  if [ -n "$archived" ] && [ "$archived" -gt 0 ] && compgen -G "$ARCHIVE/*" >/dev/null; then
+  if [ -f "$ARCHIVE/$TARGET_WAL_FILE" ]; then
     break
   fi
   sleep 1
 done
-test -n "$(find "$ARCHIVE" -type f -print -quit)"
+test -f "$ARCHIVE/$TARGET_WAL_FILE"
 
 cp -a "$BASE" "$TARGET"
 touch "$TARGET/recovery.signal"
