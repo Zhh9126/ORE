@@ -24,6 +24,115 @@ PAGE_ZIP_DIR_SLOT_DEL = 0x8000
 PAGE_ZIP_START_MIN = 125
 
 
+def _decode_field_descriptor(prefix: bytes, *, leaf: bool) -> dict:
+    """Decode the compact index-field descriptor emitted as the second zlib block."""
+    position = 0
+    tokens = 0
+    while position < len(prefix):
+        value = prefix[position]
+        position += 1
+        tokens += 1
+        if value & 0x80:
+            if position >= len(prefix):
+                raise PageZipError("truncated Page-Zip field descriptor")
+            position += 1
+    if tokens < 2:
+        raise PageZipError("Page-Zip field descriptor has no fields")
+    field_count = tokens - 1
+    position = 0
+    fields = []
+    nullable_count = 0
+    for _ in range(field_count):
+        value = prefix[position]
+        position += 1
+        if value & 0x80:
+            value = ((value & 0x7F) << 8) | prefix[position]
+            position += 1
+        not_null = bool(value & 1)
+        if not not_null:
+            nullable_count += 1
+        if value >= 126:
+            field = {"kind": "variable", "max_length": 0x7FFF}
+        elif value <= 1:
+            field = {"kind": "variable", "max_length": 255}
+        else:
+            field = {"kind": "fixed", "length": value >> 1}
+        field["not_null"] = not_null
+        fields.append(field)
+    final_value = prefix[position]
+    position += 1
+    if final_value & 0x80:
+        final_value = ((final_value & 0x7F) << 8) | prefix[position]
+        position += 1
+    if position != len(prefix):
+        raise PageZipError("Page-Zip field descriptor has trailing bytes")
+    if leaf:
+        if final_value and final_value >= field_count:
+            raise PageZipError("Page-Zip transaction-id field position is out of range")
+        return {"fields": fields, "field_count": field_count,
+                "trx_id_column": None if final_value == 0 else final_value,
+                "nullable_fields": nullable_count}
+    if final_value < nullable_count:
+        raise PageZipError("Page-Zip nullable-field count is inconsistent")
+    return {"fields": fields, "field_count": field_count,
+            "nullable_fields": final_value}
+
+
+def _inflate_field_descriptor_block(payload: bytes, *, logical_page_size: int):
+    """Use zlib Z_BLOCK boundaries to isolate native Page-Zip field metadata.
+
+    CPython's zlib.decompressobj does not expose Z_BLOCK. This optional ctypes
+    path uses the system zlib ABI; when unavailable, raw stream metadata remains
+    available without claiming that the field descriptor was decoded.
+    """
+    try:
+        import ctypes
+        import ctypes.util
+        library_name = ctypes.util.find_library("z")
+        if not library_name:
+            return None
+        lib = ctypes.CDLL(library_name)
+        class ZStream(ctypes.Structure):
+            _fields_ = [("next_in", ctypes.POINTER(ctypes.c_ubyte)),
+                        ("avail_in", ctypes.c_uint), ("total_in", ctypes.c_ulong),
+                        ("next_out", ctypes.POINTER(ctypes.c_ubyte)),
+                        ("avail_out", ctypes.c_uint), ("total_out", ctypes.c_ulong),
+                        ("msg", ctypes.c_char_p), ("state", ctypes.c_void_p),
+                        ("zalloc", ctypes.c_void_p), ("zfree", ctypes.c_void_p),
+                        ("opaque", ctypes.c_void_p), ("data_type", ctypes.c_int),
+                        ("adler", ctypes.c_ulong), ("reserved", ctypes.c_ulong)]
+        lib.zlibVersion.restype = ctypes.c_char_p
+        lib.inflateInit2_.argtypes = [ctypes.POINTER(ZStream), ctypes.c_int,
+                                      ctypes.c_char_p, ctypes.c_int]
+        lib.inflateInit2_.restype = ctypes.c_int
+        lib.inflate.argtypes = [ctypes.POINTER(ZStream), ctypes.c_int]
+        lib.inflate.restype = ctypes.c_int
+        lib.inflateEnd.argtypes = [ctypes.POINTER(ZStream)]
+        source = (ctypes.c_ubyte * len(payload)).from_buffer_copy(payload)
+        output = (ctypes.c_ubyte * logical_page_size)()
+        stream = ZStream()
+        stream.next_in = ctypes.cast(source, ctypes.POINTER(ctypes.c_ubyte))
+        stream.avail_in = len(payload)
+        stream.next_out = ctypes.cast(output, ctypes.POINTER(ctypes.c_ubyte))
+        stream.avail_out = logical_page_size
+        window_bits = logical_page_size.bit_length() - 1
+        initialized = lib.inflateInit2_(ctypes.byref(stream), window_bits,
+                                        lib.zlibVersion(), ctypes.sizeof(ZStream))
+        if initialized != 0:
+            return None
+        try:
+            first = lib.inflate(ctypes.byref(stream), 5)
+            if first != 0 or not (stream.data_type & 128):
+                return None
+            second = lib.inflate(ctypes.byref(stream), 5)
+            if second != 0 or not (stream.data_type & 128):
+                return None
+            return bytes(output[:stream.total_out])
+        finally:
+            lib.inflateEnd(ctypes.byref(stream))
+    except (AttributeError, OSError, TypeError, ValueError):
+        return None
+
 class PageZipError(ValueError):
     """Malformed or unsupported InnoDB Page-Zip page."""
 
@@ -74,7 +183,7 @@ def decode_page_zip_frame(raw: bytes, *, logical_page_size: int = 16384,
     payload = raw[PAGE_DATA:directory_start]
     if not payload:
         raise PageZipError("Page-Zip compressed payload is empty")
-    decoder = zlib.decompressobj()
+    decoder = zlib.decompressobj(wbits=logical_page_size.bit_length() - 1)
     limit = max_output if max_output is not None else logical_page_size - PAGE_ZIP_START_MIN
     if isinstance(limit, bool) or not isinstance(limit, int) or limit <= 0 or limit > logical_page_size:
         raise PageZipError("invalid Page-Zip decompression output limit")
@@ -89,6 +198,11 @@ def decode_page_zip_frame(raw: bytes, *, logical_page_size: int = 16384,
     modification_log = decoder.unused_data
     if not inflated:
         raise PageZipError("Page-Zip zlib stream contains no record metadata")
+    field_prefix = _inflate_field_descriptor_block(
+        payload, logical_page_size=logical_page_size)
+    field_descriptor = (_decode_field_descriptor(
+        field_prefix, leaf=struct.unpack_from(">H", raw, 64)[0] == 0)
+        if field_prefix is not None else None)
     return {
         "format": "innodb-page-zip-v1",
         "physical_page_size": len(raw),
@@ -102,6 +216,8 @@ def decode_page_zip_frame(raw: bytes, *, logical_page_size: int = 16384,
         "directory_start": directory_start,
         "record_stream": inflated,
         "record_stream_sha256": hashlib.sha256(inflated).hexdigest(),
+        "field_descriptor": field_descriptor,
+        "field_descriptor_decoded": field_descriptor is not None,
         "modification_log": modification_log,
         "record_stream_decoded": False,
         "remaining_stage": "field-descriptor, record-bitstream, trx/roll-pointer and external-LOB reconstruction",
