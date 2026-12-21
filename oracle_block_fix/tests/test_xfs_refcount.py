@@ -163,5 +163,13 @@ class XfsRefcountTests(unittest.TestCase):
                                block_size=BLOCK_SIZE, expected_uuid=UUID)
 
 
+    def test_validates_encoded_fsblock_for_nonzero_allocation_group(self):
+        leaf = refcount_leaf(blockno=(1 << 5) | 5, agno=1)
+        result = walk_refcount_tree(
+            lambda agno, block: leaf, root=5, levels=1, agno=1,
+            ag_length=100, block_size=BLOCK_SIZE, expected_uuid=UUID, agblklog=5)
+        self.assertEqual(result[0]['agno'], 1)
+
+
 if __name__ == "__main__":
     unittest.main()
