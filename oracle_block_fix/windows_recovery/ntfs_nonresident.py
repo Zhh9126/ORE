@@ -8,7 +8,7 @@ from linux_recovery.partition_view import PartitionView
 
 def parse_attribute(raw, *, expected_type=0x80):
     if (len(raw) < 64 or struct.unpack_from('<I', raw)[0] != expected_type
-            or raw[8:10] != b'\\x01\\x00'):
+            or raw[8:10] != b'\x01\x00'):
         raise ValueError('expected unnamed nonresident attribute type 0x%X' % expected_type)
     if struct.unpack_from('<I', raw, 4)[0] != len(raw):
         raise ValueError('nonresident attribute length mismatch')
