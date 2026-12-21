@@ -151,6 +151,12 @@ def compare_database_manifests(source_manifest, target_manifest):
         raise ValueError("source and target database manifests must be mappings")
     source_tables = source_manifest.get("tables")
     target_tables = target_manifest.get("tables")
+    for manifest, tables, label in ((source_manifest, source_tables, "source"),
+                                    (target_manifest, target_tables, "target")):
+        if (manifest.get("format") != "ore-database-manifest-v1" or
+                not isinstance(tables, dict) or
+                manifest.get("tables_total") != len(tables)):
+            raise ValueError(label + " database manifest is incomplete or malformed")
     comparison = compare_table_manifests(source_tables, target_tables)
     return {"format": "ore-database-validation-v1",
             "passed": bool(comparison["passed"]),
@@ -177,10 +183,13 @@ def build_unified_acceptance_report(engine_reports, database_validations):
     databases = {}
     for name in required_databases:
         result = database_validations.get(name)
-        passed = bool(isinstance(result, dict) and result.get("passed") is True)
+        total = result.get("tables_total", 0) if isinstance(result, dict) else 0
+        failed = result.get("tables_failed", 0) if isinstance(result, dict) else 0
+        passed = bool(isinstance(result, dict) and result.get("passed") is True
+                      and isinstance(total, int) and not isinstance(total, bool)
+                      and total > 0 and failed == 0)
         databases[name] = {"present": isinstance(result, dict), "passed": passed,
-                           "tables_total": result.get("tables_total", 0) if isinstance(result, dict) else 0,
-                           "tables_failed": result.get("tables_failed", 0) if isinstance(result, dict) else 0}
+                           "tables_total": total, "tables_failed": failed}
     passed = all(item["passed"] for item in engines.values()) and all(
         item["passed"] for item in databases.values())
     return {"format": "ore-unified-acceptance-v1", "required_engines": list(required_engines),
