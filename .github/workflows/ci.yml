@@ -40,7 +40,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Start version-matched PostgreSQL with WAL archiving
         run: |
-          docker run -d --name ore-pg -e POSTGRES_PASSWORD=postgres -e POSTGRES_HOST_AUTH_METHOD=trust -p 5432:5432 postgres:${{ matrix.postgres }}
+          docker run -d --name ore-pg -e POSTGRES_PASSWORD=postgres -e POSTGRES_HOST_AUTH_METHOD=trust -p 5432:5432 postgres:${{ matrix.postgres }} \\
             -c wal_level=replica -c max_wal_senders=5 -c archive_mode=on
             -c "archive_command=mkdir -p /tmp/ore-wal-archive && cp %p /tmp/ore-wal-archive/%f"
           for attempt in $(seq 1 60); do
