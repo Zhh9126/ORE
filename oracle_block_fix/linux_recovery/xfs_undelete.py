@@ -652,6 +652,8 @@ class XfsUndelete:
                             agblklog=self.sb_agblklog))
                     except (ValueError, OSError) as exc:
                         rmap_errors.append({'agno': agno, 'reason': str(exc)})
+                        if strict:
+                            raise
                 if not self.reflink_enabled or agf['levels'] == 0:
                     continue
                 ag_records = walk_refcount_tree(
@@ -875,7 +877,8 @@ class XfsUndelete:
                 "reflink_enabled": self.reflink_enabled,
                 "refcount_btree_verified": refcount_inventory["verified"],
                 "shared_extents": self.shared_extent_ranges(ino, refcount_inventory),
-                "reflink_extent_audit": self.audit_reflink_extents(ino, refcount_inventory),
+                "reflink_extent_audit": (self.audit_reflink_extents(ino, refcount_inventory)
+                                        if self.reflink_enabled else None),
                 "rmap_errors": refcount_inventory.get("rmap_errors", []),
                 "refcount_errors": refcount_inventory["errors"],
             })
