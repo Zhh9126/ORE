@@ -159,7 +159,7 @@ def decode_superblock_features(sb: bytes) -> Dict[str, object]:
         "features_ro_compat": features,
         "reflink_enabled": bool(features & XFS_SB_FEAT_RO_COMPAT_REFLINK),
         "refcount_btree_required": bool(features & XFS_SB_FEAT_RO_COMPAT_REFLINK),
-        "refcount_btree_verified": not self.reflink_enabled,
+        "refcount_btree_verified": False,
     }
 def validate_inode_candidate(raw: bytes, inode_size: int, max_size: int = 1 << 40) -> None:
     """Validate an XFS inode core and inline fork before admitting a scan candidate."""
@@ -644,7 +644,7 @@ class XfsUndelete:
                          "data blocks carved separately if signature known",
                 "source": "disk",
                 "reflink_enabled": self.reflink_enabled,
-                "refcount_btree_verified": False,
+                "refcount_btree_verified": not self.reflink_enabled,
             })
 
         for ino in live:
