@@ -88,11 +88,12 @@ def parse_record(raw, *, allow_nonresident=False, extension_records=None,
                             if number != base_number and number not in supplied:
                                 supplied[number] = extension_record_loader(number)
                     supplied_extension_records = supplied
-                    resolved = resolve_nonresident_data_stream(
-                        record, extension_records=supplied,
-                        attribute_list_value=attribute_list_value)
-                    stream = resolved['stream']
-                    data = None
+                    if any(ref['type'] == 0x80 and ref['name'] == '' for ref in refs):
+                        resolved = resolve_nonresident_data_stream(
+                            record, extension_records=supplied,
+                            attribute_list_value=attribute_list_value)
+                        stream = resolved['stream']
+                        data = None
                 except (AttributeListError, ValueError, OSError) as exc:
                     raise NtfsError('ATTRIBUTE_LIST DATA stream assembly failed: ' + str(exc)) from exc
             if not result['directory'] and data is None and stream is None:
