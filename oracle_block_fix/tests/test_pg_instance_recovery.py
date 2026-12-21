@@ -6,7 +6,8 @@ import subprocess
 
 from pgrec.instance_recovery import (
     TimelineError, parse_timeline_history, prepare_recovery_instance,
-    validate_timeline_history_file, start_recovery_instance, stop_recovery_instance,
+    validate_timeline_history_file, validate_timeline_history_chain,
+    start_recovery_instance, stop_recovery_instance,
 )
 
 
@@ -119,6 +120,36 @@ class NativeRecoveryPreparationTests(unittest.TestCase):
                 result = stop_recovery_instance(target)
             self.assertTrue(result['server_stopped'])
             self.assertIn(str(target), run.call_args.args[0])
+
+
+    def test_validates_full_timeline_history_chain(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / '00000002.history').write_text('1 0/1000000 fork-2\\n', encoding='utf-8')
+            (root / '00000003.history').write_text('1 0/1000000 fork-2\\n2 0/2000000 fork-3\\n', encoding='utf-8')
+            result = validate_timeline_history_chain(
+                root, target_timeline=3, base_timeline=1)
+            self.assertTrue(result['validated'])
+            self.assertEqual([item['target_timeline'] for item in result['history_chain']], [3, 2])
+
+    def test_rejects_timeline_history_prefix_mismatch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / '00000002.history').write_text('1 0/1100000 wrong\\n', encoding='utf-8')
+            (root / '00000003.history').write_text('1 0/1000000 fork-2\\n2 0/2000000 fork-3\\n', encoding='utf-8')
+            with self.assertRaisesRegex(TimelineError, 'prefix mismatch'):
+                validate_timeline_history_chain(root, target_timeline=3, base_timeline=1)
+
+    def test_rejects_symlinked_tablespace_in_base_backup(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            backup = self.make_backup(root)
+            external = root / 'external-tablespace'
+            external.mkdir()
+            (backup / 'pg_tblspc').mkdir()
+            (backup / 'pg_tblspc' / '1').symlink_to(external, target_is_directory=True)
+            with self.assertRaisesRegex(TimelineError, 'symlinks'):
+                prepare_recovery_instance(backup, root / 'isolated', restore_command='cp %f %p')
 
 
 if __name__ == "__main__":
