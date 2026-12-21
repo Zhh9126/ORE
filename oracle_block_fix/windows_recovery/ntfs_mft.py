@@ -263,6 +263,8 @@ def recover_mft(source, outdir, *, record_size=1024, deleted_only=True,
                         if named.get('error'):
                             raise NtfsError(named['error'])
                         if named.get('stream') is not None:
+                            if volume_image is None or cluster_size is None:
+                                raise NtfsError('nonresident named DATA requires source volume geometry')
                             from .ntfs_nonresident import export_stream
                             stream_size = export_stream(
                                 volume_image, stream_target, named['stream'],
@@ -287,8 +289,13 @@ def recover_mft(source, outdir, *, record_size=1024, deleted_only=True,
                 on_result(entry)
     if report_path:
         from disk_recovery.recovery_report import build_recovery_report, write_recovery_report
+        report_entries = list(results)
+        for item in results:
+            for named in item.get('named_stream_results', []):
+                report_entries.append(dict(named, record=item.get('record'),
+                                           named_stream=True))
         report = build_recovery_report("ntfs", volume_image or source or "MFT stream",
-                                       results, records_seen=index)
+                                       report_entries, records_seen=index)
         write_recovery_report(report_path, report)
     return results
 
