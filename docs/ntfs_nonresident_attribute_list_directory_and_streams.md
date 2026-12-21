@@ -15,7 +15,8 @@ Named resident DATA streams and named nonresident DATA streams present in the
 base record are inventoried and exported to generated safe filenames. Named
 stream bytes are included in the unified recovery report.
 
-Limitations: the nonresident ATTRIBUTE_LIST itself must fit in one mapped extent; multi-extent ATTRIBUTE_LIST self-resolution is not yet implemented. Named stream extents spread across ATTRIBUTE_LIST extension
-records are not yet merged; directory INDEX_ROOT/INDEX_ALLOCATION B+Tree
+Directory INDEX_ROOT and INDEX_ALLOCATION now have a bounded B+Tree reader. It applies INDX update-sequence fixups, validates VCN-to-stream position, walks child VCNs in key order, decodes FILE_NAME keys and rejects missing, repeated or cyclic children. The MFT parser attaches the reconstructed index to directory metadata.
+
+Limitations: the nonresident ATTRIBUTE_LIST itself must fit in one mapped extent; multi-extent ATTRIBUTE_LIST self-resolution is not yet implemented. INDEX_ALLOCATION extents split across ATTRIBUTE_LIST extension records are not yet merged. Index bitmap reachability, collation-equivalent duplicate ordering and repair of damaged index blocks are not performed.B+Tree
 reconstruction and actual path materialization are not yet implemented.
 Compressed/encrypted streams and deleted-cluster reuse remain unsupported.

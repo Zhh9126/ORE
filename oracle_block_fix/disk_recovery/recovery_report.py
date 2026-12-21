@@ -1,5 +1,10 @@
 """Unified evidence report for file and database recovery outputs."""
+import base64
+import datetime
+import decimal
 import hashlib
+import json
+import uuid
 import json
 import os
 from pathlib import Path
@@ -11,6 +16,73 @@ def _sha256(path):
         for chunk in iter(lambda: stream.read(1024 * 1024), b""):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def _canonical_row_value(value):
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        return {"$binary_base64": base64.b64encode(bytes(value)).decode("ascii")}
+    if isinstance(value, decimal.Decimal):
+        return {"$decimal": format(value, "f")}
+    if isinstance(value, (datetime.datetime, datetime.date, datetime.time)):
+        return {"$datetime": value.isoformat()}
+    if isinstance(value, uuid.UUID):
+        return {"$uuid": str(value)}
+    if isinstance(value, dict):
+        if not all(isinstance(key, str) for key in value):
+            raise ValueError("canonical row mapping keys must be strings")
+        return {key: _canonical_row_value(value[key]) for key in sorted(value)}
+    if isinstance(value, (list, tuple)):
+        return [_canonical_row_value(item) for item in value]
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return value
+    raise ValueError("unsupported canonical row value: %s" % type(value).__name__)
+
+
+def build_table_manifest(table_name, rows, *, schema, order_by):
+    """Stream an ordered table scan into a deterministic data/schema manifest.
+
+    Source and target iterators must use the same explicit ORDER BY key. This
+    keeps memory bounded and makes row-order changes visible in the digest.
+    """
+    if not isinstance(table_name, str) or not table_name:
+        raise ValueError("table_name must be non-empty")
+    if not isinstance(order_by, str) or not order_by.strip():
+        raise ValueError("order_by must describe the stable primary-key ordering")
+    schema_bytes = json.dumps(_canonical_row_value(schema), ensure_ascii=False,
+                              sort_keys=True, separators=(",", ":"),
+                              allow_nan=False).encode("utf-8")
+    schema_digest = hashlib.sha256(schema_bytes).hexdigest()
+    digest = hashlib.sha256()
+    count = 0
+    for row in rows:
+        canonical = _canonical_row_value(row)
+        if not isinstance(canonical, dict):
+            raise ValueError("table rows must be mappings")
+        encoded = json.dumps(canonical, ensure_ascii=False, sort_keys=True,
+                             separators=(",", ":"), allow_nan=False).encode("utf-8")
+        digest.update(len(encoded).to_bytes(8, "big"))
+        digest.update(encoded)
+        count += 1
+    return {"table": table_name, "record_count": count,
+            "sha256": digest.hexdigest(), "schema_sha256": schema_digest,
+            "order_by": order_by, "canonicalization": "ore-json-row-v1"}
+
+
+def build_database_manifest(tables):
+    """Build manifests for named table iterators without materializing rows."""
+    if (not isinstance(tables, dict) or not tables or
+            any(not isinstance(name, str) or not name for name in tables)):
+        raise ValueError("tables must be a non-empty mapping with non-empty string names")
+    result = {}
+    for name in sorted(tables):
+        spec = tables[name]
+        if not isinstance(spec, dict) or not {"rows", "schema", "order_by"}.issubset(spec):
+            raise ValueError("each table requires rows, schema and order_by")
+        result[name] = build_table_manifest(name, spec["rows"],
+                                            schema=spec["schema"],
+                                            order_by=spec["order_by"])
+    return {"format": "ore-database-manifest-v1", "tables": result,
+            "tables_total": len(result)}
 
 
 def compare_table_manifests(source_tables, target_tables):

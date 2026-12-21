@@ -16,6 +16,8 @@ class InnoDBRowFormatTests(unittest.TestCase):
         result = describe_row_format(bytes(4096), 2)
         self.assertEqual(result["row_format"], "COMPRESSED")
         self.assertTrue(result["compressed_page_layout"])
+        self.assertTrue(result["page_zip_required"])
+        self.assertFalse(result["page_zip_decoder_supported"])
         self.assertFalse(result["ordinary_page_decode_supported"])
         self.assertIn("page-zip", result["reason"])
 

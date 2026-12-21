@@ -5,10 +5,37 @@ import unittest
 from pathlib import Path
 
 from disk_recovery.recovery_report import (build_recovery_report, write_recovery_report,
-                                           compare_table_manifests)
+                                           compare_table_manifests, build_table_manifest,
+                                           build_database_manifest)
 
 
 class RecoveryAcceptanceReportTests(unittest.TestCase):
+    def test_builds_deterministic_streaming_table_manifest(self):
+        schema = {'columns': [{'name': 'id', 'type': 'int'},
+                             {'name': 'payload', 'type': 'blob'}]}
+        rows = iter([{'id': 1, 'payload': b'abc'},
+                     {'payload': b'\x00\xff', 'id': 2}])
+        manifest = build_table_manifest('app.items', rows, schema=schema, order_by='PRIMARY KEY (id)')
+        self.assertEqual(manifest['record_count'], 2)
+        self.assertEqual(len(manifest['sha256']), 64)
+        self.assertEqual(len(manifest['schema_sha256']), 64)
+        self.assertEqual(manifest['canonicalization'], 'ore-json-row-v1')
+
+    def test_table_manifest_requires_stable_ordering_and_mapping_rows(self):
+        with self.assertRaisesRegex(ValueError, 'order_by'):
+            build_table_manifest('t', [], schema={}, order_by='')
+        with self.assertRaisesRegex(ValueError, 'mappings'):
+            build_table_manifest('t', [1], schema={}, order_by='id')
+
+    def test_database_manifest_compares_source_and_target_table_data(self):
+        schema = {'columns': ['id', 'value']}
+        source = build_database_manifest({'t': {'rows': [{'id': 1, 'value': 'x'}],
+                                                  'schema': schema, 'order_by': 'id'}})
+        target = build_database_manifest({'t': {'rows': [{'value': 'x', 'id': 1}],
+                                                  'schema': schema, 'order_by': 'id'}})
+        result = compare_table_manifests(source['tables'], target['tables'])
+        self.assertTrue(result['passed'])
+
     def test_report_verifies_outputs_and_aggregates_failures(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "recovered.bin"

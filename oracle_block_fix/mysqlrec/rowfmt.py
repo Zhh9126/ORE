@@ -78,6 +78,8 @@ def describe_row_format(pg: bytes, sdi_row_format=None) -> Dict[str, Any]:
         "record_header_format": "redundant" if logical == "REDUNDANT" else "compact" if logical in ("COMPACT", "DYNAMIC", "COMPRESSED") else physical,
         "dynamic_off_page_lob": logical == "DYNAMIC",
         "compressed_page_layout": logical == "COMPRESSED",
+        "page_zip_required": logical == "COMPRESSED",
+        "page_zip_decoder_supported": False,
         "ordinary_page_decode_supported": logical != "COMPRESSED",
         "reason": ("COMPRESSED page-zip decoding is not implemented; refusing ordinary-page decode"
                    if logical == "COMPRESSED" else ""),

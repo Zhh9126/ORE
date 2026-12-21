@@ -264,8 +264,15 @@ def start_recovery_instance(target_dir, *, pg_ctl="pg_ctl", timeout=300):
             "application_handoff": "Use the isolated socket directory and configured port only after checking pg_is_in_recovery() and recovery_target_action."}
 
 
+def _wal_lsn_value(value):
+    if not isinstance(value, str) or not re.fullmatch(r"[0-9A-Fa-f]+/[0-9A-Fa-f]+", value):
+        raise TimelineError("invalid PostgreSQL WAL LSN")
+    high, low = value.split("/", 1)
+    return (int(high, 16) << 32) | int(low, 16)
+
+
 def inspect_recovery_instance(target_dir, *, port=55432, psql="psql", database="postgres",
-                              user=None, timeout=30):
+                              user=None, timeout=30, expected_target_lsn=None):
     """Query replay state over the isolated Unix socket without changing recovery."""
     target = Path(target_dir).resolve()
     if not (target / "ore-recovery.log").is_file():
@@ -274,6 +281,8 @@ def inspect_recovery_instance(target_dir, *, port=55432, psql="psql", database="
         raise TimelineError("inspection port must be between 1024 and 65535")
     if isinstance(timeout, bool) or not isinstance(timeout, int) or not 1 <= timeout <= 3600:
         raise TimelineError("inspection timeout must be between 1 and 3600 seconds")
+    if expected_target_lsn is not None:
+        _wal_lsn_value(expected_target_lsn)
     major_version = _postgres_major_version(target)
     if major_version < 12:
         raise TimelineError("native recovery inspection requires PostgreSQL 12 or later")
@@ -307,20 +316,30 @@ def inspect_recovery_instance(target_dir, *, port=55432, psql="psql", database="
         warning = ("WAL replay is not paused yet; wait for a stable read-only handoff"
                    if in_recovery and not read_only_ready else "")
     else:
-        pause_requested = pause_value in ("t", "true")
-        pause_state = "pause-requested-or-paused" if pause_requested else "not paused"
-        read_only_ready = not in_recovery
-        pause_confirmation = "boolean-only"
-        warning = ("PostgreSQL 12/13 exposes only the pause-request boolean; "
-                   "stable paused state cannot be confirmed automatically"
-                   if in_recovery else "")
+        if pause_value not in ("t", "f", "true", "false"):
+            raise TimelineError("PostgreSQL 12/13 replay-pause result is not a boolean")
+        replay_paused = pause_value in ("t", "true")
+        pause_state = "paused" if replay_paused else "not paused"
+        read_only_ready = not in_recovery or replay_paused
+        pause_confirmation = "pg_is_wal_replay_paused"
+        warning = ("WAL replay is not paused yet; wait for pg_is_wal_replay_paused() to return true"
+                   if in_recovery and not replay_paused else "")
     if not in_recovery:
         warning = "instance has exited recovery; verify the intended target before application write handoff"
+    target_lsn_reached = None
+    if expected_target_lsn is not None:
+        target_lsn_reached = bool(replay_lsn) and _wal_lsn_value(replay_lsn) >= _wal_lsn_value(expected_target_lsn)
+        if not target_lsn_reached:
+            read_only_ready = False
+            warning = "replayed WAL LSN has not reached the requested PITR target"
     return {"target_data_directory": str(target), "server_started": True,
             "wal_replay_engine": "postgresql-native",
             "log_file": str(target / "ore-recovery.log"),
             "in_recovery": in_recovery, "replay_lsn": replay_lsn or None,
             "replay_pause_state": pause_state,
+            "pause_confirmation": pause_confirmation,
+            "expected_target_lsn": expected_target_lsn,
+            "target_lsn_reached": target_lsn_reached,
             "read_only_handoff_ready": read_only_ready,
             "write_handoff_ready": not in_recovery, "promoted": False,
             "warning": warning}
@@ -375,6 +394,8 @@ def write_instance_recovery_report(path, instance_result, *, source_backup,
         "replay_lsn": instance_result.get("replay_lsn"),
         "replay_pause_state": instance_result.get("replay_pause_state"),
         "pause_confirmation": instance_result.get("pause_confirmation"),
+        "expected_target_lsn": instance_result.get("expected_target_lsn"),
+        "target_lsn_reached": instance_result.get("target_lsn_reached"),
         "read_only_handoff_ready": instance_result.get("read_only_handoff_ready"),
         "write_handoff_ready": instance_result.get("write_handoff_ready"),
         "log_file": instance_result.get("log_file"),
