@@ -54,6 +54,10 @@ class PageZipFrameTests(unittest.TestCase):
         with self.assertRaisesRegex(PageZipError, "PAGE_N_HEAP"):
             decode_page_zip_frame(pagezip_frame(heap=2, records=1))
 
+    def test_rejects_flags_on_free_list_dense_directory_slots(self):
+        raw = pagezip_frame(slots=(130, 0x4000 | 140), records=1)
+        with self.assertRaisesRegex(PageZipError, 'free-list dense-directory'):
+            decode_page_zip_frame(raw)
     def test_rejects_duplicate_dense_directory_offsets(self):
         raw = pagezip_frame(slots=(130, 130), records=2)
         with self.assertRaisesRegex(PageZipError, "duplicate"):
