@@ -36,12 +36,13 @@ class NtfsStreamGuardTests(unittest.TestCase):
                                         cluster_size=512, volume_bytes=64*512)
 
     def test_sparse_run_requires_explicit_opt_in(self):
-        sparse = manifest(runs=[(0,10,1),(1,None,2),(3,30,1)])
+        sparse = manifest(runs=[(0,10,1),(1,None,2),(3,30,1)], allocated=1024)
         with self.assertRaisesRegex(NtfsStreamValidationError, "sparse-run"):
             validate_nonresident_stream(sparse, cluster_size=512, volume_bytes=64*512)
         result = validate_nonresident_stream(sparse, cluster_size=512, volume_bytes=64*512,
                                              allow_sparse=True)
         self.assertEqual(result["sparse_clusters"], 2)
+        self.assertEqual(result["physical_clusters"], 2)
 
     def test_rejects_size_beyond_vcn_coverage(self):
         with self.assertRaisesRegex(NtfsStreamValidationError, "logical-coverage"):
