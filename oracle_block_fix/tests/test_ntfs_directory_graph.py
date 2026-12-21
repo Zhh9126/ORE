@@ -38,7 +38,7 @@ class NtfsDirectoryGraphTests(unittest.TestCase):
 
     def test_detects_directory_cycles(self):
         records = self.records()
-        records[1]["metadata"]["file_names"][0]["parent_reference"] = (3 << 48) | 10
+        records[0]["metadata"]["file_names"] = [{"name": ".", "namespace": 1, "parent_reference": (1 << 48) | 5}]
         result = build_directory_tree(records)
         self.assertTrue(result["directory_cycles"])
         self.assertFalse(result["complete"])
