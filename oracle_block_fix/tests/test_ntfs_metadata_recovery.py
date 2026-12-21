@@ -77,7 +77,7 @@ class NtfsMetadataRecoveryTests(unittest.TestCase):
             self.assertEqual(result[0]["metadata"]["file_names"][0]["name"], "x")
             report = json.loads(report_path.read_text())
             self.assertEqual(report["outputs_recovered"], 1)
-            self.assertTrue(report["files"][0]["integrity_verified")
+            self.assertTrue(report["files"][0]["integrity_verified"])
 
 
 if __name__ == "__main__":
