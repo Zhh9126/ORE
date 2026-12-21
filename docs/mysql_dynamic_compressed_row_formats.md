@@ -7,8 +7,7 @@ tablespace identity and LOB page type are checked before following a
 20-byte external reference.
 
 COMPRESSED is detected distinctly and currently fails closed: the scanner
-does not treat page-zip bytes as an ordinary uncompressed index page. Full
-COMPRESSED page-zip decompression and row decode are not yet implemented.
+does not treat page-zip bytes as an ordinary uncompressed index page. Full COMPRESSED page-zip decompression and row decode are not yet implemented. The transparent FIL_PAGE_COMPRESSED path is separate; corrupt transparent-compression pages and encrypted pages now fail closed instead of falling back to raw bytes.
 This is intentional to avoid plausible-looking but corrupt row exports.
 
 SDI row export streams JSONL, records the row count, encodes binary values
