@@ -33,7 +33,8 @@ def restore_fixups(raw):
     return bytes(data)
 
 
-def parse_record(raw, *, allow_nonresident=False):
+def parse_record(raw, *, allow_nonresident=False, extension_records=None,
+                 extension_record_loader=None):
     record = restore_fixups(raw)
     first, flags = struct.unpack_from('<HH', record, 20)
     used, allocated = struct.unpack_from('<II', record, 24)
@@ -46,6 +47,7 @@ def parse_record(raw, *, allow_nonresident=False):
     result = {'deleted': not bool(flags & 1), 'directory': bool(flags & 2), 'name': ''}
     data = None
     stream = None
+    attribute_list_value = None
     names = []
     offset = first
     while offset + 4 <= used:
@@ -53,6 +55,27 @@ def parse_record(raw, *, allow_nonresident=False):
         if kind == 0xFFFFFFFF:
             if not result['directory'] and data is None and stream is None:
                 raise NtfsError('unnamed DATA attribute unavailable')
+            if attribute_list_value is not None:
+                if not allow_nonresident:
+                    raise NtfsError('ATTRIBUTE_LIST DATA recovery requires a source volume image')
+                from .ntfs_attribute_list import (
+                    AttributeListError, parse_attribute_list,
+                    resolve_nonresident_data_stream,
+                )
+                try:
+                    refs = parse_attribute_list(attribute_list_value)
+                    supplied = dict(extension_records or {})
+                    if extension_record_loader is not None:
+                        for ref in refs:
+                            number = ref['record_number']
+                            if number != struct.unpack_from('<I', record, 44)[0] and number not in supplied:
+                                supplied[number] = extension_record_loader(number)
+                    resolved = resolve_nonresident_data_stream(
+                        record, extension_records=supplied)
+                    stream = resolved['stream']
+                    data = None
+                except (AttributeListError, ValueError, OSError) as exc:
+                    raise NtfsError('ATTRIBUTE_LIST DATA stream assembly failed: ' + str(exc)) from exc
             result['data'] = data
             if stream is not None:
                 result['stream'] = stream
@@ -68,8 +91,8 @@ def parse_record(raw, *, allow_nonresident=False):
             raise NtfsError('invalid attribute bounds or form')
         if name_length and (name_offset < 16 or name_offset + name_length * 2 > length):
             raise NtfsError('invalid attribute name bounds')
-        if kind == 0x20:
-            raise NtfsError('ATTRIBUTE_LIST recovery not implemented')
+        if kind == 0x20 and form:
+            raise NtfsError('nonresident ATTRIBUTE_LIST is not supported')
         if kind == 0x80 and name_length == 0 and form and allow_nonresident:
             if stream is not None or data is not None:
                 raise NtfsError('ambiguous unnamed DATA attributes')
@@ -93,6 +116,10 @@ def parse_record(raw, *, allow_nonresident=False):
                 except UnicodeDecodeError as exc:
                     raise NtfsError('invalid UTF-16 filename') from exc
                 names.append((0 if value[65] in (1, 3) else 1, name))
+            if kind == 0x20:
+                if attribute_list_value is not None:
+                    raise NtfsError('multiple ATTRIBUTE_LIST attributes are ambiguous')
+                attribute_list_value = value
             if kind == 0x80 and name_length == 0:
                 if data is not None or stream is not None:
                     raise NtfsError('ambiguous unnamed DATA attributes')
@@ -103,7 +130,8 @@ def parse_record(raw, *, allow_nonresident=False):
 
 def recover_mft(source, outdir, *, record_size=1024, deleted_only=True,
                 volume_image=None, cluster_size=None, volume_offset=0, volume_length=None,
-                records=None, progress=None, cancelled=None, predicate=None, on_result=None):
+                records=None, progress=None, cancelled=None, predicate=None, on_result=None,
+                extension_records=None, extension_record_loader=None):
     """Export supported unnamed streams with generated, collision-safe names."""
     if (not isinstance(record_size, int) or record_size < 512 or
             record_size > 65536 or record_size % 512):
@@ -128,7 +156,9 @@ def recover_mft(source, outdir, *, record_size=1024, deleted_only=True,
             try:
                 if len(raw) != record_size:
                     raise NtfsError('truncated MFT record at end of stream')
-                item = parse_record(raw, allow_nonresident=volume_image is not None)
+                item = parse_record(raw, allow_nonresident=volume_image is not None,
+                                    extension_records=extension_records,
+                                    extension_record_loader=extension_record_loader)
                 payload = item.pop('data')
                 mapping = item.pop('stream', None)
                 entry.update(item)
