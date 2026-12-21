@@ -85,5 +85,13 @@ class RecoveryAcceptanceReportTests(unittest.TestCase):
             self.assertTrue(complete['data_validation_passed'])
 
 
+    def test_any_failed_output_prevents_acceptance_pass(self):
+        report = build_recovery_report('ntfs', 'disk.img',
+            [{'recovered': False, 'output': '', 'error': 'bad extent'}])
+        self.assertFalse(report['file_integrity_passed'])
+        self.assertFalse(report['acceptance_passed'])
+        self.assertEqual(report['acceptance_level'], 'failed')
+
+
 if __name__ == "__main__":
     unittest.main()
