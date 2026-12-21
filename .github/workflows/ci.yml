@@ -60,3 +60,17 @@ jobs:
       - name: Remove PostgreSQL test container
         if: always()
         run: docker rm -f ore-pg || true
+
+
+  mysql-pagezip:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Generate and decode a real ROW_FORMAT=COMPRESSED tablespace
+        run: bash oracle_block_fix/tests/integration/mysql_pagezip_acceptance.sh
+      - name: Remove copied InnoDB tablespace
+        if: always()
+        run: rm -f ore-pagezip.ibd
