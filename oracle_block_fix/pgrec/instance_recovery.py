@@ -31,6 +31,7 @@ def parse_timeline_history(content, *, target_timeline=None):
         raise TimelineError("timeline history must be text or bytes")
     rows = []
     previous_lsn = -1
+    previous_parent = 0
     seen = set()
     for line_number, line in enumerate(content.splitlines(), 1):
         stripped = line.strip()
@@ -47,8 +48,8 @@ def parse_timeline_history(content, *, target_timeline=None):
             switch_lsn = (int(hi, 16) << 32) | int(lo, 16)
         except (ValueError, TypeError) as exc:
             raise TimelineError("invalid timeline ancestry on line %d" % line_number) from exc
-        if parent <= 0 or parent in seen:
-            raise TimelineError("invalid or repeated parent timeline on line %d" % line_number)
+        if parent <= previous_parent or parent in seen:
+            raise TimelineError("invalid, out-of-order or repeated parent timeline on line %d" % line_number)
         if switch_lsn < 0:
             raise TimelineError("negative timeline switch LSN")
         if switch_lsn < previous_lsn:
@@ -56,6 +57,7 @@ def parse_timeline_history(content, *, target_timeline=None):
         if target_timeline is not None and parent >= target_timeline:
             raise TimelineError("parent timeline must precede target timeline")
         seen.add(parent)
+        previous_parent = parent
         previous_lsn = switch_lsn
         rows.append({"parent_timeline": parent, "switch_lsn": fields[1],
                      "reason": fields[2] if len(fields) == 3 else ""})
