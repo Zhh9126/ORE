@@ -63,6 +63,7 @@ def build_recovery_report(engine, source, entries, *, records_seen=None, data_va
     """Build a deterministic per-output integrity and failure summary."""
     files = []
     errors = []
+    warnings = []
     recovered = 0
     for index, item in enumerate(entries):
         record = dict(item)
@@ -89,6 +90,10 @@ def build_recovery_report(engine, source, entries, *, records_seen=None, data_va
         if not record.get("recovered"):
             reason = str(record.get("error") or "not recovered")
             errors.append({"index": index, "reason": reason})
+        if record.get('reflink_enabled') and not record.get('refcount_btree_verified'):
+            warnings.append({'index': index, 'reason': 'XFS reflink refcount B+Tree was not fully verified'})
+        for ref_error in record.get('refcount_errors', []):
+            warnings.append({'index': index, 'reason': str(ref_error.get('reason', ref_error))})
         files.append(record)
     outputs_failed = len(files) - recovered
     all_outputs_verified = recovered == sum(1 for item in files if item.get("recovered"))
@@ -106,6 +111,7 @@ def build_recovery_report(engine, source, entries, *, records_seen=None, data_va
         "file_integrity_passed": file_integrity_passed,
         "files": files,
         "errors": errors,
+        "warnings": warnings,
         "data_validation": data_validation,
         "data_validation_passed": data_passed,
         "acceptance_passed": (file_integrity_passed if data_passed is None
