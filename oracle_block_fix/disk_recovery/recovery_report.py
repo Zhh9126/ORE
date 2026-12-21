@@ -189,13 +189,20 @@ def build_unified_acceptance_report(engine_reports, database_validations):
                       and isinstance(total, int) and not isinstance(total, bool)
                       and total > 0 and failed == 0)
         databases[name] = {"present": isinstance(result, dict), "passed": passed,
-                           "tables_total": total, "tables_failed": failed}
+                           "tables_total": total, "tables_failed": failed,
+                           "table_results": result.get("tables", []) if isinstance(result, dict) else []}
     passed = all(item["passed"] for item in engines.values()) and all(
         item["passed"] for item in databases.values())
     return {"format": "ore-unified-acceptance-v1", "required_engines": list(required_engines),
             "engines": engines, "database_validations": databases,
             "acceptance_passed": passed,
             "acceptance_level": "full-end-to-end" if passed else "incomplete-or-failed"}
+
+
+def write_unified_acceptance_report(path, engine_reports, database_validations):
+    """Build and atomically persist the four-engine end-to-end acceptance report."""
+    report = build_unified_acceptance_report(engine_reports, database_validations)
+    return write_recovery_report(path, report)
 
 
 def compare_table_manifests(source_tables, target_tables):
