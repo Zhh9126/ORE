@@ -553,14 +553,16 @@ class InnodbScanner:
                 max_output=max_output)
         except PageZipError as exc:
             raise InnoDBError("InnoDB Page-Zip decode failed: %s" % exc) from exc
-    def view_page_zip_records(self, n: int, *, logical_page_size: int = 16384,
+    def view_page_zip_records(self, n: int, *, index_is_clustered: bool,
+                              logical_page_size: int = 16384,
                               max_output: Optional[int] = None) -> Dict[str, Any]:
         """Reconstruct raw record bodies on supported secondary Page-Zip leaf pages."""
         from mysqlrec.pagezip import reconstruct_secondary_leaf_page
         frame = self.view_page_zip(n, logical_page_size=logical_page_size,
                                    max_output=max_output)
         try:
-            result = reconstruct_secondary_leaf_page(self.page(n), frame)
+            result = reconstruct_secondary_leaf_page(self.page(n), frame,
+                                                     index_is_clustered=index_is_clustered)
         except ValueError as exc:
             raise InnoDBError("InnoDB Page-Zip record reconstruction failed: %s" % exc) from exc
         result["frame"] = frame
