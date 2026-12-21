@@ -207,10 +207,10 @@ def main():
                 entries = []
             elif args.list_only:
                 entries = list(volume.preview(deleted_only=not args.include_active,
-                                               max_records=args.max_records, report_path=args.report))
+                                               max_records=args.max_records))
             else:
                 entries = volume.recover(args.outdir, deleted_only=not args.include_active,
-                                          max_records=args.max_records)
+                                          max_records=args.max_records, report_path=args.report)
             result['records'] = entries
             print(json.dumps(result, ensure_ascii=True, indent=2))
             return 1 if any(entry.get('error') for entry in entries) else 0
