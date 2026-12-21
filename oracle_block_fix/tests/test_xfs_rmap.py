@@ -65,6 +65,13 @@ class XfsRmapTests(unittest.TestCase):
         self.assertEqual(result[0]["flags"], (1 << 61) | (1 << 63))
         self.assertEqual(result[0]["logical_offset"], 17)
 
+    def test_identifies_special_cow_allocation_owner(self):
+        cow_owner = (1 << 64) - 9
+        leaf = rmap_leaf(records=((30, 2, cow_owner, 0),))
+        result = walk_rmap_tree(
+            lambda agno, block: leaf, root=5, levels=1, agno=0,
+            ag_length=100, block_size=BLOCK_SIZE, expected_uuid=UUID)
+        self.assertTrue(result[0]['cow_owner'])
     def test_rejects_corrupt_rmap_checksum(self):
         leaf = bytearray(rmap_leaf())
         leaf[100] ^= 1
