@@ -63,11 +63,11 @@ def base_with_raw_attribute_list(number, sequence, raw_list, attrs=b""):
     struct.pack_into("<HHII", raw, 20, 56, 1, 56 + len(all_attrs), 1024)
     struct.pack_into("<I", raw, 44, number)
     raw[56:56 + len(all_attrs)] = all_attrs
-    raw[48:50] = b"\\xab\\xcd"
+    raw[48:50] = b"\xab\xcd"
     for index in (1, 2):
         end = index * 512
         raw[48 + index * 2:50 + index * 2] = raw[end - 2:end]
-        raw[end - 2:end] = b"\\xab\\xcd"
+        raw[end - 2:end] = b"\xab\xcd"
     return bytes(raw)
 
 
@@ -177,8 +177,8 @@ def base_with_attribute_list(number, sequence, list_value, attrs=b""):
         from windows_recovery.ntfs_nonresident import read_nonresident_value
 
         base_ref = (2 << 48) | 5
-        data_attr = nonresident_data_attr(7, 0, b"\x11\\x01\\x04", 0)
-        extension_attr = nonresident_data_attr(8, 1, b"\x11\\x01\\x05", 1)
+        data_attr = nonresident_data_attr(7, 0, b"\x11\x01\\x04", 0)
+        extension_attr = nonresident_data_attr(8, 1, b"\x11\x01\\x05", 1)
         value = (list_entry(number=5, sequence=2, attr_id=7, lowest_vcn=0) +
                  list_entry(number=12, sequence=4, attr_id=8, lowest_vcn=1))
         base = base_with_raw_attribute_list(
@@ -218,8 +218,8 @@ def base_with_attribute_list(number, sequence, list_value, attrs=b""):
         base_ref = (2 << 48) | 5
         value = (list_entry(number=5, sequence=2, attr_id=7, lowest_vcn=0) +
                  list_entry(number=12, sequence=4, attr_id=8, lowest_vcn=1))
-        base_attr = nonresident_data_attr(7, 0, b'\\x11\\x01\\x04', 0, size=1024)
-        ext_attr = nonresident_data_attr(8, 1, b'\\x11\\x01\\x05', 1, size=1024)
+        base_attr = nonresident_data_attr(7, 0, b'\x11\x01\\x04', 0, size=1024)
+        ext_attr = nonresident_data_attr(8, 1, b'\x11\x01\\x05', 1, size=1024)
         base = base_with_raw_attribute_list(
             5, 2, nonresident_list_attr(value), base_attr)
         extension = make_record(12, 4, base_ref, ext_attr)
