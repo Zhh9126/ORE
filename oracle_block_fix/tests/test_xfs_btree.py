@@ -137,3 +137,47 @@ class XfsBtreeTests(unittest.TestCase):
         reader, _, _ = self.open_image(raw)
         with self.assertRaisesRegex(ValueError, 'sibling links'):
             reader.read_file_data(obj)
+
+
+    def multi_leaf_tree(self):
+        raw, obj = self.tree(version=3, depth=2)
+        bs = 1024
+        root = 14 * bs
+        first = 15 * bs
+        second = 16 * bs
+        capacity = (bs - 72) // 16
+        struct.pack_into('>H', raw, root + 6, 2)
+        struct.pack_into('>QQ', raw, root + 72, 0, 1)
+        struct.pack_into('>QQ', raw, root + 72 + capacity * 8, 21, 22)
+        struct.pack_into('>Q', raw, first + 16, 22)
+        raw[first + 72:first + 88] = extent(0, 19)
+        leaf = bytearray(bs)
+        leaf[:4] = b'BMA3'
+        struct.pack_into('>HHQQ', leaf, 4, 0, 1, 21, (1 << 64) - 1)
+        struct.pack_into('>Q', leaf, 24, 22)
+        leaf[40:56] = raw[32:48]
+        struct.pack_into('>Q', leaf, 56, 17)
+        leaf[72:88] = extent(1, 23)
+        raw[second:second + bs] = leaf
+        for offset in (root, first, second):
+            struct.pack_into('<I', raw, offset + 64, 0)
+            struct.pack_into('<I', raw, offset + 64, _crc32c(raw[offset:offset + bs]))
+        raw[17 * bs:18 * bs] = b'R' * bs
+        obj.size = 2 * bs
+        obj.nextents = 2
+        return raw, obj
+
+    def test_reconstructs_bmap_extents_across_multiple_leaf_nodes(self):
+        raw, obj = self.multi_leaf_tree()
+        reader, _, _ = self.open_image(raw)
+        self.assertEqual(reader.read_file_data(obj), b'R' * 2048)
+
+    def test_rejects_broken_sibling_chain_across_bmap_leaves(self):
+        raw, obj = self.multi_leaf_tree()
+        first = 15 * 1024
+        struct.pack_into('>Q', raw, first + 16, (1 << 64) - 1)
+        struct.pack_into('<I', raw, first + 64, 0)
+        struct.pack_into('<I', raw, first + 64, _crc32c(raw[first:first + 1024]))
+        reader, _, _ = self.open_image(raw)
+        with self.assertRaisesRegex(ValueError, 'sibling links'):
+            reader.read_file_data(obj)
