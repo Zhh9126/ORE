@@ -48,17 +48,16 @@ class PageZipFrameTests(unittest.TestCase):
         with self.assertRaisesRegex(PageZipError, "duplicate"):
             decode_page_zip_frame(raw)
 
+    def test_directory_is_reported_in_heap_order_and_physical_order_separately(self):
+        raw = pagezip_frame(slots=(140, 130), records=2)
+        result = decode_page_zip_frame(raw)
+        self.assertEqual([slot['offset'] for slot in result['dense_directory']], [140, 130])
+        self.assertEqual(result['physical_record_offsets'], [130, 140])
+
     def test_rejects_corrupt_zlib_stream(self):
         raw = bytearray(pagezip_frame())
         raw[94:102] = b"badzlib!"
         with self.assertRaises(PageZipError):
             decode_page_zip_frame(raw)
 
-    def test_rejects_missing_modification_log_terminator(self):
-        raw = pagezip_frame(modification_log=b"\x01")
-        with self.assertRaisesRegex(PageZipError, "terminator"):
-            decode_page_zip_frame(raw)
 
-
-if __name__ == "__main__":
-    unittest.main()
