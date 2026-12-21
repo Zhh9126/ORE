@@ -608,7 +608,7 @@ class XfsUndelete:
     def scan_refcount_btrees(self, *, strict=False):
         """Validate every AG refcount tree on reflink-enabled v5 filesystems."""
         if not self.reflink_enabled:
-            return {"enabled": False, "verified": True, "records": [], "errors": []}
+            return {'enabled': False, 'verified': True, 'records': [], 'errors': [], 'rmap_enabled': self.rmap_enabled, 'rmap_verified': not self.rmap_enabled, 'rmap_records': [], 'rmap_errors': []}
         from linux_recovery.xfs_refcount import parse_agf, walk_refcount_tree
         records, errors = [], []
         rmap_records, rmap_errors = [], []
@@ -621,6 +621,8 @@ class XfsUndelete:
                 agf = parse_agf(agf_raw, agno=agno, expected_uuid=self.sb_uuid,
                                 sector_size=self.sb_sectsize,
                                 expected_length=expected_length)
+                if self.rmap_enabled and not agf.get('rmap_levels', 0):
+                    rmap_errors.append({'agno': agno, 'reason': 'AGF rmap root is missing'})
                 if self.rmap_enabled and agf.get('rmap_levels', 0):
                     from linux_recovery.xfs_rmap import walk_rmap_tree
                     try:
@@ -721,7 +723,13 @@ class XfsUndelete:
                 if left < right:
                     owners.append({'startblock': left, 'blockcount': right - left,
                                    'logical_offset': record['logical_offset']})
-            covered = sum(item['blockcount'] for item in owners)
+            intervals = sorted((item['startblock'], item['startblock'] + item['blockcount']) for item in owners)
+            covered = 0
+            union_end = -1
+            for left, right in intervals:
+                if right > union_end:
+                    covered += right - max(left, union_end)
+                    union_end = right
             owner_ok = covered >= count
             if not owner_ok:
                 mismatches.append({'agno': agno, 'startblock': agbno,
@@ -802,6 +810,8 @@ class XfsUndelete:
                 "reflink_enabled": self.reflink_enabled,
                 "refcount_btree_verified": refcount_inventory["verified"],
                 "shared_extents": self.shared_extent_ranges(ino, refcount_inventory),
+                "reflink_extent_audit": self.audit_reflink_extents(ino, refcount_inventory),
+                "rmap_errors": refcount_inventory.get("rmap_errors", []),
                 "refcount_errors": refcount_inventory["errors"],
             })
 
