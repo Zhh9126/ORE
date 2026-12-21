@@ -37,6 +37,42 @@ def record(payload=b'hello', name='中文文件.txt', active=False, nonresident=
         buf[end - 2:end] = b'\xab\xcd'
     return bytes(buf)
 
+def named_attribute(kind, name, value, attr_id=9):
+    encoded = name.encode('utf-16-le')
+    value_offset = (24 + len(encoded) + 7) & ~7
+    size = (value_offset + len(value) + 7) & ~7
+    raw = bytearray(size)
+    struct.pack_into('<IIBBHHH', raw, 0, kind, size, 0, len(encoded) // 2, 24, 0, attr_id)
+    struct.pack_into('<IH', raw, 16, len(value), value_offset)
+    raw[24:24 + len(encoded)] = encoded
+    raw[value_offset:value_offset + len(value)] = value
+    return bytes(raw)
+
+def filename_value(name, parent_ref):
+    encoded = name.encode('utf-16-le')
+    raw = bytearray(66 + len(encoded))
+    struct.pack_into('<Q', raw, 0, parent_ref)
+    raw[64] = len(encoded) // 2
+    raw[65] = 1
+    raw[66:] = encoded
+    return bytes(raw)
+
+def file_record_with_attrs(attrs, number=20, sequence=7):
+    raw = bytearray(1024)
+    raw[:4] = b'FILE'
+    struct.pack_into('<HH', raw, 4, 48, 3)
+    struct.pack_into('<H', raw, 16, sequence)
+    struct.pack_into('<HHII', raw, 20, 56, 1, 56 + len(attrs) + 4, 1024)
+    struct.pack_into('<I', raw, 44, number)
+    raw[56:56 + len(attrs)] = attrs
+    raw[56 + len(attrs):60 + len(attrs)] = b'\\xff' * 4
+    raw[48:50] = b'\\xab\\xcd'
+    for index in (1, 2):
+        end = index * 512
+        raw[48 + index * 2:50 + index * 2] = raw[end - 2:end]
+        raw[end - 2:end] = b'\\xab\\xcd'
+    return bytes(raw)
+
 
 class NtfsMftTests(unittest.TestCase):
     def test_unicode_resident_data_crosses_fixup_stride(self):
@@ -81,3 +117,16 @@ class NtfsMftTests(unittest.TestCase):
         struct.pack_into('<I', raw, 60, 2000)
         with self.assertRaisesRegex(NtfsError, 'attribute bounds'):
             parse_record(raw)
+
+
+    def test_named_data_streams_and_multiple_file_names_are_preserved(self):
+        attrs = (attribute(0x30, filename_value('primary.db', (1 << 48) | 5)) +
+                 attribute(0x30, filename_value('hardlink.db', (2 << 48) | 10)) +
+                 attribute(0x80, b'base-data') +
+                 named_attribute(0x80, 'secret', b'named-stream') + b'\\xff' * 4)
+        item = parse_record(file_record_with_attrs(attrs))
+        self.assertEqual(len(item['metadata']['file_names']), 2)
+        self.assertEqual(len(item['metadata']['hard_links']), 2)
+        self.assertEqual(item['metadata']['file_names'][1]['name'], 'hardlink.db')
+        self.assertEqual(item['named_streams'][0]['name'], 'secret')
+        self.assertEqual(item['named_streams'][0]['data'], b'named-stream')
