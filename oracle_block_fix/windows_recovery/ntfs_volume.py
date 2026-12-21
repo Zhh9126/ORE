@@ -164,12 +164,21 @@ class NtfsVolume:
             except (ValueError, OSError) as exc:
                 yield {'record': index, 'error': str(exc)}
 
+    def _read_extension_record(self, record_number):
+        """Load one referenced extension FILE record through the bounded MFT map."""
+        if (not isinstance(record_number, int) or isinstance(record_number, bool)
+                or record_number < 0 or record_number >= self.record_count):
+            raise NtfsError('ATTRIBUTE_LIST extension record is outside initialized MFT')
+        size = self.geometry['record_size']
+        return self.read_mft(record_number * size, size)
+
     def recover(self, outdir, *, deleted_only=True, max_records=None, progress=None, cancelled=None, predicate=None, on_result=None):
         return recover_mft(None, outdir, record_size=self.geometry['record_size'],
                            deleted_only=deleted_only, records=self.records(max_records),
                            volume_image=self.image, cluster_size=self.geometry['cluster_size'],
                            volume_offset=self.offset, volume_length=self.limit,
-                           progress=progress, cancelled=cancelled, predicate=predicate, on_result=on_result)
+                           progress=progress, cancelled=cancelled, predicate=predicate, on_result=on_result,
+                           extension_record_loader=self._read_extension_record)
 
 
 def main():
