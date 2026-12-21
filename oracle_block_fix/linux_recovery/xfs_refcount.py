@@ -5,8 +5,8 @@ import struct
 AGF_MAGIC = 0x58414746
 REFCOUNT_MAGIC = b"R3FC"
 NULL_AGBLOCK = 0xFFFFFFFF
-REFCOUNT_CRC_OFFSET = 64
-REFCOUNT_HEADER_SIZE = 72
+REFCOUNT_CRC_OFFSET = 52
+REFCOUNT_HEADER_SIZE = 56
 AGF_UUID_OFFSET = 64
 AGF_REFCOUNT_ROOT_OFFSET = 88
 AGF_REFCOUNT_LEVEL_OFFSET = 92
@@ -71,9 +71,9 @@ def walk_refcount_tree(read_ag_block, *, root, levels, agno, ag_length,
             raise RefcountError("XFS refcount B+Tree CRC32C mismatch")
         level, count = struct.unpack_from(">HH", block, 4)
         left, right = struct.unpack_from(">II", block, 8)
-        recorded_block = struct.unpack_from(">Q", block, 24)[0]
-        recorded_uuid = bytes(block[40:56])
-        owner = struct.unpack_from(">I", block, 56)[0]
+        recorded_block = struct.unpack_from(">Q", block, 16)[0]
+        recorded_uuid = bytes(block[32:48])
+        owner = struct.unpack_from(">I", block, 48)[0]
         if (level != expected_level or recorded_block != ag_start_block + pointer or
                 recorded_uuid != expected_uuid or owner != agno):
             raise RefcountError("XFS refcount block level, address, UUID or owner mismatch")
