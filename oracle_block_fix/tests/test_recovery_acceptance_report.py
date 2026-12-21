@@ -4,7 +4,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from disk_recovery.recovery_report import build_recovery_report, write_recovery_report
+from disk_recovery.recovery_report import (build_recovery_report, write_recovery_report,
+                                           compare_table_manifests)
 
 
 class RecoveryAcceptanceReportTests(unittest.TestCase):
@@ -46,6 +47,60 @@ class RecoveryAcceptanceReportTests(unittest.TestCase):
             self.assertEqual(json.loads(path.read_text())["format"],
                              "ore-recovery-acceptance-v1")
             self.assertFalse(path.with_name(path.name + ".tmp").exists())
+
+
+    def test_compares_table_record_counts_and_sha256(self):
+        digest = 'a' * 64
+        result = compare_table_manifests(
+            {'db.t': {'record_count': 10, 'sha256': digest}},
+            {'db.t': {'record_count': 10, 'sha256': digest.upper()}})
+        self.assertTrue(result['passed'])
+        self.assertEqual(result['tables_passed'], 1)
+
+    def test_reports_row_count_digest_schema_and_missing_table_failures(self):
+        result = compare_table_manifests(
+            {'a': {'record_count': 10, 'sha256': 'a' * 64, 'schema_sha256': 'x'},
+             'b': {'record_count': 5, 'sha256': 'b' * 64}},
+            {'a': {'record_count': 9, 'sha256': 'a' * 64, 'schema_sha256': 'y'},
+             'b': {'record_count': 5, 'sha256': 'c' * 64},
+             'c': {'record_count': 1, 'sha256': 'd' * 64}})
+        self.assertFalse(result['passed'])
+        reasons = {item['reason'] for item in result['tables']}
+        self.assertEqual(reasons, {'table record count mismatch', 'table SHA-256 mismatch',
+                                   'table missing from source or target manifest'})
+
+    def test_recovery_report_distinguishes_file_only_from_data_acceptance(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp) / 'output.bin'
+            output.write_bytes(b'data')
+            entry = {'recovered': True, 'output': str(output), 'size': 4}
+            file_only = build_recovery_report('mysql', 'source', [entry])
+            self.assertEqual(file_only['acceptance_level'], 'file-integrity-only')
+            self.assertIsNone(file_only['acceptance_passed'])
+            validation = compare_table_manifests(
+                {'t': {'record_count': 1, 'sha256': 'a' * 64}},
+                {'t': {'record_count': 1, 'sha256': 'a' * 64}})
+            complete = build_recovery_report('mysql', 'source', [entry],
+                                             data_validation=validation)
+            self.assertEqual(complete['acceptance_level'], 'data-and-file')
+            self.assertTrue(complete['data_validation_passed'])
+
+
+    def test_any_failed_output_prevents_acceptance_pass(self):
+        report = build_recovery_report('ntfs', 'disk.img',
+            [{'recovered': False, 'output': '', 'error': 'bad extent'}])
+        self.assertFalse(report['file_integrity_passed'])
+        self.assertFalse(report['acceptance_passed'])
+        self.assertEqual(report['acceptance_level'], 'failed')
+
+
+    def test_report_surfaces_unverified_xfs_refcount_metadata_warning(self):
+        report = build_recovery_report('xfs', 'volume.img',
+            [{'recovered': False, 'error': 'data not carved', 'reflink_enabled': True,
+              'refcount_btree_verified': False,
+              'refcount_errors': [{'agno': 1, 'reason': 'CRC32C mismatch'}]}])
+        self.assertTrue(any('not fully verified' in item['reason'] for item in report['warnings']))
+        self.assertTrue(any('CRC32C mismatch' in item['reason'] for item in report['warnings']))
 
 
 if __name__ == "__main__":

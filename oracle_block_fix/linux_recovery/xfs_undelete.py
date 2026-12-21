@@ -145,6 +145,19 @@ def verify_xfs_crc32c(raw: bytes, crc_offset: int) -> bool:
     checked[crc_offset:crc_offset + 4] = bytes(4)
     return _crc32c(checked) == expected
 
+XFS_SB_FEAT_RO_COMPAT_REFLINK = 1 << 2
+
+def decode_superblock_features(sb: bytes) -> Dict[str, object]:
+    """Decode v5 read-only-compatible feature flags used by recovery."""
+    if len(sb) < 224 or _be32(sb, 0) != XFS_SB_MAGIC:
+        raise ValueError("invalid XFS superblock feature buffer")
+    version = _be16(sb, 100) & 0x0F
+    features = _be32(sb, 212) if version == 5 else 0
+    return {"version": version, "features_ro_compat": features,
+            "reflink_enabled": bool(features & XFS_SB_FEAT_RO_COMPAT_REFLINK),
+            "refcount_btree_required": bool(features & XFS_SB_FEAT_RO_COMPAT_REFLINK),
+            "refcount_btree_verified": False}
+
 def validate_inode_candidate(raw: bytes, inode_size: int, max_size: int = 1 << 40) -> None:
     """Validate an XFS inode core and inline fork before admitting a scan candidate."""
     if (not isinstance(raw, (bytes, bytearray)) or isinstance(inode_size, bool)
@@ -260,6 +273,9 @@ class XfsUndelete:
                 self.sb_inopblock != self.sb_blocksize // self.sb_inodesize):
             raise ValueError("invalid XFS sector or inode size")
         self.sb_version = self.sb_versionnum & 0x0F
+        feature_info = decode_superblock_features(sb)
+        self.sb_features_ro_compat = feature_info['features_ro_compat']
+        self.reflink_enabled = feature_info['reflink_enabled']
         if self.sb_version not in (4, 5):
             raise ValueError("unsupported XFS superblock version")
         if self.sb_version == 5 and self.sb_inodesize < 512:
@@ -588,6 +604,63 @@ class XfsUndelete:
             latest[ino.ino] = ino        # scan is in ascending log order
         return list(latest.values())
 
+    def scan_refcount_btrees(self, *, strict=False):
+        """Validate every AG refcount tree on reflink-enabled v5 filesystems."""
+        if not self.reflink_enabled:
+            return {"enabled": False, "verified": True, "records": [], "errors": []}
+        from linux_recovery.xfs_refcount import parse_agf, walk_refcount_tree
+        records, errors = [], []
+        for agno in range(self.sb_agcount):
+            ag_start = agno * self.sb_agblocks
+            expected_length = min(self.sb_agblocks, self.sb_dblocks - ag_start)
+            try:
+                agf_offset = (ag_start + 1) * self.block_size
+                agf_raw = self.read_bytes(agf_offset, self.sb_sectsize)
+                agf = parse_agf(agf_raw, agno=agno, expected_uuid=self.sb_uuid,
+                                sector_size=self.sb_sectsize,
+                                expected_length=expected_length)
+                if agf['levels'] == 0:
+                    continue
+                ag_records = walk_refcount_tree(
+                    lambda group, block: self.read_block(self._physical_block(
+                        (group << self.sb_agblklog) | block)),
+                    root=agf['root'], levels=agf['levels'], agno=agno,
+                    ag_length=expected_length, block_size=self.block_size,
+                    expected_uuid=self.sb_uuid, agblklog=self.sb_agblklog)
+                records.extend(ag_records)
+            except (ValueError, OSError) as exc:
+                errors.append({"agno": agno, "reason": str(exc)})
+                if strict:
+                    raise
+        return {"enabled": True, "verified": not errors,
+                "records": records, "errors": errors,
+                "allocation_groups_checked": self.sb_agcount}
+
+    def shared_extent_ranges(self, ino: XfsInode, inventory=None):
+        """Map an inode's physical extents to refcounted shared block ranges."""
+        inventory = inventory or self.scan_refcount_btrees()
+        if (not inventory.get('enabled') or not inventory.get('verified') or
+                not inventory.get('records')):
+            return []
+        by_ag = {}
+        for record in inventory['records']:
+            if record['refcount'] > 1 and not record['cow_staging']:
+                by_ag.setdefault(record['agno'], []).append(record)
+        output = []
+        for logical, physical, count in self.inode_extents(ino):
+            agno = physical >> self.sb_agblklog
+            agbno = physical & ((1 << self.sb_agblklog) - 1)
+            end = agbno + count
+            for record in by_ag.get(agno, []):
+                left = max(agbno, record['startblock'])
+                right = min(end, record['startblock'] + record['blockcount'])
+                if left < right:
+                    output.append({"logical_block": logical + left - agbno,
+                                   "agno": agno, "startblock": left,
+                                   "blockcount": right - left,
+                                   "refcount": record['refcount']})
+        return output
+
     # ---------------------------------------------------------------- scan
     def scan(self, outdir: str, progress: Optional[callable] = None,
              report_path: Optional[str] = None) -> List[Dict[str, object]]:
@@ -603,6 +676,7 @@ class XfsUndelete:
         out.mkdir(parents=True, exist_ok=True)
         results: List[Dict[str, object]] = []
 
+        refcount_inventory = self.scan_refcount_btrees()
         disk = self._scan_inodes_disk()
         live = [i for i in disk if i.is_regular and i.nlink > 0
                 and i.size > 0]
@@ -624,6 +698,9 @@ class XfsUndelete:
                 "error": "freed on disk: extent fork zeroed by xfs_ifree; "
                          "data blocks carved separately if signature known",
                 "source": "disk",
+                "reflink_enabled": self.reflink_enabled,
+                "refcount_btree_verified": refcount_inventory["verified"],
+                "refcount_errors": refcount_inventory["errors"],
             })
 
         for ino in live:
@@ -645,6 +722,10 @@ class XfsUndelete:
                 "error": err,
                 "source": "disk",
                 **(integrity if ok else {}),
+                "reflink_enabled": self.reflink_enabled,
+                "refcount_btree_verified": refcount_inventory["verified"],
+                "shared_extents": self.shared_extent_ranges(ino, refcount_inventory),
+                "refcount_errors": refcount_inventory["errors"],
             })
 
         # deleted: log images whose current on-disk inode is freed
@@ -678,6 +759,10 @@ class XfsUndelete:
                 "error": err,
                 "source": "log",
                 **(integrity if ok else {}),
+                "reflink_enabled": self.reflink_enabled,
+                "refcount_btree_verified": refcount_inventory["verified"],
+                "shared_extents": self.shared_extent_ranges(lino, refcount_inventory),
+                "refcount_errors": refcount_inventory["errors"],
             })
         if report_path:
             from disk_recovery.recovery_report import build_recovery_report, write_recovery_report

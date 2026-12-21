@@ -52,6 +52,37 @@ INFO_DELETED = 0x2           # compact: bit 20 of the 3-byte info field
 # ---------------------------------------------------------------------------
 # format detection
 # ---------------------------------------------------------------------------
+ROW_FORMATS = {0: "REDUNDANT", 1: "COMPACT", 2: "COMPRESSED", 3: "DYNAMIC"}
+
+
+def describe_row_format(pg: bytes, sdi_row_format=None) -> Dict[str, Any]:
+    """Describe logical table row format and physical page record layout.
+
+    DYNAMIC and COMPACT share compact record headers; DYNAMIC moves long
+    variable-length values off-page. COMPRESSED uses a page-zip layout and
+    must not be decoded as an ordinary uncompressed index page.
+    """
+    if isinstance(sdi_row_format, int) and not isinstance(sdi_row_format, bool):
+        logical = ROW_FORMATS.get(sdi_row_format, "UNKNOWN")
+    elif isinstance(sdi_row_format, str):
+        logical = sdi_row_format.strip().upper()
+        if logical.startswith("ROW_FORMAT="):
+            logical = logical.split("=", 1)[1].strip()
+    else:
+        logical = "UNKNOWN"
+    if logical not in ("REDUNDANT", "COMPACT", "DYNAMIC", "COMPRESSED"):
+        logical = "UNKNOWN"
+    physical = detect_format(pg) if len(pg) >= PH_N_HEAP + 2 else "unknown"
+    return {
+        "row_format": logical,
+        "record_header_format": "redundant" if logical == "REDUNDANT" else "compact" if logical in ("COMPACT", "DYNAMIC", "COMPRESSED") else physical,
+        "dynamic_off_page_lob": logical == "DYNAMIC",
+        "compressed_page_layout": logical == "COMPRESSED",
+        "ordinary_page_decode_supported": logical != "COMPRESSED",
+        "reason": ("COMPRESSED page-zip decoding is not implemented; refusing ordinary-page decode"
+                   if logical == "COMPRESSED" else ""),
+    }
+
 def detect_format(pg: bytes) -> str:
     """``'compact'`` or ``'redundant'`` from PAGE_N_HEAP bit 15.
 

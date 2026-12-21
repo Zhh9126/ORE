@@ -172,6 +172,24 @@ class NtfsVolume:
         size = self.geometry['record_size']
         return self.read_mft(record_number * size, size)
 
+    def directory_tree(self, max_records=None):
+        """Reconstruct directory links from FILE_NAME parent references."""
+        from .ntfs_directory import build_directory_tree
+        records = []
+        for raw in self.records(max_records):
+            if not any(raw):
+                continue
+            try:
+                item = parse_record(
+                    raw, allow_nonresident=True, volume_image=self.image,
+                    cluster_size=self.geometry['cluster_size'],
+                    volume_offset=self.offset, volume_length=self.limit,
+                    extension_record_loader=self._read_extension_record)
+                records.append(item)
+            except (ValueError, OSError):
+                continue
+        return build_directory_tree(records)
+
     def recover(self, outdir, *, deleted_only=True, max_records=None, progress=None, cancelled=None, predicate=None, on_result=None, report_path=None):
         return recover_mft(None, outdir, record_size=self.geometry['record_size'],
                            deleted_only=deleted_only, records=self.records(max_records),
@@ -193,6 +211,7 @@ def main():
     parser.add_argument('--allow-backup-boot', action='store_true')
     parser.add_argument('--max-records', type=int)
     parser.add_argument('--report', help='write unified recovery acceptance JSON')
+    parser.add_argument('--directory-tree', help='write reconstructed directory/hard-link graph JSON')
     parser.add_argument('--info-only', action='store_true')
     parser.add_argument('--list-only', action='store_true')
     args = parser.parse_args()
@@ -212,6 +231,10 @@ def main():
                 entries = volume.recover(args.outdir, deleted_only=not args.include_active,
                                           max_records=args.max_records, report_path=args.report)
             result['records'] = entries
+            if args.directory_tree:
+                from .ntfs_directory import write_directory_graph
+                result['directory_tree'] = write_directory_graph(
+                    args.directory_tree, volume.directory_tree(args.max_records))
             print(json.dumps(result, ensure_ascii=True, indent=2))
             return 1 if any(entry.get('error') for entry in entries) else 0
     except (ValueError, OSError) as exc:

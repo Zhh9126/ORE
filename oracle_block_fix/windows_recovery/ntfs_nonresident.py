@@ -1,4 +1,4 @@
-"""Read uncompressed NTFS nonresident DATA from a bounded image partition."""
+"""Read bounded uncompressed NTFS nonresident DATA and metadata streams."""
 import os
 import hashlib
 import struct
@@ -6,9 +6,22 @@ from pathlib import Path
 from linux_recovery.partition_view import PartitionView
 
 
-def parse_attribute(raw):
-    if len(raw) < 64 or struct.unpack_from('<I', raw)[0] != 0x80 or raw[8:10] != b'\x01\x00':
-        raise ValueError('expected unnamed nonresident DATA attribute')
+def parse_attribute(raw, *, expected_type=0x80, allow_named=False):
+    if len(raw) < 64 or struct.unpack_from('<I', raw)[0] != expected_type or raw[8] != 1:
+        raise ValueError('expected nonresident attribute type 0x%X' % expected_type)
+    name_length = raw[9]
+    name_offset = struct.unpack_from('<H', raw, 10)[0]
+    mapping_offset = struct.unpack_from('<H', raw, 32)[0]
+    if name_length and (not allow_named or name_offset < 64 or name_offset % 2 or
+                        name_offset + name_length * 2 > mapping_offset):
+        raise ValueError('named nonresident attribute is not permitted or has invalid name bounds')
+    if not name_length and name_offset:
+        raise ValueError('nonresident attribute has name offset without a name')
+    try:
+        name = (raw[name_offset:name_offset + name_length * 2].decode('utf-16-le')
+                if name_length else '')
+    except UnicodeDecodeError as exc:
+        raise ValueError('invalid nonresident attribute UTF-16 name') from exc
     if struct.unpack_from('<I', raw, 4)[0] != len(raw):
         raise ValueError('nonresident attribute length mismatch')
     flags = struct.unpack_from('<H', raw, 12)[0]
@@ -31,7 +44,7 @@ def parse_attribute(raw):
                 raise ValueError('mapping-pairs VCN coverage mismatch')
             return {'runs': runs, 'size': size, 'initialized': initialized,
                     'allocated': allocated, 'lowest_vcn': lowest,
-                    'highest_vcn': highest}
+                    'highest_vcn': highest, 'name': name, 'type': expected_type}
         length_bytes, delta_bytes = header & 15, header >> 4
         if not 1 <= length_bytes <= 8 or delta_bytes > 8 or offset + length_bytes + delta_bytes > len(raw):
             raise ValueError('truncated or invalid mapping-pairs entry')
@@ -52,11 +65,56 @@ def parse_attribute(raw):
 
 
 
+
+def read_nonresident_value(image, raw, *, cluster_size, offset=0, length=None,
+                           max_bytes=64 * 1024 * 1024):
+    """Read a bounded nonresident attribute value (e.g. ATTRIBUTE_LIST).
+
+    The caller supplies validated NTFS volume geometry. Sparse runs and
+    uninitialized tails are materialized as zero bytes; compressed/encrypted
+    attributes remain unsupported.
+    """
+    if not isinstance(max_bytes, int) or isinstance(max_bytes, bool) or max_bytes < 0:
+        raise ValueError("max_bytes must be a non-negative integer")
+    if not isinstance(cluster_size, int) or isinstance(cluster_size, bool) or cluster_size <= 0:
+        raise ValueError("cluster_size must be a positive integer")
+    spec = parse_attribute(raw, expected_type=struct.unpack_from("<I", raw)[0])
+    if spec["size"] > max_bytes:
+        raise ValueError("nonresident attribute exceeds configured read limit")
+    if length is None:
+        length = os.stat(image).st_size - offset
+    with PartitionView(image, offset, length) as view:
+        coverage = 0
+        for vcn, lcn, count in spec["runs"]:
+            if vcn != coverage or count <= 0:
+                raise ValueError("nonresident attribute has a VCN gap")
+            if lcn is not None and (lcn < 0 or (lcn + count) * cluster_size > length):
+                raise ValueError("nonresident attribute run exceeds selected volume")
+            coverage += count
+        if spec["size"] > coverage * cluster_size:
+            raise ValueError("nonresident attribute size exceeds run coverage")
+        out = bytearray(spec["size"])
+        for vcn, lcn, count in spec["runs"]:
+            start = vcn * cluster_size
+            end = min(start + count * cluster_size, spec["initialized"])
+            if lcn is None or start >= end:
+                continue
+            view.seek(lcn * cluster_size)
+            chunk = view.read(end - start)
+            if len(chunk) != end - start:
+                raise OSError("truncated nonresident attribute run")
+            out[start:end] = chunk
+        return bytes(out)
+
+
+
 def merge_nonresident_attributes(attributes):
     """Merge unnamed nonresident DATA extents, failing closed on gaps or drift."""
     if not isinstance(attributes, (list, tuple)) or not attributes:
         raise ValueError('at least one nonresident DATA attribute is required')
-    parsed = [parse_attribute(item) for item in attributes]
+    parsed = [parse_attribute(item, allow_named=True) for item in attributes]
+    if len({(item['type'], item['name']) for item in parsed}) != 1:
+        raise ValueError('nonresident extents belong to different attribute streams')
     parsed.sort(key=lambda item: item['lowest_vcn'])
     first = parsed[0]
     if first['lowest_vcn'] != 0:
@@ -80,6 +138,7 @@ def merge_nonresident_attributes(attributes):
     return {'runs': merged_runs, 'size': first['size'],
             'initialized': first['initialized'], 'allocated': first['allocated'],
             'lowest_vcn': 0, 'highest_vcn': expected_vcn - 1,
+            'name': first['name'], 'type': first['type'],
             'segments': len(parsed), 'complete_vcn_chain': True}
 
 

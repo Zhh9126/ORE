@@ -44,6 +44,33 @@ def list_entry(kind=0x80, number=12, sequence=4, attr_id=7, lowest_vcn=0, name="
     return bytes(data)
 
 
+def nonresident_list_attr(value, attr_id=6, lcn=6):
+    encoded = b"\x11\x01" + bytes([lcn]) + b"\x00"
+    raw = bytearray((72 + len(encoded) + 7) & ~7)
+    struct.pack_into("<IIBBHHH", raw, 0, 0x20, len(raw), 1, 0, 0, 0, attr_id)
+    struct.pack_into("<QQH", raw, 16, 0, 0, 72)
+    struct.pack_into("<QQQ", raw, 40, 512, len(value), len(value))
+    raw[72:72 + len(encoded)] = encoded
+    return bytes(raw)
+
+
+def base_with_raw_attribute_list(number, sequence, raw_list, attrs=b""):
+    raw = bytearray(1024)
+    raw[:4] = b"FILE"
+    struct.pack_into("<HH", raw, 4, 48, 3)
+    struct.pack_into("<H", raw, 16, sequence)
+    all_attrs = attrs + raw_list + b"\xff" * 4
+    struct.pack_into("<HHII", raw, 20, 56, 1, 56 + len(all_attrs), 1024)
+    struct.pack_into("<I", raw, 44, number)
+    raw[56:56 + len(all_attrs)] = all_attrs
+    raw[48:50] = b"\xab\xcd"
+    for index in (1, 2):
+        end = index * 512
+        raw[48 + index * 2:50 + index * 2] = raw[end - 2:end]
+        raw[end - 2:end] = b"\xab\xcd"
+    return bytes(raw)
+
+
 class NtfsAttributeListTests(unittest.TestCase):
     def test_parse_reference_and_unicode_name(self):
         entries = parse_attribute_list(list_entry(name="数据流"))
@@ -142,6 +169,75 @@ def base_with_attribute_list(number, sequence, list_value, attrs=b""):
         raw[48 + index * 2:50 + index * 2] = raw[end - 2:end]
         raw[end - 2:end] = b"\xab\xcd"
     return bytes(raw)
+
+
+    def test_nonresident_attribute_list_reads_references_from_bounded_volume(self):
+        import tempfile
+        from pathlib import Path
+        from windows_recovery.ntfs_nonresident import read_nonresident_value
+
+        base_ref = (2 << 48) | 5
+        data_attr = nonresident_data_attr(7, 0, b"\x11\x01\x04", 0)
+        extension_attr = nonresident_data_attr(8, 1, b"\x11\x01\x05", 1)
+        value = (list_entry(number=5, sequence=2, attr_id=7, lowest_vcn=0) +
+                 list_entry(number=12, sequence=4, attr_id=8, lowest_vcn=1))
+        base = base_with_raw_attribute_list(
+            5, 2, nonresident_list_attr(value), data_attr)
+        extension = make_record(12, 4, base_ref, extension_attr)
+        with tempfile.TemporaryDirectory() as tmp:
+            image = Path(tmp) / "ntfs.img"
+            raw = bytearray(10 * 512)
+            raw[6 * 512:6 * 512 + len(value)] = value
+            image.write_bytes(raw)
+            parsed_value = read_nonresident_value(
+                image, nonresident_list_attr(value), cluster_size=512)
+            self.assertEqual(parsed_value, value)
+            result = resolve_nonresident_data_stream(
+                base, extension_records={12: extension},
+                attribute_list_value=parsed_value)
+            self.assertEqual(result["resolved_data_segments"], 2)
+            self.assertEqual(result["stream"]["runs"], [(0, 4, 1), (1, 5, 1)])
+
+    def test_nonresident_attribute_list_read_limit_is_enforced(self):
+        import tempfile
+        from pathlib import Path
+        from windows_recovery.ntfs_nonresident import read_nonresident_value
+        value = b"A" * 32
+        attr_raw = nonresident_list_attr(value)
+        with tempfile.TemporaryDirectory() as tmp:
+            image = Path(tmp) / "ntfs.img"
+            image.write_bytes(bytes(10 * 512))
+            with self.assertRaisesRegex(ValueError, "read limit"):
+                read_nonresident_value(image, attr_raw, cluster_size=512,
+                                       max_bytes=16)
+
+
+    def test_full_volume_mft_recovery_uses_nonresident_attribute_list(self):
+        import tempfile
+        from pathlib import Path
+        base_ref = (2 << 48) | 5
+        value = (list_entry(number=5, sequence=2, attr_id=7, lowest_vcn=0) +
+                 list_entry(number=12, sequence=4, attr_id=8, lowest_vcn=1))
+        base_attr = nonresident_data_attr(7, 0, b'\x11\x01\x04', 0, size=1024)
+        ext_attr = nonresident_data_attr(8, 1, b'\x11\x01\x05', 1, size=1024)
+        base = base_with_raw_attribute_list(
+            5, 2, nonresident_list_attr(value), base_attr)
+        extension = make_record(12, 4, base_ref, ext_attr)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            image = bytearray(10 * 512)
+            image[4 * 512:5 * 512] = b'A' * 512
+            image[5 * 512:6 * 512] = b'B' * 512
+            image[6 * 512:6 * 512 + len(value)] = value
+            source = root / 'volume.img'
+            source.write_bytes(image)
+            results = recover_mft(
+                None, root / 'out', record_size=1024, deleted_only=False,
+                records=[base], volume_image=source, cluster_size=512,
+                volume_length=len(image),
+                extension_record_loader=lambda number: extension if number == 12 else None)
+            self.assertTrue(results[0]['recovered'], results)
+            self.assertEqual(Path(results[0]['output']).read_bytes(), b'A' * 512 + b'B' * 512)
 
 
 class NtfsDataStreamResolutionTests(unittest.TestCase):
