@@ -8,6 +8,7 @@ at a recovery target and handed to an application as a separate endpoint.
 import os
 import re
 import shutil
+import subprocess
 from pathlib import Path
 
 
@@ -151,3 +152,52 @@ def prepare_recovery_instance(base_backup, target_dir, *, restore_command,
             "recovery_signal": str(target / "recovery.signal"),
             "promoted": False, "source_modified": False,
             "next_step": "Start this isolated data directory with the matching PostgreSQL major version."}
+
+
+
+def start_recovery_instance(target_dir, *, pg_ctl="pg_ctl", timeout=300):
+    """Start an isolated recovery copy; PostgreSQL performs native WAL redo."""
+    target = Path(target_dir).resolve()
+    if not (target / "recovery.signal").is_file():
+        raise TimelineError("target is not a prepared PostgreSQL recovery instance")
+    if isinstance(timeout, bool) or not isinstance(timeout, int) or not 1 <= timeout <= 86400:
+        raise TimelineError("startup timeout must be between 1 and 86400 seconds")
+    executable = shutil.which(pg_ctl) if os.path.sep not in pg_ctl else pg_ctl
+    if not executable or not os.path.isfile(executable):
+        raise TimelineError("pg_ctl executable was not found")
+    log = target / "ore-recovery.log"
+    command = [executable, "-D", str(target), "-l", str(log),
+               "-w", "-t", str(timeout), "start"]
+    completed = subprocess.run(command, capture_output=True, text=True,
+                               timeout=timeout + 10, check=False)
+    if completed.returncode != 0:
+        raise TimelineError("PostgreSQL native recovery startup failed: " +
+                            (completed.stderr or completed.stdout or "pg_ctl returned non-zero"))
+    status = subprocess.run([executable, "-D", str(target), "status"],
+                            capture_output=True, text=True, timeout=30, check=False)
+    if status.returncode != 0:
+        raise TimelineError("pg_ctl start returned success but instance status is not running")
+    return {"target_data_directory": str(target), "server_started": True,
+            "wal_replay_engine": "postgresql-native", "promoted": False,
+            "log_file": str(log), "pg_ctl_output": completed.stdout.strip(),
+            "status": status.stdout.strip(),
+            "application_handoff": "Use the isolated socket directory and configured port only after checking pg_is_in_recovery() and recovery_target_action."}
+
+
+def stop_recovery_instance(target_dir, *, pg_ctl="pg_ctl", timeout=60):
+    """Stop only the explicitly supplied isolated recovery data directory."""
+    target = Path(target_dir).resolve()
+    if not (target / "recovery.signal").exists() and not (target / "ore-recovery.log").exists():
+        raise TimelineError("target does not look like an ORE recovery instance")
+    executable = shutil.which(pg_ctl) if os.path.sep not in pg_ctl else pg_ctl
+    if not executable or not os.path.isfile(executable):
+        raise TimelineError("pg_ctl executable was not found")
+    completed = subprocess.run([executable, "-D", str(target), "-m", "fast",
+                                "-w", "-t", str(timeout), "stop"],
+                               capture_output=True, text=True,
+                               timeout=timeout + 10, check=False)
+    if completed.returncode != 0:
+        raise TimelineError("PostgreSQL recovery instance stop failed: " +
+                            (completed.stderr or completed.stdout or "pg_ctl returned non-zero"))
+    return {"target_data_directory": str(target), "server_stopped": True,
+            "output": completed.stdout.strip()}
