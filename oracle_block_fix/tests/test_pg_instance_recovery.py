@@ -95,7 +95,7 @@ class NativeRecoveryPreparationTests(unittest.TestCase):
             root = Path(tmp)
             backup = self.make_backup(root)
             target = root / 'recovery'
-            prepare_recovery_instance(backup, target, restore_command='cp %f %p')
+            prepare_recovery_instance(backup, target, restore_command='cp %f %p', target_lsn='0/ABCDEF')
             completed = subprocess.CompletedProcess([], 0, 'server started', '')
             with patch('pgrec.instance_recovery.shutil.which', return_value='/usr/bin/pg_ctl'), \
                  patch('pgrec.instance_recovery.os.path.isfile', return_value=True), \
@@ -197,6 +197,18 @@ class NativeRecoveryPreparationTests(unittest.TestCase):
                  patch('pgrec.instance_recovery.subprocess.run', return_value=completed):
                 with self.assertRaisesRegex(TimelineError, 'malformed output'):
                     inspect_recovery_instance(target)
+
+
+    def test_requires_exactly_one_recovery_target(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            backup = self.make_backup(root)
+            with self.assertRaisesRegex(TimelineError, 'exactly one recovery target'):
+                prepare_recovery_instance(backup, root / 'no-target', restore_command='cp %f %p')
+            with self.assertRaisesRegex(TimelineError, 'exactly one recovery target'):
+                prepare_recovery_instance(backup, root / 'two-targets',
+                                          restore_command='cp %f %p',
+                                          target_lsn='0/1', target_name='consistent-point')
 
 
 if __name__ == "__main__":
