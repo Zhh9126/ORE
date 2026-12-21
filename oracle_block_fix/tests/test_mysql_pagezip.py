@@ -38,7 +38,7 @@ class PageZipFrameTests(unittest.TestCase):
         self.assertEqual(result["format"], "innodb-page-zip-v1")
         self.assertEqual(result["page_number"], 7)
         self.assertEqual(result["index_id"], 1234)
-        self.assertEqual(result["record_stream"], b"\x01\x02\x03")
+        self.assertEqual(result["record_stream"], bytes((3, 3, 0, 1, 2, 3)))
         self.assertTrue(result["dense_directory"][0]["owned"])
         self.assertFalse(result["record_stream_decoded"])
         if result["field_descriptor_decoded"]:
