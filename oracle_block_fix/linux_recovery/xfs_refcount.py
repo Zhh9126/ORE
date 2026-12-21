@@ -124,6 +124,14 @@ def walk_refcount_tree(read_ag_block, *, root, levels, agno, ag_length,
         return subtree
 
     walk(root, levels - 1)
+    for cow in (False, True):
+        ordered = sorted((item for item in records if item['cow_staging'] is cow),
+                         key=lambda item: item['startblock'])
+        previous_end = -1
+        for item in ordered:
+            if item['startblock'] < previous_end:
+                raise RefcountError('XFS refcount records overlap across B+Tree leaves')
+            previous_end = item['startblock'] + item['blockcount']
     for level, nodes in siblings.items():
         nodes.sort(key=lambda item: item[3])
         for index, (pointer, left, right, _) in enumerate(nodes):
