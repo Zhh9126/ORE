@@ -584,8 +584,8 @@ class XfsUndelete:
         return list(latest.values())
 
     # ---------------------------------------------------------------- scan
-    def scan(self, outdir: str, progress: Optional[callable] = None
-             ) -> List[Dict[str, object]]:
+    def scan(self, outdir: str, progress: Optional[callable] = None,
+             report_path: Optional[str] = None) -> List[Dict[str, object]]:
         """Recover files into outdir.
 
         1. live regular files (mode!=0, nlink>0, size>0) from their
@@ -625,7 +625,8 @@ class XfsUndelete:
             name = out / ("rec_%d.bin" % (ino.ino or ino.offset))
             try:
                 data = self.read_file_data(ino)
-                name.write_bytes(data)
+                from disk_recovery.integrity import write_verified
+                integrity = write_verified(name, data)
                 ok, err = True, ""
             except Exception as e:  # noqa: BLE001 - keep scanning
                 ok, err = False, str(e)
@@ -638,6 +639,7 @@ class XfsUndelete:
                 "output": str(name) if ok else "",
                 "error": err,
                 "source": "disk",
+                **(integrity if ok else {}),
             })
 
         # deleted: log images whose current on-disk inode is freed
@@ -653,7 +655,8 @@ class XfsUndelete:
                 # freed extents may be zeroed/overwritten; a file whose
                 # content came back all-zero carries no information
                 if data and not all(c == 0 for c in data):
-                    name.write_bytes(data)
+                    from disk_recovery.integrity import write_verified
+                    integrity = write_verified(name, data)
                     ok, err = True, ""
                 else:
                     ok, err = False, "data blocks overwritten/zeroed"
@@ -668,5 +671,12 @@ class XfsUndelete:
                 "output": str(name) if ok else "",
                 "error": err,
                 "source": "log",
+                **(integrity if ok else {}),
             })
+        if report_path:
+            from disk_recovery.recovery_report import build_recovery_report, write_recovery_report
+            write_recovery_report(
+                report_path,
+                build_recovery_report("xfs", self.path, results,
+                                      records_seen=len(disk) + len(self.scan_log())))
         return results
