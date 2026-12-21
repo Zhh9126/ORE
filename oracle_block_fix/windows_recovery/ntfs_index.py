@@ -86,7 +86,10 @@ def _parse_node(raw: bytes, header_offset: int, *, expected_vcn=None, allow_larg
             entries.append(entry)
         if has_child:
             child_vcn = struct.unpack_from("<Q", raw, cursor + entry_length - 8)[0]
-            children.append((len(entries), child_vcn))
+            # A normal entry's child is its left subtree; the terminal
+            # entry's child is the rightmost subtree after all keys.
+            child_position = len(entries) if is_last else len(entries) - 1
+            children.append((child_position, child_vcn))
         cursor += entry_length
         if is_last:
             saw_last = True
