@@ -167,6 +167,8 @@ class NativeRecoveryPreparationTests(unittest.TestCase):
                 source_backup=root / 'base', data_validation=validation)
             self.assertEqual(report['acceptance_level'], 'data-and-file')
             self.assertFalse(report['instance_recovery']['promoted'])
+            self.assertIsNone(report['records_seen'])
+            self.assertEqual(report['records_seen_kind'], 'wal-records-replayed')
             self.assertTrue((root / 'pg-recovery.json').is_file())
 
 
