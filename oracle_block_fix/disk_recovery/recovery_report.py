@@ -135,14 +135,19 @@ def write_recovery_report(path, report):
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
     temporary = target.with_name(target.name + ".tmp")
+    created = False
+    created = False
     try:
         with temporary.open("x", encoding="utf-8") as stream:
+            created = True
+            created = True
             json.dump(report, stream, ensure_ascii=False, indent=2, sort_keys=True)
             stream.write("\n")
             stream.flush()
             os.fsync(stream.fileno())
         os.replace(temporary, target)
     except Exception:
-        temporary.unlink(missing_ok=True)
+        if created:
+            temporary.unlink(missing_ok=True)
         raise
     return str(target)
