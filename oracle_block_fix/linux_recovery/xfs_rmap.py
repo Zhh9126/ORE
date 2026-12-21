@@ -88,28 +88,35 @@ def walk_rmap_tree(read_ag_block, *, root, levels, agno, ag_length,
                                                   local[0]["flags"]))
             records.extend(local)
             return local
-        capacity = (block_size - RMAP_HEADER_SIZE) // 20
+        capacity = (block_size - RMAP_HEADER_SIZE) // 44
         if count > capacity:
             raise RmapError("XFS rmap internal key count exceeds capacity")
-        keys = []
+        low_keys, high_keys = [], []
         for index in range(count):
             start, inode_owner, offset = struct.unpack_from(
                 ">IQQ", block, RMAP_HEADER_SIZE + index * 20)
-            keys.append(_key_tuple(start, inode_owner, offset))
-        if any(keys[index] >= keys[index + 1] for index in range(len(keys) - 1)):
-            raise RmapError("XFS rmap internal keys are not strictly increasing")
-        pointer_base = RMAP_HEADER_SIZE + capacity * 20
+            low_keys.append(_key_tuple(start, inode_owner, offset))
+            high_offset = RMAP_HEADER_SIZE + capacity * 20 + index * 20
+            high_start, high_owner, high_value = struct.unpack_from(">IQQ", block, high_offset)
+            high_keys.append(_key_tuple(high_start, high_owner, high_value))
+        if (any(low_keys[index] >= low_keys[index + 1] for index in range(len(low_keys) - 1)) or
+                any(low_keys[index] > high_keys[index] for index in range(count))):
+            raise RmapError("XFS rmap low/high separator keys are invalid")
+        pointer_base = RMAP_HEADER_SIZE + capacity * 40
         subtree = []
-        for index, key in enumerate(keys):
+        for index, low_key in enumerate(low_keys):
             child = struct.unpack_from(">I", block, pointer_base + index * 4)[0]
             child_records = walk(child, level - 1)
             if not child_records:
                 raise RmapError("XFS rmap separator points to empty child")
             first = child_records[0]
+            last = child_records[-1]
             first_key = _key_tuple(first["startblock"], first["owner"],
                                    first["logical_offset"] | first["flags"])
-            if first_key != key:
-                raise RmapError("XFS rmap separator key does not match child")
+            last_key = _key_tuple(last["startblock"], last["owner"],
+                                  last["logical_offset"] | last["flags"])
+            if first_key != low_key or last_key > high_keys[index]:
+                raise RmapError("XFS rmap low/high separator keys do not bound child")
             subtree.extend(child_records)
         if subtree:
             first = subtree[0]
