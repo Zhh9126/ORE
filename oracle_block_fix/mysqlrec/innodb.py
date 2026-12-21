@@ -542,7 +542,8 @@ class InnodbScanner:
         """
         if not isinstance(row, dict):
             raise InnoDBError("LOB row must be a mapping")
-        if not isinstance(external_columns, (list, tuple)) or not external_columns:
+        if (not isinstance(external_columns, (list, tuple)) or not external_columns
+                or any(not isinstance(name, str) or not name for name in external_columns)):
             raise InnoDBError("explicit external_columns are required")
         if len(set(external_columns)) != len(external_columns):
             raise InnoDBError("duplicate external LOB column selection")
