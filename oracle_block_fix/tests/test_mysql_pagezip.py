@@ -1,0 +1,64 @@
+import struct
+import unittest
+import zlib
+
+from mysqlrec.pagezip import PageZipError, decode_page_zip_frame
+
+
+def pagezip_frame(*, slots=(0x4000 | 130,), records=1, heap=None,
+                  stream=b"\x01\x02\x03", modification_log=b"\x00"):
+    heap = heap if heap is not None else len(slots) + 2
+    raw = bytearray(1024)
+    struct.pack_into(">I", raw, 4, 7)
+    struct.pack_into(">H", raw, 24, 0x45BF)
+    struct.pack_into(">H", raw, 42, heap | 0x8000)
+    struct.pack_into(">H", raw, 54, records)
+    struct.pack_into(">Q", raw, 66, 1234)
+    compressed = zlib.compress(stream)
+    raw[94:94 + len(compressed)] = compressed
+    raw[94 + len(compressed):94 + len(compressed) + len(modification_log)] = modification_log
+    directory_start = len(raw) - len(slots) * 2
+    for i, slot in enumerate(slots):
+        struct.pack_into(">H", raw, directory_start + i * 2, slot)
+    return bytes(raw)
+
+
+class PageZipFrameTests(unittest.TestCase):
+    def test_inflates_pagezip_stream_and_dense_directory(self):
+        result = decode_page_zip_frame(pagezip_frame())
+        self.assertEqual(result["format"], "innodb-page-zip-v1")
+        self.assertEqual(result["page_number"], 7)
+        self.assertEqual(result["index_id"], 1234)
+        self.assertEqual(result["record_stream"], b"\x01\x02\x03")
+        self.assertTrue(result["dense_directory"][0]["owned"])
+        self.assertFalse(result["record_stream_decoded"])
+
+    def test_rejects_wrong_fil_page_type(self):
+        raw = bytearray(pagezip_frame())
+        struct.pack_into(">H", raw, 24, 0x000E)
+        with self.assertRaisesRegex(PageZipError, "INDEX page"):
+            decode_page_zip_frame(raw)
+
+    def test_rejects_invalid_heap_record_counters(self):
+        with self.assertRaisesRegex(PageZipError, "PAGE_N_HEAP"):
+            decode_page_zip_frame(pagezip_frame(heap=2, records=1))
+
+    def test_rejects_duplicate_dense_directory_offsets(self):
+        raw = pagezip_frame(slots=(130, 130), records=2)
+        with self.assertRaisesRegex(PageZipError, "duplicate"):
+            decode_page_zip_frame(raw)
+
+    def test_rejects_corrupt_zlib_stream(self):
+        raw = bytearray(pagezip_frame())
+        raw[94:102] = b"badzlib!"
+        with self.assertRaises(PageZipError):
+            decode_page_zip_frame(raw)
+
+    def test_rejects_missing_modification_log_terminator(self):
+        raw = pagezip_frame(modification_log=b"\x01")
+        with self.assertRaisesRegex(PageZipError, "terminator"):
+            decode_page_zip_frame(raw)
+
+
+if __name__ == "__main__":
+    unittest.main()
