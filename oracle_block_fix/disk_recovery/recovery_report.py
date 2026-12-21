@@ -114,8 +114,8 @@ def build_recovery_report(engine, source, entries, *, records_seen=None, data_va
         "warnings": warnings,
         "data_validation": data_validation,
         "data_validation_passed": data_passed,
-        "acceptance_passed": (file_integrity_passed if data_passed is None
-                              else file_integrity_passed and data_passed),
+        "acceptance_passed": (False if not file_integrity_passed else
+                              None if data_passed is None else data_passed),
         "acceptance_level": ("file-integrity-only" if file_integrity_passed and data_passed is None
                              else "data-and-file" if file_integrity_passed and data_passed
                              else "failed"),
