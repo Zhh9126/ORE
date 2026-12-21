@@ -2,7 +2,7 @@ import struct
 import unittest
 import zlib
 
-from mysqlrec.pagezip import PageZipError, decode_page_zip_frame
+from mysqlrec.pagezip import PageZipError, decode_page_zip_frame, _decode_field_descriptor
 
 
 def pagezip_frame(*, slots=(0x4000 | 130,), records=1, heap=None,
@@ -39,6 +39,11 @@ class PageZipFrameTests(unittest.TestCase):
             self.assertEqual(result["field_descriptor"]["field_count"], 2)
             self.assertIsNone(result["field_descriptor"]["trx_id_column"])
 
+    def test_decodes_large_fixed_and_variable_field_descriptors(self):
+        decoded = _decode_field_descriptor(bytes((0x80, 127, 126, 0)), leaf=True)
+        self.assertEqual(decoded['field_count'], 2)
+        self.assertEqual(decoded['fields'][0], {'kind': 'fixed', 'length': 63, 'not_null': True})
+        self.assertEqual(decoded['fields'][1], {'kind': 'variable', 'max_length': 0x7FFF, 'not_null': False})
     def test_rejects_wrong_fil_page_type(self):
         raw = bytearray(pagezip_frame())
         struct.pack_into(">H", raw, 24, 0x000E)
