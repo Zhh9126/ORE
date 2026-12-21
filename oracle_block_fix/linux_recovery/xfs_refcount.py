@@ -8,6 +8,8 @@ NULL_AGBLOCK = 0xFFFFFFFF
 REFCOUNT_CRC_OFFSET = 52
 REFCOUNT_HEADER_SIZE = 56
 AGF_UUID_OFFSET = 64
+AGF_RMAP_ROOT_OFFSET = 24
+AGF_RMAP_LEVEL_OFFSET = 32
 AGF_REFCOUNT_ROOT_OFFSET = 88
 AGF_REFCOUNT_LEVEL_OFFSET = 92
 AGF_CRC_OFFSET = 216
@@ -39,7 +41,12 @@ def parse_agf(raw, *, agno, expected_uuid, sector_size, expected_length=None):
     levels = struct.unpack_from(">I", raw, AGF_REFCOUNT_LEVEL_OFFSET)[0]
     if (root == NULL_AGBLOCK) != (levels == 0):
         raise RefcountError("XFS AGF refcount root/level pair is inconsistent")
-    return {"agno": agno, "length": length, "root": root, "levels": levels}
+    rmap_root = struct.unpack_from(">I", raw, AGF_RMAP_ROOT_OFFSET)[0]
+    rmap_levels = struct.unpack_from(">H", raw, AGF_RMAP_LEVEL_OFFSET)[0]
+    if rmap_levels > 64 or (rmap_levels and rmap_root in (0, NULL_AGBLOCK)):
+        raise RefcountError("XFS AGF rmap root/level pair is inconsistent")
+    return {"agno": agno, "length": length, "root": root, "levels": levels,
+            "rmap_root": rmap_root, "rmap_levels": rmap_levels}
 
 
 def walk_refcount_tree(read_ag_block, *, root, levels, agno, ag_length,
