@@ -179,6 +179,8 @@ def decode_page_zip_frame(raw: bytes, *, logical_page_size: int = 16384,
         offset = value & PAGE_ZIP_DIR_SLOT_MASK
         if offset < PAGE_ZIP_START_MIN or offset >= logical_page_size:
             raise PageZipError("dense directory record offset is outside logical page")
+        if index >= n_records and value & ~PAGE_ZIP_DIR_SLOT_MASK:
+            raise PageZipError("free-list dense-directory entry contains unsupported flags")
         slots.append({"offset": offset, "owned": bool(value & PAGE_ZIP_DIR_SLOT_OWNED),
                       "deleted": bool(value & PAGE_ZIP_DIR_SLOT_DEL), "raw": value})
     if len({item["offset"] for item in slots}) != len(slots):
