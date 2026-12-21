@@ -64,9 +64,10 @@ class PageZipFrameTests(unittest.TestCase):
         self.assertEqual(struct.unpack_from(">H", page, 128)[0], 112)
         self.assertEqual(struct.unpack_from(">H", page, 126)[0], 16)
         self.assertEqual(struct.unpack_from(">H", page, 97)[0], 130)
-        self.assertEqual(struct.unpack_from(">H", page, len(page) - 4)[0], 99)
-        self.assertEqual(struct.unpack_from(">H", page, len(page) - 6)[0], 130)
-        self.assertEqual(struct.unpack_from(">H", page, len(page) - 8)[0], 112)
+        self.assertEqual(struct.unpack_from(">H", page, len(page) - 10)[0], 99)
+        self.assertEqual(struct.unpack_from(">H", page, len(page) - 12)[0], 130)
+        self.assertEqual(struct.unpack_from(">H", page, len(page) - 14)[0], 112)
+        self.assertEqual(page[-8:], bytes(8))
 
     def test_rejects_wrong_fil_page_type(self):
         raw = bytearray(pagezip_frame())
