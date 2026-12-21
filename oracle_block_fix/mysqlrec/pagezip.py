@@ -374,5 +374,5 @@ def decode_page_zip_frame(raw: bytes, *, logical_page_size: int = 16384,
         "post_stream_bytes": modification_log,
         "modification_log_decoded": False,
         "record_stream_decoded": False,
-        "remaining_stage": "field-descriptor, record-bitstream, trx/roll-pointer and external-LOB reconstruction",
+        "remaining_stage": "clustered/internal record reconstruction, modification-log replay, SQL-row decoding and external-LOB binding",
     }
