@@ -328,7 +328,6 @@ def write_recovery_report(path, report):
     target.parent.mkdir(parents=True, exist_ok=True)
     temporary = target.with_name(target.name + ".tmp")
     created = False
-    created = False
     try:
         with temporary.open("x", encoding="utf-8") as stream:
             created = True
