@@ -38,11 +38,15 @@ FROM seq;
 docker exec ore-mysql mysql -uroot -pore-ci-root -e "FLUSH TABLES ore.zip_test FOR EXPORT"
 docker cp ore-mysql:/var/lib/mysql/ore/zip_test.ibd "$IMAGE"
 docker exec ore-mysql mysql -uroot -pore-ci-root -e "UNLOCK TABLES"
+PAYLOAD_INDEX_ID=$(docker exec ore-mysql mysql -N -uroot -pore-ci-root -e "SELECT INDEX_ID FROM INFORMATION_SCHEMA.INNODB_INDEXES WHERE NAME = 'payload_idx' AND TABLE_ID = (SELECT TABLE_ID FROM INFORMATION_SCHEMA.INNODB_TABLES WHERE NAME = 'ore/zip_test')")
+export PAYLOAD_INDEX_ID
 
 PYTHONPATH=oracle_block_fix python3 - <<'PY'
+import os
 from mysqlrec.innodb import InnoDBError, InnodbScanner
 
 scanner = InnodbScanner("ore-pagezip.ibd", page_size=8192)
+payload_index_id = int(os.environ["PAYLOAD_INDEX_ID"])
 candidates = scanner.index_pages()
 if not candidates:
     raise SystemExit("MySQL generated no compressed INDEX pages")
@@ -57,10 +61,11 @@ for page_number in candidates:
         continue
     if frame["field_descriptor_decoded"]:
         decoded.append(frame)
-        if frame["field_descriptor"].get("trx_id_column") is None:
+        if frame["index_id"] == payload_index_id and frame["page_level"] == 0:
             try:
                 page_result = scanner.view_page_zip_records(
-                    page_number, logical_page_size=16384)
+                    page_number, index_is_clustered=False,
+                    logical_page_size=16384)
             except InnoDBError as exc:
                 failures.append((page_number, str(exc)))
                 continue
