@@ -172,13 +172,14 @@ class NtfsVolume:
         size = self.geometry['record_size']
         return self.read_mft(record_number * size, size)
 
-    def recover(self, outdir, *, deleted_only=True, max_records=None, progress=None, cancelled=None, predicate=None, on_result=None):
+    def recover(self, outdir, *, deleted_only=True, max_records=None, progress=None, cancelled=None, predicate=None, on_result=None, report_path=None):
         return recover_mft(None, outdir, record_size=self.geometry['record_size'],
                            deleted_only=deleted_only, records=self.records(max_records),
                            volume_image=self.image, cluster_size=self.geometry['cluster_size'],
                            volume_offset=self.offset, volume_length=self.limit,
                            progress=progress, cancelled=cancelled, predicate=predicate, on_result=on_result,
-                           extension_record_loader=self._read_extension_record)
+                           extension_record_loader=self._read_extension_record,
+                           report_path=report_path)
 
 
 def main():
@@ -191,6 +192,7 @@ def main():
     parser.add_argument('--allow-mft-mirror', action='store_true')
     parser.add_argument('--allow-backup-boot', action='store_true')
     parser.add_argument('--max-records', type=int)
+    parser.add_argument('--report', help='write unified recovery acceptance JSON')
     parser.add_argument('--info-only', action='store_true')
     parser.add_argument('--list-only', action='store_true')
     args = parser.parse_args()
@@ -208,7 +210,7 @@ def main():
                                                max_records=args.max_records))
             else:
                 entries = volume.recover(args.outdir, deleted_only=not args.include_active,
-                                          max_records=args.max_records)
+                                          max_records=args.max_records, report_path=args.report)
             result['records'] = entries
             print(json.dumps(result, ensure_ascii=True, indent=2))
             return 1 if any(entry.get('error') for entry in entries) else 0

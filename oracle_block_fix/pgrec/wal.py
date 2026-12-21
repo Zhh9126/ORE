@@ -145,7 +145,7 @@ class WalReader:
     def parse(self) -> Dict[str, int]:
         return self._parse_pages(self._pages([self.path], strict=False))
 
-    def parse_segments(self, paths, *, verify_records=False) -> Dict[str, int]:
+    def parse_segments(self, paths, *, verify_records=False, verify_filenames=False) -> Dict[str, int]:
         """Parse ordered, complete segments on one timeline.
 
         Continuations survive file boundaries. Missing pages, mixed clusters,
@@ -160,10 +160,11 @@ class WalReader:
             return self._parse_pages(self._pages(paths, strict=True,
                                                   verify_filenames=verify_filenames),
                                      verify_records)
-        except (WalError, OSError, TypeError):
+        except (WalError, OSError, TypeError, ValueError):
             self.records.clear()
             self.fpis.clear()
             self.stats.clear()
+            self.warnings.clear()
             raise
 
     def _pages(self, paths, strict, verify_filenames=False):

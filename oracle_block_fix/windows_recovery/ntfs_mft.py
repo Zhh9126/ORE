@@ -44,7 +44,10 @@ def parse_record(raw, *, allow_nonresident=False, extension_records=None,
         raise NtfsError('invalid FILE record bounds')
     if struct.unpack_from('<Q', record, 32)[0]:
         raise NtfsError('extension record requires base/attribute-list resolution')
-    result = {'deleted': not bool(flags & 1), 'directory': bool(flags & 2), 'name': ''}
+    result = {'deleted': not bool(flags & 1), 'directory': bool(flags & 2), 'name': '',
+              'metadata': {'file_reference': struct.unpack_from('<I', record, 44)[0],
+                           'sequence_number': struct.unpack_from('<H', record, 16)[0],
+                           'standard_information': {}, 'file_names': []}}
     data = None
     stream = None
     attribute_list_value = None
@@ -64,9 +67,9 @@ def parse_record(raw, *, allow_nonresident=False, extension_records=None,
                     refs = parse_attribute_list(attribute_list_value)
                     supplied = dict(extension_records or {})
                     if extension_record_loader is not None:
-                        for ref in refs:
-                            number = ref['record_number']
-                            if number != struct.unpack_from('<I', record, 44)[0] and number not in supplied:
+                        base_number = struct.unpack_from('<I', record, 44)[0]
+                        for number in sorted({ref['record_number'] for ref in refs}):
+                            if number != base_number and number not in supplied:
                                 supplied[number] = extension_record_loader(number)
                     resolved = resolve_nonresident_data_stream(
                         record, extension_records=supplied)
@@ -108,6 +111,16 @@ def parse_record(raw, *, allow_nonresident=False, extension_records=None,
             if value_offset < 24 or value_offset + value_length > length:
                 raise NtfsError('invalid resident attribute value bounds')
             value = record[offset + value_offset:offset + value_offset + value_length]
+            if kind == 0x10:
+                if len(value) < 36:
+                    raise NtfsError('truncated STANDARD_INFORMATION attribute')
+                result['metadata']['standard_information'] = {
+                    'created_filetime': struct.unpack_from('<Q', value, 0)[0],
+                    'modified_filetime': struct.unpack_from('<Q', value, 8)[0],
+                    'mft_changed_filetime': struct.unpack_from('<Q', value, 16)[0],
+                    'accessed_filetime': struct.unpack_from('<Q', value, 24)[0],
+                    'file_attributes': struct.unpack_from('<I', value, 32)[0],
+                }
             if kind == 0x30:
                 if len(value) < 66 or 66 + value[64] * 2 > len(value):
                     raise NtfsError('invalid FILE_NAME attribute')
@@ -116,6 +129,17 @@ def parse_record(raw, *, allow_nonresident=False, extension_records=None,
                 except UnicodeDecodeError as exc:
                     raise NtfsError('invalid UTF-16 filename') from exc
                 names.append((0 if value[65] in (1, 3) else 1, name))
+                result['metadata']['file_names'].append({
+                    'name': name, 'namespace': value[65],
+                    'parent_reference': struct.unpack_from('<Q', value, 0)[0],
+                    'created_filetime': struct.unpack_from('<Q', value, 8)[0],
+                    'modified_filetime': struct.unpack_from('<Q', value, 16)[0],
+                    'mft_changed_filetime': struct.unpack_from('<Q', value, 24)[0],
+                    'accessed_filetime': struct.unpack_from('<Q', value, 32)[0],
+                    'allocated_size': struct.unpack_from('<Q', value, 40)[0],
+                    'real_size': struct.unpack_from('<Q', value, 48)[0],
+                    'file_attributes': struct.unpack_from('<I', value, 56)[0],
+                })
             if kind == 0x20:
                 if attribute_list_value is not None:
                     raise NtfsError('multiple ATTRIBUTE_LIST attributes are ambiguous')
@@ -131,7 +155,7 @@ def parse_record(raw, *, allow_nonresident=False, extension_records=None,
 def recover_mft(source, outdir, *, record_size=1024, deleted_only=True,
                 volume_image=None, cluster_size=None, volume_offset=0, volume_length=None,
                 records=None, progress=None, cancelled=None, predicate=None, on_result=None,
-                extension_records=None, extension_record_loader=None):
+                extension_records=None, extension_record_loader=None, report_path=None):
     """Export supported unnamed streams with generated, collision-safe names."""
     if (not isinstance(record_size, int) or record_size < 512 or
             record_size > 65536 or record_size % 512):
@@ -183,12 +207,23 @@ def recover_mft(source, outdir, *, record_size=1024, deleted_only=True,
                     from disk_recovery.integrity import write_verified
                     integrity = write_verified(target, payload)
                     size = len(payload)
-                entry.update(recovered=True, output=str(target), size=size, **integrity)
+                stream_metadata = ({'segments': mapping.get('segments', 1),
+                                    'sparse_runs': sum(1 for run in mapping.get('runs', []) if run[1] is None),
+                                    'allocated_runs': sum(1 for run in mapping.get('runs', []) if run[1] is not None),
+                                    'initialized_bytes': mapping.get('initialized', size)}
+                                   if mapping is not None else {})
+                entry.update(recovered=True, output=str(target), size=size,
+                             stream_metadata=stream_metadata, **integrity)
             except (ValueError, OSError) as exc:
                 entry['error'] = str(exc)
             results.append(entry)
             if on_result is not None:
                 on_result(entry)
+    if report_path:
+        from disk_recovery.recovery_report import build_recovery_report, write_recovery_report
+        report = build_recovery_report("ntfs", volume_image or source or "MFT stream",
+                                       results, records_seen=index)
+        write_recovery_report(report_path, report)
     return results
 
 
@@ -202,11 +237,13 @@ def main():
     parser.add_argument('--cluster-size', type=int, help='known source cluster size in bytes')
     parser.add_argument('--volume-offset', type=int, default=0)
     parser.add_argument('--volume-length', type=int)
+    parser.add_argument('--report', help='write unified recovery acceptance JSON')
     args = parser.parse_args()
     results = recover_mft(args.mft, args.outdir, record_size=args.record_size,
                           deleted_only=not args.include_active,
                           volume_image=args.volume_image, cluster_size=args.cluster_size,
-                          volume_offset=args.volume_offset, volume_length=args.volume_length)
+                          volume_offset=args.volume_offset, volume_length=args.volume_length,
+                          report_path=args.report)
     print(json.dumps(results, ensure_ascii=True, indent=2))
     return 1 if any(item['error'] for item in results) else 0
 

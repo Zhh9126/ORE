@@ -330,14 +330,20 @@ class XfsUndelete:
         capacity = (end - base - 4) // 16  # 8-byte key plus 8-byte pointer
         if not 1 <= level <= 64 or not 1 <= count <= capacity:
             raise ValueError("invalid XFS B-tree root level or count")
+        keys = [_be64(raw, base + 4 + index * 8) for index in range(count)]
+        if any(keys[index] >= keys[index + 1] for index in range(len(keys) - 1)):
+            raise ValueError("XFS B-tree root keys are not strictly increasing")
         pointers = base + 4 + capacity * 8
         seen = set()
         sibling_blocks = {}
         result = []
         for index in range(count):
             pointer = _be64(raw, pointers + index * 8)
-            result += self._read_bmbt_child(pointer, level - 1, seen,
-                                             expected_owner, sibling_blocks)
+            child = self._read_bmbt_child(pointer, level - 1, seen,
+                                          expected_owner, sibling_blocks)
+            if child and min(item[0] for item in child) != keys[index]:
+                raise ValueError("XFS B-tree root separator key does not match child")
+            result += child
         nullfsblock = (1 << 64) - 1
         for tree_level, blocks in sibling_blocks.items():
             for index, (block, left, right) in enumerate(blocks):
@@ -394,20 +400,33 @@ class XfsUndelete:
             raise ValueError("invalid XFS B-tree level or record count")
         if level == 0:
             result = []
+            previous_end = 0
             for index in range(count):
                 offset = header + index * 16
                 logical, block, length, flag = decode_bmbt_rec(blk[offset:offset + 16])
                 if not length:
                     raise ValueError("zero-length XFS B-tree extent")
+                if logical < previous_end:
+                    raise ValueError("XFS B-tree leaf extents overlap or are out of order")
+                previous_end = logical + length
                 if not flag:
                     result.append((logical, block, length))
             return result
+        keys = [_be64(blk, header + index * 8) for index in range(count)]
+        if any(keys[index] >= keys[index + 1] for index in range(len(keys) - 1)):
+            raise ValueError("XFS B-tree internal keys are not strictly increasing")
         pointers = header + capacity * 8
         seen = seen if seen is not None else set()
         result = []
         for index in range(count):
-            result += self._read_bmbt_child(_be64(blk, pointers + index * 8),
-                                             level - 1, seen, expected_owner, sibling_blocks)
+            pointer = _be64(blk, pointers + index * 8)
+            if pointer in (0, (1 << 64) - 1):
+                raise ValueError("XFS B-tree contains an invalid child pointer")
+            child_extents = self._read_bmbt_child(
+                pointer, level - 1, seen, expected_owner, sibling_blocks)
+            if child_extents and min(item[0] for item in child_extents) != keys[index]:
+                raise ValueError("XFS B-tree separator key does not match child extent")
+            result += child_extents
         return result
 
     def inode_extents(self, ino: XfsInode,
@@ -570,8 +589,8 @@ class XfsUndelete:
         return list(latest.values())
 
     # ---------------------------------------------------------------- scan
-    def scan(self, outdir: str, progress: Optional[callable] = None
-             ) -> List[Dict[str, object]]:
+    def scan(self, outdir: str, progress: Optional[callable] = None,
+             report_path: Optional[str] = None) -> List[Dict[str, object]]:
         """Recover files into outdir.
 
         1. live regular files (mode!=0, nlink>0, size>0) from their
@@ -611,7 +630,8 @@ class XfsUndelete:
             name = out / ("rec_%d.bin" % (ino.ino or ino.offset))
             try:
                 data = self.read_file_data(ino)
-                name.write_bytes(data)
+                from disk_recovery.integrity import write_verified
+                integrity = write_verified(name, data)
                 ok, err = True, ""
             except Exception as e:  # noqa: BLE001 - keep scanning
                 ok, err = False, str(e)
@@ -624,10 +644,12 @@ class XfsUndelete:
                 "output": str(name) if ok else "",
                 "error": err,
                 "source": "disk",
+                **(integrity if ok else {}),
             })
 
         # deleted: log images whose current on-disk inode is freed
-        for lino in self.scan_log():
+        log_inodes = self.scan_log()
+        for lino in log_inodes:
             if lino.size <= 0 or lino.ino == 0:
                 continue
             if lino.ino not in freed_inos:
@@ -639,7 +661,8 @@ class XfsUndelete:
                 # freed extents may be zeroed/overwritten; a file whose
                 # content came back all-zero carries no information
                 if data and not all(c == 0 for c in data):
-                    name.write_bytes(data)
+                    from disk_recovery.integrity import write_verified
+                    integrity = write_verified(name, data)
                     ok, err = True, ""
                 else:
                     ok, err = False, "data blocks overwritten/zeroed"
@@ -654,5 +677,12 @@ class XfsUndelete:
                 "output": str(name) if ok else "",
                 "error": err,
                 "source": "log",
+                **(integrity if ok else {}),
             })
+        if report_path:
+            from disk_recovery.recovery_report import build_recovery_report, write_recovery_report
+            write_recovery_report(
+                report_path,
+                build_recovery_report("xfs", self.path, results,
+                                      records_seen=len(disk) + len(log_inodes)))
         return results
