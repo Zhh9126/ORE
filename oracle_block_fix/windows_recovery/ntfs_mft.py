@@ -155,7 +155,7 @@ def parse_record(raw, *, allow_nonresident=False, extension_records=None,
 def recover_mft(source, outdir, *, record_size=1024, deleted_only=True,
                 volume_image=None, cluster_size=None, volume_offset=0, volume_length=None,
                 records=None, progress=None, cancelled=None, predicate=None, on_result=None,
-                extension_records=None, extension_record_loader=None):
+                extension_records=None, extension_record_loader=None, report_path=None):
     """Export supported unnamed streams with generated, collision-safe names."""
     if (not isinstance(record_size, int) or record_size < 512 or
             record_size > 65536 or record_size % 512):
@@ -207,12 +207,23 @@ def recover_mft(source, outdir, *, record_size=1024, deleted_only=True,
                     from disk_recovery.integrity import write_verified
                     integrity = write_verified(target, payload)
                     size = len(payload)
-                entry.update(recovered=True, output=str(target), size=size, **integrity)
+                stream_metadata = ({'segments': mapping.get('segments', 1),
+                                    'sparse_runs': sum(1 for run in mapping.get('runs', []) if run[1] is None),
+                                    'allocated_runs': sum(1 for run in mapping.get('runs', []) if run[1] is not None),
+                                    'initialized_bytes': mapping.get('initialized', size)}
+                                   if mapping is not None else {})
+                entry.update(recovered=True, output=str(target), size=size,
+                             stream_metadata=stream_metadata, **integrity)
             except (ValueError, OSError) as exc:
                 entry['error'] = str(exc)
             results.append(entry)
             if on_result is not None:
                 on_result(entry)
+    if report_path:
+        from disk_recovery.recovery_report import build_recovery_report, write_recovery_report
+        report = build_recovery_report("ntfs", volume_image or source or "MFT stream",
+                                       results, records_seen=index)
+        write_recovery_report(report_path, report)
     return results
 
 
@@ -226,11 +237,13 @@ def main():
     parser.add_argument('--cluster-size', type=int, help='known source cluster size in bytes')
     parser.add_argument('--volume-offset', type=int, default=0)
     parser.add_argument('--volume-length', type=int)
+    parser.add_argument('--report', help='write unified recovery acceptance JSON')
     args = parser.parse_args()
     results = recover_mft(args.mft, args.outdir, record_size=args.record_size,
                           deleted_only=not args.include_active,
                           volume_image=args.volume_image, cluster_size=args.cluster_size,
-                          volume_offset=args.volume_offset, volume_length=args.volume_length)
+                          volume_offset=args.volume_offset, volume_length=args.volume_length,
+                          report_path=args.report)
     print(json.dumps(results, ensure_ascii=True, indent=2))
     return 1 if any(item['error'] for item in results) else 0
 
