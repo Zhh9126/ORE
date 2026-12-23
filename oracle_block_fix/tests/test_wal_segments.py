@@ -90,7 +90,7 @@ class SegmentTests(unittest.TestCase):
         with self.assertRaises(WalError):
             WalReader('unused').parse_segments([])
 
-    def test_verified_cross_segment_and_corruption(self):
+    def verified_pair(self):
         from pgrec.wal_integrity import crc32c
         first, second, raw = self.pair()
         offset = SIZE - BLOCKSZ + 24
@@ -102,6 +102,10 @@ class SegmentTests(unittest.TestCase):
         struct.pack_into("<I", raw, 20, crc32c(raw[24:], raw[:20]))
         first[-16:] = raw[:16]
         second[40:56] = raw[16:]
+        return first, second
+
+    def test_verified_cross_segment_and_corruption(self):
+        first, second = self.verified_pair()
         paths = [self.save("a", first), self.save("b", second)]
         reader = WalReader(paths[0])
         reader.parse_segments(paths, verify_records=True)
@@ -113,6 +117,41 @@ class SegmentTests(unittest.TestCase):
         self.assertEqual(reader.records, [])
         self.assertEqual(reader.fpis, [])
         self.assertEqual(reader.stats, {})
+
+    def test_manifest_chain(self):
+        from hashlib import sha256
+        from pgrec.wal import WalManifestError
+
+        pair = self.verified_pair()
+        paths = [self.save(f"0000000100000000{i:08X}", data)
+                 for i, data in enumerate(pair)]
+        hashes = [sha256(data).hexdigest() for data in pair]
+        spec = dict(system_id=42, timeline=1, start=0, stop=2*SIZE,
+                    segment_size=SIZE, sha256=hashes)
+        reader = WalReader(paths[0])
+        for change, code in [
+            (dict(system_id=43), "wal_identity_mismatch"),
+            (dict(timeline=2), "wal_identity_mismatch"),
+            (dict(start=SIZE, stop=3*SIZE), "wal_identity_mismatch"),
+            (dict(stop=SIZE), "wal_coverage"),
+            (dict(start=1), "invalid_wal_range"),
+            (dict(sha256=hashes[:1]), "wal_coverage"),
+            (dict(sha256=["?", hashes[1]]), "invalid_wal_digest"),
+            (dict(sha256=[hashes[0], "0"*64]), "wal_digest_mismatch"),
+        ]:
+            with self.subTest(change=change):
+                reader.parse_manifest(paths, **spec)
+                self.assertEqual(len(reader.records), 2)
+                with self.assertRaises(WalManifestError) as err:
+                    reader.parse_manifest(paths, **{**spec, **change})
+                self.assertEqual(err.exception.code, code)
+                self.assertFalse(reader.records or reader.stats or reader.fpis)
+        pair[1][-1] ^= 1
+        Path(paths[1]).write_bytes(pair[1])
+        with self.assertRaises(WalManifestError) as err:
+            reader.parse_manifest(paths, **spec)
+        self.assertEqual(err.exception.index, 1)
+        self.assertFalse(reader.records)
 
     def test_strict_filename_identity_is_checked_across_segments(self):
         first, second, _ = self.pair()
