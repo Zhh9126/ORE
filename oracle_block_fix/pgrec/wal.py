@@ -16,6 +16,8 @@ anyway for recovery use).
 """
 from __future__ import annotations
 
+import hashlib
+import re
 import os
 import struct
 from typing import Any, Dict, List, Optional
@@ -117,6 +119,13 @@ class WalError(Exception):
     pass
 
 
+class WalManifestError(WalError):
+    def __init__(self, code, index=None):
+        self.code = code
+        self.index = index
+        super().__init__(code if index is None else f"{code} at segment {index}")
+
+
 class WalRecord:
     __slots__ = ("lsn", "xid", "rmid", "info", "op", "blocks", "main_data")
 
@@ -167,10 +176,45 @@ class WalReader:
             self.warnings.clear()
             raise
 
-    def _pages(self, paths, strict, verify_filenames=False):
+    def parse_manifest(self, paths, *, system_id, timeline, start, stop,
+                       segment_size, sha256):
+        """Bind strict WAL parsing to trusted, ordered full-segment evidence."""
+        try:
+            if (any(type(x) is not int for x in
+                    (system_id, timeline, start, stop, segment_size))
+                    or not 0 < system_id < 2**64 or not 0 < timeline < 2**32
+                    or not 2**20 <= segment_size <= 2**30
+                    or segment_size & (segment_size - 1)
+                    or not 0 <= start < stop <= 2**64
+                    or start % segment_size or stop % segment_size):
+                raise WalManifestError("invalid_wal_range")
+            count = (stop - start) // segment_size
+            if (not isinstance(paths, (list, tuple))
+                    or not isinstance(sha256, (list, tuple))
+                    or len(paths) != count or len(sha256) != count):
+                raise WalManifestError("wal_coverage")
+            paths, hashes = tuple(paths), tuple(sha256)
+            for i, digest in enumerate(hashes):
+                if not isinstance(digest, str) or not re.fullmatch("[0-9a-fA-F]{64}", digest):
+                    raise WalManifestError("invalid_wal_digest", i)
+            manifest = (system_id, timeline, start, segment_size, hashes)
+            pages = self._pages(paths, True, True, manifest)
+            return self._parse_pages(pages, verify_records=True)
+        except Exception:
+            self.records.clear()
+            self.fpis.clear()
+            self.stats.clear()
+            self.warnings.clear()
+            self.kes = False
+            raise
+
+    def _pages(self, paths, strict, verify_filenames=False, manifest=None):
         identity = None
         expected = None
-        for path in paths:
+        for index, path in enumerate(paths):
+            if manifest is not None:
+                sid, tli, start, size, hashes = manifest
+                digest = hashlib.sha256()
             if os.fspath(path).endswith(".lz4"):
                 raise WalError("lz4 archive: decompress first (gzip/lz4 tool)")
             with open(path, "rb") as fh:
@@ -205,6 +249,10 @@ class WalReader:
                                 raise WalError("invalid WAL segment dimensions")
                             if system_id == 0:
                                 raise WalError("invalid zero WAL system identifier")
+                            if manifest is not None and (
+                                    system_id != sid or timeline != tli or
+                                    segment_size != size or address != start + index * size):
+                                raise WalManifestError("wal_identity_mismatch", index)
                             if verify_filenames:
                                 try:
                                     validate_segment_filename(path, timeline,
@@ -221,11 +269,15 @@ class WalReader:
                             raise WalError("WAL segment exceeds declared size")
                         expected = address + BLOCKSZ
                     count += BLOCKSZ
+                    if manifest is not None:
+                        digest.update(page)
                     yield page
                 if strict and count == 0:
                     raise WalError("empty WAL segment")
                 if strict and count != segment_size:
                     raise WalError("incomplete WAL segment")
+                if manifest is not None and digest.hexdigest() != hashes[index].lower():
+                    raise WalManifestError("wal_digest_mismatch", index)
 
     def _parse_pages(self, pages, verify_records=False) -> Dict[str, int]:
         self.records.clear()
