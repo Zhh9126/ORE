@@ -45,10 +45,12 @@ def normalize_profile(profile):
             result[key] = value.strip().lower()
         else:
             result[key] = value.strip()
+    if result["endian"] not in ("little", "big"):
+        raise CompatibilityError("endian must be little or big")
     return result
 
 
-def _version_relation(source, target):
+def _version_relation(source, target, engine):
     if source == target:
         return "exact"
     def parts(value):
@@ -59,7 +61,17 @@ def _version_relation(source, target):
     left, right = parts(source), parts(target)
     if left is None or right is None:
         return "unclassified"
-    if left[0] == right[0]:
+    if engine == "postgresql":
+        if any(len(v) != (3 if v[0] < 10 else 2) for v in (left, right)):
+            return "unclassified"
+        major = lambda v: v[:2] if v[0] < 10 else v[:1]
+    elif engine == "mysql":
+        if any(len(v) != 3 for v in (left, right)):
+            return "unclassified"
+        major = lambda v: v[:2]
+    else:
+        return "unclassified"
+    if major(left) == major(right):
         return "same_major_different_minor"
     return "major_changed"
 
@@ -108,18 +120,32 @@ def evaluate_compatibility(source, target, rules=()):
             "direct_file_reuse_allowed": False,
             "source": deepcopy(src), "target": deepcopy(dst),
             "differences": differences,
-            "version_relation": _version_relation(src["version"], dst["version"]),
+            "version_relation": (_version_relation(src["version"], dst["version"], src["engine"])
+                             if src["engine"] == dst["engine"] else "different_engine"),
             "reason": "no exact source/target rule with vendor evidence",
             "safe_alternatives": ["vendor_tool_restore", "logical_export_import"],
         }
     rule = matched[0]
     action = rule["action"]
+    if action == "direct_file_reuse":
+        blockers = []
+        if src["engine"] != dst["engine"]:
+            blockers.append("different_engine")
+        if any(p[k] is None for p in (src, dst) for k in ("os_release", "filesystem")):
+            blockers.append("incomplete_platform_profile")
+        if src["engine"] == dst["engine"] == "postgresql" and _version_relation(src["version"], dst["version"], "postgresql") == "major_changed":
+            blockers.append("postgresql_major_changed")
+        if blockers:
+            return {"decision": "denied_unsafe_profile", "action": "unsupported",
+                    "direct_file_reuse_allowed": False, "differences": differences,
+                    "blockers": blockers, "safe_alternatives": ["vendor_tool_restore", "logical_export_import"]}
     return {
         "decision": "approved_by_explicit_rule" if action != "unsupported" else "denied_by_rule",
         "action": action, "direct_file_reuse_allowed": action == "direct_file_reuse",
         "source": deepcopy(src), "target": deepcopy(dst),
         "differences": differences,
-        "version_relation": _version_relation(src["version"], dst["version"]),
+        "version_relation": (_version_relation(src["version"], dst["version"], src["engine"])
+                             if src["engine"] == dst["engine"] else "different_engine"),
         "evidence": {"vendor_reference": rule["vendor_reference"],
                      "test_reference": rule["test_reference"]},
         "note": rule["note"],
@@ -131,7 +157,8 @@ def compare_profiles(source, target):
     """Classify version, OS, CPU, endian, page-size and storage differences."""
     src, dst = normalize_profile(source), normalize_profile(target)
     return {
-        "version_relation": _version_relation(src["version"], dst["version"]),
+        "version_relation": (_version_relation(src["version"], dst["version"], src["engine"])
+                             if src["engine"] == dst["engine"] else "different_engine"),
         "changed_dimensions": _profile_differences(src, dst),
         "same_database_engine": src["engine"] == dst["engine"],
         "same_os": src["os"] == dst["os"] and src["os_release"] == dst["os_release"],
