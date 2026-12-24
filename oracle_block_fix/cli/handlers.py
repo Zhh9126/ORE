@@ -2189,9 +2189,12 @@ def cmd_myrecover(args) -> int:
                       ("COLS", "PK", "PAGESIZE", "DB", "TABLE", "OUT", "FORMAT",
                        "DICTDIR", "SDIDIR", "INCLUDE_DELETED", "RECOVER_DELETED",
                        "RECOVER_CORRUPT", "BLOB", "INDEX_ID", "ROWS_PER_TXN",
-                       "CHARSET", "VERSION", "STRUCT", "PAGEZIP", "SPACE_ID", "START_PAGE", "STOP_PAGE", "LEAF_MANIFEST"))
+                       "CHARSET", "VERSION", "STRUCT", "PAGEZIP", "SPACE_ID", "START_PAGE", "STOP_PAGE", "LEAF_MANIFEST", "LOB_DIR"))
     try:
         ps = int(kw.get("PAGESIZE", "0") or 0)
+        lob_dir = kw.get("LOB_DIR")
+        if "LOB_DIR" in kw and (not lob_dir or kw.get("PAGEZIP") != "1" or kw.get("BLOB") != "1"):
+            raise ValueError("LOB_DIR requires PAGEZIP=1 BLOB=1 and a new directory")
         if ("START_PAGE" in kw or "STOP_PAGE" in kw or "LEAF_MANIFEST" in kw) and "PAGEZIP" not in kw:
             raise ValueError("page intervals require PAGEZIP=1")
         if "PAGEZIP" in kw:
@@ -2220,7 +2223,7 @@ def cmd_myrecover(args) -> int:
                         int(kw.get("PK", "1")), kw.get("RECOVER_DELETED") == "1",
                         kw.get("BLOB") == "1", start_page=int(kw.get("START_PAGE", 0)),
                         stop_page=int(kw["STOP_PAGE"]) if "STOP_PAGE" in kw else None, stats=stats,
-                        manifest=manifest, text_codec=codec):
+                        manifest=manifest, text_codec=codec, lob_dir=lob_dir):
                     print(json.dumps(item, default=lambda x: x.hex() if isinstance(x, bytes) else str(x)))
                     if "error" in item:
                         bad += 1

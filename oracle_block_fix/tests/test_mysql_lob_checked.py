@@ -143,6 +143,27 @@ class CheckedLobReaderTests(unittest.TestCase):
             self.assertEqual(last["hex"],b"end".hex())
             self.assertEqual(last["fragment_offset"],368)
 
+    def test_shared_data_invalidates_both_claims(self):
+        import zlib
+        from mysqlrec.lob import PartialZlobError
+        root,page,ref = self.shared()
+        data = bytearray(1024)
+        data[25] = 26
+        packed = zlib.compress(b"one")
+        data[49:49+len(packed)] = packed
+        for off,n in ((4,7),(12,0xffffffff),(39,len(packed))):
+            struct.pack_into(">I",data,off,n)
+        for off in (184,250):
+            struct.pack_into(">IHIII",root,off,7,65535,3,len(packed),1)
+        with self.assertRaises(PartialZlobError) as caught:
+            read_lob_checked(Scanner({5:root,6:page,7:data}),
+                             struct.pack(">IIIQ",0,5,1,9),1024,zip_space=0)
+        first,second,last = caught.exception.pieces
+        for claim in (first,second):
+            self.assertIn("gap",claim)
+            self.assertNotIn("hex",claim)
+        self.assertEqual(last["hex"],b"end".hex())
+
     def test_alias(self):
         root,page,ref = self.shared()
         struct.pack_into(">HH",page,1012,200,4)

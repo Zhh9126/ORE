@@ -596,7 +596,7 @@ class InnodbScanner:
     def iter_zip_evidence(self, index_id, space_id, cols, pk_count=1,
                           include_deleted=False, resolve_external=False, *,
                           start_page=0, stop_page=None, stats=None,
-                          manifest=None, text_codec=None):
+                          manifest=None, text_codec=None, lob_dir=None):
         """Yield JSON-ready evidence for a complete single-space compressed file.
 
         Optional manifest lob_pages is exhaustive for accessed external pages.
@@ -605,6 +605,10 @@ class InnodbScanner:
         logical header and digest). Intervals apply to logical leaves only.
         verified_lob_pages counts distinct digest matches, not decoded values.
         """
+        if lob_dir is not None:
+            import os
+            os.mkdir(lob_dir, 0o700)
+
         if (not 0 < index_id < 2**64 or not 0 <= space_id < 2**32
                 or self.page_size not in (1024, 2048, 4096, 8192)
                 or not 0 < pk_count <= len(cols) or any(c.nullable for c in cols[:pk_count])
@@ -754,6 +758,16 @@ class InnodbScanner:
                                     stats[metric] = stats.get(metric, 0) + part["length"]
                             counter = "lob_failed"
                         stats[counter] = stats.get(counter, 0) + 1
+                        for piece in info.get("pieces", ()):
+                            if "gap" in piece:
+                                for target in piece["pages"] or [piece["start_page"]]:
+                                    retry = stats.setdefault("zlob_retry", {}).setdefault(str(target), [])
+                                    retry.append(dict(leaf=row["page"], record=row["offset"],
+                                                      group=info["group"], fragment=piece["fragment"],
+                                                      range=[piece["offset"], piece["offset"] + piece["length"]]))
+                        if lob_dir is not None:
+                            stem = f'{row["page"]}-{row["offset"]}-{len(row["lobs"])}'
+                            info["exports"] = _export_zip_lob(lob_dir, stem, item)
                         row["lobs"].append(info)
                 try:
                     values = _zip_values(rec, desc, cols, pk_count, text_codec,
@@ -1263,3 +1277,38 @@ def page_report(pg: bytes, page_size: int = 0) -> Dict[str, Any]:
                 struct.unpack_from(">H", pg, F_PAGE_LEVEL)[0]
                 if ptype == FIL_PAGE_INDEX else -1),
             "stored": stored, "calc": calc, "reason": reason}
+
+def _export_zip_lob(directory, stem, item):
+    """Write independent contiguous runs. Never fill gaps or publish torn files."""
+    import os
+    import hashlib
+    exports = []
+
+    def emit(offset, data, suffix):
+        name = f"{stem}-{offset}.{suffix}"
+        path = os.path.join(directory, name)
+        with open(path + ".tmp", "xb") as stream:
+            stream.write(data)
+        os.link(path + ".tmp", path)
+        os.unlink(path + ".tmp")
+        exports.append(dict(file=name, offset=offset, length=len(data),
+                            sha256=hashlib.sha256(data).hexdigest()))
+
+    if "value" in item:
+        emit(0, item["value"], "bin")
+    else:
+        start = 0
+        run = bytearray(item["prefix"])
+        for piece in item.get("pieces", ()):
+            if piece["offset"] != start + len(run):
+                raise ValueError("noncontiguous ZLOB map")
+            if "gap" in piece:
+                if run:
+                    emit(start, run, "part")
+                run.clear()
+                start = piece["offset"] + piece["length"]
+            else:
+                run.extend(bytes.fromhex(piece["hex"]))
+        if run:
+            emit(start, run, "part")
+    return exports
