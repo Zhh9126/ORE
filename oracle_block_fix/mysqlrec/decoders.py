@@ -46,7 +46,7 @@ def decimal_storage_size(precision: int, scale: int) -> int:
     return intg0 * 4 + _DIG2BYTES[intg0x] + frac0 * 4 + _DIG2BYTES[frac0x]
 
 
-def decode_decimal(raw: bytes, precision: int, scale: int) -> str:
+def decode_decimal(raw: bytes, precision: int, scale: int, *, strict: bool = False) -> str:
     """Decode a MySQL packed-binary DECIMAL to its string form.
 
     Distilled from ibd2sql B2DECIMAL: negative numbers carry sign-bit 0 and
@@ -54,6 +54,9 @@ def decode_decimal(raw: bytes, precision: int, scale: int) -> str:
     when negative, stripping the sign bit from byte 0, then reading each
     9-digit group as an unsigned big-endian integer.  The old code read the
     complemented bytes directly (101-d per digit) which mishandled negatives."""
+    if strict and (not 0 <= scale <= min(precision, 30) or not 1 <= precision <= 65
+                   or len(raw) != decimal_storage_size(precision, scale)):
+        raise ValueError("invalid DECIMAL layout")
     if not raw:
         return "0"
     negative = not (raw[0] & 0x80)
@@ -65,26 +68,29 @@ def decode_decimal(raw: bytes, precision: int, scale: int) -> str:
     frac0, frac0x = divmod(max(scale, 0), 9)
     pos = 0
 
-    def chunk(nb: int) -> int:
+    def chunk(width: int) -> int:
         nonlocal pos
+        nb = _DIG2BYTES[width]
         v = int.from_bytes(raw[pos:pos + nb], "big")
+        if strict and v >= 10**width:
+            raise ValueError("invalid DECIMAL digit group")
         pos += nb
         return v
 
     digits = ""
     if intg0x:
-        digits += str(chunk(_DIG2BYTES[intg0x])).zfill(intg0x)
+        digits += str(chunk(intg0x)).zfill(intg0x)
     for _ in range(intg0):
-        digits += str(chunk(4)).zfill(9)
+        digits += str(chunk(9)).zfill(9)
     fdig = ""
     for _ in range(frac0):
-        fdig += str(chunk(4)).zfill(9)
+        fdig += str(chunk(9)).zfill(9)
     if frac0x:
-        fdig += str(chunk(_DIG2BYTES[frac0x])).zfill(frac0x)
+        fdig += str(chunk(frac0x)).zfill(frac0x)
     int_part = digits.lstrip("0") or "0"
     sign = "-" if negative else ""
     if scale:
-        frac = fdig.rstrip("0")
+        frac = fdig if strict else fdig.rstrip("0")
         return "%s%s.%s" % (sign, int_part, frac) if frac else "%s%s" % (sign, int_part)
     return "%s%s" % (sign, int_part)
 
@@ -92,60 +98,47 @@ def decode_decimal(raw: bytes, precision: int, scale: int) -> str:
 # ---------------------------------------------------------------------------
 # temporal types
 # ---------------------------------------------------------------------------
-def decode_date(raw: bytes) -> Optional[str]:
+def decode_date(raw: bytes, *, strict: bool = False) -> Optional[str]:
     if len(raw) < 3:
         return None
     v = int.from_bytes(raw[:3], "big")
+    if strict and not (v & 0x800000):
+        raise ValueError("invalid DATE sign")
     if not (v & 0x800000):
         return None
     v &= 0x7FFFFF
     year, month, day = v >> 9, (v >> 5) & 15, v & 31
-    if not (year and month and day):
+    if strict and (year > 9999 or month > 12):
+        raise ValueError("invalid DATE fields")
+    if not strict and not (year and month and day):
         return None
     return "%04d-%02d-%02d" % (year, month, day)
 
 
-def _frac_str(frac: int, fsp: int) -> str:
-    """Render the fractional-seconds as a fixed-width fsp-digit string.
-
-    MySQL stores the fsp as a big-endian integer in (fsp+1)//2 bytes; ibd2sql
-    renders it as ``str(frac).zfill(fsp)[:fsp]`` - i.e. take the first fsp
-    digits, NOT frac % 10**fsp.  0.789 (TIME(3)) stores as 0x1ED2=7890 and
-    renders "789"."""
+def _frac_str(frac: int, fsp: int, strict: bool = False) -> str:
+    """Odd precisions store one additional trailing decimal zero."""
+    if strict and (not 0 <= fsp <= 6 or frac >= 10**(fsp + fsp % 2)
+                   or (fsp % 2 and frac % 10)):
+        raise ValueError("invalid fractional seconds")
     if not fsp:
         return ""
-    return "." + str(frac).zfill(fsp)[:fsp]
+    return "." + str(frac // 10 if fsp % 2 else frac).zfill(fsp)
 
 
-def decode_time2(raw: bytes, fsp: int = 0) -> Optional[str]:
-    """5.6+ TIME(1-6) - 3-byte signed bitfield + optional fsp.
-
-    Bitfield (distilled from ibd2sql B2TIME): sign in top bit, hour in bits
-    12-22, minute in bits 6-11, second in bits 0-5.  Negative values use the
-    1's-complement form (2047-hour, 63-minute, 63-second).  The old code used
-    the legacy HHMMSS integer decode which is wrong for 5.6+ TIME2."""
-    if len(raw) < 3:
+def decode_time2(raw: bytes, fsp: int = 0, *, strict: bool = False) -> Optional[str]:
+    """Remove the TIME2 bias before separating signed magnitude and fraction."""
+    if strict and (not 0 <= fsp <= 6 or len(raw) != 3 + (fsp+1)//2):
+        raise ValueError("invalid temporal layout")
+    n = (fsp + 1) // 2
+    if len(raw) < 3 + n:
         return None
-    t = int.from_bytes(raw[:3], "big") - 0x800000     # ibd2sql B2INT3 (bit23=sign, 1=positive)
-    n = (fsp + 1) // 2 if fsp else 0
-    frac = int.from_bytes(raw[3:3 + n], "big") if n and len(raw) >= 3 + n else 0
-    if t < 0:
-        neg = "-"
-        hour = 2047 - ((t & 0x7FF000) >> 12)
-        minute = 63 - ((t & 0xFC0) >> 6)
-        second = 63 - (t & 0x3F)
-        if fsp and frac:
-            frac = (1 << ((fsp + 1) // 2 * 8)) - frac
-        elif fsp:
-            second += 1
-            frac = 0
-    else:
-        neg = ""
-        hour = (t & 0x7FF000) >> 12
-        minute = (t & 0xFC0) >> 6
-        second = t & 0x3F
-    out = "%s%02d:%02d:%02d" % (neg, hour, minute, second)
-    return out + _frac_str(frac, fsp) if fsp else out
+    packed = int.from_bytes(raw[:3+n], "big") - (TIMEF_INT_OFS << (8*n))
+    hms, frac = divmod(abs(packed), 1 << (8*n))
+    hour, minute, second = hms >> 12, (hms >> 6) & 63, hms & 63
+    if strict and (hour > 838 or minute > 59 or second > 59):
+        raise ValueError("invalid TIME fields")
+    out = "%s%02d:%02d:%02d" % ("-" if packed < 0 else "", hour, minute, second)
+    return out + _frac_str(frac, fsp, strict)
 
 
 def decode_time_old(raw: bytes) -> str:
@@ -156,13 +149,15 @@ def decode_time_old(raw: bytes) -> str:
     return "%s%02d:%02d:%02d" % (neg, v // 10000, (v // 100) % 100, v % 100)
 
 
-def decode_datetime2(raw: bytes, fsp: int = 0) -> Optional[str]:
+def decode_datetime2(raw: bytes, fsp: int = 0, *, strict: bool = False) -> Optional[str]:
     """5.6+ DATETIME(1-6) - 5-byte packed bitfield + optional fsp.
 
     Distilled from ibd2sql B2DATETIME: t = (u32<<8)|u8, months = t>>22
     (year=months//13, month=months%13), day @17, hour @12, minute @6,
     second @0.  The old code subtracted a DATETIMEF offset which shifted
     every field."""
+    if strict and (not 0 <= fsp <= 6 or len(raw) != 5 + (fsp+1)//2):
+        raise ValueError("invalid temporal layout")
     if len(raw) < 5:
         return None
     t = (int.from_bytes(raw[:4], "big") << 8) | raw[4]
@@ -174,11 +169,14 @@ def decode_datetime2(raw: bytes, fsp: int = 0) -> Optional[str]:
     hour = (t & 126976) >> 12
     minute = (t & 4032) >> 6
     second = t & 63
-    if not (year and month and day):
+    if strict and (t < DATETIMEF_INT_OFS or year > 9999 or hour > 23
+                   or minute > 59 or second > 59):
+        raise ValueError("invalid DATETIME fields")
+    if not strict and not (year and month and day):
         return None
     out = "%04d-%02d-%02d %02d:%02d:%02d" % (year, month, day, hour,
                                               minute, second)
-    return out + _frac_str(frac, fsp) if fsp else out
+    return out + _frac_str(frac, fsp, strict)
 
 
 def decode_datetime_old(raw: bytes) -> Optional[str]:
@@ -199,18 +197,26 @@ def decode_datetime_old(raw: bytes) -> Optional[str]:
         timepart % 100)
 
 
-def decode_timestamp2(raw: bytes, fsp: int = 0) -> Optional[str]:
+def decode_timestamp2(raw: bytes, fsp: int = 0, *, strict: bool = False) -> Optional[str]:
     """5.6+ TIMESTAMP - 4-byte big-endian seconds since epoch + fsp.
 
     ibd2sql uses ``time.localtime`` (server local timezone), not UTC - a
     TIMESTAMP stores UTC seconds but is *displayed* in the session timezone.
     The old code used UTC which was 8 hours off on a CST server."""
+    if strict and (not 0 <= fsp <= 6 or len(raw) != 4 + (fsp+1)//2):
+        raise ValueError("invalid temporal layout")
     if len(raw) < 4:
         return None
     import time
     secs = int.from_bytes(raw[:4], "big")
     n = (fsp + 1) // 2 if fsp else 0
     frac = int.from_bytes(raw[4:4 + n], "big") if n and len(raw) >= 4 + n else 0
+    if strict and secs > 0x7fffffff:
+        raise ValueError("TIMESTAMP outside MySQL range")
+    if strict and not secs:
+        if frac:
+            raise ValueError("fraction on zero TIMESTAMP")
+        return "0000-00-00 00:00:00" + _frac_str(0, fsp, strict)
     try:
         t = time.localtime(secs)
         out = "%04d-%02d-%02d %02d:%02d:%02d" % (t.tm_year, t.tm_mon,
@@ -218,7 +224,7 @@ def decode_timestamp2(raw: bytes, fsp: int = 0) -> Optional[str]:
                                                   t.tm_min, t.tm_sec)
     except (OverflowError, ValueError):
         return None
-    return out + _frac_str(frac, fsp) if fsp else out
+    return out + _frac_str(frac, fsp, strict)
 
 
 def decode_year(raw: bytes) -> Optional[int]:
