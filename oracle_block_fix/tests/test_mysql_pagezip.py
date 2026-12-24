@@ -280,3 +280,38 @@ class ClusteredTest(unittest.TestCase):
         with self.assertRaises(InnoDBError):
             self.read(self.frame(slots=(126,), records=1, heap_top=142,
                 stream=b"", descriptor=bytes([1,27,1]), modification_log=b"\x02\x04more\0"))
+
+    def test_zip_evidence_cli(self):
+        import contextlib, io, tempfile, json
+        from pathlib import Path
+        from cli.commands import CliRunner
+        frame = self.frame(slots=(127,), records=1, heap_top=147,
+                           descriptor=bytes([9,27,0,1]),
+                           stream=bytes([3,0,128,0,0,7])+b"abc")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/"sample.ibd"
+            original = bytes(1024*7)+frame
+            path.write_bytes(original)
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                code = CliRunner(["mysql-recover","recover",str(path),"PAGEZIP=1",
+                    "PAGESIZE=1024","INDEX_ID=1234","SPACE_ID=0",
+                    "COLS=id:int4!,name:varchar(20)"]).run()
+            self.assertEqual(code,0,buf.getvalue())
+            row, summary = map(json.loads,buf.getvalue().splitlines())
+            self.assertEqual(row["values"], {"id":7,"name":"abc"})
+            self.assertEqual(summary["candidates"],1)
+            self.assertEqual(path.read_bytes(),original)
+
+    def test_zip_evidence_damage(self):
+        from mysqlrec.innodb import InnodbScanner, parse_columns
+        scanner = InnodbScanner.from_bytes(self.frame()+bytes(1024*6)+self.frame()+b"x",1024)
+        cols = parse_columns("id:int4!,v:int2!")
+        rows = list(scanner.iter_zip_evidence(1234,0,cols))
+        self.assertEqual(rows[0]["error"],"page_identity")
+        self.assertIn("values",rows[1])
+        self.assertEqual(rows[2]["error"],"partial_physical_page")
+        self.assertEqual(len(list(scanner.iter_zip_evidence(1234,0,cols,include_deleted=True))),4)
+        wrong = list(scanner.iter_zip_evidence(1234,0,parse_columns("id:int8!")))
+        self.assertIn("error",wrong[1])
+        self.assertNotIn("values",wrong[1])

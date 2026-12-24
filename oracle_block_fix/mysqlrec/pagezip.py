@@ -153,7 +153,7 @@ class PageZipError(ValueError):
     """Malformed or unsupported InnoDB Page-Zip page."""
 
 
-def _cluster_layout(page, offset, floor, descriptor):
+def _cluster_layout(page, offset, floor, descriptor, lengths=None):
     """Read compact NULL flags and reverse length bytes before the header."""
     marker = descriptor["trx_id_column"]
     fields = descriptor["fields"]
@@ -175,6 +175,8 @@ def _cluster_layout(page, offset, floor, descriptor):
             missing = page[nulls - nullable//8] & (1 << (nullable % 8))
             nullable += 1
             if missing:
+                if lengths is not None:
+                    lengths.append(None)
                 continue
         remote = False
         if field["kind"] == "fixed":
@@ -194,6 +196,8 @@ def _cluster_layout(page, offset, floor, descriptor):
             if size < 20 or j <= marker:
                 raise PageZipError("invalid external field layout")
             external.append((j, offset + total, offset + total + size - 20))
+        if lengths is not None:
+            lengths.append(size)
         total += size
     return trx, total, external, pos + 1
 
@@ -546,6 +550,9 @@ def reconstruct_secondary_leaf_page(raw: bytes, frame: dict, *, index_is_cluster
             records[-1]["external"] = [
                 dict(field_group=j, prefix=bytes(page[start:ptr]), ref=bytes(page[ptr:ptr+20]))
                 for j, start, ptr in refs[offset]]
+            lengths = []
+            _cluster_layout(page, offset, offset-5-len(extras[offset]), descriptor, lengths)
+            records[-1]["group_lengths"] = lengths
             records[-1].update(trx_id=int.from_bytes(system[:6], "big"), roll_ptr=system[6:])
     return {"format": ("innodb-page-zip-clustered-leaf-v1" if index_is_clustered
                        else "innodb-page-zip-secondary-leaf-v1"),

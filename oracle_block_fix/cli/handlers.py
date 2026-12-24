@@ -2178,7 +2178,6 @@ def cmd_myrecover(args) -> int:
               INDEX_ID=... COLS=... PK=...  (disaster recovery)
     """
     import json
-    from mysqlrec.recover import MysqlRecovery, MysqlVersion
     from mysqlrec.innodb import parse_columns, InnoDBError
 
     mode = getattr(args, "mode", None) or "unload"
@@ -2190,9 +2189,31 @@ def cmd_myrecover(args) -> int:
                       ("COLS", "PK", "PAGESIZE", "DB", "TABLE", "OUT", "FORMAT",
                        "DICTDIR", "SDIDIR", "INCLUDE_DELETED", "RECOVER_DELETED",
                        "RECOVER_CORRUPT", "BLOB", "INDEX_ID", "ROWS_PER_TXN",
-                       "CHARSET", "VERSION", "STRUCT"))
+                       "CHARSET", "VERSION", "STRUCT", "PAGEZIP", "SPACE_ID"))
     try:
         ps = int(kw.get("PAGESIZE", "0") or 0)
+        if "PAGEZIP" in kw:
+            import mmap
+            from mysqlrec.innodb import InnodbScanner
+            if (kw["PAGEZIP"] != "1" or mode != "recover" or "OUT" in kw
+                    or not all(kw.get(k) for k in ("PAGESIZE", "COLS", "INDEX_ID", "SPACE_ID"))):
+                print("Error: PAGEZIP=1 requires recover with PAGESIZE COLS INDEX_ID SPACE_ID and stdout")
+                return C.EXIT_ARG
+            good = bad = 0
+            with open(path, "rb") as fh, mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ) as image:
+                scanner = InnodbScanner.from_bytes(image, ps)
+                for item in scanner.iter_zip_evidence(
+                        int(kw["INDEX_ID"]), int(kw["SPACE_ID"]), parse_columns(kw["COLS"]),
+                        int(kw.get("PK", "1")), kw.get("RECOVER_DELETED") == "1",
+                        kw.get("BLOB") == "1"):
+                    print(json.dumps(item, default=lambda x: x.hex() if isinstance(x, bytes) else str(x)))
+                    if "error" in item:
+                        bad += 1
+                    else:
+                        good += 1
+            print(json.dumps(dict(candidates=good, errors=bad)))
+            return C.EXIT_OK if good and not bad else C.EXIT_IO
+        from mysqlrec.recover import MysqlRecovery, MysqlVersion
         ver = MysqlVersion.parse(kw["VERSION"]) if kw.get("VERSION") else None
         rec = MysqlRecovery(path, ps, ver)
         cols = parse_columns(kw["COLS"]) if kw.get("COLS") else None
