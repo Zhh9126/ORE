@@ -20,6 +20,43 @@ def page(order="<"):
 
 
 class MineTests(unittest.TestCase):
+    def test_typed_mining_cli(self):
+        date = bytes([120,124,2,29,1,1,1])
+        ts = date + (123456789).to_bytes(4,"big")
+        for code, raw, expected in [
+            (1, "恢复".encode("gbk"), "恢复"),
+            (119, "数据".encode("utf-16-be"), "数据"),
+            (109, b"\xd8\x00", None),
+            (2, b"\x80\x02", "0."+"0"*129+"1"),
+            (180, ts, "2024-02-29 00:00:00.123456789"),
+            (181, ts+bytes([25,90]), "2024-02-29 05:30:00.123456789 +05:30"),
+            (183, bytes.fromhex("7fffffff3c3c3c7fffffff"), "-01 00:00:00.000000001"),
+            (12, bytes([120,123,2,29,1,1,1]), None),
+            (182, bytes.fromhex("8000000135"), None),
+            (2, bytes.fromhex("c102ff"), None),
+            (180, date+bytes.fromhex("ffffffff"), None),
+            (181, ts+bytes([128,0]), None),
+        ]:
+            with self.subTest(code=code, raw=raw), tempfile.TemporaryDirectory() as d:
+                b = page()
+                row = bytes([44,0,2,len(raw)])+raw+b"\x01Z"
+                b[8006:8006+len(row)] = row
+                db = Path(d)/"data.dbf"
+                db.write_bytes(b)
+                run = subprocess.run([sys.executable,"-m","core.heap_mine",str(db),"0",
+                    "--columns","2","--slot","0","--types",f"{code},1","--strict","--charset","gbk","--ncharset","utf-16-be"],
+                    capture_output=True,cwd=Path(__file__).resolve().parents[1])
+                report = json.loads(run.stdout)
+                item = report["rows"][0]
+                self.assertEqual(db.read_bytes(),b)
+                self.assertEqual(item["raw"],[raw.hex(),"5a"])
+                if expected is None:
+                    self.assertEqual(run.returncode,2)
+                    self.assertIn("invalid_column",report["review_reasons"])
+                    self.assertIn("1",item["column_errors"])
+                    expected = "0x"+raw.hex()
+                self.assertEqual(item["preview"],[expected,"Z"])
+
     def test_torn(self):
         b = page()
         b[15] = 4
