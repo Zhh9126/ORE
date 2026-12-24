@@ -2,8 +2,8 @@
 
 This module separates Page-Zip from FIL_PAGE_COMPRESSED. It validates the
 physical compressed-page envelope, inflates the zlib record stream, and
-reconstructs dense-directory metadata. The record stream still requires the
-field descriptor, record bitstream, transaction fields and LOB reconstruction.
+reconstructs dense-directory metadata. Leaf reconstruction supports inline clustered records with an empty
+modification log. External fields require separate trailer decoding.
 """
 from __future__ import annotations
 
@@ -84,7 +84,8 @@ def _decode_field_descriptor(prefix: bytes, *, leaf: bool) -> dict:
     if leaf:
         if final_value > field_count:
             raise PageZipError("Page-Zip leaf field marker is out of range")
-        return {"fields": fields, "field_count": field_count,
+        return {"trx_id_column": final_value or None,
+                "fields": fields, "field_count": field_count,
                 "field_marker": final_value,
                 "nullable_fields": nullable_count}
     if final_value < nullable_count:
@@ -152,26 +153,60 @@ class PageZipError(ValueError):
     """Malformed or unsupported InnoDB Page-Zip page."""
 
 
-def reconstruct_secondary_leaf_page(raw: bytes, frame: dict, *, index_is_clustered: bool) -> dict:
-    """Reconstruct a secondary-index leaf page when its Page-Zip log is empty.
+def _cluster_layout(page, offset, floor, descriptor):
+    """Read compact NULL flags and reverse length bytes before the header."""
+    marker = descriptor["trx_id_column"]
+    fields = descriptor["fields"]
+    if not marker or marker >= len(fields):
+        raise PageZipError("missing clustered transaction field")
+    nulls = offset - 6
+    pos = nulls - (descriptor["nullable_fields"] + 7) // 8
+    if pos + 1 < floor:
+        raise PageZipError("overlapping clustered NULL bitmap")
+    nullable = 0
+    total = 0
+    for j, field in enumerate(fields):
+        if j == marker:
+            if field.get("length", 0) < 13 or not field["not_null"]:
+                raise PageZipError("invalid transaction field group")
+            trx = total
+        if not field["not_null"]:
+            missing = page[nulls - nullable//8] & (1 << (nullable % 8))
+            nullable += 1
+            if missing:
+                continue
+        if field["kind"] == "fixed":
+            size = field["length"]
+        else:
+            if pos < floor:
+                raise PageZipError("short clustered length array")
+            size = page[pos]
+            pos -= 1
+            if field["max_length"] > 255 and size & 128:
+                if size & 64:
+                    raise PageZipError("external Page-Zip fields require LOB trailer binding")
+                if pos < floor:
+                    raise PageZipError("short two-byte field length")
+                size = ((size & 63) << 8) | page[pos]
+                pos -= 1
+        total += size
+    return trx, total
 
-    This restores the logical page header, infimum/supremum, record bodies,
-    compact record headers, linked lists and sparse page directory. It does
-    not decode SQL column values. Non-empty modification logs and clustered
-    leaf pages are rejected until their dedicated replay/transaction paths exist.
-    """
+
+def reconstruct_secondary_leaf_page(raw: bytes, frame: dict, *, index_is_clustered: bool) -> dict:
+    """Compatibility entry for both leaf layouts, with an empty modification log."""
     raw = bytes(raw)
+    if index_is_clustered and decode_page_zip_frame(raw) != frame:
+        raise PageZipError("clustered frame no longer matches input")
     if not isinstance(frame, dict) or frame.get("format") != "innodb-page-zip-v1":
         raise PageZipError("validated Page-Zip frame metadata is required")
     if not frame.get("field_descriptor_decoded"):
         raise PageZipError("system zlib field descriptor decoding is unavailable")
     descriptor = frame.get("field_descriptor") or {}
-    if index_is_clustered:
-        raise PageZipError("clustered-index leaf reconstruction requires trx/roll-pointer decoding")
-    if descriptor.get("field_marker") != descriptor.get("nullable_fields"):
-        raise PageZipError("secondary-index field marker does not match nullable-field count")
+    if not index_is_clustered and descriptor.get("field_marker") != 0:
+        raise PageZipError("unexpected secondary-index field marker")
     if struct.unpack_from(">H", raw, PAGE_LEVEL_OFFSET)[0] != 0:
-        raise PageZipError("only secondary-index leaf pages are supported by this reconstruction path")
+        raise PageZipError("only index leaf pages are supported by this reconstruction path")
     trailing = frame.get("post_stream_bytes", b"")
     if not trailing or trailing[0] != 0:
         raise PageZipError("non-empty Page-Zip modification log replay is not supported")
@@ -200,13 +235,19 @@ def reconstruct_secondary_leaf_page(raw: bytes, frame: dict, *, index_is_cluster
     if len(physical_offsets) != n_dense or physical_offsets != sorted(physical_offsets):
         raise PageZipError("Page-Zip physical record offset order is invalid")
     expected_stream_length = heap_top - PAGE_ZIP_START - n_dense * REC_N_NEW_EXTRA_BYTES
+    if index_is_clustered:
+        if len(trailing) < 1 + 13*n_dense:
+            raise PageZipError("transaction trailer overlaps stream")
+        if not raw[PAGE_N_HEAP_OFFSET] & 128:
+            raise PageZipError("compact page required")
+        expected_stream_length -= 13*n_dense
     descriptor_length = frame.get("field_descriptor_length")
     if not isinstance(descriptor_length, int) or descriptor_length < 0:
         raise PageZipError("Page-Zip field descriptor boundary is unavailable")
     inflated = frame.get("record_stream", b"")
     record_stream = inflated[descriptor_length:]
     if len(record_stream) != expected_stream_length:
-        raise PageZipError("Page-Zip secondary record stream length does not match heap geometry")
+        raise PageZipError("Page-Zip record stream length does not match heap geometry")
     page_size = frame["logical_page_size"]
     page = bytearray(page_size)
     page[:PAGE_DATA] = raw[:PAGE_DATA]
@@ -218,19 +259,39 @@ def reconstruct_secondary_leaf_page(raw: bytes, frame: dict, *, index_is_cluster
     cursor = 0
     current_out = PAGE_ZIP_START
     heap_status = PAGE_HEAP_NO_USER_LOW << REC_HEAP_NO_SHIFT
-    for offset in physical_offsets:
+    layouts = {}
+    floor = current_out
+    if heap_top > page_size - PAGE_DIR_TRAILER_SIZE - n_slots*2:
+        raise PageZipError("heap overlaps sparse directory")
+    for ordinal, offset in enumerate(physical_offsets):
         target = offset - REC_N_NEW_EXTRA_BYTES
         if (offset < PAGE_ZIP_START_MIN or offset > heap_top or
                 target < current_out or target > heap_top):
             raise PageZipError("Page-Zip record offset overlaps or exceeds heap top")
         length = target - current_out
+        if cursor + length > len(record_stream):
+            raise PageZipError("short record stream")
         page[current_out:target] = record_stream[cursor:cursor + length]
         cursor += length
         page[target] = 0
         struct.pack_into(">H", page, offset - 4, heap_status)
         heap_status += 1 << REC_HEAP_NO_SHIFT
         current_out = offset
+        if index_is_clustered:
+            trx, total = _cluster_layout(page, offset, floor, descriptor)
+            floor = offset + total
+            if floor > heap_top or cursor + trx > len(record_stream):
+                raise PageZipError("clustered record exceeds heap")
+            page[offset:offset+trx] = record_stream[cursor:cursor+trx]
+            cursor += trx
+            stop = frame["directory_start"] - ordinal*13
+            system = raw[stop-13:stop]
+            page[offset+trx:offset+trx+13] = system
+            layouts[offset] = (total, system)
+            current_out += trx + 13
     tail_length = heap_top - current_out
+    if cursor + tail_length != len(record_stream):
+        raise PageZipError("invalid heap tail")
     page[current_out:heap_top] = record_stream[cursor:cursor + tail_length]
     cursor += tail_length
     if cursor != len(record_stream):
@@ -280,16 +341,34 @@ def reconstruct_secondary_leaf_page(raw: bytes, frame: dict, *, index_is_cluster
     if slot_position != expected_last_slot:
         raise PageZipError("Page-Zip sparse directory bounds are inconsistent")
     page[page_size - PAGE_DIR_TRAILER_SIZE:page_size] = bytes(PAGE_DIR_TRAILER_SIZE)
+    if index_is_clustered:
+        # COMPACT links are relative, including backward links in key order.
+        for start, group, last in ((PAGE_NEW_INFIMUM, live_slots, PAGE_NEW_SUPREMUM),
+                                   (None, free_slots, None)):
+            prev = start
+            for item in group:
+                off = item["offset"]
+                if prev is not None:
+                    struct.pack_into(">H", page, prev-2, (off-prev) & 0xffff)
+                prev = off
+            if prev is not None:
+                struct.pack_into(">H", page, prev-2, 0 if last is None else (last-prev) & 0xffff)
     records = []
     for slot in live_slots:
         offset = slot["offset"]
         following = [item for item in physical_offsets if item > offset]
         end = following[0] - REC_N_NEW_EXTRA_BYTES if following else heap_top
+        if index_is_clustered:
+            length, system = layouts[offset]
+            end = offset + length
         if end < offset:
             raise PageZipError("Page-Zip record body has negative length")
         records.append({"offset": offset, "deleted": slot["deleted"],
                         "owned": slot["owned"], "raw": bytes(page[offset:end])})
-    return {"format": "innodb-page-zip-secondary-leaf-v1",
+        if index_is_clustered:
+            records[-1].update(trx_id=int.from_bytes(system[:6], "big"), roll_ptr=system[6:])
+    return {"format": ("innodb-page-zip-clustered-leaf-v1" if index_is_clustered
+                       else "innodb-page-zip-secondary-leaf-v1"),
             "verified": True, "page": bytes(page),
             "record_count": len(records), "records": records,
             "record_bodies_reconstructed": True, "sql_rows_decoded": False,
@@ -384,5 +463,5 @@ def decode_page_zip_frame(raw: bytes, *, logical_page_size: int = 16384,
         "post_stream_bytes": modification_log,
         "modification_log_decoded": False,
         "record_stream_decoded": False,
-        "remaining_stage": "clustered/internal record reconstruction, modification-log replay, SQL-row decoding and external-LOB binding",
+        "remaining_stage": "external clustered fields and internal records, modification-log replay, SQL-row decoding and external-LOB binding",
     }
