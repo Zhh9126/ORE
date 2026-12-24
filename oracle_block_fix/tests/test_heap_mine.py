@@ -303,6 +303,54 @@ class BatchTests(unittest.TestCase):
         self.assertEqual(rows[-1]["summary"]["fallback"],1)
         self.assertEqual(self.src.read_bytes()[:8192],bytes(8192))
 
+    def test_partial_heap_cli(self):
+        import hashlib
+        data = page()[:8011]
+        self.src.write_bytes(data)
+        rc, reports = self.cli("0", "--partial-block", "--strict")
+        self.assertEqual(rc, 2)
+        report = reports[0]
+        self.assertEqual(report["sha256"], hashlib.sha256(data).hexdigest())
+        self.assertEqual(report["missing_bytes"],181)
+        self.assertEqual([r["raw"] for r in report["rows"]], [["41",None],["42"]])
+        self.assertIsNone(report["checksum_ok"])
+        self.assertEqual(self.src.read_bytes(),data)
+
+    def test_short_and_alias_cli(self):
+        b = page()
+        b[8002] = 1
+        self.src.write_bytes(b)
+        rc, reports = self.cli("0","--short-rows","--strict")
+        self.assertEqual(rc,2)
+        row = reports[0]["rows"][0]
+        self.assertEqual((row["raw"],row["unknown_columns"]),(["41"],1))
+        b[118:120] = b[120:122]
+        self.src.write_bytes(b)
+        rc, reports = self.cli("0","--short-rows","--aliases","--slot","0","--strict")
+        self.assertEqual(rc,2)
+        row, = reports[0]["rows"]
+        self.assertEqual(row["slot_candidates"],[0,1])
+        self.assertIsNone(row["slot"])
+
+    def test_lost_successor_cli(self):
+        b = page()
+        b[118:120] = bytes(2)
+        self.src.write_bytes(b)
+        rc, reports = self.cli("0","--scan-from","7900","--strict")
+        self.assertEqual(rc,2)
+        self.assertEqual(reports[0]["rows"][1]["raw"], ["42",None])
+        b[8005] = 99
+        self.src.write_bytes(b)
+        self.assertEqual(len(self.cli("0","--scan-from","7900")[1][0]["rows"]),1)
+
+    def test_retry_unreported_damage(self):
+        previous = self.dir/"stale"
+        for evidence in (dict(missing_slots=[0]),dict(rejected_slots=[1]),
+                         dict(rows=[dict(unknown_columns=1)]),
+                         dict(rows=[dict(chain_status="cycle")])):
+            previous.write_text(json.dumps(dict(block=1,incomplete=False,**evidence)))
+            self.assertEqual(self.cli("--retry",str(previous))[1][0]["block"],1)
+
     def test_filters(self):
         rc, rows = self.cli("1","--slot","0","--object-id","77")
         self.assertEqual(rows[0]["rows"][0]["raw"][0],"42")
