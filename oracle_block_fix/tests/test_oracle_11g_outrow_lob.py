@@ -381,13 +381,57 @@ class FragmentTest(unittest.TestCase):
         self.assertEqual(result["trace"][0]["selected_copy"],1)
         self.assertFalse(result["trace"][0]["tail_ok"])
 
+    def test_positioned_map(self):
+        resolver, spec, out = self.mapped()
+        children = [dict(node="branch", offset=5, length=6000),
+                    dict(node="raw", offset=0, length=5)]
+        spec["nodes"]["root"]["children"] = children
+        self.assertEqual(resolver.fragments(self.locator)["hex"], out.hex())
+        resolver.io.blocks[4][128] ^= 1
+        self.assertEqual(resolver.fragments(self.locator)["recovered_bytes"], 6000)
+        children.pop()
+        result = resolver.fragments(self.locator)
+        self.assertEqual(result["pieces"][0]["gap"], "unmapped_index_range")
+        self.assertEqual(result["recovered_bytes"], 6000)
+        self.assertNotIn("hex", result)
+
+    def test_extent_copy(self):
+        import hashlib
+        resolver, spec, out = self.mapped()
+        first = spec["nodes"]["z"]["blocks"][0]
+        alt = self.secure_page(bytes(resolver.io.blocks[2][128:137]), 5)
+        resolver.io.blocks.append(alt)
+        first["copies"] = [dict(rdba=0x800005, block_sha256=hashlib.sha256(alt).hexdigest())]
+        resolver.io.blocks[2][128] ^= 1
+        result = resolver.fragments(self.locator)
+        self.assertEqual(result["hex"], out.hex())
+        self.assertEqual([s["extent_copy"] for s in result["trace"][1]["sources"]], [1,0])
+
+    def test_packed_gzip(self):
+        import hashlib, gzip
+        resolver, spec, out = self.mapped()
+        data = gzip.compress(out[5:3005])
+        block = self.secure_page(b"start"+data+b"extra", 4)
+        resolver.io.blocks[4] = block
+        ref = dict(rdba=0x800004, block_sha256=hashlib.sha256(block).hexdigest())
+        spec["nodes"]["raw"]["blocks"] = [dict(ref, payload_length=5)]
+        piece = dict(ref, payload_offset=5, payload_length=len(data))
+        spec["nodes"]["z"].update(codec="gzip", blocks=[piece])
+        self.assertEqual(resolver.fragments(self.locator)["hex"], out.hex())
+        for size in (len(data)-1, len(data)+1, 8192):
+            piece["payload_length"] = size
+            self.assertEqual(resolver.fragments(self.locator)["status"], "unresolved")
+
     def test_sparse_cli(self):
         import json, tempfile, subprocess, sys
         from pathlib import Path
         from test_heap_mine import page
         resolver, spec, out = self.mapped()
         spec["nodes"]["root"]["children"][1] = dict(node="branch", offset=5, length=6000)
-        spec["nodes"]["z"]["length"] = 3000
+        spec["nodes"]["root"]["children"][0] = dict(node="raw", offset=0, length=5)
+        spec["nodes"]["root"]["children"].reverse()
+        spec["nodes"]["branch"]["children"] = [
+            dict(node="z", offset=3005, length=3000), dict(node="z", offset=5, length=3000)]
         resolver.io.blocks[2][128] ^= 1
         block = page()
         data = bytes([44,0,2,len(self.locator)]) + self.locator + bytes([255])
