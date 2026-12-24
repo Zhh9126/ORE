@@ -116,3 +116,90 @@ class ArchiveTests(unittest.TestCase):
     def test_audit_budget(self):
         with self.assertRaisesRegex(ValueError, "split_replica_audit"):
             self.audit(min_copies=1, stop=32769*SIZE)
+
+    def compress(self, name, suffix, root=None):
+        import gzip, bz2
+        path = (root or self.secondary) / name
+        target = path.with_suffix(suffix)
+        target.write_bytes((gzip if suffix == ".gz" else bz2).compress(path.read_bytes()))
+        path.unlink()
+        return target
+
+    def test_mixed_cli(self):
+        import subprocess, sys, json
+        first, second = self.hashes
+        gz = self.compress(first, ".gz")
+        bz = self.compress(second, ".bz2")
+        (self.secondary / first).write_bytes(bytes(SIZE))
+        spec = self.primary / "audit.json"
+        spec.write_text(json.dumps(dict(start="0/F",stop="0/200000",timeline=1,
+            segment_size=SIZE,system_id=42,hashes=self.hashes)))
+        before = {p:p.read_bytes() for p in self.secondary.iterdir()}
+        cmd = [sys.executable,"-m","pgrec.wal_archive",str(spec),str(self.secondary)]
+        run = subprocess.run(cmd,cwd=Path(__file__).resolve().parents[1],capture_output=True)
+        report = json.loads(run.stdout)
+        self.assertEqual(run.returncode,0,report)
+        self.assertEqual(report["records"],2)
+        self.assertEqual([p["selected"] for p in report["segments"]],[str(gz),str(bz)])
+        self.assertEqual(report["segments"][0]["attempts"][0]["status"],"digest_mismatch")
+        self.assertEqual(before,{p:p.read_bytes() for p in self.secondary.iterdir()})
+        bz.write_bytes(bz.read_bytes()[:-3])
+        run = subprocess.run(cmd,cwd=Path(__file__).resolve().parents[1],capture_output=True)
+        self.assertEqual(run.returncode,1)
+        self.assertEqual(json.loads(run.stdout)["retry_ranges"],[dict(start=SIZE,stop=2*SIZE)])
+
+    def test_duplicate_encodings(self):
+        import gzip
+        for name in self.hashes:
+            p = self.secondary/name
+            p.with_suffix(".gz").write_bytes(gzip.compress(p.read_bytes()))
+        report, reader = self.audit(min_copies=2, start=19, stop=SIZE+5)
+        self.assertIsNone(reader)
+        self.assertEqual(report["retry_ranges"],[dict(start=19,stop=SIZE+5)])
+        self.assertEqual(report["segments"][0]["copies"],1)
+        self.populate_primary()
+        self.compress(self.first,".bz2",self.primary)
+        report, reader = self.audit(min_copies=2)
+        self.assertEqual(len(reader.records),2)
+        self.assertEqual(report["segments"][0]["copies"],2)
+
+    def test_bad_compressed(self):
+        import gzip, bz2
+        for suffix,codec in [(".gz",gzip),(".bz2",bz2)]:
+            path = self.compress(self.first,suffix)
+            data = path.read_bytes()
+            for payload in (data[:-4],codec.compress(bytes(SIZE+1)),codec.compress(bytes(SIZE))):
+                path.write_bytes(payload)
+                report, reader = self.audit()
+                self.assertIsNone(reader)
+                self.assertFalse(report["verified"])
+            path.write_bytes(data)
+            report, reader = self.audit()
+            self.assertTrue(report["verified"])
+            (self.secondary/self.first).write_bytes(codec.decompress(data))
+            path.unlink()
+
+    def test_bad_length_with_matching_digest(self):
+        import struct
+        path = self.secondary/self.first
+        raw = bytearray(path.read_bytes())
+        struct.pack_into("<I",raw,40,7)
+        path.write_bytes(raw)
+        self.hashes[self.first] = hashlib.sha256(raw).hexdigest()
+        self.compress(self.first,".gz")
+        report,reader = self.audit()
+        self.assertFalse(report["verified"])
+        self.assertIsNone(reader)
+        self.assertIn("record length",report["error"])
+
+    def test_corrupt_preferred_format(self):
+        import gzip, bz2
+        path = self.secondary/self.first
+        raw = path.read_bytes()
+        path.with_suffix(".gz").write_bytes(gzip.compress(raw)+b"trailing")
+        path.with_suffix(".bz2").write_bytes(bz2.compress(raw))
+        path.unlink()
+        report,reader = self.audit()
+        self.assertTrue(report["verified"])
+        self.assertEqual(report["selected_formats"],{"bzip2":1,"raw":1})
+        self.assertIn("invalid_compression",[a["status"] for a in report["segments"][0]["attempts"]])
