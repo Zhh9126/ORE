@@ -523,6 +523,12 @@ def main():
                             status = lob["status"]
                             counts = totals["lob_status"]
                             counts[status] = counts.get(status, 0) + 1
+                            if lob.get("storage") == "SecureFile":
+                                for metric, count in (
+                                    ("secure_members", sum(len(p.get("members", [])) for p in lob.get("pieces", []))),
+                                    ("secure_member_limited", int(bool(lob.get("member_scan_limited")))),
+                                    ("secure_replica_candidates", len(lob.get("replica_candidates", [])))):
+                                    totals[metric] = totals.get(metric, 0) + count
                             if "stream_candidates" in lob or "ambiguous_heads" in lob or lob.get("pair_scan_limited"):
                                 for metric, value in (
                                     ("secure_stream_candidates", len(lob.get("stream_candidates", []))),

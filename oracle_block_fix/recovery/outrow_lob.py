@@ -86,6 +86,15 @@ def parse_locator(raw: bytes) -> Optional[Tuple[int, int]]:
             raw[4])
 
 
+def _wrapper(data):
+    if data[:2] in (b"\x1f", b"\x1f\x8b"):
+        return "gzip"
+    if data and data[0] <= 120 and data[0] & 15 == 8:
+        if len(data) == 1 or (not data[1] & 32 and int.from_bytes(data[:2], "big") % 31 == 0):
+            return "zlib"
+    return None
+
+
 def _securefile(raw):
     """Recognize only the v1 short, uncompressed BLOB INODE envelope."""
     if (len(raw) < 26 or raw[:4] != LOCATOR_PREFIX or raw[4:8] != bytes([1, 12, 0, 128])
@@ -272,22 +281,23 @@ class LobResolver:
                 part.update(offset_in_block=128, length=used, stored_hex=payload.hex(),
                             stored_sha256=hashlib.sha256(payload).hexdigest())
                 part["storage_flag"] = page[100]
-                if (len(payload) >= 2 and payload[0] & 15 == 8 and payload[0] <= 120
-                        and not payload[1] & 32 and int.from_bytes(payload[:2], "big") % 31 == 0):
-                    decoder = zlib.decompressobj()
+                codec = _wrapper(payload)
+                if codec and len(payload) > 1:
+                    part["codec"] = codec
+                    dec = zlib.decompressobj(31 if codec == "gzip" else 15)
                     try:
-                        plain = decoder.decompress(payload, remaining+1)
+                        plain = dec.decompress(payload, remaining+1)
                     except zlib.error:
                         part["inflate"] = "invalid"
                         continue
                     if len(plain) > remaining:
                         part["inflate"] = "limit"
-                    elif decoder.eof and not decoder.unused_data:
+                    elif dec.eof and not dec.unused_data:
                         part.update(inflate="candidate", inflated_hex=plain.hex(),
                                     inflated_length=len(plain), inflated_sha256=hashlib.sha256(plain).hexdigest())
                         remaining -= len(plain)
                     else:
-                        part["inflate"] = "trailing" if decoder.eof else "incomplete"
+                        part["inflate"] = "trailing" if dec.eof else "incomplete"
         if not info.get("scan_limited"):
             self._pair_streams(info, pieces, remaining)
         info.update(pieces=pieces, ordered=False)
@@ -298,53 +308,123 @@ class LobResolver:
 
     @staticmethod
     def _pair_streams(info, pieces, remaining):
-        """Unordered candidates only. Reject multiple matches and shared tails."""
-        blocks = [(p, bytes.fromhex(p["stored_hex"])) for p in pieces if "stored_hex" in p]
+        """Search short permutations without treating physical order as logical order."""
+        blocks = {p["rdba"]: bytes.fromhex(p["stored_hex"]) for p in pieces
+                  if "stored_hex" in p}
+        matches = []
         trials = 0
-        work = 16 * 1024 * 1024
-        matches = {}
-        tails = {}
-        for head, prefix in blocks:
-            if head.get("inflate") != "incomplete" and not (
-                    len(prefix) == 1 and prefix[0] <= 120 and prefix[0] & 15 == 8):
-                continue
-            for tail, suffix in blocks:
-                if head is tail:
+        work = 32 << 20
+        held = 0
+
+        def extend(path, packed):
+            nonlocal trials, work, held
+            for addr, payload in blocks.items():
+                if addr in path:
                     continue
                 trials += 1
-                # Charge even failed decodes, which may inflate before checksum failure.
-                cap = min(remaining, 512 * 1024)
-                work -= cap + 1
-                if trials > 1024 or work < 0 or not cap:
-                    info["pair_scan_limited"] = True
-                    return
-                dec = zlib.decompressobj()
+                if trials > 1024 or work <= 0:
+                    raise OverflowError
+                dec = zlib.decompressobj(47)
                 try:
-                    data = dec.decompress(prefix + suffix, cap+1)
+                    data = dec.decompress(packed + payload, min(work, remaining)+1)
                 except zlib.error:
+                    # Charge a conservative bound on failed expansion.
+                    work -= min(remaining+1, 1032*(len(packed)+len(payload)))
                     continue
-                if len(data) > cap:
-                    info["pair_scan_limited"] = True
-                    return
-                if not data or not dec.eof or dec.unused_data or dec.unconsumed_tail:
+                work -= len(data)
+                if len(data) > remaining or work < 0:
+                    raise OverflowError
+                route = path + (addr,)
+                if not dec.eof:
+                    if len(route) < 4:
+                        extend(route, packed+payload)
+                elif data and not dec.unused_data:
+                    held += len(data)
+                    if held > 8 << 20:
+                        raise OverflowError
+                    matches.append((route, data))
+
+        try:
+            for part in pieces:
+                if "stored_hex" not in part:
                     continue
-                a, b = head["rdba"], tail["rdba"]
-                matches.setdefault(a, []).append((b, data))
-                tails[b] = tails.get(b, 0) + 1
-        streams = []
-        for a, options in matches.items():
-            b, data = options[0]
-            if len(options) != 1 or tails[b] != 1 or b in matches or a in tails:
-                info.setdefault("ambiguous_heads", []).append(a)
+                addr = part["rdba"]
+                payload = blocks[addr]
+                if part.get("inflate") == "incomplete" or (len(payload) == 1 and _wrapper(payload)):
+                    extend((addr,), payload)
+        except OverflowError:
+            info["pair_scan_limited"] = True
+            matches.clear()  # untested alternatives can invalidate uniqueness
+
+        from collections import Counter
+        claims = Counter(a for path, _ in matches for a in path)
+        ambiguous = set()
+        for path, data in matches:
+            if any(claims[a] > 1 for a in path):
+                ambiguous.add(path[0])
                 continue
             if len(data) > remaining:
                 info["pair_scan_limited"] = True
                 continue
             remaining -= len(data)
-            streams.append(dict(rdbas=[a,b], length=len(data), hex=data.hex(),
-                                sha256=hashlib.sha256(data).hexdigest()))
-        if streams:
-            info["stream_candidates"] = streams
+            info.setdefault("stream_candidates", []).append(dict(
+                rdbas=list(path), codec=_wrapper(blocks[path[0]]), length=len(data),
+                hex=data.hex(), sha256=hashlib.sha256(data).hexdigest()))
+        if ambiguous:
+            info["ambiguous_heads"] = sorted(ambiguous)
+            for head in sorted(ambiguous):
+                options = [(path, data) for path, data in matches if path[0] == head]
+                if len(options) < 2 or any(data != options[0][1] for _, data in options):
+                    continue
+                data = options[0][1]
+                if len(data) <= remaining:
+                    remaining -= len(data)
+                    info.setdefault("replica_candidates", []).append(dict(
+                        paths=[list(path) for path, _ in options], hex=data.hex(),
+                        sha256=hashlib.sha256(data).hexdigest()))
+
+        # Independent checksum-terminated members, including those after damage.
+        # Never concatenate separated members or count a block twice.
+        budget = 16 << 20
+        attempts = 0
+        for part in pieces:
+            if "stored_hex" not in part or part.get("inflate") == "candidate":
+                continue
+            addr = part["rdba"]
+            if addr in claims:
+                continue
+            buf = blocks[addr]
+            pos = 0
+            while pos+2 <= len(buf):
+                codec = _wrapper(buf[pos:pos+2])
+                if not codec:
+                    pos += 1
+                    continue
+                attempts += 1
+                if attempts > 512 or budget <= 0 or not remaining:
+                    info["member_scan_limited"] = True
+                    return
+                dec = zlib.decompressobj(47)
+                cap = min(remaining, budget)
+                try:
+                    plain = dec.decompress(buf[pos:], cap+1)
+                except zlib.error:
+                    budget -= min(cap+1, 1032*(len(buf)-pos))
+                    pos += 1
+                    continue
+                budget -= len(plain)
+                if len(plain) > cap:
+                    info["member_scan_limited"] = True
+                    return
+                if not dec.eof:
+                    pos += 1
+                    continue
+                end = len(buf)-len(dec.unused_data)
+                part.setdefault("members", []).append(dict(
+                    offset_in_block=128+pos, stored_length=end-pos, codec=codec,
+                    length=len(plain), hex=plain.hex(), sha256=hashlib.sha256(plain).hexdigest()))
+                remaining -= len(plain)
+                pos = end
 
     def _mapped_secure(self, spec):
         """Follow an independently supplied index, never infer ordering from RDBA."""

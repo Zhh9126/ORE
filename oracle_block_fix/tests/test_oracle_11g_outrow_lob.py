@@ -499,6 +499,59 @@ class FragmentTest(unittest.TestCase):
         row = mine(bytes(block), columns=2, lob_resolver=resolver)["rows"][1]
         self.assertEqual(row["lobs"]["1"]["pieces"][0]["stored_hex"], "78797a")
 
+    def test_stream_mining_cli(self):
+        import gzip, json, tempfile, subprocess, sys, zlib
+        from pathlib import Path
+        from test_heap_mine import page
+        block = page()
+        data = bytes([44,0,2,len(self.locator)])+self.locator+bytes([255])
+        block[8006:8006+len(data)] = data
+
+        def scan(*chunks):
+            image = bytes(block)+bytes(8192)+b"".join(
+                self.secure_page(chunk,i+2) for i,chunk in enumerate(chunks))
+            with tempfile.TemporaryDirectory() as d:
+                path = Path(d)/"copy.dbf"
+                path.write_bytes(image)
+                run = subprocess.run([sys.executable,"-m","core.heap_mine",str(path),"0",
+                    "--columns","2","--lob","--strict","--summary"],capture_output=True,
+                    cwd=Path(__file__).resolve().parents[1])
+                self.assertEqual(run.returncode,2,run.stderr)
+                self.assertEqual(path.read_bytes(),image)
+                report, stats = map(json.loads,run.stdout.splitlines())
+                lob = report["rows"][1]["lobs"]["1"]
+                self.assertFalse(lob["ordered"])
+                self.assertNotIn("hex",lob)
+                return lob,stats["summary"]
+
+        plain = b"sample"*80
+        z = zlib.compress(plain)
+        g = gzip.compress(plain,mtime=0)
+        lob,_ = scan(z[5:9],z[9:],z[:5])
+        stream, = lob["stream_candidates"]
+        self.assertEqual(stream["rdbas"],[0x800004,0x800002,0x800003])
+        self.assertEqual(stream["hex"],plain.hex())
+        lob,_ = scan(g[12:16],g[16:],g[1:12],g[:1])
+        self.assertEqual(lob["stream_candidates"][0]["hex"],plain.hex())
+        self.assertEqual(scan(g)[0]["pieces"][0]["inflated_hex"],plain.hex())
+        lob,stats = scan(z+g)
+        members = lob["pieces"][0]["members"]
+        self.assertEqual([m["offset_in_block"] for m in members],[128,128+len(z)])
+        self.assertEqual(stats["secure_members"],2)
+        lob,_ = scan(z[:-1]+b"damage"+g)
+        member, = lob["pieces"][0]["members"]
+        self.assertEqual(member["offset_in_block"],128+len(z)-1+6)
+        self.assertEqual(member["hex"],plain.hex())
+        lob,stats = scan(z[:6],z[6:],z[6:])
+        self.assertNotIn("stream_candidates",lob)
+        self.assertEqual(lob["replica_candidates"][0]["hex"],plain.hex())
+        self.assertEqual(stats["secure_replica_candidates"],1)
+        self.assertNotIn("members",scan(g[:-1])[0]["pieces"][0])
+        big = b"Z"*600000
+        packed = zlib.compress(big)
+        lob,_ = scan(packed[:10],packed[10:])
+        self.assertEqual(lob["stream_candidates"][0]["length"],len(big))
+
     def test_pair_cli(self):
         import json, tempfile, subprocess, sys, zlib, hashlib
         from pathlib import Path
