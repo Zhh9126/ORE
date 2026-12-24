@@ -261,3 +261,22 @@ class ClusteredTest(unittest.TestCase):
                          modification_log=b"\x02\x04oops\0")
         with self.assertRaises(InnoDBError):
             self.read(raw)
+
+    def test_variable_append(self):
+        result = self.read(self.frame(slots=(126, 148), records=2, heap_top=165,
+            stream=b"\x03key", descriptor=bytes([1,27,1]), modification_log=b"\x04\x04more\0"))
+        self.assertEqual(result["inserted_heap_numbers"], [3])
+        self.assertEqual(result["records"][1]["raw"][:4], b"more")
+
+    def test_nullable_append(self):
+        result = self.read(self.frame(slots=(126, 150), records=2, heap_top=168,
+            stream=b"", descriptor=bytes([9,27,0,1]),
+            modification_log=b"\x02\x01key1\x04\x00\x01key2Z\0"))
+        self.assertEqual(result["inserted_heap_numbers"], [2,3])
+        self.assertEqual(result["records"][1]["raw"][-1:], b"Z")
+
+    def test_bad_append(self):
+        from mysqlrec.innodb import InnoDBError
+        with self.assertRaises(InnoDBError):
+            self.read(self.frame(slots=(126,), records=1, heap_top=142,
+                stream=b"", descriptor=bytes([1,27,1]), modification_log=b"\x02\x04more\0"))
