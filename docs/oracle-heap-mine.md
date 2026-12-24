@@ -36,5 +36,16 @@ chain 逐片保留块地址、行槽、块内范围、块摘要和校验结果�
 
 仅识别 v1 SecureFile BLOB 的特定短 INODE 布局。inline_candidate 是按长度提取的候选字节，不能证明内容正确。行外 INODE 保留原始字节，--lob 同时查找 8K、单 ITL、短 ROWID 数据块。按 10 字节 LOB ID 在源文件及 --chain-file 映射中筛选，重读时复核块摘要、物理块号、内部地址和已启用的校验和。高水位限制提取范围。physical_candidates 表示独立物理候选，ordered=false。未校验事务版本，可能包含历史片段。不会按块号拼接或写回。
 
-stored_hex 是物理字节。独立 zlib 流通过结尾检查且没有多余字节时才提供 inflated_hex，不能证明逻辑 LOB 正确。每个定位器最多列出 256 块，解压结果合计最多 4 MiB。缺少关联块时保留 unresolved。映射压缩、加密、去重和完整行外重组尚未支持。仅有合成测试。
+stored_hex 是物理字节。独立 zlib 流通过结尾检查且没有多余字节时才提供 inflated_hex，不能证明逻辑 LOB 正确。每个定位器最多列出 256 块，解压结果合计最多 4 MiB。缺少关联块时保留 unresolved。无独立映射时不重组。尚未实现原生索引自动解析或加密数据解码。仅有合成测试。
 参考 [Oracle SecureFiles Internals，第 38–40 页](https://www.nocoug.org/download/2014-11/NoCOUG-2014_11_LOB_Internals.pdf)。
+
+## 使用外部索引重组
+
+在 --lob 后加 --secure-map map.json。只用于已核验同一快照的 8K smallfile 副本和受信任的外部映射。键是定位器原始字节的 SHA-256，取自第一次扫描的 locator_sha256。下列示例中的摘要和地址须替换成独立证据中的值。不要用待恢复结果反推预期摘要。
+
+    {"定位器摘要":{"length":6,"sha256":"整份逻辑摘要","root":"r","nodes":{
+      "r":{"children":["group"]},"group":{"children":["a","a"]},
+      "a":{"codec":"zlib","blocks":[{"rdba":8388610,"block_sha256":"整块摘要"}],"sha256":"解压后片段摘要"}
+    }}}
+
+按 children 的顺序展开多级引用。重复节点只读取一次，按每次引用的位置输出。blocks 按映射顺序串接各块高水位以内的载荷，支持 raw 或单个完整 zlib 流。去重共享块允许来自另一 LOB，必须验证块、逻辑片段及整份摘要。单份最多 16 MiB，深度最多 32，访问节点最多 4096，单叶最多 256 块。mapped_verified 表示与所给映射一致，不能证明映射的数据库来源。失败时不输出部分逻辑结果。
