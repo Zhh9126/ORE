@@ -99,6 +99,23 @@ class CheckedLobReaderTests(unittest.TestCase):
             page[pos+8:pos+8+len(data)] = data
         return root,page,struct.pack(">IIIQ",0,5,1,12)
 
+    def test_verified_fragment_copy(self):
+        import hashlib
+        root,page,ref = self.shared()
+        damaged = bytearray(page)
+        damaged[290] ^= 1
+        trusted = {5:dict(sha256=hashlib.sha256(root).hexdigest()),
+                   6:dict(sha256=hashlib.sha256(page).hexdigest(),copies=[9])}
+        io = Scanner({5:root,6:damaged,9:page})
+        trace = []
+        self.assertEqual(read_lob_checked(io,ref,1024,zip_space=0,max_pages=3,
+                                         trusted=trusted,trace=trace),b"onemiddleend")
+        self.assertEqual(io.calls,[5,6,9])
+        self.assertEqual(trace[1]["source_page"],9)
+        self.assertEqual(len(trace[1]["attempts"]),2)
+        with self.assertRaises(LobError):
+            read_lob_checked(io,ref,1024,zip_space=0,max_pages=2,trusted=trusted)
+
     def test_shared_budget(self):
         root,page,ref = self.shared()
         io = Scanner({5:root,6:page})
