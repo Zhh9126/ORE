@@ -3165,6 +3165,32 @@ def _pg_pick_live(cat, table: str, exists) -> Optional[object]:
     return cands[0]
 
 
+def cmd_ogrecover(args) -> int:
+    import json
+    import sys
+    from pgrec.astore import scan
+
+    if ((args.page is not None and args.page < 0) or
+            (args.slot is not None and args.slot < 1)):
+        raise C.ArgError("page starts at 0, slot starts at 1")
+    columns = None
+    if args.cols is not None:
+        supported = {"int2", "int4", "int8", "text", "varchar", "bytea"}
+        for part in args.cols.split(","):
+            name, _, kind = part.partition(":")
+            if not name.strip() or kind.strip() not in supported:
+                raise C.ArgError("expected name:type with " + ", ".join(sorted(supported)))
+        columns = _pg_columns_from_spec(args.cols)
+    code = C.EXIT_OK
+    for path in args.files:
+        for event in scan(path, columns, args.dead, args.page, args.slot):
+            issue = "error" in event
+            if issue:
+                code = C.EXIT_IO
+            print(json.dumps(event), file=sys.stderr if issue else sys.stdout)
+    return code
+
+
 def cmd_pgrecover(args) -> int:
     """Offline recovery of one PG heap file (dictionary or COLS driven)."""
     from pgrec.catalog import Catalog, toast_file, recover_table_layout

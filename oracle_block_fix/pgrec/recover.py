@@ -30,7 +30,7 @@ class RowDecoder:
         self.cols = [c for c in columns if not c.dropped]
         self.toast_loader = toast_loader
 
-    def decode(self, tup) -> List[Any]:
+    def decode(self, tup, *, strict_inline=False) -> List[Any]:
         buf = tup.body()
         out: List[Any] = []
         off = 0
@@ -44,7 +44,14 @@ class RowDecoder:
                 continue
             off = T.att_align_pointer(off, col.typlen, col.align, buf, off)
             if col.typlen == -1:                  # varlena
+                if strict_inline and off < n and (buf[off] == 1 or buf[off] & 3 == 2):
+                    raise T.DecodeError("external/compressed datum")
                 payload, consumed = T.varlena_read(buf, off)
+                if strict_inline:
+                    if off + consumed > n:
+                        raise T.DecodeError("short varlena truncated")
+                    if col.typid in (T.T_TEXT, T.T_VARCHAR):
+                        payload.decode("utf-8")
                 val = self._varlena_value(col, payload)
                 off += consumed
             elif col.typlen == -2:
@@ -61,6 +68,8 @@ class RowDecoder:
                                       buf[off:off + ln])
                 off += ln
             out.append(val)
+        if strict_inline and off != n:
+            raise T.DecodeError("unconsumed tuple bytes")
         return out
 
     def _varlena_value(self, col, payload: bytes):
