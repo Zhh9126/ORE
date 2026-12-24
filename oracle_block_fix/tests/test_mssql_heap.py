@@ -109,6 +109,74 @@ class HeapTest(unittest.TestCase):
         data[100] = 255
         self.assertNotIn("partial_columns",self.inspect(data)["rejected"][0])
 
+    def test_verified_repair_cli(self):
+        import hashlib
+        good = fixture()
+        digest = hashlib.sha256(good).hexdigest()
+        for mode in ("missing", "sectors", "vote", "slices", "carve", "gap", "wrong", "identity"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                src, mirror, extra, manifest = [root/n for n in ("a","b","c","hashes")]
+                manifest.write_text(json.dumps(dict(file_id=3,pages={"1":digest})))
+                export = root/"verified"
+                args = ["--hashes",str(manifest),"--export-pages",str(export)]
+                if mode == "identity":
+                    bad = bytearray(good)
+                    struct.pack_into("<H",bad,36,4)
+                    src.write_bytes(bytes(PAGE)+bad)
+                    manifest.write_text(json.dumps(dict(file_id=3,pages={
+                        "1":hashlib.sha256(bad).hexdigest()})))
+                elif mode == "missing":
+                    mirror.write_bytes(bytes(PAGE)+good)
+                    args += ["--mirror",str(extra),"--mirror",str(mirror)]
+                elif mode == "carve":
+                    src.write_bytes(bytes(PAGE*2))
+                    extra.write_bytes(bytes(PAGE*3)+good)
+                    args += ["--carve",str(extra)]
+                elif mode in ("slices","gap"):
+                    src.write_bytes(bytes(PAGE)+good[:123])
+                    start = 124 if mode == "gap" else 123
+                    extra.write_bytes(good[start:4097])
+                    mirror.write_bytes(good[4097:])
+                    args += ["--slice",str(PAGE+4097),str(mirror),
+                             "--slice",str(PAGE+start),str(extra)]
+                else:
+                    positions = {"sectors":[119,8190], "vote":[119,120,121],
+                                 "wrong":[119,119]}[mode]
+                    for path,pos in zip((src,mirror,extra),positions):
+                        page = bytearray(good)
+                        page[pos] ^= 1
+                        path.write_bytes(bytes(PAGE)+page)
+                        if path != src:
+                            args += ["--mirror",str(path)]
+                before = {p:p.read_bytes() for p in root.iterdir()}
+                result = subprocess.run([sys.executable,"-m","mssql_heap",str(src),"1",
+                    "--file-id","3","--layout","i32,nvarchar,var,raw:2,var","--strict",
+                    "--summary",*args],cwd=Path(__file__).resolve().parents[1],capture_output=True)
+                self.assertEqual(before,{p:p.read_bytes() for p in root.iterdir() if p.is_file()})
+                self.assertEqual(result.returncode, int(mode in ("gap","wrong","identity")),result.stderr)
+                page, stats = map(json.loads,result.stdout.splitlines())
+                if mode in ("gap","wrong","identity"):
+                    self.assertEqual(list(export.iterdir()), [])
+                    self.assertNotIn("rows",page)
+                    self.assertTrue(page["incomplete"])
+                    continue
+                self.assertEqual(page["page_sha256"],digest)
+                dest = export/"3-1.page"
+                self.assertEqual(dest.read_bytes(),good)
+                if mode == "sectors":
+                    dest.write_bytes(b"existing")
+                    again = subprocess.run(result.args,cwd=Path(__file__).resolve().parents[1],
+                                           capture_output=True)
+                    self.assertNotEqual(again.returncode,0)
+                    self.assertEqual(dest.read_bytes(), b"existing")
+                self.assertEqual(page["rows"][0]["values"][1],"数据库")
+                self.assertEqual(stats["summary"]["fallback"],1)
+                if mode == "missing":
+                    self.assertEqual(page["selected_copy"],2)
+                else:
+                    self.assertEqual(page["repair"]["method"],mode)
+
     def test_batch(self):
         import hashlib
         with tempfile.TemporaryDirectory() as tmp:
