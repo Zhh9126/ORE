@@ -203,3 +203,79 @@ class ArchiveTests(unittest.TestCase):
         self.assertTrue(report["verified"])
         self.assertEqual(report["selected_formats"],{"bzip2":1,"raw":1})
         self.assertIn("invalid_compression",[a["status"] for a in report["segments"][0]["attempts"]])
+
+    def test_recover_cli(self):
+        import json, lzma, subprocess, sys, gzip
+        first, second = self.hashes
+        raw = (self.secondary/first).read_bytes()
+        tail = (self.secondary/second).read_bytes()
+        (self.secondary/second).unlink()
+        (self.secondary/(second+".xz")).write_bytes(lzma.compress(tail))
+        page_hashes = [hashlib.sha256(raw[i:i+8192]).hexdigest() for i in range(0,SIZE,8192)]
+        spec = self.primary/"manifest.json"
+        spec.write_text(json.dumps(dict(start=0,stop=2*SIZE,system_id=42,
+            segment_size=SIZE,timeline=1,hashes=self.hashes,page_hashes={first:page_hashes})))
+        def run(dest):
+            result = subprocess.run([sys.executable,"-m","pgrec.wal_archive",str(spec),
+                str(self.primary),str(self.secondary),"--recover-dir",str(dest)],
+                cwd=Path(__file__).resolve().parents[1], capture_output=True)
+            return result.returncode,json.loads(result.stdout)
+        (self.primary/first).write_bytes(raw[:8192]+b"torn")
+        (self.secondary/first).unlink()
+        compressed = self.secondary/(first+".gz")
+        compressed.write_bytes(gzip.compress(bytes(8192)+raw[8192:]))
+        before = compressed.read_bytes()
+        out = self.primary/"good"
+        rc,report = run(out)
+        self.assertEqual(rc,0,report)
+        self.assertEqual(report["selected_formats"],{"rebuilt":1,"xz":1})
+        self.assertEqual(report["records"],2)
+        self.assertEqual((out/first).read_bytes(),raw)
+        self.assertEqual((out/second).read_bytes(),tail)
+        self.assertEqual(compressed.read_bytes(),before)
+        self.assertNotEqual(run(out)[0],0)
+        self.assertEqual((out/first).read_bytes(),raw)
+        compressed.write_bytes(gzip.compress(bytes(16384)+raw[16384:]))
+        out = self.primary/"incomplete"
+        rc,report = run(out)
+        self.assertEqual(rc,1)
+        self.assertFalse((out/first).exists())
+        self.assertEqual(report["missing_page_ranges"], [dict(start=8192,stop=16384)])
+        self.assertEqual((out/(first+".0.part")).read_bytes(),raw[:8192])
+        self.assertEqual((out/(first+".2.part")).read_bytes(),raw[16384:])
+        self.assertEqual(report["segments"][0]["page_runs"][1],dict(start=1,stop=2,source=None))
+
+    def test_orphan_continuation(self):
+        import struct
+        path = self.secondary/self.first
+        data = bytearray(path.read_bytes())
+        struct.pack_into("<H",data,2,3)
+        struct.pack_into("<I",data,16,8)
+        self.hashes[self.first] = hashlib.sha256(data).hexdigest()
+        path.write_bytes(data)
+        report, reader = self.audit()
+        self.assertIsNone(reader)
+        self.assertIn("orphan",report["error"])
+
+    def test_large_record(self):
+        import struct
+        from pgrec.wal_integrity import crc32c
+        data = fixtures.segment(0)
+        record = bytearray(300000)
+        struct.pack_into("<IIQBB",record,0,len(record),9,0,0,1)
+        struct.pack_into("<I",record,20,crc32c(record[24:],record[:20]))
+        for pos in range(0,SIZE,8192):
+            start = pos + (24 if pos else 40)
+            if pos:
+                struct.pack_into("<H",data,pos+2,1)
+                struct.pack_into("<I",data,pos+16,len(record))
+            n = min(pos+8192-start,len(record))
+            data[start:start+n] = record[:n]
+            del record[:n]
+            if not record:
+                break
+        (self.secondary/self.first).write_bytes(data)
+        self.hashes[self.first] = hashlib.sha256(data).hexdigest()
+        report, reader = self.audit(stop=SIZE)
+        self.assertTrue(report["verified"],report)
+        self.assertEqual(len(reader.records),1)
