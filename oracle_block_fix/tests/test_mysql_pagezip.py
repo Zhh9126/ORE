@@ -281,6 +281,39 @@ class ClusteredTest(unittest.TestCase):
             self.read(self.frame(slots=(126,), records=1, heap_top=142,
                 stream=b"", descriptor=bytes([1,27,1]), modification_log=b"\x02\x04more\0"))
 
+    def test_sparse_cli(self):
+        import contextlib, io, tempfile, json, hashlib
+        from pathlib import Path
+        from cli.commands import CliRunner
+        from test_mysql_lob_checked import CheckedLobReaderTests
+        root,page,ref = CheckedLobReaderTests().shared()
+        page[290] ^= 1
+        leaf = bytearray(self.frame(slots=(127,), records=1, heap_top=166,
+                         descriptor=bytes([9,27,127,1]),stream=bytes([22,192])+b"key1AB"))
+        leaf[-35:-15] = ref
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/"sample.ibd"
+            image = bytes(5120)+root+page+leaf
+            path.write_bytes(image)
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                code = CliRunner(["mysql-recover","recover",str(path),"PAGEZIP=1",
+                    "PAGESIZE=1024","INDEX_ID=1234","SPACE_ID=0","BLOB=1",
+                    "COLS=id:int4!,v:blob!"]).run()
+            self.assertNotEqual(code,0)
+            row, summary = map(json.loads,buf.getvalue().splitlines())
+            self.assertNotIn("values",row)
+            lob = row["lobs"][0]
+            self.assertEqual([p["offset"] for p in lob["pieces"]],[2,5,11])
+            self.assertEqual(lob["pieces"][0]["hex"],b"one".hex())
+            self.assertIn("gap",lob["pieces"][1])
+            self.assertNotIn("hex",lob["pieces"][1])
+            self.assertEqual(lob["pieces"][2]["sha256"],hashlib.sha256(b"end").hexdigest())
+            self.assertEqual(lob["pieces"][2]["pages"],[6])
+            self.assertEqual(summary["zlob_missing_bytes"],6)
+            self.assertEqual(summary["zlob_salvaged_bytes"],6)
+            self.assertEqual(path.read_bytes(),image)
+
     def test_fragment_cli(self):
         import contextlib, io, tempfile, json
         from pathlib import Path
