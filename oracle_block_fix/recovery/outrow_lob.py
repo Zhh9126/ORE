@@ -85,6 +85,27 @@ def parse_locator(raw: bytes) -> Optional[Tuple[int, int]]:
             raw[4])
 
 
+def _securefile(raw):
+    """Recognize only the v1 short, uncompressed BLOB INODE envelope."""
+    if (len(raw) < 26 or raw[:4] != LOCATOR_PREFIX or raw[4:8] != bytes([1, 12, 0, 128])
+            or raw[22] not in (0x40, 0x48) or raw[23] != 0x90):
+        return None
+    info = dict(storage="SecureFile", lob_id=raw[10:20].hex(), status="unresolved")
+    n = int.from_bytes(raw[24:26], "big")
+    if n + 26 != len(raw) or int.from_bytes(raw[20:22], "big") != n + 6:
+        return dict(info, error="inconsistent_inode_length")
+    inode = raw[26:]
+    if raw[22] == 0x40:
+        return dict(info, inode_hex=inode.hex(), error="out_of_line_inode")
+    if len(inode) < 5 or inode[:2] != bytes([1, 0]) or inode[4] != 1:
+        return dict(info, error="unsupported_inode")
+    payload = inode[5:]
+    if int.from_bytes(inode[2:4], "big") != len(payload):
+        return dict(info, error="inconsistent_payload_length")
+    return dict(info, status="inline_candidate", length=len(payload), hex=payload.hex(),
+                sha256=hashlib.sha256(payload).hexdigest())
+
+
 class LobResolver:
     """Lazily index LOB data/index blocks of one BlockIO and resolve locators.
 
@@ -93,7 +114,11 @@ class LobResolver:
     whole-table unload pays for the scan once.
     """
 
-    def __init__(self, io, *, forensic=False):
+    def __init__(self, io, *, forensic=False, files=None):
+        self.peers = {k: LobResolver(v, forensic=True) for k, v in (files or {}).items()}
+        for ident, peer in self.peers.items():
+            peer.expected_rfile = ident
+        self.expected_rfile = None
         self.forensic = forensic
         self.unreadable = []
         self.io = io
@@ -135,6 +160,11 @@ class LobResolver:
                     raise
                 self.unreadable.append(bno)
                 continue
+            if self.expected_rfile is not None and d[0] in (_BLOCK_LOB_DATA, _BLOCK_INDEX):
+                if struct.unpack_from(endian+"I", d, 4)[0] != (self.expected_rfile << 22) + bno:
+                    if d[0] == _BLOCK_LOB_DATA or d[20] == _KTBBH_INDEX:
+                        self.unreadable.append(bno)
+                    continue
             if d[0] == _BLOCK_LOB_DATA:
                 lob_id = int.from_bytes(
                     d[_CHUNK_ID_OFF:_CHUNK_ID_OFF + 4], "big")
@@ -151,11 +181,11 @@ class LobResolver:
         self._scanned = True
 
     # --------------------------------------------------------------- index
-    def _index_entry(self, lob_id: int) -> Optional[Tuple[int, List[int]]]:
+    def _index_entry(self, lob_id: int, blocks=None) -> Optional[Tuple[int, List[int]]]:
         """Return ``(last_chunk_bytes, [rdba...])`` for one LOB id."""
         pat = lob_id.to_bytes(4, "big")
         match = None
-        for d in self._index_blocks:
+        for d in (self._index_blocks if blocks is None else blocks):
             p = d.find(pat)
             while p >= 0:
                 if p >= -_IDX_LASTLEN_REL and p + 4 + 4 <= len(d):
@@ -187,21 +217,35 @@ class LobResolver:
         """Forensic evidence only. Never concatenate across missing bytes."""
         if not self.forensic:
             raise ValueError("forensic mode required")
+        secure = _securefile(raw)
+        if secure is not None:
+            return secure
         parsed = parse_locator(raw)
         if not parsed or not parsed[0]:
             return None
         lob_id, mark = parsed
         self._scan()
         result = dict(lob_id=lob_id, kind=mark, pieces=[], status="unresolved")
-        entry = self._index_entry(lob_id)
+        indexes = list(self._index_blocks)
+        for file_id, peer in self.peers.items():
+            peer._scan()
+            indexes.extend(peer._index_blocks)
+        entry = self._index_entry(lob_id, indexes)
         if entry is None:
             return result
         last, addresses = entry
         if addresses and not last:
             return result
         by_address = {}
-        for seq, addr, _, number in self._chunks.get(lob_id, []):
-            by_address.setdefault(addr, []).append((seq, number))
+        for file_id, reader in [(None, self), *self.peers.items()]:
+            for seq, addr, _, number in reader._chunks.get(lob_id, []):
+                if file_id is not None and addr >> 22 != file_id:
+                    continue
+                if self.peers and (addr & 0x3fffff) != number:
+                    continue
+                if file_id is None and addr >> 22 in self.peers:
+                    continue
+                by_address.setdefault(addr, []).append((seq, number, reader.io))
         result["length"] = max(0, len(addresses)-1) * self.chunk_bytes + last
         result["status"] = "indexed"
         for i, addr in enumerate(addresses):
@@ -212,12 +256,13 @@ class LobResolver:
             if len(hits) != 1 or hits[0][0] != i:
                 part["gap"] = "missing" if not hits else "ambiguous_or_wrong_sequence"
             else:
-                number = part["block"] = hits[0][1]
+                _, number, reader = hits[0]
+                part.update(block=number, file_id=addr >> 22)
                 try:
-                    data = self.io.read_raw(number)
+                    data = reader.read_raw(number)
                 except (OSError, ObfIOError):
                     data = b""
-                endian = self.io.endian
+                endian = reader.endian
                 if (len(data) != self.block_size or data[0] != _BLOCK_LOB_DATA
                         or data[30:34] != raw[16:20]
                         or struct.unpack_from(endian+"I", data, 4)[0] != addr
