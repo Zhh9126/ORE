@@ -231,6 +231,10 @@ class BatchTests(unittest.TestCase):
         self.dir = Path(tmp.name)
         b = page()
         struct.pack_into("<I", b, 24, 77)
+        from core.oracle import OracleBlock
+        header = OracleBlock(bytes(b), 8192, "<")
+        header.fix_tailchk()
+        b = header.data
         self.src = self.dir/"primary"
         self.src.write_bytes(bytes(8192)+b)
         self.copy = self.dir/"mirror"
@@ -271,3 +275,31 @@ class BatchTests(unittest.TestCase):
         rc, rows = self.cli("0","--block-hashes",str(self.spec))
         self.assertEqual(rc,1)
         self.assertNotIn("rows",rows[0])
+
+    def test_integrity_and_legacy_retry(self):
+        b = bytearray(page())
+        b[15] = 4
+        b[16:18] = b"AB"
+        self.src.write_bytes(b)
+        rc, rows = self.cli("0","--strict","--summary")
+        self.assertEqual(rc,2)
+        self.assertEqual(rows[-1]["summary"]["incomplete"],1)
+        report = rows[0]
+        self.assertTrue(report["incomplete"])
+        self.assertEqual(len(report["rows"]),2)
+        self.assertEqual(report.pop("review_reasons"),["block_checksum","block_tail"])
+        report["incomplete"] = False
+        previous = self.dir/"legacy"
+        previous.write_text(json.dumps(report))
+        self.assertEqual(self.cli("--retry",str(previous))[1][0]["block"],0)
+
+    def test_unchecked_is_not_failed(self):
+        rc, rows = self.cli("1","--strict")
+        self.assertIsNone(rows[0]["checksum_ok"])
+        self.assertEqual(rc,0)
+        self.assertEqual(rows[0]["review_reasons"],[])
+
+    def test_chain_review(self):
+        from core.heap_mine import _review_reasons
+        row = dict(chain=[dict(checksum_ok=False, tail_ok=True),dict(tail_ok=False)])
+        self.assertEqual(_review_reasons(dict(rows=[row])),["chain_checksum","chain_tail"])

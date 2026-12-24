@@ -241,6 +241,23 @@ def mine(data, *, columns, order="little", scan_from=None, deleted=False, types=
     return result
 
 
+def _review_reasons(report):
+    """Also inspect raw evidence in older JSONL reports with stale summaries."""
+    reasons = set()
+    def integrity(item, prefix):
+        if item.get("checksum_ok") is False:
+            reasons.add(prefix + "checksum")
+        if item.get("tail_ok") is False:
+            reasons.add(prefix + "tail")
+    integrity(report, "block_")
+    for row in report.get("rows", []):
+        if row.get("source") == "heuristic":
+            reasons.add("heuristic")
+        for piece in row.get("chain", []):
+            integrity(piece, "chain_")
+    return sorted(reasons)
+
+
 def _blocks(tokens, retry):
     seen = set()
     for token in tokens:
@@ -257,7 +274,7 @@ def _blocks(tokens, retry):
         with open(retry, encoding="utf-8") as previous:
             for line in previous:
                 entry = json.loads(line)
-                if "error" in entry or entry.get("incomplete"):
+                if "error" in entry or entry.get("incomplete") or _review_reasons(entry):
                     number = entry["block"]
                     if type(number) is not int or not 0 <= number < 2**32:
                         raise ValueError("invalid retry block")
@@ -307,6 +324,8 @@ def main():
     parser.add_argument("--chain-file", action="append", default=[], metavar="RFILE=DBF",
                         help="trusted same-snapshot smallfile mapping, repeatable")
     parser.add_argument("--secure-map", help="trusted SecureFile fragment map JSON")
+    parser.add_argument("--strict", action="store_true",
+                        help="exit 2 for incomplete evidence, retaining candidate output")
     args = parser.parse_args()
     if not args.blocks and not args.retry:
         parser.error("specify blocks or --retry")
@@ -379,7 +398,8 @@ def main():
                 report.update(selected_copy=selected, digest_checked=hashes is not None)
                 totals["fallback"] += int(selected != 0)
                 totals["rows"] += len(rows)
-                report["incomplete"] = bool(not rows or report.get("missing_slots")
+                report["review_reasons"] = _review_reasons(report)
+                report["incomplete"] = bool(report["review_reasons"] or not rows or report.get("missing_slots")
                     or report["rejected_slots"] or any(
                         r["unknown_columns"] or r.get("chain_status","assembled") != "assembled"
                         or any(v["status"] in ("partial","unresolved","physical_candidates")
@@ -395,7 +415,9 @@ def main():
             print(json.dumps(dict(block=number, attempts=attempts, **report)))
         if args.summary:
             print(json.dumps(dict(summary=totals)))
-    return int(failed)
+    if failed:
+        return 1
+    return 2 if args.strict and totals["incomplete"] else 0
 
 
 if __name__ == "__main__":
