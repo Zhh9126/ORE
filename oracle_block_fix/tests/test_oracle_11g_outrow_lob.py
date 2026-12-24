@@ -291,6 +291,61 @@ class FragmentTest(unittest.TestCase):
         result = LobResolver(root, forensic=True, files={3: peer}).fragments(self.raw)
         self.assertEqual(result["pieces"][0]["hex"], "454e44")
 
+    def secure_page(self, payload, number=2):
+        block = bytearray(BS)
+        block[0], block[20], block[76] = 6, 5, 32
+        for off in (4, 72):
+            struct.pack_into("<I", block, off, 0x800000+number)
+        block[84:94] = self.locator[10:20]
+        struct.pack_into("<H", block, 124, len(payload))
+        block[128:128+len(payload)] = payload
+        return block
+
+    locator = bytes.fromhex("00540001010c008000010000000100000000000100124090000c21002acf0100010080000202")
+
+    def test_secure_heap_path(self):
+        from test_heap_mine import page
+        from core.heap_mine import mine
+        block = page()
+        data = bytes([44, 0, 2, len(self.locator)]) + self.locator + bytes([255])
+        block[8006:8006+len(data)] = data
+        resolver = LobResolver(_FakeIO([self.secure_page(b"xyz")]), forensic=True)
+        row = mine(bytes(block), columns=2, lob_resolver=resolver)["rows"][1]
+        self.assertEqual(row["lobs"]["1"]["pieces"][0]["stored_hex"], "78797a")
+
+    def test_secure_unordered(self):
+        import zlib
+        a = self.secure_page(b"abc")
+        b = self.secure_page(zlib.compress(b"B"*300), 3)
+        other = self.secure_page(b"unrelated", 4)
+        other[84] ^= 1
+        out = LobResolver(_FakeIO([a,b,other]), forensic=True).fragments(self.locator)
+        self.assertFalse(out["ordered"])
+        first, second = out["pieces"]
+        self.assertEqual(first["stored_hex"], "616263")
+        self.assertEqual(bytes.fromhex(second["inflated_hex"]), b"B"*300)
+
+    def test_secure_refuses_bad_blocks(self):
+        for off in (72, 100, 125, 15):
+            page = self.secure_page(b"abc")
+            page[off] = 255
+            out = LobResolver(_FakeIO([page]), forensic=True).fragments(self.locator)
+            self.assertIn("gap", out["pieces"][0])
+            self.assertNotIn("stored_hex", out["pieces"][0])
+
+    def test_secure_mapped(self):
+        page = self.secure_page(b"peer")
+        resolver = LobResolver(_FakeIO([]), forensic=True, files={2:_FakeIO([page])})
+        self.assertEqual(resolver.fragments(self.locator)["pieces"][0]["mapped_file"], 2)
+        page[128] ^= 1
+        self.assertEqual(resolver.fragments(self.locator)["pieces"][0]["gap"], "changed_block")
+
+    def test_secure_truncated(self):
+        import zlib
+        a = self.secure_page(zlib.compress(b"test")[:-2])
+        out = LobResolver(_FakeIO([a]), forensic=True).fragments(self.locator)
+        self.assertNotIn("inflated_hex", out["pieces"][0])
+
     def test_securefile_inline(self):
         raw = bytes.fromhex("00540001010c0080000100000001000000000001000e489000080100000301") + b"abc"
         result = LobResolver(_FakeIO([]), forensic=True)
