@@ -163,9 +163,73 @@ def _chain(source, data, block, slot, off, end, order, count, files):
     return row
 
 
+def _typed_preview(raw, code, endian, charset, ncharset):
+    """Strict explicit heap scalars. Keep the shared decoder for other types."""
+    from datetime import datetime, timedelta
+    from core import rowdata as rd
+    codec = (charset if code in (rd.TYPE_CHAR, rd.TYPE_VARCHAR2) else
+             ncharset if code in (rd.TYPE_NCHAR, rd.TYPE_NVARCHAR2) else None)
+    if codec:
+        return raw.decode(codec, "strict")
+    if code == rd.TYPE_NUMBER:
+        if raw == b"\x80":
+            return "0"
+        if not raw:
+            raise ValueError("empty NUMBER")
+        positive = raw[0] >= 128
+        body = raw[1:]
+        if not positive and body.endswith(b"\x66"):
+            body = body[:-1]
+        elif not positive and len(body) != 20:
+            raise ValueError("incomplete negative NUMBER")
+        digits = [v-1 if positive else 101-v for v in body]
+        if (not 1 <= len(digits) <= 20 or not digits[0] or len(raw) > 21
+                or any(not 0 <= n <= 99 for n in digits)):
+            raise ValueError("invalid NUMBER digits")
+        # 0x80 with a mantissa is exponent -65, not the single-byte zero.
+        return rd._format_digits(digits, raw[0]-193 if positive else 62-raw[0],
+                                 "" if positive else "-")
+    if code in (rd.TYPE_DATE, rd.TYPE_TIMESTAMP, rd.TYPE_TIMESTAMP_LTZ, rd.TYPE_TIMESTAMP_TZ):
+        zoned = code == rd.TYPE_TIMESTAMP_TZ
+        if (not 7 <= len(raw) <= 11+2*zoned or (zoned and len(raw) != 13)
+                or (code == rd.TYPE_DATE and len(raw) != 7)
+                or not 100 <= raw[1] <= 199):
+            raise ValueError("unsupported date encoding")
+        year = (raw[0]-100)*100 + raw[1]-100
+        stamp = datetime(year, raw[2], raw[3], raw[4]-1, raw[5]-1, raw[6]-1)
+        ns = int.from_bytes(raw[7:11].ljust(4,b"\0"),"big")
+        if ns >= 10**9:
+            raise ValueError("invalid timestamp nanoseconds")
+        suffix = ""
+        if zoned:
+            hour, minute = raw[11]-20, raw[12]-60
+            offset = hour*60 + minute
+            if abs(minute) > 59 or hour*minute < 0 or not -720 <= offset <= 840:
+                raise ValueError("unsupported timezone region or invalid offset")
+            stamp += timedelta(minutes=offset)
+            suffix = " %s%02d:%02d" % ("-" if offset < 0 else "+", abs(hour), abs(minute))
+        fraction = f".{ns:09d}" if len(raw) > 7 else ""
+        return stamp.isoformat(" ")+fraction+suffix
+    if code in (rd.TYPE_INTERVAL_YM, rd.TYPE_INTERVAL_DS):
+        ym = code == rd.TYPE_INTERVAL_YM
+        if len(raw) != (5 if ym else 11):
+            raise ValueError("invalid interval width")
+        first = int.from_bytes(raw[:4],"big") - 2**31
+        fields = [first] + [b-60 for b in raw[4:7]]
+        limits = [999999999, 11] if ym else [999999999, 23, 59, 59, 999999999]
+        if not ym:
+            fields.append(int.from_bytes(raw[7:],"big") - 2**31)
+        if min(fields) < 0 < max(fields) or any(abs(v)>m for v,m in zip(fields,limits)):
+            raise ValueError("inconsistent interval components")
+        if not ym:
+            sign = "-" if min(fields)<0 else "+"
+            return sign + "%02d %02d:%02d:%02d.%09d" % tuple(map(abs,fields))
+    return decode_column_value(raw, code, endian)
+
+
 def mine(data, *, columns, order="little", scan_from=None, deleted=False, types=None,
          lob_resolver=None, chain_io=None, block_no=None, chain_files=None,
-         short_rows=False, aliases=False, physical_size=None):
+         short_rows=False, aliases=False, physical_size=None, charset=None, ncharset=None):
     actual = len(data)
     size = actual if physical_size is None else physical_size
     if actual != size and (not 128 <= actual < size or chain_io or lob_resolver):
@@ -206,9 +270,15 @@ def mine(data, *, columns, order="little", scan_from=None, deleted=False, types=
         if source == "chain" and len({p["file_id"] for p in row["chain"]}) > 1:
             row["cross_file"] = True
         if types is not None:
-            row["preview"] = [None if raw is None else
-                              decode_column_value(bytes.fromhex(raw), code, endian)
-                              for raw, code in zip(row["raw"], types)]
+            row["preview"] = []
+            for index, (raw, code) in enumerate(zip(row["raw"], types), 1):
+                try:
+                    value = None if raw is None else _typed_preview(
+                        bytes.fromhex(raw), code, endian, charset, ncharset)
+                except (ValueError, OverflowError) as exc:
+                    row.setdefault("column_errors", {})[str(index)] = str(exc)
+                    value = "0x" + raw
+                row["preview"].append(value)
         if lob_resolver is not None:
             row["lobs"] = {}
             for index, raw in enumerate(row["raw"], 1):
@@ -283,6 +353,8 @@ def _review_reasons(report):
     if report.get("lob_scan_issues") or any(report.get("mapped_lob_issues", {}).values()):
         reasons.add("lob_scan")
     for row in report.get("rows", []):
+        if row.get("column_errors"):
+            reasons.add("invalid_column")
         if row.get("unknown_columns"):
             reasons.add("unknown_columns")
         if row.get("chain_status", "assembled") != "assembled":
@@ -399,6 +471,10 @@ def main():
     parser.add_argument("--short-rows", action="store_true", help="retain shorter directory records as incomplete prefixes")
     parser.add_argument("--aliases", action="store_true", help="retain one candidate for duplicate slot pointers")
     parser.add_argument("--deleted", action="store_true")
+    parser.add_argument("--charset", choices=["utf-8","gbk","gb18030","big5","latin1"],
+                        help="strict CHAR/VARCHAR2 codec with --types")
+    parser.add_argument("--ncharset", choices=["utf-16-be","utf-8"],
+                        help="strict NCHAR/NVARCHAR2 codec with --types")
     parser.add_argument("--types", help="comma-separated Oracle type codes")
     parser.add_argument("--lob", action="store_true", help="scan BASICFILE and inline SecureFile evidence")
     parser.add_argument("--chains", action="store_true", help="follow heap row pieces")
@@ -408,6 +484,8 @@ def main():
     parser.add_argument("--strict", action="store_true",
                         help="exit 2 for incomplete evidence, retaining candidate output")
     args = parser.parse_args()
+    if (args.charset or args.ncharset) and not args.types:
+        parser.error("character sets require --types")
     if args.partial_block and (args.block_hashes or args.chains or args.lob):
         parser.error("partial blocks require standalone heap mining without trusted full-block hashes")
     if not args.blocks and not args.retry:
@@ -504,6 +582,7 @@ def main():
                 report = mine(data, columns=args.columns, order=args.order,
                               physical_size=args.size, short_rows=args.short_rows, aliases=args.aliases,
                               scan_from=args.scan_from, deleted=args.deleted, types=types,
+                              charset=args.charset, ncharset=args.ncharset,
                               lob_resolver=resolver, block_no=number,
                               chain_io=source if args.chains else None, chain_files=files)
                 if args.object_id is not None and report.get("object_hint") != args.object_id:
