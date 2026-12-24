@@ -34,5 +34,7 @@ chain 逐片保留块地址、行槽、块内范围、块摘要和校验结果�
 
 --lob 可独立使用 --chain-file。对 BASICFILE 同时搜索映射文件中的短索引和片段，按地址、LOB ID 和序号匹配。mapped_lob_issues 列出映射文件的扫描问题。使用者须先确认各文件身份及快照。请检查缺片和冲突，勿直接回灌。
 
-仅识别 v1 SecureFile BLOB 的特定短 INODE 布局。inline_candidate 是按长度提取的候选字节，不能证明内容正确。行外 INODE 保留原始字节，未实现行外 SecureFile 重组、加密、压缩或去重解析。
+仅识别 v1 SecureFile BLOB 的特定短 INODE 布局。inline_candidate 是按长度提取的候选字节，不能证明内容正确。行外 INODE 保留原始字节，--lob 同时查找 8K、单 ITL、短 ROWID 数据块。按 10 字节 LOB ID 在源文件及 --chain-file 映射中筛选，重读时复核块摘要、物理块号、内部地址和已启用的校验和。高水位限制提取范围。physical_candidates 表示独立物理候选，ordered=false。未校验事务版本，可能包含历史片段。不会按块号拼接或写回。
+
+stored_hex 是物理字节。独立 zlib 流通过结尾检查且没有多余字节时才提供 inflated_hex，不能证明逻辑 LOB 正确。每个定位器最多列出 256 块，解压结果合计最多 4 MiB。缺少关联块时保留 unresolved。映射压缩、加密、去重和完整行外重组尚未支持。仅有合成测试。
 参考 [Oracle SecureFiles Internals，第 38–40 页](https://www.nocoug.org/download/2014-11/NoCOUG-2014_11_LOB_Internals.pdf)。

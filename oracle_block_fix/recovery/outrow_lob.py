@@ -45,6 +45,7 @@ from __future__ import annotations
 
 import struct
 import hashlib
+import zlib
 from core.constants import ObfIOError
 from core.oracle import OracleBlock
 from typing import Dict, List, Optional, Tuple
@@ -123,6 +124,7 @@ class LobResolver:
         self.unreadable = []
         self.io = io
         self._scanned = False
+        self._secure_blocks = {}
         self._chunks: Dict[int, List[Tuple[int, int, bytes, int]]] = {}
         self._index_blocks: List[bytes] = []
         self.last_error = ""
@@ -140,6 +142,7 @@ class LobResolver:
         if self._scanned:
             return
         self._chunks.clear()
+        self._secure_blocks.clear()
         self._index_blocks.clear()
         self.unreadable.clear()
         if self.chunk_bytes <= 0:
@@ -162,9 +165,16 @@ class LobResolver:
                 continue
             if self.expected_rfile is not None and d[0] in (_BLOCK_LOB_DATA, _BLOCK_INDEX):
                 if struct.unpack_from(endian+"I", d, 4)[0] != (self.expected_rfile << 22) + bno:
-                    if d[0] == _BLOCK_LOB_DATA or d[20] == _KTBBH_INDEX:
+                    if d[0] == _BLOCK_LOB_DATA or d[20] in (_KTBBH_INDEX, 5):
                         self.unreadable.append(bno)
                     continue
+            if (self.forensic and len(d) == 8192 and d[0] == 6 and d[20] == 5
+                    and d[76:78] == bytes([32, 0])):
+                # Short-rowid KDLICH, one ITL. Keep only physical references.
+                lid = bytes(d[84:94])
+                if any(lid):
+                    self._secure_blocks.setdefault(lid, []).append(
+                        (bno, hashlib.sha256(d).hexdigest()))
             if d[0] == _BLOCK_LOB_DATA:
                 lob_id = int.from_bytes(
                     d[_CHUNK_ID_OFF:_CHUNK_ID_OFF + 4], "big")
@@ -213,12 +223,79 @@ class LobResolver:
                 p = d.find(pat, p + 1)
         return match
 
+    def _secure_fragments(self, info):
+        """Unordered physical observations, never infer a logical LOB order."""
+        lid = bytes.fromhex(info["lob_id"])
+        pieces = []
+        remaining = 4 * 1024 * 1024
+        for reader in [self, *self.peers.values()]:
+            reader._scan()
+            for bno, digest in reader._secure_blocks.get(lid, []):
+                if len(pieces) >= 256:
+                    info["scan_limited"] = True
+                    break
+                part = dict(block=bno, mapped_file=reader.expected_rfile, block_sha256=digest)
+                pieces.append(part)
+                try:
+                    page = reader.io.read_raw(bno)
+                except (OSError, ObfIOError):
+                    part["gap"] = "read_error"
+                    continue
+                if len(page) != 8192 or hashlib.sha256(page).hexdigest() != digest:
+                    part["gap"] = "changed_block"
+                    continue
+                endian = reader.io.endian
+                header = OracleBlock(page, len(page), endian)
+                addr = header.rdba
+                part.update(rdba=addr, file_id=addr >> 22, tail_ok=header.check_tailchk(),
+                            checksum_checked=bool(header.flg & 4))
+                if (not addr >> 22 or (addr & 0x3fffff) != bno or
+                        struct.unpack_from(endian+"I", page, 72)[0] != addr or
+                        (reader is self and addr >> 22 in self.peers)):
+                    part["gap"] = "address_mismatch"
+                    continue
+                if header.flg & 4 and not header.check_checksum():
+                    part["gap"] = "checksum"
+                    continue
+                if any(page[100:124]):
+                    part["gap"] = "unsupported_flags_or_hash"
+                    continue
+                used = struct.unpack_from(endian+"H", page, 124)[0]
+                if not 0 < used <= 8060 or any(page[126:128]):
+                    part["gap"] = "invalid_high_water_mark"
+                    continue
+                payload = page[128:128+used]
+                part.update(offset_in_block=128, length=used, stored_hex=payload.hex(),
+                            stored_sha256=hashlib.sha256(payload).hexdigest())
+                if payload[:1] == b"x" and len(payload) >= 2 and int.from_bytes(payload[:2], "big") % 31 == 0:
+                    decoder = zlib.decompressobj()
+                    try:
+                        plain = decoder.decompress(payload, remaining+1)
+                    except zlib.error:
+                        part["inflate"] = "invalid"
+                        continue
+                    if len(plain) > remaining:
+                        part["inflate"] = "limit"
+                    elif decoder.eof and not decoder.unused_data:
+                        part.update(inflate="candidate", inflated_hex=plain.hex(),
+                                    inflated_length=len(plain))
+                        remaining -= len(plain)
+                    else:
+                        part["inflate"] = "incomplete_or_trailing"
+        info.update(pieces=pieces, ordered=False)
+        if any("stored_hex" in p for p in pieces):
+            info.pop("error", None)
+            info["status"] = "physical_candidates"
+        return info
+
     def fragments(self, raw: bytes):
         """Forensic evidence only. Never concatenate across missing bytes."""
         if not self.forensic:
             raise ValueError("forensic mode required")
         secure = _securefile(raw)
         if secure is not None:
+            if secure.get("error") == "out_of_line_inode":
+                return self._secure_fragments(secure)
             return secure
         parsed = parse_locator(raw)
         if not parsed or not parsed[0]:

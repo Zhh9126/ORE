@@ -2,7 +2,8 @@
 
 This module separates Page-Zip from FIL_PAGE_COMPRESSED. It validates the
 physical compressed-page envelope, inflates the zlib record stream, and
-reconstructs dense-directory metadata. Clustered leaves support existing-record updates with stable layouts.
+reconstructs dense-directory metadata. Clustered leaves support bounded record
+updates, free-list clears and packed fixed-width appends.
 """
 from __future__ import annotations
 
@@ -197,27 +198,64 @@ def _cluster_layout(page, offset, floor, descriptor):
     return trx, total, external, pos + 1
 
 
-def _apply_updates(page, log, offsets, layouts, extras, skips):
-    """Replay replacement images on existing records with unchanged layout."""
+def _apply_updates(page, log, offsets, layouts, extras, skips, descriptor,
+                   heap_top, free_offsets, existing):
+    """Apply heap operations in log order, validating physical capacity."""
     pos = 0
-    history = []
+    history, inserted, cleared = [], [], set()
     while pos < len(log):
         code = log[pos]
         pos += 1
         if not code:
-            return history
+            if existing != len(offsets) or not cleared.issubset(free_offsets):
+                raise PageZipError("incomplete insertion or cleared live record")
+            return history, inserted, sorted(offsets.index(o)+2 for o in cleared)
         if code & 128:
             if pos >= len(log):
                 raise PageZipError("truncated modification identifier")
             code = ((code & 127) << 8) | log[pos]
             pos += 1
         index = (code >> 1) - 1
-        if code & 1 or not 0 <= index < len(offsets):
-            raise PageZipError("unsupported clear or invalid heap number")
+        if not 0 <= index < len(offsets) or index > existing:
+            raise PageZipError("invalid or skipped heap number")
         off = offsets[index]
+        if code & 1:
+            if index == existing or len(skips[off]) != 1:
+                raise PageZipError("unsupported clear target")
+            size = layouts[off][0]
+            page[off:off+size] = bytes(size)
+            cleared.add(off)
+            history.append(index + 2)
+            continue
+        if index == existing:
+            inserted.append(index+2)
+            existing += 1
+        cleared.discard(off)
         extra = extras[off]
         if log[pos:pos+len(extra)] != extra:
-            raise PageZipError("modification changes record layout")
+            if len(skips[off]) != 1:
+                raise PageZipError("external layout change")
+            prev = offsets[index-1] if index else None
+            floor = prev + layouts[prev][0] if prev else PAGE_ZIP_START
+            target = off - REC_N_NEW_EXTRA_BYTES
+            # Metadata is stored in reverse address order in the log.
+            span = min(target-floor, len(log)-pos, 3*descriptor["field_count"])
+            if span < 0:
+                raise PageZipError("overlapping record metadata")
+            scratch = bytearray(span+5)
+            scratch[:span] = log[pos:pos+span][::-1]
+            trx, size, external, first = _cluster_layout(scratch, span+5, 0, descriptor)
+            limit = heap_top
+            if index+1 < len(offsets):
+                nxt = offsets[index+1]
+                limit = nxt - REC_N_NEW_EXTRA_BYTES - len(extras[nxt])
+            if external or off+size > limit:
+                raise PageZipError("unsupported external or overlapping update")
+            extra = bytes(scratch[first:span])[::-1]
+            page[target-len(extra):target] = extra[::-1]
+            extras[off] = extra
+            layouts[off] = (size, layouts[off][1])
+            skips[off] = [(off+trx, 13)]
         pos += len(extra)
         start = off
         for end, width in skips[off] + [(off + layouts[off][0], 0)]:
@@ -227,6 +265,8 @@ def _apply_updates(page, log, offsets, layouts, extras, skips):
             page[start:end] = log[pos:pos+length]
             pos += length
             start = end + width
+        system_at = skips[off][0][0]
+        page[system_at:system_at+13] = layouts[off][1]
         history.append(index + 2)
     raise PageZipError("unterminated modification log")
 
@@ -285,6 +325,20 @@ def reconstruct_secondary_leaf_page(raw: bytes, frame: dict, *, index_is_cluster
     inflated = frame.get("record_stream", b"")
     record_stream = inflated[descriptor_length:]
     gap = expected_stream_length - len(record_stream)
+    existing = n_dense
+    if (gap > 0 and index_is_clustered and trailing[0]
+            and all(f["kind"] == "fixed" and f["not_null"] for f in descriptor["fields"])):
+        # A packed fixed-width suffix may exist only in the modification log.
+        width = sum(f["length"] for f in descriptor["fields"])
+        stride = width - 13
+        if (stride <= 0 or gap % stride or gap > n_dense * stride
+                or heap_top != PAGE_ZIP_START + n_dense*(width+5)
+                or any(off != PAGE_ZIP_START_MIN + j*(width+5)
+                       for j, off in enumerate(physical_offsets))):
+            raise PageZipError("ambiguous newly allocated heap records")
+        existing -= gap // stride
+        record_stream += bytes(gap)
+        gap = 0
     if gap < 0 or (gap and not index_is_clustered) or gap % 20:
         raise PageZipError("invalid external reference geometry")
     if gap and len(trailing) <= gap + 13*n_dense:
@@ -359,10 +413,12 @@ def reconstruct_secondary_leaf_page(raw: bytes, frame: dict, *, index_is_cluster
     cursor += tail_length
     if cursor != len(record_stream):
         raise PageZipError("Page-Zip record stream was not consumed exactly")
-    history = []
+    history, inserted, cleared = [], [], []
     if index_is_clustered:
         log = trailing[:len(trailing)-13*n_dense-gap]
-        history = _apply_updates(page, log, physical_offsets, layouts, extras, skips)
+        history, inserted, cleared = _apply_updates(
+            page, log, physical_offsets, layouts, extras, skips, descriptor,
+            heap_top, free_offsets, existing)
     live_slots = slots[:n_records]
     free_slots = slots[n_records:]
     if bool(free_slots) != bool(free_head):
@@ -442,7 +498,8 @@ def reconstruct_secondary_leaf_page(raw: bytes, frame: dict, *, index_is_cluster
             "verified": True, "page": bytes(page),
             "record_count": len(records), "records": records,
             "record_bodies_reconstructed": True, "sql_rows_decoded": False,
-            "modification_log_replayed": bool(history), "updated_heap_numbers": history}
+            "modification_log_replayed": bool(history), "updated_heap_numbers": history,
+            "inserted_heap_numbers": inserted, "cleared_heap_numbers": cleared}
 
 
 def decode_page_zip_frame(raw: bytes, *, logical_page_size: int = 16384,

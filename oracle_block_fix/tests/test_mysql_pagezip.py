@@ -213,3 +213,51 @@ class ClusteredTest(unittest.TestCase):
         from mysqlrec.innodb import InnoDBError
         with self.assertRaises(InnoDBError):
             self.read(self.frame(**params, modification_log=bytes([2, 4])+b"test"))
+
+    def test_insert_suffix(self):
+        result = self.read(self.frame(stream=b"key1AA", modification_log=b"\x04new2BB\0"))
+        self.assertEqual(result["inserted_heap_numbers"], [3])
+        self.assertEqual(result["records"][0]["raw"][:4], b"new2")
+
+    def test_multiple_inserts(self):
+        result = self.read(self.frame(stream=b"", modification_log=b"\x02key1AA\x04key2BB\0"))
+        self.assertEqual(result["inserted_heap_numbers"], [2, 3])
+        from mysqlrec.innodb import InnoDBError
+        for log in [b"\x04key2BB\0", b"\x02key1AA\0", b"\x03\0"]:
+            with self.assertRaises(InnoDBError):
+                self.read(self.frame(stream=b"", modification_log=log))
+
+    def test_free_and_reuse(self):
+        result = self.read(self.frame(records=1, free_head=125, slots=(149, 125),
+                                      modification_log=b"\x03\0"))
+        self.assertEqual(result["cleared_heap_numbers"], [2])
+        self.assertEqual(result["page"][125:144], bytes(19))
+        result = self.read(self.frame(modification_log=b"\x03\x02new1ZZ\0"))
+        self.assertEqual(result["cleared_heap_numbers"], [])
+        self.assertEqual(result["records"][1]["raw"][:4], b"new1")
+
+    def test_resize_moves_transaction(self):
+        params = dict(slots=(126,), records=1, heap_top=142,
+                      descriptor=bytes([1, 27, 1]), stream=bytes([3])+b"key")
+        result = self.read(self.frame(**params, modification_log=bytes([2, 1])+b"x\0"))
+        self.assertEqual(result["records"][0]["raw"], b"x"+(101).to_bytes(6,"big")+bytes([1])*7)
+        self.assertEqual(result["page"][120], 1)
+        result = self.read(self.frame(**params, modification_log=b"\x02\x01x\x02\x03abc\0"))
+        self.assertEqual(result["records"][0]["raw"][:3], b"abc")
+
+    def test_null_changes(self):
+        params = dict(slots=(127,), records=1, heap_top=145,
+                      descriptor=bytes([9, 27, 0, 1]), stream=bytes([1, 0])+b"key1X")
+        result = self.read(self.frame(**params, modification_log=b"\x02\x01key2\0"))
+        self.assertEqual(len(result["records"][0]["raw"]), 17)
+        self.assertEqual(result["page"][121], 1)
+        result = self.read(self.frame(**params, modification_log=b"\x02\x01key2\x02\0\x01key3Z\0"))
+        self.assertEqual(result["records"][0]["raw"][-1:], b"Z")
+
+    def test_resize_cannot_cross_neighbor(self):
+        from mysqlrec.innodb import InnoDBError
+        raw = self.frame(slots=(126, 148), records=2, heap_top=164,
+                         descriptor=bytes([1,27,1]), stream=b"\x03key\x03two",
+                         modification_log=b"\x02\x04oops\0")
+        with self.assertRaises(InnoDBError):
+            self.read(raw)
