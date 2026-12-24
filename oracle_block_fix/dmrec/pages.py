@@ -98,6 +98,7 @@ class DMPage:
     slot_start: int
     rows: List[dict] = field(default_factory=list)
     bad_slots: int = 0
+    damage: List[str] = field(default_factory=list)
 
     @property
     def is_data_page(self) -> bool:
@@ -180,7 +181,7 @@ def _chain_rows(pg: bytes, free_end: int):
     return out
 
 
-def _slot_rows(pg: bytes, page_size: int, free_end: int):
+def _slot_rows(pg: bytes, page_size: int, free_end: int, *, tail=8, salvage=False):
     """Row candidates taken from the slot directory.
 
     The slot array lives at ``page_size - 8 - n_slot*2``; a slot is only
@@ -189,9 +190,9 @@ def _slot_rows(pg: bytes, page_size: int, free_end: int):
     garbage rows.
     """
     n_slot = struct.unpack_from("<H", pg, 0x24)[0]
-    if n_slot < 2:
+    if n_slot < 1:
         return []
-    base = page_size - 8 - n_slot * 2
+    base = page_size - tail - n_slot * 2
     if base < ROW_AREA_START:
         return []
     out: List[dict] = []
@@ -211,6 +212,21 @@ def _slot_rows(pg: bytes, page_size: int, free_end: int):
                     "body": pg[o + ROW_HEADER_SIZE:o + ln],
                     "slot": i, "src": "slot"})
     out.sort(key=lambda r: r["offset"])
+    if salvage:
+        # A damaged high-water mark gives no reliable row-area anchor.
+        # Require independent adjacent slots and unambiguous offsets.
+        from collections import Counter
+        counts = Counter(struct.unpack_from("<%dH" % n_slot, pg, base))
+        starts = sorted(o for o in counts if ROW_AREA_START <= o < base)
+        limit = dict(zip(starts, starts[1:] + [base]))
+        out = [r for r in out if counts[r["offset"]] == 1
+               and r["offset"] + r["length"] <= limit[r["offset"]]]
+        heads = {r["offset"] for r in out}
+        ends = {r["offset"] + r["length"] for r in out}
+        out = [r for r in out if r["offset"] in ends
+               or r["offset"] + r["length"] in heads]
+        for r in out:
+            r["src"] = "adjacent_slots"
     return out
 
 
@@ -230,10 +246,10 @@ def _merge_rows(chain: List[dict], slots: List[dict]) -> List[dict]:
 
 
 def parse_page(data: bytes, off: int, page_size: int,
-               protected: bool = False) -> Optional[DMPage]:
+               protected: bool = False, *, salvage=False) -> Optional[DMPage]:
     """Parse one DM page at ``off``.  Returns None when the header does
     not look like a plausible DM page (used by the carver)."""
-    if off + page_size > len(data):
+    if off < 0 or page_size not in VALID_PAGE_SIZES or off + page_size > len(data):
         return None
     pg = data[off:off + page_size]
     group_id, file_id, page_no = struct.unpack_from("<H H I", pg, 0)
@@ -252,7 +268,7 @@ def parse_page(data: bytes, off: int, page_size: int,
         return None
     tail = protection_tail_size(page_size) if protected else 8
     slot_start = page_size - tail - n_slot * 2
-    if slot_start < 0:
+    if slot_start < ROW_AREA_START:
         return None
     p = DMPage(page_no=page_no, group_id=group_id, file_id=file_id,
                page_kind=page_kind, n_slot=n_slot, n_rec=n_rec,
@@ -261,12 +277,23 @@ def parse_page(data: bytes, off: int, page_size: int,
                page_size=page_size, slot_start=slot_start)
     if page_kind in (PAGE_KIND_DATA, PAGE_KIND_BTREE_INTERNAL):
         stale = page_kind == PAGE_KIND_BTREE_INTERNAL and tree_level >= 1
-        rows = _merge_rows(_chain_rows(pg, free_end),
-                           _slot_rows(pg, page_size, free_end))
+        damaged = not ROW_AREA_START <= free_end <= slot_start
+        if damaged:
+            p.damage.append("invalid_free_end")
+            if not salvage or page_kind != PAGE_KIND_DATA:
+                return p
+        slots = _slot_rows(pg, page_size, slot_start if damaged else free_end,
+                           tail=tail, salvage=damaged)
+        p.bad_slots = n_slot - len(slots)
+        rows = slots if damaged else _merge_rows(_chain_rows(pg, free_end), slots)
+        by_offset = {r["offset"]: r for r in slots}
+        for row in rows:
+            match = by_offset.get(row["offset"])
+            if match and match["length"] == row["length"]:
+                row["slot"] = match["slot"]
         for r in rows:
             r["stale"] = stale
         p.rows = rows
-        p.bad_slots = 0
         return p
     if free_row_head != 0xFFFF:
         for i in range(n_slot):
@@ -283,7 +310,7 @@ def parse_page(data: bytes, off: int, page_size: int,
                            "deleted": deleted, "body": body, "slot": i})
         if p.bad_slots < n_slot and p.rows:
             return p
-    if n_rec:
+    if n_rec and ROW_AREA_START <= free_end <= slot_start:
         p.rows = _chain_rows(pg, free_end)
     return p
 
