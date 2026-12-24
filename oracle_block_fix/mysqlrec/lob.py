@@ -25,6 +25,7 @@ adds the 8.0 LOB formats (P0 gap: large BLOB/TEXT recovery was unreliable).
 """
 from __future__ import annotations
 
+import hashlib
 import struct
 import zlib
 from typing import Optional
@@ -233,7 +234,8 @@ def read_lob(scanner, ref: bytes, page_size: int = 16384) -> Optional[bytes]:
 
 class _BoundedScanner:
     """Read-only scanner facade enforcing page geometry and a read budget."""
-    def __init__(self, scanner, page_size: int, max_pages: int):
+    def __init__(self, scanner, page_size: int, max_pages: int, trace=None):
+        self.trace = trace
         self._scanner = scanner
         self.page_size = page_size
         self.max_pages = max_pages
@@ -246,6 +248,9 @@ class _BoundedScanner:
         self.read_count += 1
         if self.read_count > self.max_pages:
             raise LobError("LOB page read budget exceeded")
+        if self.trace is not None:
+            evidence = dict(page=page_no)
+            self.trace.append(evidence)
         try:
             raw = self._scanner.page(page_no)
         except Exception as exc:
@@ -255,6 +260,8 @@ class _BoundedScanner:
         if len(raw) != self.page_size:
             raise LobError("short or oversized LOB page: expected %d, got %d" %
                            (self.page_size, len(raw)))
+        if self.trace is not None:
+            evidence.update(sha256=hashlib.sha256(raw).hexdigest(), page_type=_page_type(raw))
         return bytes(raw)
 
 
@@ -325,8 +332,15 @@ def _indexed_zlob(reader, root, number, space, version, length):
         # only one exact zlib stream satisfying both independently stored lengths.
         candidates = [0]
         if root_len:
-            candidates = [i for i in range(max(seen)+66, len(root)-root_len+1)
-                          if root[i] == 120 and int.from_bytes(root[i:i+2], "big") % 31 == 0]
+            candidates = []
+            for i in range(max(seen)+66, len(root)-root_len+1):
+                cmf = root[i]
+                if cmf & 15 != 8 or cmf > 120:
+                    continue
+                # The header can straddle FIRST and DATA.
+                flg = root[i+1] if root_len > 1 else (chunks[0] if chunks else 255)
+                if not flg & 32 and (cmf*256 + flg) % 31 == 0:
+                    candidates.append(i)
         if len(candidates) > 16:
             raise LobError("too many ZLOB stream candidates")
         matches = []
@@ -346,7 +360,7 @@ def _indexed_zlob(reader, root, number, space, version, length):
 
 def read_lob_checked(scanner, ref: bytes, page_size: int = 16384,
                      max_pages: int = 4096,
-                     max_lob_bytes: int = 256 * 1024 * 1024, *, zip_space=None) -> bytes:
+                     max_lob_bytes: int = 256 * 1024 * 1024, *, zip_space=None, trace=None) -> bytes:
     """Fail-closed LOB read with explicit resource and completeness checks.
 
     The legacy readers remain available for compatibility. This entry point
@@ -373,7 +387,7 @@ def read_lob_checked(scanner, ref: bytes, page_size: int = 16384,
     if zip_space is not None:
         if _space != zip_space or not real_size:
             raise LobError("unsupported ZBLOB reference")
-        bounded = _BoundedScanner(scanner, page_size, max_pages)
+        bounded = _BoundedScanner(scanner, page_size, max_pages, trace)
         root = bounded.page(page_no)
         if _page_type(root) == PT_ZLOB_FIRST:
             return _indexed_zlob(bounded, root, page_no, _space, _hdr, real_size)
