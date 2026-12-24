@@ -1,0 +1,94 @@
+"""Synthetic profile only, no openGauss installation required."""
+import contextlib
+import io
+import json
+import struct
+import tempfile
+import unittest
+from pathlib import Path
+
+from cli.commands import CliRunner
+
+
+def row(body, mask=0, natts=1, xmin=20, xmax=0):
+    return struct.pack("<IIIHHHHHBx", xmin, xmax, 0, 1, 2, 3, natts, mask, 24) + body
+
+
+def page(*items):
+    data = bytearray(8192)
+    struct.pack_into("<HHHH", data, 12, 40 + 4*len(items), 4096, 8192, 0x2005)
+    struct.pack_into("<QQ", data, 24, 2**35, 2**36)
+    for i, (pos, flag, raw) in enumerate(items):
+        data[pos:pos+len(raw)] = raw
+        struct.pack_into("<I", data, 40 + 4*i, pos | flag << 15 | len(raw) << 17)
+    return data
+
+
+class AstoreCLI(unittest.TestCase):
+    def run_scan(self, data, *args, partial=False):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "901"
+            path.write_bytes(data)
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = CliRunner(["ogrecover", str(path), *args]).run()
+            self.assertEqual(path.read_bytes(), data)
+            self.assertEqual(code, int(partial), err.getvalue())
+            self.assertEqual(bool(err.getvalue()), partial)
+            return [json.loads(s) for s in out.getvalue().splitlines()]
+
+    def test_inline(self):
+        raw = row(struct.pack("<i", -17) + b"\x07hi\x05\xff", 2, 3)
+        data = page((4096, 1, raw))
+        result, = self.run_scan(data, "--cols", "i:int4,t:text,b:bytea")
+        self.assertEqual(result["values"], [-17, "hi", "\\xff"])
+        self.assertEqual((result["xmin"], result["xmax"]), (2**35+20, 0))
+        self.assertEqual(result["raw_hex"], raw.hex())
+
+    def test_null_alignment_and_schema(self):
+        raw = bytearray(row(struct.pack("<h6xq", -8, 12345678901), 1, 3))
+        raw[23] = 5
+        data = page((4096, 1, raw))
+        r, = self.run_scan(data, "--cols", "x:int2,n:text,y:int8")
+        self.assertEqual(r["values"], [-8, None, 12345678901])
+        self.assertEqual(self.run_scan(data, "--cols", "x:int2", partial=True), [])
+
+    def test_version(self):
+        old = row(b"old", 0x1000, xmin=2, xmax=7)
+        data = page((5000, 3, old))
+        self.assertEqual(self.run_scan(data), [])
+        result, = self.run_scan(data, "--dead")
+        self.assertEqual(result["ctid"], [65538, 3])
+        self.assertEqual(result["dead_slots"], [1])
+        self.assertEqual((result["xmin"], result["xmax"]), (2, 2**36+7))
+
+    def test_seek(self):
+        data = bytes(8192) + page((4096, 1, row(b"a")), (5000, 1, row(b"b")))
+        r, = self.run_scan(data, "--page", "1", "--slot", "2")
+        self.assertEqual((r["page"], r["offset"]), (1, 5000))
+        self.assertEqual(self.run_scan(data, "--page", "2", partial=True), [])
+
+    def test_tail_and_bad_header(self):
+        data = bytes([1])*8192 + page((4096, 1, row(b"x")), (5000, 1, row(b"z")))[:5001]
+        r, = self.run_scan(data, partial=True)
+        self.assertEqual((r["page"], r["slots"]), (1, [1]))
+
+    def test_conflicts(self):
+        a = (4096, 1, row(b"x"))
+        data = page(a, a, (5000, 1, row(b"123456789")), (5032, 1, row(b"b")))
+        r, = self.run_scan(data, partial=True)
+        self.assertEqual(r["slots"], [1, 2])
+        self.assertEqual(self.run_scan(data, "--slot", "3", partial=True), [])
+
+    def test_no_silent_short_or_external(self):
+        data = page((4096, 1, row(b"\x09a", 2)), (5000, 1, row(b"\x01"*18, 6)),
+                    (6000, 1, row(b"\x05Z", 2)))
+        r, = self.run_scan(data, "--cols", "v:text", partial=True)
+        self.assertEqual(r["values"], ["Z"])
+
+    def test_later_segment(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            seg = Path(tmp) / "901.2"
+            seg.write_bytes(page((4096, 1, row(b"x"))))
+            r, = self.run_scan(bytes(8192), str(seg)+".missing", str(seg), partial=True)
+            self.assertEqual(r["file"], str(seg))
