@@ -3,6 +3,7 @@ import argparse
 from contextlib import ExitStack
 import hashlib
 import json
+import os
 from collections import defaultdict
 
 from core.oracle import OracleBlock
@@ -312,13 +313,48 @@ def _select_block(readers, number, size, hashes, attempts):
     raise ValueError(attempts[-1]["reason"])
 
 
+class _VerifiedBlocks:
+    """Read the same logical block from immutable, same-snapshot DBF copies."""
+    def __init__(self, readers, hashes, size, endian, file_id, events):
+        self.readers = readers
+        self.hashes = hashes
+        self.block_size = size
+        self.endian = endian
+        self.file_id = file_id
+        self.events = events
+
+    def num_blocks(self):
+        # Include truncated tails so a short read cannot disappear from scan evidence.
+        return max((os.fstat(f.fileno()).st_size + self.block_size - 1) // self.block_size
+                   for f in self.readers)
+
+    def read_raw(self, number):
+        attempts = []
+        key = self.file_id, number
+        try:
+            data, selected = _select_block(self.readers, number, self.block_size,
+                                            self.hashes, attempts)
+        except ValueError as exc:
+            self.events[key] = dict(file_id=self.file_id, block=number,
+                                    error=str(exc), attempts=attempts)
+            raise OSError(str(exc)) from exc
+        if selected:
+            self.events[key] = dict(file_id=self.file_id, block=number,
+                                    selected_copy=selected, attempts=attempts)
+        return data
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("file")
     parser.add_argument("blocks", nargs="*", help="block numbers or start:stop")
     parser.add_argument("--retry", help="previous JSONL evidence")
-    parser.add_argument("--block-hashes", help="trusted JSON block number to SHA-256")
+    parser.add_argument("--block-hashes", help="trusted JSON block number to SHA-256 for all primary DBF reads, including chain targets and LOB scan blocks")
     parser.add_argument("--mirror", action="append", default=[])
+    parser.add_argument("--chain-hashes", action="append", default=[], metavar="RFILE=JSON",
+                        help="trusted SHA-256 manifest for a mapped DBF")
+    parser.add_argument("--chain-mirror", action="append", default=[], metavar="RFILE=DBF",
+                        help="same-snapshot mapped DBF copy, requires --chain-hashes")
     parser.add_argument("--object-id", type=int)
     parser.add_argument("--slot", type=int, action="append")
     parser.add_argument("--summary", action="store_true")
@@ -338,8 +374,8 @@ def main():
     args = parser.parse_args()
     if not args.blocks and not args.retry:
         parser.error("specify blocks or --retry")
-    if args.mirror and (not args.block_hashes or args.chains or args.lob):
-        parser.error("mirrors require --block-hashes and single-block mining")
+    if args.mirror and not args.block_hashes:
+        parser.error("mirrors require --block-hashes")
     if args.object_id is not None and (args.object_id <= 0 or args.scan_from is not None):
         parser.error("object filter requires positive ID and directory-only mining")
     hashes = None
@@ -361,7 +397,7 @@ def main():
             maps = json.load(stream)
         if not isinstance(maps, dict):
             parser.error("expected locator SHA-256 map")
-    if args.chain_file and not (args.chains or args.lob):
+    if (args.chain_file or args.chain_hashes or args.chain_mirror) and not (args.chains or args.lob):
         parser.error("--chain-file requires --chains or --lob")
     types = list(map(int, args.types.split(","))) if args.types else None
     if args.lob:
@@ -369,12 +405,16 @@ def main():
     failed = False
     with ExitStack() as stack:
         f = stack.enter_context(open(args.file, "rb", buffering=0))
+        readers = [f] + [stack.enter_context(open(p, "rb", buffering=0)) for p in args.mirror]
+        events = {}
         files = {}
         resolver = None
         if args.lob or args.chains:
             from core.blockio import BlockIO
             source = BlockIO(args.file, args.size, "<" if args.order == "little" else ">")
             source.fh = f
+            if hashes is not None:
+                source = _VerifiedBlocks(readers, hashes, args.size, source.endian, None, events)
             for spec in args.chain_file:
                 ident, _, path = spec.partition("=")
                 if not ident.isdecimal() or len(ident) > 4 or not 1 <= int(ident) <= 1023 or not path:
@@ -385,10 +425,33 @@ def main():
                 reader = BlockIO(path, args.size, source.endian)
                 reader.fh = stack.enter_context(open(path, "rb", buffering=0))
                 files[number] = reader
+            manifests = {}
+            copies = defaultdict(list)
+            for option, specs in (("hash", args.chain_hashes), ("copy", args.chain_mirror)):
+                for spec in specs:
+                    ident, _, path = spec.partition("=")
+                    if not ident.isdecimal() or len(ident) > 4 or int(ident) not in files or not path:
+                        parser.error("expected mapped RFILE=path")
+                    ident = int(ident)
+                    if option == "copy":
+                        copies[ident].append(path)
+                    else:
+                        if ident in manifests:
+                            parser.error("duplicate mapped file manifest")
+                        with open(path, encoding="utf-8") as stream:
+                            manifests[ident] = json.load(stream)
+                        if not isinstance(manifests[ident], dict):
+                            parser.error("invalid mapped file manifest")
+            if copies.keys() - manifests.keys():
+                parser.error("each --chain-mirror requires matching --chain-hashes")
+            for ident, digest_map in manifests.items():
+                sources = [files[ident].fh] + [
+                    stack.enter_context(open(path, "rb", buffering=0)) for path in copies[ident]]
+                files[ident] = _VerifiedBlocks(sources, digest_map, args.size, source.endian,
+                                               ident, events)
         if args.lob:
             from recovery.outrow_lob import LobResolver
             resolver = LobResolver(source, forensic=True, files=files, secure_maps=maps)
-        readers = [f] + [stack.enter_context(open(p, "rb", buffering=0)) for p in args.mirror]
         for number in numbers:
             attempts = []
             try:
@@ -436,6 +499,12 @@ def main():
                 failed = True
                 totals["errors"] += 1
                 report = dict(error=str(exc))
+            if events:
+                report["dependent_reads"] = list(events.values())
+                for event in events.values():
+                    metric = "dependent_errors" if "error" in event else "dependent_fallbacks"
+                    totals[metric] = totals.get(metric, 0) + 1
+                events.clear()
             print(json.dumps(dict(block=number, attempts=attempts, **report)))
         if args.summary:
             print(json.dumps(dict(summary=totals)))
