@@ -196,3 +196,29 @@ class ChainTests(unittest.TestCase):
             self.assertEqual(row["chain_status"], "assembled")
             self.assertNotEqual(subprocess.run(cmd + cmd[-2:], cwd=cwd,
                                                capture_output=True).returncode, 0)
+
+    def test_migrated(self):
+        stub = bytearray(self.make(2, 0x20, b"", 3))
+        stub[8008] = 0
+        self.pages[2] = bytes(stub)
+        for slot in (0, 1):
+            dest = bytearray(self.make(3, 12, b""))
+            dest[8009:8017] = struct.pack(">IH", 0x800002, slot) + bytes([1, 65])
+            self.pages[3] = bytes(dest)
+            row = self.extract(1)
+            self.assertTrue(row["migrated"])
+            if slot:
+                self.assertEqual(row["chain_status"], "migration_backlink_mismatch")
+                self.assertFalse(row["raw"])
+            else:
+                self.assertEqual(row["raw"], ["41"])
+                self.assertEqual(row["chain_status"], "assembled")
+
+    def test_migration_followed_by_chain(self):
+        stub = bytearray(self.make(2, 0x20, b"", 3))
+        stub[8008] = 0
+        self.pages[2] = bytes(stub)
+        dest = bytearray(self.make(3, 8, b"", 4))
+        dest[8009:8023] = struct.pack(">IHIH", 0x800002, 0, 0x800004, 0) + bytes([1, 66])
+        self.pages[3] = bytes(dest)
+        self.assertEqual(self.extract(2)["raw"], ["42", "43"])
