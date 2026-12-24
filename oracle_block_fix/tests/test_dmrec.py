@@ -539,6 +539,57 @@ class DmOfflineCliTest(unittest.TestCase):
         self.assertNotEqual(self._run(args + ["FORMAT=sql", "--salvage"])[0], 0)
         self.assertEqual(Path(self.data_path).read_bytes(), data)
 
+    def test_lossless_exports(self):
+        import csv, json, tempfile
+        from pathlib import Path
+        src = Path(self.data_path)
+        for mode in ("order","binary","nulls","encoding","sql","deleted","lob","existing","sqlraw"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as d:
+                name = {"sqlraw":b"\xff\0","binary":b"\xff\0","nulls":None,"encoding":b"\xff",
+                        "deleted":"a\nSELECT 1;","sql":"O'Brien"}.get(mode,"abc")
+                row = bytearray(_mk_row((45,name,37.5,""),mode=="deleted"))
+                if mode == "lob":
+                    row[2] |= 4
+                image = _mk_page([bytes(row)],0)+_mk_page([bytes(row)],1)
+                src.write_bytes(image)
+                sql = mode in ("sql","deleted","lob","sqlraw")
+                target = Path(d)/"result"
+                if mode == "existing":
+                    target.hardlink_to(src)
+                args = ["dmrecover",str(src),"TABLE=APP.EMP","CHARSET=utf-8",
+                        "COLS=id:int4,name:"+("raw" if mode in ("binary","sqlraw") else "varchar")+",salary:float8,note:varchar",
+                        "LAYOUT="+("real" if mode=="order" else "dmdul"),
+                        "FORMAT="+("sql" if sql else "csv"),"OUTPUT="+str(target)]
+                code, out = self._run(args)
+                self.assertEqual(src.read_bytes(),image)
+                if mode=="existing":
+                    self.assertNotEqual(code,0)
+                    continue
+                if sql:
+                    lines = target.read_text().splitlines()
+                    if mode=="sqlraw":
+                        self.assertEqual(code,0,out)
+                        self.assertIn("HEXTORAW('ff00')",lines[1])
+                    elif mode=="sql":
+                        self.assertEqual(code,0,out)
+                        self.assertIn('INSERT INTO "APP"."EMP" ("ID", "NAME", "SALARY", "NOTE") VALUES (45, \'O\'\'Brien\', 37.5, \'\');',lines)
+                    else:
+                        self.assertNotEqual(code,0)
+                        self.assertIn("SQL review only",out)
+                        self.assertTrue(all(line.startswith("--") for line in lines))
+                        self.assertIn("616263" if mode=="lob" else "SELECT 1;",lines[1])
+                    continue
+                with target.open(newline="") as f:
+                    item = next(csv.DictReader(f))
+                if mode=="order":
+                    self.assertEqual((item["name"],item["salary"]),("abc","37.5"))
+                if mode=="binary":
+                    self.assertEqual(item["name"],"0xff00")
+                if mode=="nulls":
+                    self.assertEqual(json.loads(item["_null_columns"]),[2])
+                if mode=="encoding":
+                    self.assertEqual(json.loads(item["_warnings"])[0]["hex"],"ff")
+
     def test_cli_legacy_cols_still_works(self):
         """The original hand-written COLS path is unchanged."""
         import os
