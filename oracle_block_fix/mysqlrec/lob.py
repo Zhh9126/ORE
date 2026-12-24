@@ -235,7 +235,8 @@ def read_lob(scanner, ref: bytes, page_size: int = 16384) -> Optional[bytes]:
 
 class _BoundedScanner:
     """Read-only scanner facade enforcing page geometry and a read budget."""
-    def __init__(self, scanner, page_size: int, max_pages: int, trace=None):
+    def __init__(self, scanner, page_size: int, max_pages: int, trace=None, trusted=None):
+        self.trusted = trusted
         self.trace = trace
         self._scanner = scanner
         self.page_size = page_size
@@ -246,12 +247,41 @@ class _BoundedScanner:
         if (not isinstance(page_no, int) or isinstance(page_no, bool)
                 or page_no < 0 or page_no > UINT32_MAX):
             raise LobError("invalid LOB page number")
+        evidence = dict(page=page_no)
+        if self.trace is not None:
+            self.trace.append(evidence)
+        if self.trusted is None:
+            raw = self._read(page_no)
+        else:
+            entry = self.trusted.get(page_no)
+            evidence["verified"] = False
+            if entry is None:
+                raise LobError("unlisted LOB page %d" % page_no)
+            evidence["attempts"] = []
+            for source in [page_no, *entry.get("copies", [])]:
+                attempt = dict(source_page=source)
+                evidence["attempts"].append(attempt)
+                try:
+                    raw = self._read(source)
+                except LobError as exc:
+                    attempt["error"] = str(exc)
+                    if self.read_count > self.max_pages:
+                        raise
+                    continue
+                attempt["sha256"] = hashlib.sha256(raw).hexdigest()
+                if attempt["sha256"] == entry["sha256"]:
+                    evidence.update(verified=True, source_page=source)
+                    break
+            else:
+                raise LobError("no matching copy for LOB page %d" % page_no)
+        if self.trace is not None:
+            evidence.update(sha256=hashlib.sha256(raw).hexdigest(), page_type=_page_type(raw))
+        return raw
+
+    def _read(self, page_no):
         self.read_count += 1
         if self.read_count > self.max_pages:
             raise LobError("LOB page read budget exceeded")
-        if self.trace is not None:
-            evidence = dict(page=page_no)
-            self.trace.append(evidence)
         try:
             raw = self._scanner.page(page_no)
         except Exception as exc:
@@ -261,8 +291,6 @@ class _BoundedScanner:
         if len(raw) != self.page_size:
             raise LobError("short or oversized LOB page: expected %d, got %d" %
                            (self.page_size, len(raw)))
-        if self.trace is not None:
-            evidence.update(sha256=hashlib.sha256(raw).hexdigest(), page_type=_page_type(raw))
         return bytes(raw)
 
 
@@ -443,7 +471,7 @@ def _indexed_zlob(reader, root, number, space, version, length):
 
 def read_lob_checked(scanner, ref: bytes, page_size: int = 16384,
                      max_pages: int = 4096,
-                     max_lob_bytes: int = 256 * 1024 * 1024, *, zip_space=None, trace=None) -> bytes:
+                     max_lob_bytes: int = 256 * 1024 * 1024, *, zip_space=None, trace=None, trusted=None) -> bytes:
     """Fail-closed LOB read with explicit resource and completeness checks.
 
     The legacy readers remain available for compatibility. This entry point
@@ -470,7 +498,7 @@ def read_lob_checked(scanner, ref: bytes, page_size: int = 16384,
     if zip_space is not None:
         if _space != zip_space or not real_size:
             raise LobError("unsupported ZBLOB reference")
-        bounded = _BoundedScanner(scanner, page_size, max_pages, trace)
+        bounded = _BoundedScanner(scanner, page_size, max_pages, trace, trusted)
         root = bounded.page(page_no)
         if _page_type(root) == PT_ZLOB_FIRST:
             return _indexed_zlob(bounded, root, page_no, _space, _hdr, real_size)
