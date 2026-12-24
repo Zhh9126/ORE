@@ -79,3 +79,82 @@ class MineTests(unittest.TestCase):
             self.assertEqual(err["error"], "short block")
             self.assertEqual(len(ok["rows"]), 2)
             self.assertEqual(p.read_bytes(), page())
+
+class ChainTests(unittest.TestCase):
+    block_size = 8192
+
+    def read_raw(self, n):
+        return self.pages[n]
+
+    def make(self, number, flags, payload, target=0, slot=0, sid=37):
+        b = page()
+        struct.pack_into("<I", b, 4, 0x800000 + number)
+        struct.pack_into("<I", b, 24, sid)
+        b[8006:8188] = bytes(182)
+        piece = bytes([flags, 0, 1])
+        if not flags & 4:
+            piece += struct.pack(">IH", 0x800000 + target, slot)
+        piece += bytes([len(payload)]) + payload
+        b[8006:8006+len(piece)] = piece
+        return bytes(b)
+
+    def setUp(self):
+        self.pages = {2: self.make(2, 0x28, b"A", 3),
+                      3: self.make(3, 0, b"B", 4),
+                      4: self.make(4, 4, b"C")}
+
+    def extract(self, count=3):
+        return mine(self.pages[2], columns=count, chain_io=self, block_no=2)["rows"][-1]
+
+    def test_three(self):
+        row = self.extract()
+        self.assertEqual(row["raw"], ["41", "42", "43"])
+        self.assertEqual(row["chain_status"], "assembled")
+        self.assertEqual(len(row["chain"]), 3)
+
+    def test_split(self):
+        self.pages[2] = self.make(2, 0x29, b"A", 3)
+        self.pages[3] = self.make(3, 3, b"B", 4)
+        self.pages[4] = self.make(4, 6, b"C")
+        self.assertEqual(self.extract(1)["raw"], ["414243"])
+
+    def test_broken_split(self):
+        self.pages[2] = self.make(2, 0x29, b"A", 3)
+        row = self.extract()
+        self.assertEqual(row["partial_column_hex"], "41")
+        self.assertEqual(row["raw"], [])
+
+    def test_cycle(self):
+        self.pages[3] = self.make(3, 0, b"B", 2)
+        row = self.extract()
+        self.assertEqual(row["chain_status"], "cycle")
+        self.assertEqual(row["unknown_columns"], 1)
+
+    def test_sid(self):
+        self.pages[3] = self.make(3, 4, b"x", sid=38)
+        self.assertEqual(self.extract()["chain_status"], "identity_mismatch")
+
+    def test_slot(self):
+        self.pages[2] = self.make(2, 0x28, b"A", 3, slot=99)
+        self.assertEqual(self.extract()["chain_status"], "missing_slot")
+
+    def test_cli(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/"chain.dbf"
+            source = bytes(16384) + b"".join(self.pages.values())
+            path.write_bytes(source)
+            output = subprocess.check_output(
+                [sys.executable, "-m", "core.heap_mine", str(path), "2",
+                 "--columns", "3", "--chains"], cwd=Path(__file__).resolve().parents[1])
+            self.assertEqual(json.loads(output)["rows"][0]["chain_status"], "assembled")
+            self.assertEqual(path.read_bytes(), source)
+
+    def test_same_block(self):
+        b = bytearray(self.make(2, 0x28, b"A", 2, slot=1))
+        b[8000:8005] = bytes([4, 0, 1, 1, 66])
+        self.pages[2] = bytes(b)
+        self.assertEqual(self.extract(2)["raw"], ["41", "42"])
+
+    def test_foreign_file(self):
+        self.pages[2] = self.make(2, 0x28, b"A", 0x400003)
+        self.assertEqual(self.extract()["chain_status"], "foreign_file")

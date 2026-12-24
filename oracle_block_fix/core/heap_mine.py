@@ -11,7 +11,10 @@ from core.rowdata import TableDataBlock, decode_column_value
 def _piece(data, off, end, order, count):
     if end - off < 3 or data[off] not in (0x2c, 0x3c) or data[off+2] != count:
         return None
-    pos = off + 3
+    return _columns(data, off, off + 3, end, order, count)
+
+
+def _columns(data, off, pos, end, order, count):
     values = []
     for _ in range(count):
         if pos >= end:
@@ -40,11 +43,114 @@ def _piece(data, off, end, order, count):
                 raw=values, unknown_columns=count-len(values))
 
 
+def _chain(source, data, block, slot, off, end, order, count):
+    """Walk smallfile heap pieces. Only emit a supported physical prefix."""
+    from core.constants import ObfIOError
+
+    endian = "<" if order == "little" else ">"
+    root = off
+    sid = block.sid
+    file_id = block.rdba >> 22
+    pieces, values, seen = [], [], set()
+    split = False
+    reason = "hop_limit"
+    for hop in range(64):
+        key = (block.rdba, slot)
+        if key in seen:
+            reason = "cycle"
+            break
+        seen.add(key)
+        if off + 3 > end:
+            reason = "short_header"
+            break
+        flags, cc = data[off], data[off+2]
+        last = bool(flags & 4)
+        if ((flags & 0xf8) != (0x28 if not hop else 0)
+                or bool(flags & 2) != split or not cc
+                or (last and flags & 1)):
+            reason = "unsupported_piece"
+            break
+        pos = off + 3
+        if not last:
+            if pos + 6 > end:
+                reason = "short_pointer"
+                break
+            addr = int.from_bytes(data[pos:pos+4], "big")
+            target = int.from_bytes(data[pos+4:pos+6], "big")
+            pos += 6
+        part = _columns(data, off, pos, end, order, cc)
+        if not part:
+            reason = "missing_columns"
+            break
+        raw = part["raw"]
+        if len(values) + len(raw) > count:
+            reason = "column_overflow"
+            break
+        if split:
+            if raw[0] is None:
+                reason = "null_continuation"
+                break
+            raw[0] = pending + raw[0]
+        header = OracleBlock(data, len(data), endian)
+        pieces.append(dict(tail_ok=header.check_tailchk(),
+                           checksum_ok=header.check_checksum() if header.flg & 4 else None,
+                           rdba=block.rdba, slot=slot, offset=off, end=part["end"],
+                           sha256=hashlib.sha256(data).hexdigest()))
+        split = bool(flags & 1) and not part["unknown_columns"]
+        if split:
+            pending = raw.pop()
+            if pending is None:
+                split = False
+                reason = "null_fragment"
+                break
+        values.extend(raw)
+        if part["unknown_columns"]:
+            reason = "damaged_columns"
+            break
+        if last:
+            reason = "assembled" if len(values) == count else "column_count"
+            break
+        pieces[-1].update(next_rdba=addr, next_slot=target)
+        if not file_id or addr >> 22 != file_id:
+            reason = "foreign_file"
+            break
+        if addr != block.rdba:
+            try:
+                data = source.read_raw(addr & 0x3fffff)
+            except (OSError, ObfIOError):
+                reason = "unreadable_block"
+                break
+            if len(data) != source.block_size or data[0] != 6:
+                reason = "invalid_block"
+                break
+            block = TableDataBlock(data, len(data), endian)
+            if (not block.valid or not block.kdbh_off or block.ntab != 1
+                    or block.rdba != addr or block.sid != sid):
+                reason = "identity_mismatch"
+                break
+        offsets = block.tables[0]["offsets"]
+        if target >= len(offsets) or offsets[target] is None:
+            reason = "missing_slot"
+            break
+        slot, off = target, offsets[target]
+        if offsets.count(off) != 1:
+            reason = "duplicate_slot"
+            break
+        end = min((v for v in offsets if v and v > off), default=len(data)-4)
+    if not pieces:
+        return None
+    row = dict(offset=root, end=pieces[0]["end"], deleted=False, raw=values,
+               unknown_columns=count-len(values), chain=pieces, chain_status=reason)
+    if split:
+        row["partial_column_hex"] = pending
+    return row
+
+
 def mine(data, *, columns, order="little", scan_from=None, deleted=False, types=None,
-         lob_resolver=None):
+         lob_resolver=None, chain_io=None, block_no=None):
     size = len(data)
     if (size not in (2048, 4096, 8192, 16384, 32768)
-            or order not in ("little", "big") or not 1 <= columns <= 255
+            or order not in ("little", "big") or not 1 <= columns <= (1000 if chain_io else 255)
             or (types is not None and len(types) != columns)
             or (scan_from is not None and not 24 <= scan_from < size-4)):
         raise ValueError("invalid block or layout")
@@ -88,11 +194,14 @@ def mine(data, *, columns, order="little", scan_from=None, deleted=False, types=
     occupied = bytearray(size)
     for off, end in zip(offsets, offsets[1:]):
         row = _piece(data, off, end, order, columns)
+        if (chain_io is not None and len(slots[off]) == 1 and data[off] in (0x28, 0x29)
+                and block.sid and block.rdba & 0x3fffff == block_no):
+            row = _chain(chain_io, data, block, slots[off][0], off, end, order, columns)
         if row is None or len(slots[off]) != 1:
             result["rejected_slots"].extend(slots[off])
             continue
         occupied[off:row["end"]] = bytes([1]) * (row["end"]-off)
-        emit(row, "directory", slots[off][0])
+        emit(row, "chain" if "chain" in row else "directory", slots[off][0])
     if scan_from is not None:
         # Require two adjacent complete pieces or one abutting a known row.
         # Never cross a directory boundary or reinterpret a parsed payload.
@@ -124,16 +233,18 @@ def main():
     parser.add_argument("--deleted", action="store_true")
     parser.add_argument("--types", help="comma-separated Oracle type codes")
     parser.add_argument("--lob", action="store_true", help="scan same-file BASICFILE evidence")
+    parser.add_argument("--chains", action="store_true", help="follow same-file heap row pieces")
     args = parser.parse_args()
     types = list(map(int, args.types.split(","))) if args.types else None
     failed = False
     with open(args.file, "rb", buffering=0) as f:
         resolver = None
-        if args.lob:
+        if args.lob or args.chains:
             from core.blockio import BlockIO
-            from recovery.outrow_lob import LobResolver
             source = BlockIO(args.file, args.size, "<" if args.order == "little" else ">")
             source.fh = f
+        if args.lob:
+            from recovery.outrow_lob import LobResolver
             resolver = LobResolver(source, forensic=True)
         for number in args.blocks:
             try:
@@ -145,7 +256,8 @@ def main():
                     raise ValueError("short block")
                 report = mine(data, columns=args.columns, order=args.order,
                               scan_from=args.scan_from, deleted=args.deleted, types=types,
-                              lob_resolver=resolver)
+                              lob_resolver=resolver, block_no=number,
+                              chain_io=source if args.chains else None)
                 if resolver is not None:
                     report["lob_scan_issues"] = resolver.unreadable
             except (OSError, ValueError, OverflowError) as exc:
