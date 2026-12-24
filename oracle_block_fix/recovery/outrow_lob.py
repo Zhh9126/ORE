@@ -261,7 +261,7 @@ class LobResolver:
                 if header.flg & 4 and not header.check_checksum():
                     part["gap"] = "checksum"
                     continue
-                if any(page[100:124]):
+                if page[100] not in (0, 16) or any(page[101:124]):
                     part["gap"] = "unsupported_flags_or_hash"
                     continue
                 used = struct.unpack_from(endian+"H", page, 124)[0]
@@ -271,7 +271,9 @@ class LobResolver:
                 payload = page[128:128+used]
                 part.update(offset_in_block=128, length=used, stored_hex=payload.hex(),
                             stored_sha256=hashlib.sha256(payload).hexdigest())
-                if payload[:1] == b"x" and len(payload) >= 2 and int.from_bytes(payload[:2], "big") % 31 == 0:
+                part["storage_flag"] = page[100]
+                if (len(payload) >= 2 and payload[0] & 15 == 8 and payload[0] <= 120
+                        and not payload[1] & 32 and int.from_bytes(payload[:2], "big") % 31 == 0):
                     decoder = zlib.decompressobj()
                     try:
                         plain = decoder.decompress(payload, remaining+1)
@@ -282,15 +284,67 @@ class LobResolver:
                         part["inflate"] = "limit"
                     elif decoder.eof and not decoder.unused_data:
                         part.update(inflate="candidate", inflated_hex=plain.hex(),
-                                    inflated_length=len(plain))
+                                    inflated_length=len(plain), inflated_sha256=hashlib.sha256(plain).hexdigest())
                         remaining -= len(plain)
                     else:
-                        part["inflate"] = "incomplete_or_trailing"
+                        part["inflate"] = "trailing" if decoder.eof else "incomplete"
+        if not info.get("scan_limited"):
+            self._pair_streams(info, pieces, remaining)
         info.update(pieces=pieces, ordered=False)
         if any("stored_hex" in p for p in pieces):
             info.pop("error", None)
             info["status"] = "physical_candidates"
         return info
+
+    @staticmethod
+    def _pair_streams(info, pieces, remaining):
+        """Unordered candidates only. Reject multiple matches and shared tails."""
+        blocks = [(p, bytes.fromhex(p["stored_hex"])) for p in pieces if "stored_hex" in p]
+        trials = 0
+        work = 16 * 1024 * 1024
+        matches = {}
+        tails = {}
+        for head, prefix in blocks:
+            if head.get("inflate") != "incomplete" and not (
+                    len(prefix) == 1 and prefix[0] <= 120 and prefix[0] & 15 == 8):
+                continue
+            for tail, suffix in blocks:
+                if head is tail:
+                    continue
+                trials += 1
+                # Charge even failed decodes, which may inflate before checksum failure.
+                cap = min(remaining, 512 * 1024)
+                work -= cap + 1
+                if trials > 1024 or work < 0 or not cap:
+                    info["pair_scan_limited"] = True
+                    return
+                dec = zlib.decompressobj()
+                try:
+                    data = dec.decompress(prefix + suffix, cap+1)
+                except zlib.error:
+                    continue
+                if len(data) > cap:
+                    info["pair_scan_limited"] = True
+                    return
+                if not data or not dec.eof or dec.unused_data or dec.unconsumed_tail:
+                    continue
+                a, b = head["rdba"], tail["rdba"]
+                matches.setdefault(a, []).append((b, data))
+                tails[b] = tails.get(b, 0) + 1
+        streams = []
+        for a, options in matches.items():
+            b, data = options[0]
+            if len(options) != 1 or tails[b] != 1 or b in matches or a in tails:
+                info.setdefault("ambiguous_heads", []).append(a)
+                continue
+            if len(data) > remaining:
+                info["pair_scan_limited"] = True
+                continue
+            remaining -= len(data)
+            streams.append(dict(rdbas=[a,b], length=len(data), hex=data.hex(),
+                                sha256=hashlib.sha256(data).hexdigest()))
+        if streams:
+            info["stream_candidates"] = streams
 
     def _mapped_secure(self, spec):
         """Follow an independently supplied index, never infer ordering from RDBA."""
@@ -448,6 +502,9 @@ class LobResolver:
                         secure.update(self._mapped_secure(self.secure_maps[key]))
                         secure.pop("error", None)
                     except (ValueError, KeyError, TypeError, OSError, ObfIOError, zlib.error) as exc:
+                        # Preserve physical evidence separately from the failed logical order.
+                        self._secure_fragments(secure)
+                        secure["status"] = "unresolved"
                         secure["error"] = "map rejected: %s" % exc
                     return secure
                 return self._secure_fragments(secure)

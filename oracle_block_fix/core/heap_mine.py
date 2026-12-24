@@ -417,6 +417,12 @@ def main():
                             status = lob["status"]
                             counts = totals["lob_status"]
                             counts[status] = counts.get(status, 0) + 1
+                            if "stream_candidates" in lob or "ambiguous_heads" in lob or lob.get("pair_scan_limited"):
+                                for metric, value in (
+                                    ("secure_stream_candidates", len(lob.get("stream_candidates", []))),
+                                    ("secure_ambiguous_heads", len(lob.get("ambiguous_heads", []))),
+                                    ("secure_limited", int(bool(lob.get("pair_scan_limited"))))):
+                                    totals[metric] = totals.get(metric, 0) + value
                             if "chunks" in lob:
                                 totals["mapped_partial_bytes"] = (totals.get("mapped_partial_bytes", 0)
                                                                   + lob["recovered_bytes"])
