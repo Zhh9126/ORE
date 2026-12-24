@@ -40,6 +40,7 @@ PT_LOB_FIRST = 0x0018
 PT_ZLOB_FIRST = 0x0019
 PT_LOB_DATA = 0x0017
 PT_ZLOB_DATA = 0x001A
+PT_ZLOB_FRAG = 0x001B
 PT_LOB_INDEX = 0x0016
 
 UINT32_MAX = 0xFFFFFFFF
@@ -294,16 +295,18 @@ def _indexed_zlob(reader, root, number, space, version, length):
         prev = link
         link = struct.unpack_from(">IH", root, off+6)
         start, frag, size, packed, revision = struct.unpack_from(">IHIII", root, off+48)
-        if (frag != 65535 or not 0 < size <= 131072 or not 0 < packed <= 262144
+        if (not 0 < size <= 131072 or not 0 < packed <= 262144
                 or not 0 < revision <= version):
             raise LobError("unsupported ZLOB chunk or fragment")
-        entries.append((start, size, packed))
+        entries.append((start, size, packed, frag))
     if (prev != struct.unpack_from(">IH", root, 98) or link[0] != UINT32_MAX
             or sum(e[1] for e in entries) != length):
         raise LobError("ZLOB index coverage mismatch")
     output = bytearray()
     visited = set()
-    for start, size, packed in entries:
+    slots = set()
+    for start, size, packed, frag in entries:
+        needs_slot = frag != 65535
         num = start
         chunks = bytearray()
         root_len = 0
@@ -318,6 +321,30 @@ def _indexed_zlob(reader, root, number, space, version, length):
                 page = root
             else:
                 page = reader.page(num)
+                if _page_type(page) == PT_ZLOB_FRAG:
+                    check(page, num, PT_ZLOB_FRAG)
+                    if not needs_slot or (num, frag) in slots:
+                        raise LobError("unexpected or duplicate ZLOB fragment")
+                    end = len(page)-10
+                    count = struct.unpack_from(">H", page, end)[0]
+                    boundary = end - 2*count
+                    if frag >= count or boundary < 64:
+                        raise LobError("invalid ZLOB fragment directory")
+                    pos = struct.unpack_from(">H", page, end-2*(frag+1))[0]
+                    if pos < 64 or pos+8 > boundary:
+                        raise LobError("invalid ZLOB slot")
+                    extent, identity = struct.unpack_from(">HH", page, pos+4)
+                    remaining = packed-root_len-len(chunks)
+                    if (identity != frag or extent != remaining+8 or remaining <= 0
+                            or pos+extent > boundary):
+                        raise LobError("ZLOB fragment identity or extent mismatch")
+                    chunks.extend(page[pos+8:pos+extent])
+                    slots.add((num, frag))
+                    visited.remove(num)  # different slots may share this page
+                    if reader.trace is not None:
+                        reader.trace[-1].update(fragment=frag, offset=pos+8, length=remaining)
+                    needs_slot = False
+                    break
                 check(page, num, PT_ZLOB_DATA)
                 n = word(page, 39)
                 if not 0 < n <= len(page)-49:
@@ -326,7 +353,7 @@ def _indexed_zlob(reader, root, number, space, version, length):
             if root_len + len(chunks) > packed:
                 raise LobError("excess ZLOB data")
             num = word(page, 12)
-        if root_len + len(chunks) != packed:
+        if needs_slot or root_len + len(chunks) != packed:
             raise LobError("short ZLOB stream")
         # The reserved index/fragment area varies with page size. Accept
         # only one exact zlib stream satisfying both independently stored lengths.
