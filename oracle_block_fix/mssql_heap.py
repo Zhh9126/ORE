@@ -1,6 +1,9 @@
 """Read-only SQL Server uncompressed rowstore evidence, given a physical layout."""
 import argparse
+import os
+import tempfile
 from contextlib import ExitStack
+from pathlib import Path
 import hashlib
 import json
 import re
@@ -295,9 +298,121 @@ def _pages(args):
                 if (entry.get("file_id") != args.file_id or entry.get("layout") != args.layout
                         or type(n) is not int or not 0 <= n < 2**32):
                     raise ValueError("retry_identity_mismatch")
-                if n not in seen and any(entry.get(k) for k in ("error","incomplete","rejected","warnings")):
+                if n not in seen and any(entry.get(k) for k in ("error","incomplete","rejected","warnings","export_error")):
                     seen.add(n)
                     yield n
+
+
+def _repair(parts, digest):
+    """Combine independent reads only when the trusted full-page hash agrees."""
+    from itertools import product
+    full = [(idx, data) for idx, start, data in parts if len(data) == PAGE]
+    if len(full) >= 3:
+        vote = bytearray()
+        for column in zip(*(data for _, data in full)):
+            value, count = Counter(column).most_common(1)[0]
+            if count * 2 <= len(full):
+                break
+            vote.append(value)
+        if len(vote) == PAGE and hashlib.sha256(vote).hexdigest() == digest:
+            return vote, dict(method="vote", inputs=[idx for idx, _ in full])
+
+    cuts = set(range(0, PAGE+1, 512))
+    for _, start, data in parts:
+        cuts.update((start, start+len(data)))
+    cuts = sorted(cuts)
+    options = []
+    for lo, hi in zip(cuts, cuts[1:]):
+        choices = {}
+        for idx, start, data in parts:
+            if start <= lo and hi <= start+len(data):
+                choices.setdefault(data[lo-start:hi-start], idx)
+        if not choices:
+            raise ValueError("uncovered_page_range")
+        options.append(list(choices.items()))
+    for trial, selection in enumerate(product(*options), 1):
+        if trial > 4096:
+            raise ValueError("repair_search_limit")
+        candidate = b"".join(data for data, _ in selection)
+        if hashlib.sha256(candidate).hexdigest() == digest:
+            spans = []
+            for lo, hi, (_, idx) in zip(cuts, cuts[1:], selection):
+                if spans and spans[-1]["copy"] == idx:
+                    spans[-1]["stop"] = hi
+                else:
+                    spans.append(dict(copy=idx, start=lo, stop=hi))
+            return candidate, dict(method="sectors" if len(full) == len(parts) else "slices",
+                                   spans=spans, trials=trial)
+    raise ValueError("digest_mismatch")
+
+
+def _index_carve(stream, file_id, hashes):
+    """Index aligned displaced pages once. Recheck the digest on every use."""
+    found = {}
+    while True:
+        offset = stream.tell()
+        data = stream.read(PAGE)
+        if len(data) != PAGE:
+            return found
+        number, fid = struct.unpack_from("<IH", data, 32)
+        digest = hashes.get(str(number))
+        if (fid == file_id and isinstance(digest, str) and number not in found
+                and hashlib.sha256(data).hexdigest() == digest.lower()):
+            found[number] = offset
+
+
+def _sources(stack, args, hashes):
+    specs = [(path, 0, False) for path in [args.file, *args.mirror]]
+    for offset, path in args.slice:
+        if not re.fullmatch("[0-9]{1,14}", offset) or int(offset) >= PAGE * 2**32:
+            raise ValueError("invalid_slice_offset")
+        specs.append((path, int(offset), False))
+    specs.extend((path, 0, True) for path in args.carve)
+    if len(specs) > 32:
+        raise ValueError("too_many_sources")
+    for path, base, carve in specs:
+        try:
+            stream = stack.enter_context(open(path, "rb", buffering=0))
+            locations = _index_carve(stream, args.file_id, hashes) if carve else None
+        except OSError:
+            yield None, base, None
+        else:
+            yield stream, base, locations
+
+
+def _read_page(sources, page, digest, attempts):
+    parts = []
+    for index, (stream, base, locations) in enumerate(sources):
+        if stream is None:
+            attempts.append(dict(copy=index, error="source_unavailable"))
+            continue
+        start = max(0, base-page*PAGE)
+        offset = max(0, page*PAGE-base)
+        if locations is not None:
+            offset = locations.get(page)
+            if offset is None:
+                attempts.append(dict(copy=index, error="page_not_found"))
+                continue
+        if start >= PAGE:
+            attempts.append(dict(copy=index, error="outside_slice"))
+            continue
+        try:
+            stream.seek(offset)
+            data = stream.read(PAGE-start)
+        except OSError:
+            attempts.append(dict(copy=index, error="io_error"))
+            continue
+        if len(data) == PAGE and (digest is None or hashlib.sha256(data).hexdigest() == digest):
+            detail = dict(method="carve", source_offset=offset) if locations is not None else None
+            return data, index, detail
+        attempts.append(dict(copy=index, error="short_page" if len(data) < PAGE else "digest_mismatch",
+                             source_offset=offset, page_offset=start, length=len(data)))
+        if data and digest is not None and locations is None:
+            parts.append((index, start, data))
+    if len(parts) < 2:
+        raise ValueError(attempts[-1]["error"])
+    data, detail = _repair(parts, digest)
+    return data, None, detail
 
 
 def main():
@@ -310,12 +425,18 @@ def main():
     parser.add_argument("--summary",action="store_true")
     parser.add_argument("--retry",help="retry failed or incomplete pages from previous JSONL")
     parser.add_argument("--mirror",action="append",default=[],help="same-snapshot MDF/NDF copy")
+    parser.add_argument("--slice", nargs=2, action="append", default=[], metavar=("OFFSET","PATH"),
+                        help="raw fragment at decimal byte offset in the original file")
+    parser.add_argument("--carve", action="append", default=[],
+                        help="scan aligned pages in a displaced page image by identity and hash")
+    parser.add_argument("--export-pages", type=Path,
+                        help="new directory for hash-verified, identity-checked physical pages")
     parser.add_argument("--hashes",help="trusted JSON with file_id and pages mapping decimal page to SHA-256")
     args = parser.parse_args()
     if not 1 <= args.file_id <= 32767 or not (args.pages or args.retry):
         parser.error("expected valid file id and pages or --retry")
-    if args.mirror and not args.hashes:
-        parser.error("--mirror requires --hashes")
+    if (args.mirror or args.slice or args.carve or args.export_pages) and not args.hashes:
+        parser.error("alternate sources and page export require --hashes")
     hashes = None
     totals = dict(pages=0, rows=0, partial_rows=0, rejected=0, warnings=0, fallback=0, errors=0)
     failed = False
@@ -329,7 +450,9 @@ def main():
                 raise ValueError("invalid_manifest")
             hashes = spec["pages"]
         with ExitStack() as stack:
-            sources = [stack.enter_context(open(p,"rb",buffering=0)) for p in [args.file,*args.mirror]]
+            sources = list(_sources(stack, args, hashes))
+            if args.export_pages:
+                args.export_pages.mkdir(mode=0o700)
             for page in _pages(args):
                 totals["pages"] += 1
                 attempts = []
@@ -338,26 +461,29 @@ def main():
                         digest = hashes.get(str(page))
                         if not isinstance(digest,str) or not re.fullmatch("[0-9a-fA-F]{64}",digest):
                             raise ValueError("missing_or_invalid_digest")
-                    for index, source in enumerate(sources):
-                        try:
-                            source.seek(page*PAGE)
-                            data = source.read(PAGE)
-                        except OSError:
-                            reason = "io_error"
-                        else:
-                            if len(data) != PAGE:
-                                reason = "short_page"
-                            elif hashes is not None and hashlib.sha256(data).hexdigest() != digest.lower():
-                                reason = "digest_mismatch"
-                            else:
-                                break
-                        attempts.append(dict(copy=index,error=reason))
-                    else:
-                        raise ValueError(attempts[-1]["error"])
+                    data, index, detail = _read_page(
+                        sources, page, digest.lower() if hashes is not None else None, attempts)
                     report = inspect_page(data,page,args.file_id,fields)
+                    if detail:
+                        report["repair"] = detail
                     report["selected_copy"] = index
                     if hashes is not None:
                         report["integrity"] = "sha256_matched"
+                    if args.export_pages:
+                        # Export the authenticated physical image even if the
+                        # caller's layout cannot decode every row.
+                        dest = args.export_pages / f"{args.file_id}-{page}.page"
+                        try:
+                            with tempfile.NamedTemporaryFile(dir=args.export_pages) as out:
+                                out.write(data)
+                                out.flush()
+                                os.link(out.name, dest)
+                        except OSError as exc:
+                            report.update(export_error=str(exc), incomplete=True)
+                            totals["errors"] += 1
+                            failed = True
+                        else:
+                            report["exported_page"] = str(dest)
                     totals["fallback"] += int(index != 0)
                     for k in ("rows","warnings","rejected"):
                         totals[k] += len(report[k])
