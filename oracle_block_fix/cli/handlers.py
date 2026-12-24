@@ -2189,9 +2189,11 @@ def cmd_myrecover(args) -> int:
                       ("COLS", "PK", "PAGESIZE", "DB", "TABLE", "OUT", "FORMAT",
                        "DICTDIR", "SDIDIR", "INCLUDE_DELETED", "RECOVER_DELETED",
                        "RECOVER_CORRUPT", "BLOB", "INDEX_ID", "ROWS_PER_TXN",
-                       "CHARSET", "VERSION", "STRUCT", "PAGEZIP", "SPACE_ID"))
+                       "CHARSET", "VERSION", "STRUCT", "PAGEZIP", "SPACE_ID", "START_PAGE", "STOP_PAGE"))
     try:
         ps = int(kw.get("PAGESIZE", "0") or 0)
+        if ("START_PAGE" in kw or "STOP_PAGE" in kw) and "PAGEZIP" not in kw:
+            raise ValueError("page intervals require PAGEZIP=1")
         if "PAGEZIP" in kw:
             import mmap
             from mysqlrec.innodb import InnodbScanner
@@ -2200,18 +2202,29 @@ def cmd_myrecover(args) -> int:
                 print("Error: PAGEZIP=1 requires recover with PAGESIZE COLS INDEX_ID SPACE_ID and stdout")
                 return C.EXIT_ARG
             good = bad = 0
+            stats = {}
             with open(path, "rb") as fh, mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ) as image:
                 scanner = InnodbScanner.from_bytes(image, ps)
                 for item in scanner.iter_zip_evidence(
                         int(kw["INDEX_ID"]), int(kw["SPACE_ID"]), parse_columns(kw["COLS"]),
                         int(kw.get("PK", "1")), kw.get("RECOVER_DELETED") == "1",
-                        kw.get("BLOB") == "1"):
+                        kw.get("BLOB") == "1", start_page=int(kw.get("START_PAGE", 0)),
+                        stop_page=int(kw["STOP_PAGE"]) if "STOP_PAGE" in kw else None, stats=stats):
                     print(json.dumps(item, default=lambda x: x.hex() if isinstance(x, bytes) else str(x)))
                     if "error" in item:
                         bad += 1
+                        ranges = stats["failed_ranges"]
+                        page = item["page"]
+                        if ranges and page <= ranges[-1][1]:
+                            ranges[-1][1] = page + 1
+                        else:
+                            ranges.append([page, page+1])
                     else:
                         good += 1
-            print(json.dumps(dict(candidates=good, errors=bad)))
+            if not good:
+                stats["reason"] = ("errors" if bad else "no_candidate_rows" if stats["matched"]
+                                   else "no_matching_leaf")
+            print(json.dumps(dict(candidates=good, errors=bad, **stats)))
             return C.EXIT_OK if good and not bad else C.EXIT_IO
         from mysqlrec.recover import MysqlRecovery, MysqlVersion
         ver = MysqlVersion.parse(kw["VERSION"]) if kw.get("VERSION") else None
