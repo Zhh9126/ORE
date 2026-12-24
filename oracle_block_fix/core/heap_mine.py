@@ -250,7 +250,16 @@ def _review_reasons(report):
         if item.get("tail_ok") is False:
             reasons.add(prefix + "tail")
     integrity(report, "block_")
+    if report.get("lob_scan_issues") or any(report.get("mapped_lob_issues", {}).values()):
+        reasons.add("lob_scan")
     for row in report.get("rows", []):
+        for lob in row.get("lobs", {}).values():
+            if lob.get("status") in ("partial", "unresolved", "physical_candidates"):
+                reasons.add("lob_" + lob["status"])
+            for part in lob.get("pieces", []):
+                integrity(part, "lob_")
+                if "gap" in part:
+                    reasons.add("lob_gap")
         if row.get("source") == "heuristic":
             reasons.add("heuristic")
         for piece in row.get("chain", []):
@@ -355,6 +364,8 @@ def main():
     if args.chain_file and not (args.chains or args.lob):
         parser.error("--chain-file requires --chains or --lob")
     types = list(map(int, args.types.split(","))) if args.types else None
+    if args.lob:
+        totals.update(lob_status={}, lob_gaps=0)
     failed = False
     with ExitStack() as stack:
         f = stack.enter_context(open(args.file, "rb", buffering=0))
@@ -398,16 +409,20 @@ def main():
                 report.update(selected_copy=selected, digest_checked=hashes is not None)
                 totals["fallback"] += int(selected != 0)
                 totals["rows"] += len(rows)
-                report["review_reasons"] = _review_reasons(report)
-                report["incomplete"] = bool(report["review_reasons"] or not rows or report.get("missing_slots")
-                    or report["rejected_slots"] or any(
-                        r["unknown_columns"] or r.get("chain_status","assembled") != "assembled"
-                        or any(v["status"] in ("partial","unresolved","physical_candidates")
-                               for v in r.get("lobs", {}).values()) for r in rows))
-                totals["incomplete"] += int(report["incomplete"])
                 if resolver is not None:
                     report["lob_scan_issues"] = resolver.unreadable
                     report["mapped_lob_issues"] = {k: v.unreadable for k, v in resolver.peers.items()}
+                    for row in rows:
+                        for lob in row.get("lobs", {}).values():
+                            status = lob["status"]
+                            counts = totals["lob_status"]
+                            counts[status] = counts.get(status, 0) + 1
+                            totals["lob_gaps"] += sum("gap" in p for p in lob.get("pieces", []))
+                report["review_reasons"] = _review_reasons(report)
+                report["incomplete"] = bool(report["review_reasons"] or not rows or report.get("missing_slots")
+                    or report["rejected_slots"] or any(
+                        r["unknown_columns"] or r.get("chain_status","assembled") != "assembled" for r in rows))
+                totals["incomplete"] += int(report["incomplete"])
             except (OSError, ValueError, OverflowError) as exc:
                 failed = True
                 totals["errors"] += 1
