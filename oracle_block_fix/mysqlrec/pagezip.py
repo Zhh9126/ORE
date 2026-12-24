@@ -2,8 +2,7 @@
 
 This module separates Page-Zip from FIL_PAGE_COMPRESSED. It validates the
 physical compressed-page envelope, inflates the zlib record stream, and
-reconstructs dense-directory metadata. Leaf reconstruction supports inline clustered records with an empty
-modification log. External fields require separate trailer decoding.
+reconstructs dense-directory metadata. Clustered leaves support existing-record updates with stable layouts.
 """
 from __future__ import annotations
 
@@ -165,6 +164,7 @@ def _cluster_layout(page, offset, floor, descriptor):
         raise PageZipError("overlapping clustered NULL bitmap")
     nullable = 0
     total = 0
+    external = []
     for j, field in enumerate(fields):
         if j == marker:
             if field.get("length", 0) < 13 or not field["not_null"]:
@@ -175,6 +175,7 @@ def _cluster_layout(page, offset, floor, descriptor):
             nullable += 1
             if missing:
                 continue
+        remote = False
         if field["kind"] == "fixed":
             size = field["length"]
         else:
@@ -183,18 +184,55 @@ def _cluster_layout(page, offset, floor, descriptor):
             size = page[pos]
             pos -= 1
             if field["max_length"] > 255 and size & 128:
-                if size & 64:
-                    raise PageZipError("external Page-Zip fields require LOB trailer binding")
+                remote = bool(size & 64)
                 if pos < floor:
                     raise PageZipError("short two-byte field length")
                 size = ((size & 63) << 8) | page[pos]
                 pos -= 1
+        if remote:
+            if size < 20 or j <= marker:
+                raise PageZipError("invalid external field layout")
+            external.append((j, offset + total, offset + total + size - 20))
         total += size
-    return trx, total
+    return trx, total, external, pos + 1
+
+
+def _apply_updates(page, log, offsets, layouts, extras, skips):
+    """Replay replacement images on existing records with unchanged layout."""
+    pos = 0
+    history = []
+    while pos < len(log):
+        code = log[pos]
+        pos += 1
+        if not code:
+            return history
+        if code & 128:
+            if pos >= len(log):
+                raise PageZipError("truncated modification identifier")
+            code = ((code & 127) << 8) | log[pos]
+            pos += 1
+        index = (code >> 1) - 1
+        if code & 1 or not 0 <= index < len(offsets):
+            raise PageZipError("unsupported clear or invalid heap number")
+        off = offsets[index]
+        extra = extras[off]
+        if log[pos:pos+len(extra)] != extra:
+            raise PageZipError("modification changes record layout")
+        pos += len(extra)
+        start = off
+        for end, width in skips[off] + [(off + layouts[off][0], 0)]:
+            length = end - start
+            if length < 0 or pos + length >= len(log):
+                raise PageZipError("truncated modification record")
+            page[start:end] = log[pos:pos+length]
+            pos += length
+            start = end + width
+        history.append(index + 2)
+    raise PageZipError("unterminated modification log")
 
 
 def reconstruct_secondary_leaf_page(raw: bytes, frame: dict, *, index_is_clustered: bool) -> dict:
-    """Compatibility entry for both leaf layouts, with an empty modification log."""
+    """Compatibility entry for both leaf layouts, with bounded clustered updates."""
     raw = bytes(raw)
     if index_is_clustered and decode_page_zip_frame(raw) != frame:
         raise PageZipError("clustered frame no longer matches input")
@@ -208,7 +246,7 @@ def reconstruct_secondary_leaf_page(raw: bytes, frame: dict, *, index_is_cluster
     if struct.unpack_from(">H", raw, PAGE_LEVEL_OFFSET)[0] != 0:
         raise PageZipError("only index leaf pages are supported by this reconstruction path")
     trailing = frame.get("post_stream_bytes", b"")
-    if not trailing or trailing[0] != 0:
+    if not trailing or (not index_is_clustered and trailing[0] != 0):
         raise PageZipError("non-empty Page-Zip modification log replay is not supported")
     if len(raw) != frame.get("physical_page_size"):
         raise PageZipError("Page-Zip physical frame size changed after validation")
@@ -246,8 +284,11 @@ def reconstruct_secondary_leaf_page(raw: bytes, frame: dict, *, index_is_cluster
         raise PageZipError("Page-Zip field descriptor boundary is unavailable")
     inflated = frame.get("record_stream", b"")
     record_stream = inflated[descriptor_length:]
-    if len(record_stream) != expected_stream_length:
-        raise PageZipError("Page-Zip record stream length does not match heap geometry")
+    gap = expected_stream_length - len(record_stream)
+    if gap < 0 or (gap and not index_is_clustered) or gap % 20:
+        raise PageZipError("invalid external reference geometry")
+    if gap and len(trailing) <= gap + 13*n_dense:
+        raise PageZipError("external references overlap stream")
     page_size = frame["logical_page_size"]
     page = bytearray(page_size)
     page[:PAGE_DATA] = raw[:PAGE_DATA]
@@ -260,6 +301,10 @@ def reconstruct_secondary_leaf_page(raw: bytes, frame: dict, *, index_is_cluster
     current_out = PAGE_ZIP_START
     heap_status = PAGE_HEAP_NO_USER_LOW << REC_HEAP_NO_SHIFT
     layouts = {}
+    skips, extras, refs = {}, {}, {}
+    free_offsets = {s["offset"] for s in slots[n_records:]}
+    trailer = frame["directory_start"] - 13*n_dense
+    remaining = gap
     floor = current_out
     if heap_top > page_size - PAGE_DIR_TRAILER_SIZE - n_slots*2:
         raise PageZipError("heap overlaps sparse directory")
@@ -278,7 +323,10 @@ def reconstruct_secondary_leaf_page(raw: bytes, frame: dict, *, index_is_cluster
         heap_status += 1 << REC_HEAP_NO_SHIFT
         current_out = offset
         if index_is_clustered:
-            trx, total = _cluster_layout(page, offset, floor, descriptor)
+            trx, total, external, first = _cluster_layout(page, offset, floor, descriptor)
+            extras[offset] = bytes(page[first:target])[::-1]
+            skips[offset] = [(offset + trx, 13)]
+            refs[offset] = []
             floor = offset + total
             if floor > heap_top or cursor + trx > len(record_stream):
                 raise PageZipError("clustered record exceeds heap")
@@ -289,6 +337,21 @@ def reconstruct_secondary_leaf_page(raw: bytes, frame: dict, *, index_is_cluster
             page[offset+trx:offset+trx+13] = system
             layouts[offset] = (total, system)
             current_out += trx + 13
+            for field, start, pointer in external:
+                length = pointer - current_out
+                if (offset in free_offsets or remaining < 20 or length < 0
+                        or cursor + length > len(record_stream)):
+                    raise PageZipError("unsupported or incomplete external field")
+                page[current_out:pointer] = record_stream[cursor:cursor+length]
+                cursor += length
+                trailer -= 20
+                remaining -= 20
+                page[pointer:pointer+20] = raw[trailer:trailer+20]
+                skips[offset].append((pointer, 20))
+                refs[offset].append((field, start, pointer))
+                current_out = pointer + 20
+    if remaining:
+        raise PageZipError("unmatched external reference bytes")
     tail_length = heap_top - current_out
     if cursor + tail_length != len(record_stream):
         raise PageZipError("invalid heap tail")
@@ -296,6 +359,10 @@ def reconstruct_secondary_leaf_page(raw: bytes, frame: dict, *, index_is_cluster
     cursor += tail_length
     if cursor != len(record_stream):
         raise PageZipError("Page-Zip record stream was not consumed exactly")
+    history = []
+    if index_is_clustered:
+        log = trailing[:len(trailing)-13*n_dense-gap]
+        history = _apply_updates(page, log, physical_offsets, layouts, extras, skips)
     live_slots = slots[:n_records]
     free_slots = slots[n_records:]
     if bool(free_slots) != bool(free_head):
@@ -366,13 +433,16 @@ def reconstruct_secondary_leaf_page(raw: bytes, frame: dict, *, index_is_cluster
         records.append({"offset": offset, "deleted": slot["deleted"],
                         "owned": slot["owned"], "raw": bytes(page[offset:end])})
         if index_is_clustered:
+            records[-1]["external"] = [
+                dict(field_group=j, prefix=bytes(page[start:ptr]), ref=bytes(page[ptr:ptr+20]))
+                for j, start, ptr in refs[offset]]
             records[-1].update(trx_id=int.from_bytes(system[:6], "big"), roll_ptr=system[6:])
     return {"format": ("innodb-page-zip-clustered-leaf-v1" if index_is_clustered
                        else "innodb-page-zip-secondary-leaf-v1"),
             "verified": True, "page": bytes(page),
             "record_count": len(records), "records": records,
             "record_bodies_reconstructed": True, "sql_rows_decoded": False,
-            "modification_log_replayed": False}
+            "modification_log_replayed": bool(history), "updated_heap_numbers": history}
 
 
 def decode_page_zip_frame(raw: bytes, *, logical_page_size: int = 16384,
@@ -463,5 +533,5 @@ def decode_page_zip_frame(raw: bytes, *, logical_page_size: int = 16384,
         "post_stream_bytes": modification_log,
         "modification_log_decoded": False,
         "record_stream_decoded": False,
-        "remaining_stage": "external clustered fields and internal records, modification-log replay, SQL-row decoding and external-LOB binding",
+        "remaining_stage": "leaf reconstruction and optional ZBLOB resolution via view_page_zip_records",
     }
