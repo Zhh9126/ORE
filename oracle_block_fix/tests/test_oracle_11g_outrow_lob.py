@@ -260,5 +260,65 @@ class RealOutRowWorkflowTest(unittest.TestCase):
             self.assertEqual("0x", rows[1]["CB"])
 
 
+class FragmentTest(unittest.TestCase):
+    def setUp(self):
+        self.key = 0x24d5e3
+        self.raw = _locator(self.key, BLOB_MARK)
+        self.index = _index_block([(self.key, 3, [81, 82, 83])])
+        self.a = _data_block(self.key, 0, 81, b"A"*CHUNK_BYTES)
+        self.c = _data_block(self.key, 2, 83, b"XYZpadding")
+
+    def inspect(self, *blocks):
+        return LobResolver(_FakeIO(blocks), forensic=True).fragments(self.raw)
+
+    def test_middle_hole(self):
+        r = self.inspect(self.index, self.c, self.a)
+        self.assertEqual(r["status"], "partial")
+        a, b, c = r["pieces"]
+        self.assertEqual(b["gap"], "missing")
+        self.assertEqual(c["offset"], 2*CHUNK_BYTES)
+        self.assertEqual(bytes.fromhex(c["hex"]), b"XYZ")
+        self.assertEqual(a["block"], 4)
+
+    def test_duplicate_and_bad_sequence(self):
+        r = self.inspect(self.index, self.a, self.a, _data_block(self.key, 1, 83, b"x"))
+        self.assertTrue(all("gap" in p for p in r["pieces"]))
+
+    def test_bad_checksum(self):
+        damaged = bytearray(self.a)
+        damaged[15] = 4
+        r = self.inspect(self.index, bytes(damaged))
+        self.assertEqual(r["pieces"][0]["gap"], "checksum")
+
+    def test_conflict(self):
+        other = _index_block([(self.key, 2, [81])])
+        self.assertEqual(self.inspect(self.index, other)["status"], "unresolved")
+
+    def test_short_read(self):
+        res = LobResolver(_FakeIO([self.a[:150], self.index, self.c]), forensic=True)
+        self.assertEqual(res.fragments(self.raw)["pieces"][2]["hex"], "58595a")
+        self.assertEqual(res.unreadable, [2])
+
+    def test_heap_cli(self):
+        import subprocess
+        import tempfile
+        import json
+        import sys
+        from test_heap_mine import page
+        block = page()
+        block[8006:8031] = bytes([44, 0, 2, 20]) + self.raw + bytes([255])
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/"evidence.dbf"
+            source = bytes(2*BS) + block + self.index + self.a + self.c
+            path.write_bytes(source)
+            output = subprocess.check_output(
+                [sys.executable, "-m", "core.heap_mine", str(path), "2",
+                 "--columns", "2", "--lob"], cwd=Path(__file__).resolve().parents[1])
+            row = json.loads(output)["rows"][1]
+            self.assertEqual(row["raw"][0], self.raw.hex())
+            self.assertEqual(row["lobs"]["1"]["pieces"][2]["hex"], "58595a")
+            self.assertEqual(path.read_bytes(), source)
+
+
 if __name__ == "__main__":
     unittest.main()
