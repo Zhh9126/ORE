@@ -256,7 +256,7 @@ def _review_reasons(report):
         for lob in row.get("lobs", {}).values():
             if lob.get("status") in ("partial", "unresolved", "physical_candidates"):
                 reasons.add("lob_" + lob["status"])
-            for part in lob.get("pieces", []):
+            for part in lob.get("pieces", lob.get("trace", [])):
                 integrity(part, "lob_")
                 if "gap" in part:
                     reasons.add("lob_gap")
@@ -417,6 +417,9 @@ def main():
                             status = lob["status"]
                             counts = totals["lob_status"]
                             counts[status] = counts.get(status, 0) + 1
+                            if "chunks" in lob:
+                                totals["mapped_partial_bytes"] = (totals.get("mapped_partial_bytes", 0)
+                                                                  + lob["recovered_bytes"])
                             totals["lob_gaps"] += sum("gap" in p for p in lob.get("pieces", []))
                 report["review_reasons"] = _review_reasons(report)
                 report["incomplete"] = bool(report["review_reasons"] or not rows or report.get("missing_slots")
