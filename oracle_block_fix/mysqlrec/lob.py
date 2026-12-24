@@ -266,6 +266,13 @@ class _BoundedScanner:
         return bytes(raw)
 
 
+class PartialZlobError(LobError):
+    """Only independently decoded chunks from a fully validated local index."""
+    def __init__(self, pieces):
+        super().__init__(next(p["gap"] for p in pieces if "gap" in p))
+        self.pieces = pieces
+
+
 def _indexed_zlob(reader, root, number, space, version, length):
     """Current version only. Local index entries and nonfragment data pages."""
     def word(page, off):
@@ -302,10 +309,11 @@ def _indexed_zlob(reader, root, number, space, version, length):
     if (prev != struct.unpack_from(">IH", root, 98) or link[0] != UINT32_MAX
             or sum(e[1] for e in entries) != length):
         raise LobError("ZLOB index coverage mismatch")
-    output = bytearray()
     visited = set()
-    slots = set()
-    for start, size, packed, frag in entries:
+    slots = {}
+    shared = {}
+
+    def decode(start, size, packed, frag, pages, part):
         needs_slot = frag != 65535
         num = start
         chunks = bytearray()
@@ -314,17 +322,29 @@ def _indexed_zlob(reader, root, number, space, version, length):
             if not num or num in visited:
                 raise LobError("ZLOB chain cycle")
             visited.add(num)
+            pages.append(num)
             if num == number:
                 root_len = word(root, 54)
                 if not 0 < root_len <= min(packed, len(root)-max(seen)-66):
                     raise LobError("invalid ZLOB first payload size")
                 page = root
             else:
-                page = reader.page(num)
+                cached = num in shared
+                page = shared[num] if cached else reader.page(num)
                 if _page_type(page) == PT_ZLOB_FRAG:
                     check(page, num, PT_ZLOB_FRAG)
-                    if not needs_slot or (num, frag) in slots:
-                        raise LobError("unexpected or duplicate ZLOB fragment")
+                    # A damaged slot must not poison independent siblings.
+                    visited.remove(num)
+                    shared[num] = page
+                    if not needs_slot:
+                        raise LobError("unexpected ZLOB fragment")
+                    if (num, frag) in slots:
+                        previous = slots[num, frag]
+                        previous.pop("data", None)
+                        previous.pop("sha256", None)
+                        previous["gap"] = "duplicate ZLOB fragment"
+                        raise LobError("duplicate ZLOB fragment")
+                    slots[num, frag] = part
                     end = len(page)-10
                     count = struct.unpack_from(">H", page, end)[0]
                     boundary = end - 2*count
@@ -338,10 +358,25 @@ def _indexed_zlob(reader, root, number, space, version, length):
                     if (identity != frag or extent != remaining+8 or remaining <= 0
                             or pos+extent > boundary):
                         raise LobError("ZLOB fragment identity or extent mismatch")
+                    # Another live slot must not claim any of these bytes.
+                    for other in range(count):
+                        if other == frag:
+                            continue
+                        begin = struct.unpack_from(">H", page, end-2*(other+1))[0]
+                        if not begin:
+                            continue
+                        if begin < 64 or begin+8 > boundary:
+                            raise LobError("invalid sibling ZLOB slot")
+                        span = struct.unpack_from(">H", page, begin+4)[0]
+                        if begin < pos+extent and pos < begin+max(span, 8):
+                            raise LobError("overlapping ZLOB slots")
                     chunks.extend(page[pos+8:pos+extent])
-                    slots.add((num, frag))
-                    visited.remove(num)  # different slots may share this page
+                    part.update(fragment_page=num, fragment_offset=pos+8,
+                                fragment_length=remaining)
                     if reader.trace is not None:
+                        if cached:
+                            reader.trace.append(dict(page=num, page_type=PT_ZLOB_FRAG,
+                                                     cached=True, sha256=hashlib.sha256(page).hexdigest()))
                         reader.trace[-1].update(fragment=frag, offset=pos+8, length=remaining)
                     needs_slot = False
                     break
@@ -381,8 +416,29 @@ def _indexed_zlob(reader, root, number, space, version, length):
                 matches.append(plain)
         if len(matches) != 1:
             raise LobError("missing or ambiguous ZLOB stream")
-        output.extend(matches[0])
-    return bytes(output)
+        return matches[0]
+
+    pieces = []
+    offset = 0
+    for start, size, packed, frag in entries:
+        pages = []
+        part = dict(offset=offset, length=size, pages=pages, start_page=start,
+                    fragment=None if frag == 65535 else frag)
+        try:
+            data = decode(start, size, packed, frag, pages, part)
+        except LobError as exc:
+            part["gap"] = str(exc)
+        else:
+            part["sha256"] = hashlib.sha256(data).hexdigest()
+            part["data"] = data
+        pieces.append(part)
+        offset += size
+    if any("gap" in p for p in pieces):
+        for part in pieces:
+            if "data" in part:
+                part["hex"] = part.pop("data").hex()
+        raise PartialZlobError(pieces)
+    return b"".join(p["data"] for p in pieces)
 
 
 def read_lob_checked(scanner, ref: bytes, page_size: int = 16384,

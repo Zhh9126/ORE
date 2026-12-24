@@ -568,7 +568,7 @@ class InnodbScanner:
         except ValueError as exc:
             raise InnoDBError("InnoDB Page-Zip record reconstruction failed: %s" % exc) from exc
         if resolve_external:
-            from mysqlrec.lob import read_lob_checked, LobError
+            from mysqlrec.lob import read_lob_checked, LobError, PartialZlobError
             space = int.from_bytes(result["page"][34:38], "big")
             for record in result["records"]:
                 for field in record.get("external", []):
@@ -581,6 +581,11 @@ class InnodbScanner:
                         max_lob_bytes -= len(tail)
                     except LobError as exc:
                         field["error"] = str(exc)
+                        if isinstance(exc, PartialZlobError):
+                            field["pieces"] = exc.pieces
+                            for part in exc.pieces:
+                                part["offset"] += len(field["prefix"])
+                                max_lob_bytes -= part["length"]
         result["frame"] = frame
         return result
     def iter_zip_evidence(self, index_id, space_id, cols, pk_count=1,
@@ -681,6 +686,12 @@ class InnodbScanner:
                             counter = "lob_resolved"
                         else:
                             info["error"] = item["error"]
+                            if "pieces" in item:
+                                info["pieces"] = item["pieces"]
+                                for part in item["pieces"]:
+                                    metric = ("zlob_missing_bytes" if "gap" in part
+                                              else "zlob_salvaged_bytes")
+                                    stats[metric] = stats.get(metric, 0) + part["length"]
                             counter = "lob_failed"
                         stats[counter] = stats.get(counter, 0) + 1
                         row["lobs"].append(info)
