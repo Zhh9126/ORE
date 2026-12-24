@@ -22,6 +22,7 @@ air-gapped incident host keeps working.
 from __future__ import annotations
 
 import datetime
+import math
 import json as _json
 import struct
 from typing import Any, List, Optional, Sequence, Tuple
@@ -263,117 +264,114 @@ def decode_geometry(raw: bytes) -> str:
 # ---------------------------------------------------------------------------
 # MySQL binary JSON  (distilled from ibd2sql jsonob)
 # ---------------------------------------------------------------------------
-def decode_json(raw: bytes) -> Any:
-    """Parse a MySQL binary JSON value into a Python object.
-
-    Falls back to best-effort (hex / latin1) on malformed input rather than
-    raising - a salvaged BLOB may be truncated.
-    """
-    if not raw:
-        return None
+def decode_json(raw: bytes, *, strict=False) -> Any:
+    """Decode InnoDB binary JSON. Keep legacy text fallback outside strict scans."""
     try:
-        return _json_value(raw, 0)[0]
-    except Exception:
-        # last resort: maybe it is already text JSON
+        if not raw:
+            raise ValueError("empty binary JSON")
+        value, end = _json_value(raw, raw[0], 1, len(raw), 0)
+        if end != len(raw):
+            raise ValueError("trailing binary JSON bytes")
+        return value
+    except ValueError:
+        if strict:
+            raise
+        if not raw:
+            return None
         try:
-            return _json.loads(raw.decode("utf-8", "replace"))
-        except Exception:
+            return _json.loads(raw.decode("utf-8"))
+        except (ValueError, RecursionError):
             return "0x" + raw.hex()
 
 
-_JSON_LITERAL_FALSE = b"\x00\x00\x00\x00"
-_JSON_LITERAL_TRUE = b"\x01\x00\x00\x00"
-_JSON_LITERAL_NULL = b"\x00\x00\x00\x00"
+def _json_value(buf, tag, start, limit, depth):
+    """Offsets are relative to the container body. Entries already carry the tag."""
+    if depth > 100:
+        raise ValueError("JSON depth exceeded")
 
+    def require(pos, size):
+        if pos < start or pos + size > limit:
+            raise ValueError("truncated JSON payload")
 
-def _json_value(buf: bytes, pos: int) -> Tuple[Any, int]:
-    """Parse one MySQL binary JSON value (little-endian, per json_binary.cc).
+    def uint(pos, width):
+        require(pos, width)
+        return int.from_bytes(buf[pos:pos+width], "little")
 
-    Layout (verified against real 8.0.46 output): one type byte, then for
-    object/array a u16 count + u16 payload-size (small) / u32+u32 (large),
-    then key entries ([off u16, len u16] small), then value entries
-    ([type u8, data u16] small) - "data" is an *inline* value for the
-    16-bit types and literals, else an offset relative to ``pos + 1``.
-    """
-    if pos >= len(buf):
-        return None, pos
-    t = buf[pos]
-    payload = pos + 1                       # offsets are relative to here
-    if t in (0x00, 0x02):                   # object: small / large
-        large = t == 0x02
-        n = struct.unpack_from("<I" if large else "<H", buf, pos + 1)[0]
-        kes = 8 if large else 4
-        ves = 5 if large else 3
-        kent = payload + (8 if large else 4)
-        vent = kent + n * kes
-        keys = []
-        for i in range(n):
-            off, ln = struct.unpack_from("<H H" if not large else "<I I",
-                                         buf, kent + i * kes)
-            keys.append(buf[payload + off:payload + off + ln]
-                        .decode("utf-8", "replace"))
-        obj = {}
-        for i in range(n):
-            vt = buf[vent + i * ves]
-            data = buf[vent + i * ves + 1:vent + i * ves + (5 if large else 3)]
-            obj[keys[i]] = _json_leaf_or_ref(buf, payload, vt, data, large)
-        return obj, len(buf) if n else vent
-    if t in (0x01, 0x03):                   # array: small / large
-        large = t == 0x03
-        n = struct.unpack_from("<I" if large else "<H", buf, pos + 1)[0]
-        ves = 5 if large else 3
-        vent = payload + (8 if large else 4)
-        arr = []
-        for i in range(n):
-            vt = buf[vent + i * ves]
-            data = buf[vent + i * ves + 1:vent + i * ves + (5 if large else 3)]
-            arr.append(_json_leaf_or_ref(buf, payload, vt, data, large))
-        return arr, len(buf)
-    return _json_leaf(buf, pos, t)
+    if tag == 4:
+        literal = uint(start, 1)
+        if literal > 2:
+            raise ValueError("invalid JSON literal")
+        return (None, True, False)[literal], start+1
+    if 5 <= tag <= 11:
+        fmt = "<" + "hHiIqQd"[tag-5]
+        n = struct.calcsize(fmt)
+        require(start, n)
+        value = struct.unpack_from(fmt, buf, start)[0]
+        if tag == 11 and not math.isfinite(value):
+            raise ValueError("nonfinite JSON number")
+        return value, start+n
+    if tag in (12, 15):
+        pos = start + int(tag == 15)
+        length = 0
+        for shift in range(0, 35, 7):
+            byte = uint(pos, 1)
+            pos += 1
+            length |= (byte & 127) << shift
+            if byte < 128:
+                break
+        if byte >= 128 or length > 0xffffffff:
+            raise ValueError("invalid JSON length")
+        require(pos, length)
+        data = buf[pos:pos+length]
+        if tag == 15:
+            return {"_mysql_type": buf[start], "_opaque": data.hex()}, pos+length
+        return data.decode("utf-8"), pos+length
+    if tag not in (0, 1, 2, 3):
+        raise ValueError("unknown binary JSON type")
 
-
-def _json_leaf_or_ref(buf: bytes, payload: int, vt: int, data: bytes,
-                      large: bool):
-    """Interpret a value entry: inline for 16-bit types and literals,
-    else a reference to a nested value."""
-    if vt == 0x05:
-        return struct.unpack_from("<h", data, 0)[0]
-    if vt == 0x06:
-        return struct.unpack_from("<H", data, 0)[0]
-    if vt == 0x04:
-        lit = data[0] if data else 0
-        return {0: None, 1: True, 2: False}.get(lit)
-    off = struct.unpack_from("<I" if large else "<H", data, 0)[0]
-    val, _ = _json_value(buf, payload + off)
-    return val
-
-
-def _json_leaf(buf: bytes, pos: int, t: int) -> Tuple[Any, int]:
-    if t == 0x04:                           # literal (null/true/false)
-        lit = buf[pos + 1] if len(buf) > pos + 1 else 0
-        return {0: None, 1: True, 2: False}.get(lit), pos + 2
-    if t == 0x05:
-        return struct.unpack_from("<h", buf, pos + 1)[0], pos + 3
-    if t == 0x06:
-        return struct.unpack_from("<H", buf, pos + 1)[0], pos + 3
-    if t == 0x07:
-        return struct.unpack_from("<i", buf, pos + 1)[0], pos + 5
-    if t == 0x08:
-        return struct.unpack_from("<I", buf, pos + 1)[0], pos + 5
-    if t == 0x09:
-        return struct.unpack_from("<q", buf, pos + 1)[0], pos + 9
-    if t == 0x0a:
-        return struct.unpack_from("<Q", buf, pos + 1)[0], pos + 9
-    if t == 0x0b:
-        return struct.unpack_from("<d", buf, pos + 1)[0], pos + 9
-    if t == 0x0f:                           # string
-        ln = struct.unpack_from("<H", buf, pos + 1)[0]
-        s = buf[pos + 3:pos + 3 + ln].decode("utf-8", "replace")
-        return s, pos + 3 + ln
-    if t == 0x1f:                           # opaque (custom type)
-        ln = struct.unpack_from("<H", buf, pos + 1)[0] if len(buf) > pos + 3 else 0
-        return {"_opaque": buf[pos + 3:pos + 3 + ln].hex()}, pos + 3 + ln
-    return "0x" + buf[pos:pos + 16].hex(), pos + 1
+    obj = tag < 2
+    width = 4 if tag & 1 else 2
+    count = uint(start, width)
+    end = start + uint(start+width, width)
+    keys = start + 2*width
+    entries = keys + (count*(width+2) if obj else 0)
+    body = entries + count*(width+1)
+    if end > limit or body > end or count > 1000000:
+        raise ValueError("invalid JSON directory")
+    limit = end
+    # Sort references for bounds only. In-place updates can move payloads
+    # out of logical order and leave unused space between entries.
+    labels = []
+    refs = []
+    values = [None] * count
+    for i in range(count):
+        if obj:
+            key = keys + i*(width+2)
+            offset = start + uint(key, width)
+            length = uint(key+width, 2)
+            if offset < body:
+                raise ValueError("overlapping JSON key")
+            require(offset, length)
+            body = offset + length
+            labels.append(buf[offset:body].decode("utf-8"))
+        entry = entries + i*(width+1)
+        kind = buf[entry]
+        if kind in (4, 5, 6) or (width == 4 and kind in (7, 8)):
+            values[i], _ = _json_value(buf, kind, entry+1, entry+1+width, depth+1)
+        else:
+            refs.append((start + uint(entry+1, width), i, kind))
+    refs.sort()
+    for j, (offset, i, kind) in enumerate(refs):
+        stop = refs[j+1][0] if j+1 < len(refs) else end
+        if not body <= offset < stop <= end:
+            raise ValueError("invalid JSON value offset")
+        values[i], _ = _json_value(buf, kind, offset, stop, depth+1)
+    if not obj:
+        return values, end
+    result = dict(zip(labels, values))
+    if len(result) != count:
+        raise ValueError("duplicate JSON key")
+    return result, end
 
 
 # ---------------------------------------------------------------------------
