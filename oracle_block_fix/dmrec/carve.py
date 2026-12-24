@@ -4,7 +4,7 @@ from __future__ import annotations
 import os
 from typing import Callable, Dict, List, Optional
 
-from dmrec.pages import PAGE_KIND_NAMES, parse_page
+from dmrec.pages import PAGE_KIND_NAMES, parse_page, VALID_PAGE_SIZES
 from dmrec.rows import decode_row, decode_row_real, DmRowError
 
 
@@ -55,7 +55,8 @@ def probe_page_size(data: bytes) -> Optional[int]:
 def scan_file(path: str, cols: List[dict],
               progress: Optional[Callable[[int, int], None]] = None,
               layout: str = "dmdul", charset: str = "gbk",
-              cols_by_seg: Optional[Dict[int, List[dict]]] = None) -> Dict:
+              cols_by_seg: Optional[Dict[int, List[dict]]] = None, *,
+              salvage=False, page_size=None) -> Dict:
     """Scan a DM data file: auto page size, extract rows (live + deleted).
 
     ``cols_by_seg`` is the offline-dictionary path: a column spec keyed by
@@ -84,7 +85,10 @@ def scan_file(path: str, cols: List[dict],
             except ValueError:
                 data = fh.read()      # empty file
     try:
-        ps = probe_page_size(data[:PROBE_WINDOW])
+        if page_size is not None and (type(page_size) is not int or page_size not in VALID_PAGE_SIZES):
+            raise ValueError("unsupported DM page size")
+        ps = page_size or probe_page_size(data[:PROBE_WINDOW])
+        damaged_pages = []
         if ps is None:
             raise ValueError("not a DM data file (no valid pages found): %s"
                              % path)
@@ -95,10 +99,14 @@ def scan_file(path: str, cols: List[dict],
         bad = 0
         skipped_segs = set()
         protected = ps in (16384, 32768)
-        for i, pg in parse_stream(data, ps, protected):
+        stream = (parse_stream(data, ps, protected, salvage=True) if salvage
+                  else parse_stream(data, ps, protected))
+        for i, pg in stream:
             pages_hit += 1
             if not pg.is_data_page:
                 continue
+            if salvage and (pg.damage or pg.bad_slots):
+                damaged_pages.append(dict(page=i, issues=pg.damage, rejected_slots=pg.bad_slots))
             spec = cols
             if cols_by_seg is not None:
                 spec = cols_by_seg.get(pg.storage_id) or []
@@ -161,6 +169,9 @@ def scan_file(path: str, cols: List[dict],
                              # (knowledge case: update-driven migration rows).
                              "oversize": bool(r.get("length", 0) > ps // 4),
                              "page": i, "slot": r["slot"]})
+                if salvage:
+                    rows[-1].update(file_offset=i*ps + r["offset"], length=r["length"],
+                                    source=r.get("src", "slot"), candidate=True)
             if progress:
                 progress(i + 1, pages_seen)
         # dedup: the 2025-05 build keeps stale row copies on b-tree internal
@@ -185,6 +196,9 @@ def scan_file(path: str, cols: List[dict],
             # silently dropped as a "duplicate"
             key = (row.get("seg", 0),
                    tuple(_hashable(v) for v in row["values"]))
+            if salvage:
+                deduped.append(row)
+                continue
             prev = seen.get(key)
             if prev is None:
                 seen[key] = row
@@ -211,6 +225,9 @@ def scan_file(path: str, cols: List[dict],
                                "20B..half-page, stale-btree dedup, auto-fit "
                                "row-header (pre-2025-05 + 2025-05 layouts)"
                                % ps)}
+        if salvage:
+            res.update(damaged_pages=damaged_pages, trailing_bytes=len(data) % ps,
+                       evidence_only=True)
         if oversize:
             res["warn"] = ("%d wide rows exceed %dB (quarter page) - possible "
                            "chained/migrated rows, manual review advised"
@@ -221,9 +238,9 @@ def scan_file(path: str, cols: List[dict],
             data.close()                 # release the mmap
 
 
-def parse_stream(data: bytes, ps: int, protected: bool = False):
+def parse_stream(data: bytes, ps: int, protected: bool = False, *, salvage=False):
     for i in range(len(data) // ps):
-        p = parse_page(data, i * ps, ps, protected)
+        p = parse_page(data, i * ps, ps, protected, salvage=salvage)
         if p is not None:
             yield i, p
 
