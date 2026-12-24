@@ -198,6 +198,52 @@ def _cluster_layout(page, offset, floor, descriptor):
     return trx, total, external, pos + 1
 
 
+def _append_inline(stream, log, offsets, descriptor, heap_top):
+    """Expand a packed suffix whose initial images lead the modification log."""
+    out = bytearray(stream)
+    pos = 0
+    first = None
+    while pos < len(log):
+        code = log[pos]
+        pos += 1
+        if code & 128:
+            if pos == len(log):
+                break
+            code = ((code & 127) << 8) | log[pos]
+            pos += 1
+        idx = (code >> 1) - 1
+        if first is None:
+            first = idx
+        if code & 1 or not 0 <= idx < len(offsets):
+            break
+        start = PAGE_ZIP_START + len(out) + idx*18
+        span = offsets[idx] - start - 5
+        if not 0 <= span <= 3*descriptor["field_count"] or pos+span >= len(log):
+            break
+        meta = log[pos:pos+span][::-1]
+        _, size, external, base = _cluster_layout(meta + bytes(5), span+5, 0, descriptor)
+        if base or external or offsets[idx]+size > heap_top:
+            break
+        pos += span
+        if pos + size-13 >= len(log):
+            break
+        out.extend(meta)
+        out.extend(log[pos:pos+size-13])
+        pos += size-13
+        if idx+1 == len(offsets):
+            if offsets[idx]+size == heap_top:
+                return bytes(out), first
+            break
+        if pos >= len(log):
+            break
+        nxt = log[pos]
+        if nxt & 128 and pos+1 < len(log):
+            nxt = ((nxt & 127) << 8) | log[pos+1]
+        if nxt != 2*(idx+2):
+            break
+    raise PageZipError("incomplete variable heap allocation")
+
+
 def _apply_updates(page, log, offsets, layouts, extras, skips, descriptor,
                    heap_top, free_offsets, existing):
     """Apply heap operations in log order, validating physical capacity."""
@@ -339,6 +385,14 @@ def reconstruct_secondary_leaf_page(raw: bytes, frame: dict, *, index_is_cluster
         existing -= gap // stride
         record_stream += bytes(gap)
         gap = 0
+    if (gap > 0 and index_is_clustered and trailing[0]
+            and not any(f.get("max_length", 0) > 255 for f in descriptor["fields"])):
+        record_stream, existing = _append_inline(
+            record_stream, trailing[:len(trailing)-13*n_dense], physical_offsets,
+            descriptor, heap_top)
+        gap = expected_stream_length - len(record_stream)
+        if gap:
+            raise PageZipError("variable insertion geometry mismatch")
     if gap < 0 or (gap and not index_is_clustered) or gap % 20:
         raise PageZipError("invalid external reference geometry")
     if gap and len(trailing) <= gap + 13*n_dense:
