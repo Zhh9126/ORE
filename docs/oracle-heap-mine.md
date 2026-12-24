@@ -8,6 +8,12 @@
 
 每块一行 JSON。sha256 标识输入块，rdba_hint 和 object_hint 可能已损坏。checksum_ok 为 null 表示未校验。raw 为十六进制列数组，null 为显式空值，unknown_columns 为未能读取的尾列数量。preview 仅供参考。source 为 directory 或 heuristic。读取失败会继续下一块并以状态 1 退出。状态 0 不保证找到了行。保护输出中的敏感数据。
 
-仅处理 0x2c/0x3c、实际存储列数完全匹配的单片行。尾部省略 NULL 时可能需要另选列数。不能确认事务可见性或表归属，不支持加密、压缩、链行或外置 LOB 重组。所有结果均需与独立证据核对，不应直接回灌。
+仅处理 0x2c/0x3c、实际存储列数完全匹配的单片行。尾部省略 NULL 时可能需要另选列数。不能确认事务可见性或表归属，不支持加密、压缩、链行。外置 LOB 取证见下文。所有结果均需与独立证据核对，不应直接回灌。
 
     python -m unittest discover -s tests -p test_heap_mine.py
+
+## 外置 LOB 片段
+
+在上述命令加 --lob，可对同一离线文件内的 Oracle 11g BASICFILE 20 字节定位器进行只读取证。首次遇到定位器时全文件扫描一次，缓存索引块和数据块位置。输出可能包含敏感原文。lobs 的键是从 1 开始的列号。保留原始定位器，CLOB 按原始字节提取，避免跨缺口解码。
+
+indexed 表示通过索引定位全部片段，partial 表示有缺口，unresolved 表示缺少可用的唯一索引。每片给出逻辑字节偏移、长度、RDBA，可读片另含物理块号、hex 和 SHA-256。gap 不补零，不跨缺口拼接。lob_scan_issues 列出扫描中读不到或索引校验失败的块。未启用校验和时 checksum_checked 为 false。仅处理地址列表在定位 ID 前以零终止的短索引，不处理 SECUREFILE、跨文件或多级索引。基于字节模式的关联可能误判，不能证明事务可见性或数据完整性。
