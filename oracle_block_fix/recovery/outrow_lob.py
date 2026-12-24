@@ -298,6 +298,11 @@ class LobResolver:
         size = spec["length"]
         if type(size) is not int or not 0 < size <= 16*1024*1024 or not isinstance(nodes, dict):
             raise ValueError("invalid logical size or nodes")
+        def valid_digest(value):
+            return (isinstance(value, str) and len(value) == 64
+                    and all(c in "0123456789abcdef" for c in value))
+        if not valid_digest(spec["sha256"]):
+            raise ValueError("invalid whole digest")
         output = bytearray()
         active, cache = set(), {}
         trace = []
@@ -319,43 +324,81 @@ class LobResolver:
                     visit(child)
                 active.remove(key)
                 return
+            if not valid_digest(node["sha256"]):
+                raise ValueError("invalid chunk digest")
+            declared = node.get("length")
+            if "length" in node and (type(declared) is not int or not 0 < declared <= size):
+                raise ValueError("invalid chunk length")
             if key not in cache:
-                codec = node["codec"]
-                blocks = node["blocks"]
-                if codec not in ("raw", "zlib") or not isinstance(blocks, list) or not 1 <= len(blocks) <= 256:
-                    raise ValueError("unsupported compression map")
-                packed = bytearray()
-                for item in blocks:
-                    addr = item["rdba"]
-                    if type(addr) is not int or not 0x400000 <= addr <= 0xffffffff:
-                        raise ValueError("invalid mapped address")
-                    io = self.peers.get(addr >> 22, self).io
-                    data = io.read_raw(addr & 0x3fffff)
-                    if (len(data) != 8192 or data[0] != 6 or data[20] != 5
-                            or data[76:78] != bytes([32,0]) or data[100] not in (0,16)
-                            or hashlib.sha256(data).hexdigest() != item["block_sha256"]):
-                        raise ValueError("mapped block identity mismatch")
-                    header = OracleBlock(data, len(data), io.endian)
-                    if (header.rdba != addr or struct.unpack_from(io.endian+"I",data,72)[0] != addr
-                            or (header.flg & 4 and not header.check_checksum())):
-                        raise ValueError("mapped address or checksum mismatch")
-                    used = struct.unpack_from(io.endian+"H", data, 124)[0]
-                    if not 0 < used <= 8060:
-                        raise ValueError("invalid high water mark")
-                    packed.extend(data[128:128+used])
-                if codec == "zlib":
-                    decoder = zlib.decompressobj()
-                    packed = decoder.decompress(packed, size-len(output)+1)
-                    if not decoder.eof or decoder.unused_data:
-                        raise ValueError("incomplete or excess compressed data")
-                if not packed or hashlib.sha256(packed).hexdigest() != node["sha256"]:
-                    raise ValueError("logical chunk digest mismatch")
-                cache[key] = bytes(packed)
-            if len(output)+len(cache[key]) > size:
+                replicas = node.get("replicas", [])
+                if not isinstance(replicas, list) or len(replicas) > 8:
+                    raise ValueError("invalid replica list")
+                failures = []
+                for copy, blocks in enumerate([node["blocks"], *replicas]):
+                    try:
+                        payload, sources = decode(node, blocks, declared or size-len(output))
+                    except (ValueError, OSError, ObfIOError, zlib.error) as exc:
+                        failures.append(str(exc))
+                        continue
+                    if declared and len(payload) != declared:
+                        raise ValueError("chunk length conflict")
+                    cache[key] = payload, dict(sources=sources, selected_copy=copy,
+                                               tail_ok=all(s["tail_ok"] for s in sources),
+                                               sha256=node["sha256"], failures=failures)
+                    break
+                else:
+                    if not declared:
+                        raise ValueError(failures[0])
+                    cache[key] = None, dict(gap=failures[0], failures=failures)
+            payload, detail = cache[key]
+            length = declared or len(payload)
+            if len(output)+length > size:
                 raise ValueError("mapped data exceeds LOB")
-            trace.append(dict(node=key, offset=len(output), length=len(cache[key])))
-            output.extend(cache[key])
+            trace.append(dict(node=key, offset=len(output), length=length, **detail))
+            # Placeholders only track offsets. Never export them as recovered bytes.
+            output.extend(payload if payload is not None else bytes(length))
+
+        def decode(node, blocks, limit):
+            codec = node["codec"]
+            sources = []
+            if codec not in ("raw", "zlib") or not isinstance(blocks, list) or not 1 <= len(blocks) <= 256:
+                raise ValueError("unsupported compression map")
+            packed = bytearray()
+            for item in blocks:
+                addr = item["rdba"]
+                if type(addr) is not int or not 0x400000 <= addr <= 0xffffffff:
+                    raise ValueError("invalid mapped address")
+                io = self.peers.get(addr >> 22, self).io
+                data = io.read_raw(addr & 0x3fffff)
+                if (len(data) != 8192 or data[0] != 6 or data[20] != 5
+                        or data[76:78] != bytes([32,0]) or data[100] not in (0,16)
+                        or hashlib.sha256(data).hexdigest() != item["block_sha256"]):
+                    raise ValueError("mapped block identity mismatch")
+                header = OracleBlock(data, len(data), io.endian)
+                if (header.rdba != addr or struct.unpack_from(io.endian+"I",data,72)[0] != addr
+                        or (header.flg & 4 and not header.check_checksum())):
+                    raise ValueError("mapped address or checksum mismatch")
+                used = struct.unpack_from(io.endian+"H", data, 124)[0]
+                if not 0 < used <= 8060:
+                    raise ValueError("invalid high water mark")
+                sources.append(dict(rdba=addr, tail_ok=header.check_tailchk(),
+                                    block_sha256=item["block_sha256"]))
+                packed.extend(data[128:128+used])
+            if codec == "zlib":
+                decoder = zlib.decompressobj()
+                packed = decoder.decompress(packed, limit+1)
+                if not decoder.eof or decoder.unused_data:
+                    raise ValueError("incomplete or excess compressed data")
+            if not packed or hashlib.sha256(packed).hexdigest() != node["sha256"]:
+                raise ValueError("logical chunk digest mismatch")
+            return bytes(packed), sources
+
         visit(spec["root"])
+        if len(output) == size and any("gap" in part for part in trace):
+            chunks = {key: data.hex() for key, (data, _) in cache.items() if data is not None}
+            return dict(status="partial" if chunks else "unresolved", ordered=True,
+                        length=size, pieces=trace, chunks=chunks,
+                        recovered_bytes=sum(p["length"] for p in trace if "gap" not in p))
         if len(output) != size or hashlib.sha256(output).hexdigest() != spec["sha256"]:
             raise ValueError("whole LOB mismatch")
         return dict(status="mapped_verified", ordered=True, hex=output.hex(),

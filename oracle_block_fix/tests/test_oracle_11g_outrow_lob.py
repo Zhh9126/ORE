@@ -333,6 +333,64 @@ class FragmentTest(unittest.TestCase):
         self.assertEqual(result["unique_chunks"], 2)
         self.assertEqual([p["offset"] for p in result["trace"]], [0,5,3005])
 
+    def test_sparse_map(self):
+        resolver, spec, out = self.mapped()
+        spec["nodes"]["raw"]["length"] = 5
+        resolver.io.blocks[4][128] ^= 1
+        result = resolver.fragments(self.locator)
+        self.assertEqual(result["status"], "partial")
+        self.assertEqual(result["chunks"], {"z":out[5:3005].hex()})
+        self.assertEqual([p["offset"] for p in result["pieces"]], [0,5,3005])
+        self.assertNotIn("hex",result)
+        self.assertEqual(result["recovered_bytes"],6000)
+
+    def test_length_conflict(self):
+        resolver, spec, _ = self.mapped()
+        spec["nodes"]["raw"]["length"] = 6
+        result = resolver.fragments(self.locator)
+        self.assertEqual(result["status"], "unresolved")
+        self.assertNotIn("chunks", result)
+
+    def test_replica(self):
+        import hashlib
+        resolver, spec, out = self.mapped()
+        alt = self.secure_page(b"start",5)
+        resolver.io.blocks.append(alt)
+        spec["nodes"]["raw"]["replicas"] = [[dict(rdba=0x800005,
+            block_sha256=hashlib.sha256(alt).hexdigest())]]
+        resolver.io.blocks[4][128] ^= 1
+        result = resolver.fragments(self.locator)
+        self.assertEqual(result["hex"],out.hex())
+        self.assertEqual(result["trace"][0]["selected_copy"],1)
+        self.assertFalse(result["trace"][0]["tail_ok"])
+
+    def test_sparse_cli(self):
+        import json, tempfile, subprocess, sys
+        from pathlib import Path
+        from test_heap_mine import page
+        resolver, spec, out = self.mapped()
+        spec["nodes"]["z"]["length"] = 3000
+        resolver.io.blocks[2][128] ^= 1
+        block = page()
+        data = bytes([44,0,2,len(self.locator)]) + self.locator + bytes([255])
+        block[8006:8006+len(data)] = data
+        with tempfile.TemporaryDirectory() as d:
+            db = Path(d)/"test.dbf"
+            mapping = Path(d)/"map.json"
+            image = bytes(block)+bytes(8192)+b"".join(resolver.io.blocks[2:])
+            db.write_bytes(image)
+            mapping.write_text(json.dumps(resolver.secure_maps))
+            run = subprocess.run([sys.executable,"-m","core.heap_mine",str(db),"0",
+                "--columns","2","--lob","--secure-map",str(mapping),"--strict","--summary"],
+                capture_output=True,cwd=Path(__file__).resolve().parents[1])
+            self.assertEqual(run.returncode,2,run.stderr)
+            report, stats = map(json.loads,run.stdout.splitlines())
+            self.assertIn("lob_gap",report["review_reasons"])
+            self.assertIn("lob_tail",report["review_reasons"])
+            self.assertEqual(stats["summary"]["mapped_partial_bytes"],5)
+            self.assertEqual(stats["summary"]["lob_gaps"],2)
+            self.assertEqual(db.read_bytes(),image)
+
     def test_bad_map(self):
         for change in ("cycle","short","hash","missing","order","address","limit"):
             resolver, spec, _ = self.mapped()
