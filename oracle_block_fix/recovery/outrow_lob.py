@@ -441,6 +441,13 @@ class LobResolver:
         active, cache = set(), {}
         trace = []
         visits = 0
+        # Only substitute an unambiguous content-addressed leaf. Its decoded
+        # bytes must still pass both the edge and whole-object checks.
+        by_hash = {}
+        for name, leaf in nodes.items():
+            if isinstance(leaf, dict) and "children" not in leaf and valid_digest(leaf.get("sha256")):
+                by_hash.setdefault(leaf["sha256"], []).append(name)
+
         def visit(key, bound=None):
             nonlocal visits
             visits += 1
@@ -500,6 +507,10 @@ class LobResolver:
                             or type(child.get("offset", begin)) is not int
                             or child.get("offset", begin) != begin):
                         raise ValueError("invalid subtree extent")
+                    if target not in nodes and valid_digest(child.get("sha256")):
+                        matches = by_hash.get(child["sha256"], [])
+                        if len(matches) == 1 and nodes[matches[0]].get("length", span) == span:
+                            target = matches[0]
                     if target not in nodes:
                         visits += 1
                         if visits > 4096:
@@ -509,6 +520,8 @@ class LobResolver:
                         output.extend(bytes(span))
                     else:
                         visit(target, span)
+                        if target != child["node"]:
+                            trace[-1]["substitute_for"] = child["node"]
                         if len(output) != begin + span:
                             raise ValueError("subtree extent mismatch")
                         if "sha256" in child:
@@ -597,38 +610,76 @@ class LobResolver:
 
         def decode(node, blocks, limit):
             codec = node["codec"]
-            sources = []
-            if codec not in ("raw", "zlib", "gzip") or not isinstance(blocks, list) or not 1 <= len(blocks) <= 256:
+            if not isinstance(blocks, list) or not 1 <= len(blocks) <= 256:
                 raise ValueError("unsupported compression map")
-            packed = bytearray()
+            if not all(isinstance(b, dict) for b in blocks):
+                raise ValueError("invalid extent")
+            positioned = any("packed_offset" in b for b in blocks)
+            if positioned:
+                if any(type(b.get("packed_offset")) is not int for b in blocks):
+                    raise ValueError("incomplete packed offsets")
+                blocks = sorted(blocks, key=lambda b: b["packed_offset"])
+
+            # Physical validity does not imply the right version. Retry a
+            # bounded number of combinations against the logical digest.
+            from itertools import product, islice
+            options = []
             for item in blocks:
-                if not isinstance(item, dict):
-                    raise ValueError("invalid extent")
                 copies = item.get("copies", [])
                 if not isinstance(copies, list) or len(copies) > 8:
                     raise ValueError("invalid extent copies")
+                available = []
                 for index, candidate in enumerate([item, *copies]):
                     try:
                         data, source = read_extent(candidate)
-                    except (KeyError, IndexError, ValueError, OSError, ObfIOError) as exc:
-                        if index == len(copies):
+                    except (KeyError, TypeError, IndexError, ValueError, OSError, ObfIOError) as exc:
+                        if not available and index == len(copies):
                             raise ValueError("extent unavailable: %s" % exc) from exc
                         continue
                     source["extent_copy"] = index
+                    available.append((data, source))
+                options.append(available)
+            error = "no matching extent combination"
+            for selection in islice(product(*options), 16):
+                packed = bytearray()
+                sources = []
+                for item, (data, source) in zip(blocks, selection):
+                    if positioned and item["packed_offset"] != len(packed):
+                        error = "packed extent gap or overlap"
+                        break
                     sources.append(source)
                     packed.extend(data)
-                    break
+                else:
+                    try:
+                        return unpack(node, codec, packed, limit), sources
+                    except (ValueError, zlib.error) as exc:
+                        error = str(exc)
+            raise ValueError(error)
+
+        def unpack(node, codec, packed, limit):
+            windows = {"zlib": 15, "gzip": 31, "deflate": -15}
+            if codec != "raw" and codec not in windows:
+                raise ValueError("unsupported compression map")
+            options = {}
+            if "dictionary_hex" in node:
+                value = node["dictionary_hex"]
+                if (codec not in ("zlib", "deflate") or not isinstance(value, str)
+                        or not 0 < len(value) <= 65536):
+                    raise ValueError("invalid compression dictionary")
+                options["zdict"] = bytes.fromhex(value)
+                if len(options["zdict"]) * 2 != len(value):
+                    raise ValueError("invalid dictionary encoding")
             members = node.get("members", 1)
             if type(members) is not int or not 1 <= members <= 256 or (codec == "raw" and members != 1):
                 raise ValueError("invalid compression member count")
             sliced = "decoded_offset" in node or "decoded_length" in node
-            if codec in ("zlib", "gzip"):
+            if codec in windows:
                 # Require the exact member count, including when extracting
                 # just one logical range from a shared compressed container.
                 ceiling = 16*1024*1024 if sliced else limit
                 decoded = bytearray()
                 for _ in range(members):
-                    decoder = zlib.decompressobj(31 if codec == "gzip" else 15)
+                    decoder = zlib.decompressobj(windows[codec], **options)
                     decoded.extend(decoder.decompress(packed, ceiling-len(decoded)+1))
                     if not decoder.eof or len(decoded) > ceiling:
                         raise ValueError("incomplete or excess compressed data")
@@ -644,7 +695,7 @@ class LobResolver:
                 packed = packed[start:start+length]
             if not packed or hashlib.sha256(packed).hexdigest() != node["sha256"]:
                 raise ValueError("logical chunk digest mismatch")
-            return bytes(packed), sources
+            return bytes(packed)
 
         visit(spec["root"])
         if len(output) == size and any("gap" in part for part in trace):
