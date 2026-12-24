@@ -428,11 +428,23 @@ class FragmentTest(unittest.TestCase):
         from test_heap_mine import page
         def digest(data):
             return hashlib.sha256(data).hexdigest()
-        for mode in ("relative", "repeat", "tail", "members", "slice"):
+        for mode in ("relative", "repeat", "tail", "members", "slice",
+                     "order", "retry", "digest", "deflate", "dictionary"):
             with self.subTest(mode=mode), tempfile.TemporaryDirectory() as d:
                 resolver, spec, out = self.mapped()
                 nodes = spec["nodes"]
-                if mode == "relative":
+                if mode == "order":
+                    refs = nodes["z"]["blocks"]
+                    refs[0]["packed_offset"], refs[1]["packed_offset"] = 0, 9
+                    refs.reverse()
+                elif mode == "retry":
+                    first = nodes["z"]["blocks"][0]
+                    first["copies"] = [first.copy()]
+                    first.update(nodes["raw"]["blocks"][0])
+                elif mode == "digest":
+                    nodes["branch"]["children"] = [
+                        dict(node="lost", length=3000, sha256=nodes["z"]["sha256"]), "z"]
+                elif mode == "relative":
                     nodes["branch"] = dict(relative=True, children=[
                         dict(node="z", offset=i, length=3000) for i in (3000,0)])
                 elif mode == "repeat":
@@ -441,7 +453,15 @@ class FragmentTest(unittest.TestCase):
                     nodes["root"]["children"] = [dict(node="raw", offset=0, length=5)]
                 else:
                     data = out[5:3005]
-                    if mode == "members":
+                    if mode in ("deflate", "dictionary"):
+                        if mode == "deflate":
+                            nodes["z"]["codec"] = "deflate"
+                            encoder = zlib.compressobj(wbits=-15)
+                        else:
+                            nodes["z"]["dictionary_hex"] = b"repeat".hex()
+                            encoder = zlib.compressobj(zdict=b"repeat")
+                        packed = encoder.compress(data) + encoder.flush()
+                    elif mode == "members":
                         packed = zlib.compress(data[:123])+zlib.compress(data[123:])
                         nodes["z"]["members"] = 2
                     else:
@@ -473,6 +493,27 @@ class FragmentTest(unittest.TestCase):
                     self.assertEqual(lob["status"],"mapped_verified")
                     self.assertEqual(lob["hex"],out.hex())
                     self.assertEqual([p["offset"] for p in lob["trace"]],[0,5,3005])
+
+    def test_reject_inconsistent_packed_evidence(self):
+        for mode in ("overlap", "dictionary", "digest"):
+            resolver, spec, _ = self.mapped()
+            node = spec["nodes"]["z"]
+            if mode == "overlap":
+                for ref in node["blocks"]:
+                    ref["packed_offset"] = 0
+            elif mode == "dictionary":
+                import zlib, hashlib
+                enc = zlib.compressobj(zdict=b"repeat")
+                block = self.secure_page(enc.compress(b"repeat"*500)+enc.flush(), 2)
+                resolver.io.blocks[2] = block
+                node.update(dictionary_hex="00", blocks=[
+                    dict(rdba=0x800002, block_sha256=hashlib.sha256(block).hexdigest())])
+            else:
+                spec["nodes"]["branch"]["children"] = [
+                    dict(node="missing", length=3000, sha256="0"*64), "z"]
+            result = resolver.fragments(self.locator)
+            self.assertNotEqual(result["status"], "mapped_verified")
+            self.assertNotIn("hex", result)
 
     def test_index_range_limits(self):
         for bad in (dict(members=2), dict(members=True), dict(decoded_offset=-1, decoded_length=3000),
