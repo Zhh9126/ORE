@@ -94,6 +94,7 @@ class CliRunner:
         "licverify": H.cmd_licverify,
         # postgresql recovery (pgrec)
         "pgtables": H.cmd_pgtables,
+        "ogrecover": H.cmd_ogrecover,
         "pgrecover": H.cmd_pgrecover,
         "pgwal": H.cmd_pgwal,
         "pgcarve": H.cmd_pgcarve,
@@ -547,6 +548,15 @@ class CliRunner:
         pt.add_argument("--sshkey", default="", help="SSH private key")
         pt.add_argument("--maxmb", type=int, default=0,
                         help="per-file pull limit in MB (0 = 256)")
+        og = sub.add_parser("ogrecover", help="experimental openGauss Astore candidates",
+                            description="8K LE v5, 40-byte header only. JSONL physical candidates, "
+                                        "no visibility inference. Issues on stderr, exit 1 on partial recovery.")
+        og.add_argument("files", nargs="+", help="explicit heap segment copies")
+        og.add_argument("--cols", help="id:int4,name:text (default: raw tuple hex)")
+        og.add_argument("--dead", action="store_true", help="also recover stored LP_DEAD versions")
+        og.add_argument("--page", type=int, help="only this zero-based block in each file")
+        og.add_argument("--slot", type=int, help="only this one-based line pointer")
+
         pr = sub.add_parser("pgrecover", help="offline PG heap recovery")
         pr.add_argument("file", nargs="?", default="", help="heap file")
         pr.add_argument("--pgdata", default="")
