@@ -164,23 +164,32 @@ def _chain(source, data, block, slot, off, end, order, count, files):
 
 
 def mine(data, *, columns, order="little", scan_from=None, deleted=False, types=None,
-         lob_resolver=None, chain_io=None, block_no=None, chain_files=None):
-    size = len(data)
+         lob_resolver=None, chain_io=None, block_no=None, chain_files=None,
+         short_rows=False, aliases=False, physical_size=None):
+    actual = len(data)
+    size = actual if physical_size is None else physical_size
+    if actual != size and (not 128 <= actual < size or chain_io or lob_resolver):
+        raise ValueError("invalid partial heap block")
     if (size not in (2048, 4096, 8192, 16384, 32768)
             or order not in ("little", "big") or not 1 <= columns <= (1000 if chain_io else 255)
             or (types is not None and len(types) != columns)
             or (scan_from is not None and not 24 <= scan_from < size-4)):
         raise ValueError("invalid block or layout")
     endian = "<" if order == "little" else ">"
-    header = OracleBlock(data, size, endian)
+    # Padding is restricted to directory parsing. Row reads use physical bytes.
+    layout = data.ljust(size, b"\x00")
+    header = OracleBlock(layout, size, endian)
     rows = []
     result = dict(sha256=hashlib.sha256(data).hexdigest(), rows=rows,
                   tail_ok=header.check_tailchk(), rdba_hint=header.rdba,
                   checksum_ok=header.check_checksum() if header.flg & 4 and header.type == 6 else None,
                   block_type=header.type, directory=False, rejected_slots=[])
+    if actual < size:
+        result.update(available_bytes=actual, missing_bytes=size-actual,
+                      checksum_ok=None, tail_ok=None)
     slots = defaultdict(list)
     if header.type == 6:
-        block = TableDataBlock(data, size, endian)
+        block = TableDataBlock(layout, size, endian)
         if block.valid and block.kdbh_off and block.ntab == 1:
             result.update(directory=True, object_hint=block.sid)
             for slot, off in enumerate(block.tables[0]["offsets"]):
@@ -209,18 +218,35 @@ def mine(data, *, columns, order="little", scan_from=None, deleted=False, types=
                         row["lobs"][str(index)] = evidence
         rows.append(row)
 
-    offsets = sorted(slots) + [size-4]
+    limit = min(actual, size-4)
+    for off in list(slots):
+        if off >= limit:
+            result["rejected_slots"].extend(slots.pop(off))
+    offsets = sorted(slots) + [limit]
+    anchors = set()
     occupied = bytearray(size)
     for off, end in zip(offsets, offsets[1:]):
         row = _piece(data, off, end, order, columns)
+        if short_rows and end-off >= 3 and 0 < data[off+2] < columns:
+            row = _piece(data, off, end, order, data[off+2])
+            if row:
+                row.update(stored_columns=data[off+2], unknown_columns=columns-len(row["raw"]))
         if (chain_io is not None and len(slots[off]) == 1 and data[off] in (0x20, 0x28, 0x29)
                 and block.sid and block.rdba & 0x3fffff == block_no):
             row = _chain(chain_io, data, block, slots[off][0], off, end, order, columns,
                          chain_files or {})
+        if row is not None and len(slots[off]) > 1 and aliases:
+            result["rejected_slots"].extend(slots[off])
+            row["slot_candidates"] = slots[off]
+            occupied[off:row["end"]] = bytes([1]) * (row["end"]-off)
+            emit(row, "ambiguous_directory")
+            continue
         if row is None or len(slots[off]) != 1:
             result["rejected_slots"].extend(slots[off])
             continue
         occupied[off:row["end"]] = bytes([1]) * (row["end"]-off)
+        if not row["unknown_columns"] and "chain" not in row:
+            anchors.add(row["end"])
         emit(row, "chain" if "chain" in row else "directory", slots[off][0])
     if scan_from is not None:
         # Require two adjacent complete pieces or one abutting a known row.
@@ -237,7 +263,7 @@ def mine(data, *, columns, order="little", scan_from=None, deleted=False, types=
                     resume = row["end"]
         ends = {r["end"] for r in candidates.values()}
         for pos, row in candidates.items():
-            if pos in ends or row["end"] in candidates or occupied[row["end"]] and row["end"] in slots:
+            if pos in anchors or pos in ends or row["end"] in candidates or (row["end"] in slots and occupied[row["end"]]):
                 emit(row, "heuristic")
     return result
 
@@ -251,9 +277,16 @@ def _review_reasons(report):
         if item.get("tail_ok") is False:
             reasons.add(prefix + "tail")
     integrity(report, "block_")
+    for field in ("missing_bytes", "missing_slots", "rejected_slots"):
+        if report.get(field):
+            reasons.add(field)
     if report.get("lob_scan_issues") or any(report.get("mapped_lob_issues", {}).values()):
         reasons.add("lob_scan")
     for row in report.get("rows", []):
+        if row.get("unknown_columns"):
+            reasons.add("unknown_columns")
+        if row.get("chain_status", "assembled") != "assembled":
+            reasons.add("broken_chain")
         for lob in row.get("lobs", {}).values():
             if lob.get("status") in ("partial", "unresolved", "physical_candidates"):
                 reasons.add("lob_" + lob["status"])
@@ -362,6 +395,9 @@ def main():
     parser.add_argument("--columns", type=int, required=True)
     parser.add_argument("--order", choices=["little", "big"], default="little")
     parser.add_argument("--scan-from", type=int)
+    parser.add_argument("--partial-block", action="store_true", help="mine available bytes of a short final heap block")
+    parser.add_argument("--short-rows", action="store_true", help="retain shorter directory records as incomplete prefixes")
+    parser.add_argument("--aliases", action="store_true", help="retain one candidate for duplicate slot pointers")
     parser.add_argument("--deleted", action="store_true")
     parser.add_argument("--types", help="comma-separated Oracle type codes")
     parser.add_argument("--lob", action="store_true", help="scan BASICFILE and inline SecureFile evidence")
@@ -372,6 +408,8 @@ def main():
     parser.add_argument("--strict", action="store_true",
                         help="exit 2 for incomplete evidence, retaining candidate output")
     args = parser.parse_args()
+    if args.partial_block and (args.block_hashes or args.chains or args.lob):
+        parser.error("partial blocks require standalone heap mining without trusted full-block hashes")
     if not args.blocks and not args.retry:
         parser.error("specify blocks or --retry")
     if args.mirror and not args.block_hashes:
@@ -455,11 +493,16 @@ def main():
         for number in numbers:
             attempts = []
             try:
-                data, selected = _select_block(readers, number, args.size, hashes, attempts)
+                if args.partial_block:
+                    f.seek(number * args.size)
+                    data, selected = f.read(args.size), 0
+                else:
+                    data, selected = _select_block(readers, number, args.size, hashes, attempts)
                 if args.object_id is not None and (data[0] != 6 or
                         int.from_bytes(data[24:28], args.order) != args.object_id):
                     raise ValueError("object mismatch")
                 report = mine(data, columns=args.columns, order=args.order,
+                              physical_size=args.size, short_rows=args.short_rows, aliases=args.aliases,
                               scan_from=args.scan_from, deleted=args.deleted, types=types,
                               lob_resolver=resolver, block_no=number,
                               chain_io=source if args.chains else None, chain_files=files)
@@ -467,7 +510,7 @@ def main():
                     raise ValueError("unverified object")
                 rows = report["rows"]
                 if args.slot:
-                    rows = report["rows"] = [r for r in rows if r["slot"] in args.slot]
+                    rows = report["rows"] = [r for r in rows if r["slot"] in args.slot or set(r.get("slot_candidates", ())).intersection(args.slot)]
                     report["missing_slots"] = sorted(set(args.slot)-{r["slot"] for r in rows})
                 report.update(selected_copy=selected, digest_checked=hashes is not None)
                 totals["fallback"] += int(selected != 0)
