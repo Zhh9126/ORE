@@ -158,3 +158,62 @@ class HeapTest(unittest.TestCase):
             self.assertEqual(error["error"], "short_page")
             self.assertEqual(len(report["rows"]), 2)
             self.assertEqual(path.read_bytes(), original)
+
+    def test_typed_cli(self):
+        import datetime
+        fields = "date,datetime2:7,time:3,decimal:38:7,uuid,nchar:3,u8,i16,real,float64,utf8"
+        day = (datetime.date(2024,2,29).toordinal()-1).to_bytes(3,"little")
+        ticks = (86399*10**7+1234567).to_bytes(5,"little")
+        amount = 10**37+12345
+        fixed = (day+ticks+day+(1234).to_bytes(4,"little")+bytes([0])+amount.to_bytes(16,"little")
+                 +bytes.fromhex("33221100554477668899aabbccddeeff")
+                 +"金仓 ".encode("utf-16-le")+struct.pack("<Bhfd",255,-32768,1.25,-2.5))
+        text = "恢复".encode()
+        record = (struct.pack("<BBH",48,0,len(fixed)+4)+fixed+
+                  struct.pack("<HHHH",11,0,1,len(fixed)+12+len(text))+text)
+        data = fixture()
+        struct.pack_into("<HH",data,PAGE-4,300,100)
+        for off in (100,300):
+            data[off:off+len(record)] = record
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp)/"copy.mdf"
+            def run():
+                image = bytes(PAGE)+data
+                src.write_bytes(image)
+                result = subprocess.run([sys.executable,"-m","mssql_heap",str(src),"1",
+                    "--file-id","3","--layout",fields,"--strict","--summary"],
+                    cwd=Path(__file__).resolve().parents[1],capture_output=True)
+                self.assertEqual(src.read_bytes(),image)
+                report, totals = map(json.loads,result.stdout.splitlines())
+                self.assertEqual(totals["summary"]["rows"],2)
+                return result.returncode,report
+            rc,report = run()
+            self.assertEqual(rc,0)
+            expected = ["2024-02-29","2024-02-29T23:59:59.1234567","00:00:01.234",
+                        "-1000000000000000000000000000000.0012345",
+                        "00112233-4455-6677-8899-aabbccddeeff","金仓 ",255,-32768,1.25,-2.5,"恢复"]
+            self.assertEqual(report["rows"][0]["values"],expected)
+            data[104:107] = bytes([255])*3
+            data[119] = 8
+            data[100+len(record)-1] = 255
+            rc,report = run()
+            self.assertEqual(rc,1)
+            self.assertEqual([w["column"] for w in report["warnings"]],[1,4,11])
+            self.assertEqual(report["rows"][1]["values"],expected)
+            self.assertEqual(report["rows"][0]["values"][4:10],expected[4:10])
+
+    def test_variable_suffix(self):
+        data = fixture()
+        row = struct.pack("<BBHHBHHHH",48,0,4,3,0,3,65535,17,19)+b"abCD"
+        data[100:100+len(row)] = row
+        report = inspect_page(data,1,3,layout("var,var,utf8"))
+        self.assertEqual(report["rejected"][-1]["partial_columns"],{"3":"CD"})
+
+    def test_typed_bounds(self):
+        for spec in ("decimal:39:1","decimal:1:2","time:8","datetime2:9","nchar:4001"):
+            with self.assertRaises(ValueError):
+                layout(spec)
+        for precision,width in ((9,5),(10,9),(19,9),(20,13),(28,13),(29,17)):
+            self.assertEqual(layout("decimal:%d:0"%precision)[0][1],width)
+        for scale,width in enumerate((3,3,3,4,4,5,5,5)):
+            self.assertEqual(layout("time:%d"%scale)[0][1],width)
