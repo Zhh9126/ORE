@@ -180,6 +180,27 @@ class ChainTests(unittest.TestCase):
         self.assertEqual(row["chain_status"], "identity_mismatch")
         self.assertEqual(row["raw"], ["41"])
 
+    def test_mirrored_chain(self):
+        import hashlib
+        with tempfile.TemporaryDirectory() as tmp:
+            root, copy, manifest = [Path(tmp)/s for s in ("root","copy","hashes")]
+            root.write_bytes(bytes(16384)+self.pages[2]+bytes(8192)+self.pages[4])
+            copy.write_bytes(bytes(24576)+self.pages[3])
+            hashes = {str(k):hashlib.sha256(v).hexdigest() for k,v in self.pages.items()}
+            cmd = [sys.executable,"-m","core.heap_mine",str(root),"2","--columns","3",
+                   "--chains","--mirror",str(copy),"--block-hashes",str(manifest),"--summary"]
+            for ok in (True, False):
+                if not ok:
+                    del hashes["3"]
+                manifest.write_text(json.dumps(hashes))
+                report, stats = map(json.loads,subprocess.check_output(
+                    cmd,cwd=Path(__file__).resolve().parents[1]).splitlines())
+                row = report["rows"][0]
+                self.assertEqual(row["raw"], ["41","42","43"] if ok else ["41"])
+                self.assertEqual(report["dependent_reads"][0]["block"],3)
+                metric = "dependent_fallbacks" if ok else "dependent_errors"
+                self.assertEqual(stats["summary"][metric],1)
+
     def test_cli_mapped_split(self):
         with tempfile.TemporaryDirectory() as tmp:
             root, peer = Path(tmp)/"one.dbf", Path(tmp)/"two.dbf"
@@ -197,6 +218,18 @@ class ChainTests(unittest.TestCase):
             self.assertNotEqual(subprocess.run(cmd + cmd[-2:], cwd=cwd,
                                                capture_output=True).returncode, 0)
 
+            import hashlib
+            copy, manifest = Path(tmp)/"backup", Path(tmp)/"hashes"
+            copy.write_bytes(peer.read_bytes())
+            manifest.write_text(json.dumps({"3":hashlib.sha256(target).hexdigest()}))
+            peer.write_bytes(bytes(32768))
+            cmd.extend(["--chain-mirror","3="+str(copy)])
+            self.assertNotEqual(subprocess.run(cmd,cwd=cwd,capture_output=True).returncode,0)
+            cmd.extend(["--chain-hashes","3="+str(manifest)])
+            result = json.loads(subprocess.check_output(cmd,cwd=cwd))
+            self.assertEqual(result["dependent_reads"][0]["file_id"],3)
+            self.assertEqual(next(r for r in result["rows"] if r.get("cross_file"))["raw"],["4142"])
+
     def test_migrated(self):
         stub = bytearray(self.make(2, 0x20, b"", 3))
         stub[8008] = 0
@@ -213,6 +246,20 @@ class ChainTests(unittest.TestCase):
             else:
                 self.assertEqual(row["raw"], ["41"])
                 self.assertEqual(row["chain_status"], "assembled")
+
+            import hashlib
+            with tempfile.TemporaryDirectory() as tmp:
+                root, backup, mf = [Path(tmp)/s for s in ("primary","backup","manifest")]
+                root.write_bytes(bytes(16384)+stub)
+                backup.write_bytes(bytes(24576)+dest)
+                mf.write_text(json.dumps({str(k):hashlib.sha256(v).hexdigest()
+                                          for k,v in self.pages.items()}))
+                result = json.loads(subprocess.check_output([sys.executable,"-m","core.heap_mine",
+                    str(root),"2","--columns","1","--chains","--mirror",str(backup),
+                    "--block-hashes",str(mf)],cwd=Path(__file__).resolve().parents[1]))
+                recovered = next(r for r in result["rows"] if r.get("migrated"))
+                self.assertEqual(recovered["chain_status"],row["chain_status"])
+                self.assertEqual(recovered["raw"],row["raw"])
 
     def test_migration_followed_by_chain(self):
         stub = bytearray(self.make(2, 0x20, b"", 3))
@@ -312,6 +359,16 @@ class BatchTests(unittest.TestCase):
         rc, rows = self.cli("1","--lob","--strict","--summary")
         self.assertEqual(rc, 2)
         self.assertEqual(rows[1]["summary"]["lob_gaps"], 1)
+
+        self.copy.write_bytes(bytes(16384)+chunk+index)
+        self.src.write_bytes(bytes(8192)+b)
+        self.spec.write_text(json.dumps({str(i):hashlib.sha256(v).hexdigest()
+                                         for i,v in enumerate([b,chunk,index],1)}))
+        rc, rows = self.cli("1","--lob","--mirror",str(self.copy),"--block-hashes",str(self.spec))
+        self.assertEqual(rc,0)
+        self.assertEqual([e["block"] for e in rows[0]["dependent_reads"]],[2,3])
+        lob = next(r["lobs"]["1"] for r in rows[0]["rows"] if r["lobs"])
+        self.assertEqual(lob["sha256"],hashlib.sha256(b"END").hexdigest())
 
     def test_legacy_lob_retry(self):
         previous = self.dir/"legacy"
