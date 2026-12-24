@@ -37,6 +37,8 @@ T_JSONB = 3802
 T_CHAR = 18
 T_NAME = 19
 T_INET = 869
+T_TID = 27
+T_INTERVAL = 1186
 T_MACADDR = 829
 T_TIMETZ = 1266
 T_BPCHAR = 1042           # char(n)/bpchar: varlena, text with blank padding
@@ -46,6 +48,7 @@ T_KES_DATE = 8020         # KingBaseES `date`: 8B, align d, µs since 2000-01-01
 TYPE_NAMES = {
     T_BPCHAR: "bpchar", T_BOOL: "bool", T_BYTEA: "bytea", T_CHAR: "char", T_NAME: "name",
     T_INT8: "int8", T_INT2: "int2", T_INT4: "int4", T_TEXT: "text",
+    T_TID: "tid", T_INTERVAL: "interval",
     T_OID: "oid", T_JSON: "json", T_FLOAT4: "float4", T_FLOAT8: "float8",
     T_VARCHAR: "varchar", T_DATE: "date", T_TIME: "time",
     T_TIMESTAMP: "timestamp", T_TIMESTAMPTZ: "timestamptz",
@@ -313,7 +316,9 @@ def decode_time(d: bytes) -> str:
     us = struct.unpack("<q", d[:8])[0]
     micro = us % 1000000
     secs = us // 1000000
-    h = (secs // 3600) % 24
+    if not 0 <= us <= 86400000000:
+        raise DecodeError("time outside 00:00..24:00")
+    h = secs // 3600
     m = (secs // 60) % 60
     s = secs % 60
     return "%02d:%02d:%02d" % (h, m, s) + (".%06d" % micro if micro else "")
@@ -324,8 +329,12 @@ def decode_timetz(d: bytes) -> str:
     zone = struct.unpack("<i", d[8:12])[0]
     base = decode_time(d[:8])
     sign = "+" if zone <= 0 else "-"
-    zsec = abs(zone) // 1000000
-    return "%s%s%02d:%02d" % (base, sign, zsec // 3600, (zsec % 3600) // 60)
+    # TimeTzADT stores seconds west of UTC, independently of time precision.
+    zsec = abs(zone)
+    if zsec >= 16*3600:
+        raise DecodeError("invalid timetz displacement")
+    result = "%s%s%02d:%02d" % (base, sign, zsec // 3600, (zsec % 3600) // 60)
+    return result + (":%02d" % (zsec % 60) if zsec % 60 else "")
 
 
 def decode_timestamp(d: bytes) -> str:
@@ -369,10 +378,21 @@ def decode_by_oid(oid: int, data: bytes, typmod: int = 0) -> Any:
     if oid == T_KES_DATE:                 # KES date: int64 µs since 2000-01-01
         return decode_timestamp(data)
     if oid == T_BOOL:
-        return "t" if data and data[0] else "f"
+        if len(data) != 1 or data[0] not in (0, 1):
+            raise DecodeError("invalid boolean")
+        return "t" if data[0] else "f"
+    if oid == T_TID:
+        high, low, slot = struct.unpack("<HHH", data)
+        return "(%d,%d)" % ((high << 16) | low, slot)
+    if oid == T_INTERVAL:
+        # Independent signed components preserve calendar months and days.
+        us, days, months = struct.unpack("<qii", data)
+        return "%+d mons %+d days %+d microseconds" % (months, days, us)
+    if oid == T_OID:
+        return struct.unpack("<I", data[:4])[0]
     if oid == T_INT2:
         return struct.unpack("<h", data[:2])[0]
-    if oid in (T_INT4, T_OID):
+    if oid == T_INT4:
         return struct.unpack("<i", data[:4])[0]
     if oid == T_INT8:
         return struct.unpack("<q", data[:8])[0]
