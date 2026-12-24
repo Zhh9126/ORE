@@ -436,6 +436,70 @@ class StreamStopTest(unittest.TestCase):
         struct.pack_into("<H H", page, 12, 28, upper)
         return bytes(page)
 
+    def test_kes_file_cli(self):
+        import tempfile, contextlib, io, json
+        from pathlib import Path
+        from cli.commands import CliRunner
+        from pgrec.kingbase import kb_page_probe
+        def heap(body, xmax=0):
+            page = bytearray(self._page(20, 1))
+            raw = struct.pack("<IIIHHHHHBx", 20,xmax,0,0,0,1,2,0,24)+body
+            pos = 8192-len(raw)
+            page[28:] = bytes(8192-28)
+            page[pos:] = raw
+            struct.pack_into("<H",page,14,pos)
+            struct.pack_into("<I",page,24,pos | 32768 | len(raw)<<17)
+            return bytes(page)
+        with tempfile.TemporaryDirectory() as d:
+            src = Path(d)/"base/1/42"
+            src.parent.mkdir(parents=True)
+            out = Path(d)/"rows.json"
+            def scan(cols="dt:date,id:int4", extra=()):
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    rc = CliRunner(["kbrecover",str(src),"--cols",cols,
+                         "--format","json","--out",str(out),*extra]).run()
+                return rc,buf.getvalue()
+            good = heap(struct.pack("<qi",86400000000, 73))
+            src.write_bytes(bytes(8192)+good)
+            self.assertEqual(kb_page_probe(d),"plaintext")
+            rc,msg = scan()
+            self.assertEqual(rc,0,msg)
+            row = json.loads(out.read_text())[0]
+            self.assertEqual(row["id"],73)
+            self.assertIn("2000-01-02",row["dt"])
+            out.unlink()
+            src.write_bytes(bytes(8192))
+            seg = Path(str(src)+".2")
+            seg.write_bytes(good+b"cut")
+            self.assertEqual(kb_page_probe(d),"plaintext")
+            rc,msg = scan(extra=["--pgdata",d])
+            self.assertNotEqual(rc,0)
+            self.assertIn("missing_segments",msg)
+            self.assertIn("tail_bytes",msg)
+            row = json.loads(out.read_text())[0]
+            self.assertEqual((row["_segment"],row["_page"],row["_offset"]),(2,0,8156))
+            self.assertEqual(seg.read_bytes(),good+b"cut")
+            out.unlink()
+            seg.unlink()
+            src.write_bytes(heap(bytes(4))+good)
+            rc,msg = scan()
+            self.assertNotEqual(rc,0)
+            self.assertIn("raw_hex",msg)
+            self.assertEqual(json.loads(out.read_text())[0]["id"],73)
+            out.unlink()
+            src.write_bytes(heap(bytes(16), 40))
+            self.assertEqual(scan("a:int8,b:int8",["--deleted","0"])[0],0)
+            self.assertEqual(json.loads(out.read_text()),[])
+            out.unlink()
+            src.write_bytes(heap(bytes(range(16))+struct.pack("<i",91)))
+            rc,msg = scan("key:uuid,id:int4")
+            self.assertEqual(rc,0,msg)
+            row = json.loads(out.read_text())[0]
+            self.assertEqual(row["id"],91)
+            self.assertEqual(row["key"],"00010203-0405-0607-0809-0a0b0c0d0e0f")
+            self.assertNotEqual(scan()[0],0)
+
     def test_stop_keeps_partial_file(self):
         import tempfile
         d = tempfile.mkdtemp(prefix="pgstream_")

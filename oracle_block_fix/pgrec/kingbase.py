@@ -30,7 +30,8 @@ def detect_kingbase(pgdata: str) -> bool:
         if os.path.exists(os.path.join(pgdata, m)):
             return True
     # V9-style renamed tools / catalogs
-    sysbin = os.path.join(pgdata, "..", "..")
+    if os.path.isfile(os.path.join(pgdata, "global", "sys_control")):
+        return True
     return False
 
 
@@ -60,7 +61,7 @@ def kb_encryption(pgdata: str) -> str:
 
 
 def kb_page_probe(pgdata: str, limit: int = 24) -> str:
-    """Evidence-based encryption verdict: ``plaintext``/``ciphertext``/``unknown``.
+    """Evidence-based encryption verdict: ``plaintext``/``unknown``.
 
     ``initdb.conf --encrypt-algorithm=sm4`` is NOT proof that pages are
     encrypted: KES V9R3C011 on 192.168.220.171 declares sm4 there yet serves
@@ -83,29 +84,36 @@ def kb_page_probe(pgdata: str, limit: int = 24) -> str:
         if not os.path.isdir(dbdir):
             continue
         for name in sorted(os.listdir(dbdir)):
-            if "." in name:                 # _fsm/_vm/_init forks
+            stem, dot, suffix = name.partition(".")
+            if not stem.isdecimal() or (dot and not suffix.isdecimal()):
                 continue
             path = os.path.join(dbdir, name)
+            if not os.path.isfile(path):
+                continue
             try:
-                if not os.path.isfile(path) or os.path.getsize(path) < 8192:
-                    continue
                 with open(path, "rb") as fh:
-                    page = fh.read(8192)
+                    for _ in range(min(8, limit-tried)):
+                        page = fh.read(8192)
+                        if len(page) != 8192:
+                            break
+                        tried += 1
+                        if not any(page):
+                            continue
+                        try:
+                            for item in Page(page).tuples(include_deleted=True):
+                                t = item["tuple"]
+                                if t.xmin and 23 <= t.hoff <= item["len"] and 1 <= t.natts <= 1600:
+                                    return "plaintext"
+                        except PageError:
+                            continue
             except OSError:
                 continue
-            if not any(page):               # all-zero page: no evidence
-                continue
-            tried += 1
-            try:
-                if Page(page).items:
-                    return "plaintext"
-            except PageError:
-                pass
             if tried >= limit:
                 break
         if tried >= limit:
             break
-    return "ciphertext" if tried else "unknown"
+    # Damage alone cannot prove encryption.
+    return "unknown"
 
 
 def kb_version(pgdata: str) -> Optional[str]:
