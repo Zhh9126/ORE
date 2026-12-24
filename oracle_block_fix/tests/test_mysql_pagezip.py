@@ -522,6 +522,62 @@ class ClusteredTest(unittest.TestCase):
             self.assertEqual(stats["zlob_retry"]["6"][0]["range"],[5,11])
             self.assertFalse(list(dest.glob("*.bin")))
 
+    def zip_scalar_cli(self, kind, value, damaged=False):
+        import contextlib, io, json, tempfile
+        from pathlib import Path
+        from cli.commands import CliRunner
+        payload = value + b"\x80\x2a"
+        frame = self.frame(slots=(125,), records=1, heap_top=142+len(payload),
+                           descriptor=bytes([9, 27+2*len(payload), 1]),
+                           stream=b"\x80\0\0\x07"+payload)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/"scalar.ibd"
+            path.write_bytes(bytes(7168)+frame)
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = CliRunner(["mysql-recover", "recover", str(path), "PAGEZIP=1",
+                                "PAGESIZE=1024", "INDEX_ID=1234", "SPACE_ID=0",
+                                f"COLS=id:int4!,v:{kind}!,tail:int2!"]).run()
+            self.assertEqual(path.read_bytes(), bytes(7168)+frame)
+            row, stats = map(json.loads, buf.getvalue().splitlines())
+            self.assertEqual(bool(rc), damaged, row)
+            self.assertEqual(stats["errors"], int(damaged))
+            if damaged:
+                self.assertEqual(row["partial_values"], {"id":7, "tail":42})
+                self.assertEqual(row["invalid_scalar_hex"], {"v":value.hex()})
+                self.assertIn("v", row["missing_columns"])
+                self.assertEqual(stats["failed_ranges"], [[7,8]])
+            else:
+                self.assertEqual(row["values"]["tail"], 42)
+                return row["values"]["v"]
+
+    def test_scalar_cli(self):
+        dt = (1<<39) + ((2024*13+2)<<22) + (29<<17) + (12<<12)
+        for kind, raw, expected in [
+            ("date", b"\x80\0\0", "0000-00-00"),
+            ("date", (0x800000+(2024<<9)+32).to_bytes(3,"big"), "2024-01-00"),
+            ("year", b"\0", 0),
+            ("datetime2(3)", dt.to_bytes(5,"big")+b"\0\x0a", "2024-02-29 12:00:00.001"),
+            ("datetime", (1<<39).to_bytes(5,"big"), "0000-00-00 00:00:00"),
+            ("time", (0x800000-4096).to_bytes(3,"big"), "-01:00:00"),
+            ("time2(3)",
+             ((1<<39)-10).to_bytes(5,"big"), "-00:00:00.001"),
+            ("timestamp2(1)", bytes(5), "0000-00-00 00:00:00.0"),
+            ("decimal(5,2)", bytes.fromhex("7ff3e1"), "-12.30"),
+        ]:
+            with self.subTest(kind=kind, raw=raw):
+                self.assertEqual(self.zip_scalar_cli(kind, raw), expected)
+
+    def test_bad_scalar_cli(self):
+        for kind, raw in [("date", b"\x80\x01\xff"), ("time", b"\x80\0\x3f"),
+                          ("datetime", bytes(5)), ("timestamp(3)", b"\0\0\0\1\0\1"),
+                          ("timestamp", b"\x80\0\0\0"),
+                          ("decimal(5,2)", bytes.fromhex("800164")),
+                          ("decimal(9,0)", bytes.fromhex("bb9aca00")),
+                          ("float", bytes.fromhex("0000807f"))]:
+            with self.subTest(kind=kind):
+                self.zip_scalar_cli(kind, raw, True)
+
     def test_interval_cli(self):
         import contextlib, io, tempfile, json
         from pathlib import Path
@@ -555,7 +611,10 @@ class ClusteredTest(unittest.TestCase):
             return next(scanner.iter_zip_evidence(1234,0,
                 parse_columns(f"id:int4!,v:varchar({width})"),text_codec=codec))
         self.assertIn("error",scan(b"abc",1,"utf-8"))
-        self.assertIn("error",scan(b"\xff",1,"utf-8"))
+        damaged = scan(b"\xff",1,"utf-8")
+        self.assertIn("error", damaged)
+        self.assertEqual(damaged["partial_values"], {"id": 7})
+        self.assertEqual(damaged["invalid_scalar_hex"], {"v": "ff"})
         self.assertEqual(scan("中".encode("gbk"),2,"gbk")["values"]["v"],"中")
         self.assertEqual(scan(b"\xff",1,"binary")["values"]["v"],"ff")
 
