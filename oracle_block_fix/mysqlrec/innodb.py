@@ -642,6 +642,25 @@ class InnodbScanner:
                             or not isinstance(entry.get("sha256"), str)
                             or not re.fullmatch("[0-9a-f]{64}", entry["sha256"])):
                         raise ValueError("invalid or conflicting manifest LOB page")
+                    # Physical page numbers in the same read-only image.
+                    if "xor_pages" in entry:
+                        donors = entry["xor_pages"]
+                        if (not isinstance(donors, list) or not 2 <= len(donors) <= 16
+                                or any(type(n) is not int or not 0 <= n < 2**32 for n in donors)
+                                or len(set(donors)) != len(donors)):
+                            raise ValueError("invalid LOB XOR stripe")
+                    if "spans" in entry:
+                        spans = entry["spans"]
+                        if not isinstance(spans, list) or not 1 <= len(spans) <= 32:
+                            raise ValueError("invalid LOB span list")
+                        for span in spans:
+                            if (not isinstance(span, list) or len(span) != 3
+                                    or any(type(v) is not int for v in span)
+                                    or not 0 <= span[0] < 2**32 or span[1] < 0
+                                    or span[2] <= 0 or span[1]+span[2] > self.page_size):
+                                raise ValueError("invalid LOB physical span")
+                        if sum(span[2] for span in spans) != self.page_size:
+                            raise ValueError("LOB span coverage mismatch")
                     trusted_lobs[entry["page"]] = entry
             claimed = set(expected) | set(trusted_lobs or {})
             for group in (expected, trusted_lobs or {}):

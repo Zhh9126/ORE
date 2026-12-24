@@ -116,6 +116,26 @@ class CheckedLobReaderTests(unittest.TestCase):
         with self.assertRaises(LobError):
             read_lob_checked(io,ref,1024,zip_space=0,max_pages=2,trusted=trusted)
 
+    def test_repair_read_budget(self):
+        import hashlib
+        root, page, ref = self.shared()
+        parity = bytes(x^y for x,y in zip(root,page))
+        trusted = {5:dict(sha256=hashlib.sha256(root).hexdigest()),
+                   6:dict(sha256=hashlib.sha256(page).hexdigest(),xor_pages=[5,8])}
+        scanner = Scanner({5:root,6:bytes(1024),8:parity})
+        with self.assertRaisesRegex(LobError, "budget"):
+            read_lob_checked(scanner,ref,1024,zip_space=0,max_pages=3,trusted=trusted)
+        self.assertEqual(scanner.calls,[5,6,5])
+        self.assertEqual(read_lob_checked(scanner,ref,1024,zip_space=0,max_pages=4,
+                                          trusted=trusted),b"onemiddleend")
+
+    def test_ambiguous_gap_widths(self):
+        root,page,ref = self.shared()
+        for off in (190,256):
+            struct.pack_into(">I",root,off,0)
+        with self.assertRaisesRegex(LobError,"coverage mismatch"):
+            read_lob_checked(Scanner({5:root,6:page}),ref,1024,zip_space=0)
+
     def test_shared_budget(self):
         root,page,ref = self.shared()
         io = Scanner({5:root,6:page})
