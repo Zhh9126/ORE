@@ -281,6 +281,69 @@ class ClusteredTest(unittest.TestCase):
             self.read(self.frame(slots=(126,), records=1, heap_top=142,
                 stream=b"", descriptor=bytes([1,27,1]), modification_log=b"\x02\x04more\0"))
 
+    def test_binary_json_cli(self):
+        import contextlib, io, tempfile, json
+        from pathlib import Path
+        from cli.commands import CliRunner
+        from test_mysql_lob_checked import CheckedLobReaderTests
+
+        def scan(value, external=False):
+            if external:
+                root, page, ref = CheckedLobReaderTests().shared()
+                prefix = bytes(5120)+root+page
+                leaf = bytearray(self.frame(slots=(127,), records=1, heap_top=166,
+                    descriptor=bytes([9,27,127,1]), stream=bytes([22,192])+b"key1"+value))
+                leaf[-35:-15] = ref
+                spec = "id:int4!,v:json!"
+            else:
+                prefix = bytes(7168)
+                leaf = self.frame(slots=(127,), records=1, heap_top=144+len(value),
+                    descriptor=bytes([9,27,0,1]), stream=bytes([len(value),0,128,0,0,7])+value)
+                spec = "id:int4!,v:json"
+            with tempfile.TemporaryDirectory() as tmp:
+                src = Path(tmp)/"json.ibd"
+                src.write_bytes(prefix+leaf)
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    code = CliRunner(["mysql-recover","recover",str(src),"PAGEZIP=1",
+                        "PAGESIZE=1024","INDEX_ID=1234","SPACE_ID=0","BLOB=1",
+                        "COLS="+spec]).run()
+                self.assertEqual(src.read_bytes(),prefix+leaf)
+                row, summary = map(json.loads,buf.getvalue().splitlines())
+                self.assertEqual(summary["errors"],int(code != 0))
+                return code, row
+
+        array = bytes.fromhex("02 0100 0700 05 ffff")
+        large = bytes([1])+struct.pack("<IIIHBi",1,20,19,1,7,-123456)+b"k"
+        nested = bytes.fromhex("00 0100 1300 0b00 0100 02 0c00 61")+array[1:]
+        moved = bytes.fromhex("02 0200 0e00 0c 0c00 0c 0a00 0162 0161")
+        for data, expected in (
+                (array,[-1]), (large,{"k":-123456}), (nested,{"a":[-1]}),
+                (moved,["a","b"]), (bytes.fromhex("0c03e4b8ad"),"中"),
+                (bytes.fromhex("0ff602ff00"),{"_mysql_type":246,"_opaque":"ff00"}),
+                (bytes.fromhex("03 01000000 0d000000 08 ffffffff"),[4294967295])):
+            rc,row = scan(data)
+            self.assertEqual(rc,0,row)
+            self.assertEqual(row["values"]["v"],expected)
+        self.assertEqual(scan(bytes([4,0]))[1]["json_null_columns"],["v"])
+        rc,row = scan(bytes([12,12]),True)
+        self.assertEqual(rc,0,row)
+        self.assertEqual(row["values"]["v"],"onemiddleend")
+        for damage in (array[:-1], bytes([4,3]), bytes([12,2,65]), moved[:-1],
+                       bytes.fromhex("02 0100 0700 02 0000"), array+b"x"):
+            rc,row = scan(damage)
+            self.assertNotEqual(rc,0)
+            self.assertEqual(row["partial_values"],{"id":7})
+            self.assertEqual(row["invalid_json_hex"]["v"],damage.hex())
+            self.assertNotIn("values",row)
+
+    def test_json_varint(self):
+        from mysqlrec.decoders import decode_json
+        self.assertEqual(decode_json(bytes([12,128,1])+b"x"*128,strict=True),"x"*128)
+        for bad in (bytes([12,128]), bytes([12,1,255]), bytes([11])+struct.pack("<d",float("nan"))):
+            with self.assertRaises(ValueError):
+                decode_json(bad,strict=True)
+
     def test_sparse_cli(self):
         import contextlib, io, tempfile, json, hashlib
         from pathlib import Path

@@ -771,10 +771,10 @@ class InnodbScanner:
                         row["lobs"].append(info)
                 try:
                     values = _zip_values(rec, desc, cols, pk_count, text_codec,
-                                         missing if resolve_external else None)
+                                         missing, row)
                     if missing:
                         row.update(partial_values=values, missing_columns=missing,
-                                   error="unresolved external columns")
+                                   error="invalid JSON" if "invalid_json_hex" in row else "unresolved external columns")
                     else:
                         row["values"] = values
                 except (ValueError, IndexError, OverflowError, struct.error, InnoDBError) as exc:
@@ -1155,7 +1155,7 @@ yields parsed rows lazily so callers can write them out incrementally instead of
 # ---------------------------------------------------------------------------
 # module level helpers (usable on a single page carved out of a raw image)
 # ---------------------------------------------------------------------------
-def _zip_values(rec, desc, cols, pk_count, text_codec=None, missing=None):
+def _zip_values(rec, desc, cols, pk_count, text_codec=None, missing=None, evidence=None):
     """Expand coalesced fixed fields, enforcing boundaries on both sides of TRX."""
     result = {}
     idx = pos = 0
@@ -1193,7 +1193,19 @@ def _zip_values(rec, desc, cols, pk_count, text_codec=None, missing=None):
                         break
                     raise ValueError(item.get("error", "external field requires BLOB=1"))
                 value = item["value"]
-            if col.kind in ("varchar", "char"):
+            if col.kind == "json":
+                try:
+                    result[col.name] = decode_json(value, strict=True)
+                except ValueError as exc:
+                    if missing is None:
+                        raise
+                    missing[col.name] = str(exc)
+                    if evidence is not None:
+                        evidence.setdefault("invalid_json_hex", {})[col.name] = value.hex()
+                else:
+                    if result[col.name] is None and evidence is not None:
+                        evidence.setdefault("json_null_columns", []).append(col.name)
+            elif col.kind in ("varchar", "char"):
                 if col.size and len(value) > col.size:
                     raise ValueError("text exceeds declared byte width: " + col.name)
                 codec = text_codec or col.charset
