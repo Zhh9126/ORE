@@ -50,6 +50,8 @@ def _chain(source, data, block, slot, off, end, order, count, files):
 
     endian = "<" if order == "little" else ">"
     root = off
+    home = (block.rdba, slot)
+    migrated = data[off] == 0x20
     sid = block.sid
     file_id = block.rdba >> 22
     pieces, values, seen = [], [], set()
@@ -66,12 +68,21 @@ def _chain(source, data, block, slot, off, end, order, count, files):
             break
         flags, cc = data[off], data[off+2]
         last = bool(flags & 4)
-        if ((flags & 0xf8) != (0x28 if not hop else 0)
-                or bool(flags & 2) != split or not cc
+        stub = migrated and hop == 0
+        destination = migrated and hop == 1
+        expected = 0x20 if stub else 0x08 if destination else 0x28 if not hop else 0
+        if ((flags & 0xf8) != expected or (stub and (flags != 0x20 or cc))
+                or bool(flags & 2) != split or (not cc and not stub)
                 or (last and flags & 1)):
             reason = "unsupported_piece"
             break
         pos = off + 3
+        if destination:
+            if pos + 6 > end or (int.from_bytes(data[pos:pos+4], "big"),
+                                 int.from_bytes(data[pos+4:pos+6], "big")) != home:
+                reason = "migration_backlink_mismatch"
+                break
+            pos += 6
         if not last:
             if pos + 6 > end:
                 reason = "short_pointer"
@@ -79,7 +90,8 @@ def _chain(source, data, block, slot, off, end, order, count, files):
             addr = int.from_bytes(data[pos:pos+4], "big")
             target = int.from_bytes(data[pos+4:pos+6], "big")
             pos += 6
-        part = _columns(data, off, pos, end, order, cc)
+        part = (dict(raw=[], end=pos, unknown_columns=0) if stub else
+                _columns(data, off, pos, end, order, cc))
         if not part:
             reason = "missing_columns"
             break
@@ -144,7 +156,7 @@ def _chain(source, data, block, slot, off, end, order, count, files):
     if not pieces:
         return None
     row = dict(offset=root, end=pieces[0]["end"], deleted=False, raw=values,
-               unknown_columns=count-len(values), chain=pieces, chain_status=reason)
+               unknown_columns=count-len(values), chain=pieces, chain_status=reason, migrated=migrated)
     if split:
         row["partial_column_hex"] = pending
     return row
@@ -190,10 +202,7 @@ def mine(data, *, columns, order="little", scan_from=None, deleted=False, types=
         if lob_resolver is not None:
             row["lobs"] = {}
             for index, raw in enumerate(row["raw"], 1):
-                if raw and len(raw) == 40:
-                    if row.get("cross_file"):
-                        row["lobs"][str(index)] = {"status": "cross_file_unresolved"}
-                        continue
+                if raw and len(raw) >= 40 and raw.startswith("00540001"):
                     evidence = lob_resolver.fragments(bytes.fromhex(raw))
                     if evidence is not None:
                         row["lobs"][str(index)] = evidence
@@ -203,7 +212,7 @@ def mine(data, *, columns, order="little", scan_from=None, deleted=False, types=
     occupied = bytearray(size)
     for off, end in zip(offsets, offsets[1:]):
         row = _piece(data, off, end, order, columns)
-        if (chain_io is not None and len(slots[off]) == 1 and data[off] in (0x28, 0x29)
+        if (chain_io is not None and len(slots[off]) == 1 and data[off] in (0x20, 0x28, 0x29)
                 and block.sid and block.rdba & 0x3fffff == block_no):
             row = _chain(chain_io, data, block, slots[off][0], off, end, order, columns,
                          chain_files or {})
@@ -242,13 +251,13 @@ def main():
     parser.add_argument("--scan-from", type=int)
     parser.add_argument("--deleted", action="store_true")
     parser.add_argument("--types", help="comma-separated Oracle type codes")
-    parser.add_argument("--lob", action="store_true", help="scan same-file BASICFILE evidence")
+    parser.add_argument("--lob", action="store_true", help="scan BASICFILE and inline SecureFile evidence")
     parser.add_argument("--chains", action="store_true", help="follow heap row pieces")
     parser.add_argument("--chain-file", action="append", default=[], metavar="RFILE=DBF",
                         help="trusted same-snapshot smallfile mapping, repeatable")
     args = parser.parse_args()
-    if args.chain_file and not args.chains:
-        parser.error("--chain-file requires --chains")
+    if args.chain_file and not (args.chains or args.lob):
+        parser.error("--chain-file requires --chains or --lob")
     types = list(map(int, args.types.split(","))) if args.types else None
     failed = False
     with ExitStack() as stack:
@@ -271,7 +280,7 @@ def main():
                 files[number] = reader
         if args.lob:
             from recovery.outrow_lob import LobResolver
-            resolver = LobResolver(source, forensic=True)
+            resolver = LobResolver(source, forensic=True, files=files)
         for number in args.blocks:
             try:
                 if number < 0:
@@ -286,6 +295,7 @@ def main():
                               chain_io=source if args.chains else None, chain_files=files)
                 if resolver is not None:
                     report["lob_scan_issues"] = resolver.unreadable
+                    report["mapped_lob_issues"] = {k: v.unreadable for k, v in resolver.peers.items()}
             except (OSError, ValueError, OverflowError) as exc:
                 failed = True
                 report = dict(error=str(exc))
