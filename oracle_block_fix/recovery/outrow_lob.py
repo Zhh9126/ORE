@@ -142,6 +142,7 @@ class LobResolver:
     def _scan(self) -> None:
         if self._scanned:
             return
+        self._fingerprints = {}
         self._chunks.clear()
         self._secure_blocks.clear()
         self._index_blocks.clear()
@@ -181,6 +182,8 @@ class LobResolver:
                     d[_CHUNK_ID_OFF:_CHUNK_ID_OFF + 4], "big")
                 seq = struct.unpack_from(endian + "I", d, _CHUNK_SEQ_OFF)[0]
                 rdba = struct.unpack_from(endian + "I", d, 4)[0]
+                if self.forensic:
+                    self._fingerprints[bno] = hashlib.sha256(d).digest()
                 payload = b"" if self.forensic else d[_PAYLOAD_OFF:len(d) - _TAILCHK]
                 self._chunks.setdefault(lob_id, []).append(
                     (seq, rdba, payload, bno))
@@ -392,6 +395,9 @@ class LobResolver:
         last, addresses = entry
         if addresses and not last:
             return result
+        if not addresses and any(r._chunks.get(lob_id) for r in [self, *self.peers.values()]):
+            return dict(result, error="empty_index_with_chunks")
+        digest = hashlib.sha256()
         by_address = {}
         for file_id, reader in [(None, self), *self.peers.items()]:
             for seq, addr, _, number in reader._chunks.get(lob_id, []):
@@ -401,7 +407,7 @@ class LobResolver:
                     continue
                 if file_id is None and addr >> 22 in self.peers:
                     continue
-                by_address.setdefault(addr, []).append((seq, number, reader.io))
+                by_address.setdefault(addr, []).append((seq, number, reader.io, reader._fingerprints[number]))
         result["length"] = max(0, len(addresses)-1) * self.chunk_bytes + last
         result["status"] = "indexed"
         for i, addr in enumerate(addresses):
@@ -412,7 +418,7 @@ class LobResolver:
             if len(hits) != 1 or hits[0][0] != i:
                 part["gap"] = "missing" if not hits else "ambiguous_or_wrong_sequence"
             else:
-                _, number, reader = hits[0]
+                _, number, reader, fingerprint = hits[0]
                 part.update(block=number, file_id=addr >> 22)
                 try:
                     data = reader.read_raw(number)
@@ -424,14 +430,20 @@ class LobResolver:
                         or struct.unpack_from(endian+"I", data, 4)[0] != addr
                         or struct.unpack_from(endian+"I", data, 44)[0] != i):
                     part["gap"] = "unreadable_or_changed"
+                elif hashlib.sha256(data).digest() != fingerprint:
+                    part["gap"] = "changed_block"
                 elif data[15] & 4 and not OracleBlock(data, len(data), endian).check_checksum():
                     part["gap"] = "checksum"
                 else:
                     payload = data[_PAYLOAD_OFF:_PAYLOAD_OFF+length]
+                    digest.update(payload)
+                    part["tail_ok"] = OracleBlock(data, len(data), endian).check_tailchk()
                     part.update(hex=payload.hex(), sha256=hashlib.sha256(payload).hexdigest(),
                                 checksum_checked=bool(data[15] & 4))
             if "gap" in part:
                 result["status"] = "partial"
+        if result["status"] == "indexed":
+            result["sha256"] = digest.hexdigest()
         return result
 
     # ------------------------------------------------------------- resolve

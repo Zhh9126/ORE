@@ -293,6 +293,33 @@ class BatchTests(unittest.TestCase):
         previous.write_text(json.dumps(report))
         self.assertEqual(self.cli("--retry",str(previous))[1][0]["block"],0)
 
+    def test_lob_cli(self):
+        import hashlib
+        import test_oracle_11g_outrow_lob as f
+        key = 0x24d5e3
+        b = bytearray(self.src.read_bytes()[8192:])
+        b[8006:8031] = bytes([44, 0, 2, 20]) + f._locator(key, f.BLOB_MARK) + bytes([255])
+        chunk = f._data_block(key, 0, 0x800002, b"ENDpadding")
+        index = f._index_block([(key, 3, [0x800002])])
+        self.src.write_bytes(bytes(8192)+b+chunk+index)
+        rc, rows = self.cli("1","--lob","--strict","--summary")
+        self.assertEqual(rc, 2, rows)
+        self.assertIn("lob_tail", rows[0]["review_reasons"])
+        self.assertEqual(rows[1]["summary"]["lob_status"], {"indexed": 1})
+        lob = next(r["lobs"]["1"] for r in rows[0]["rows"] if r["lobs"])
+        self.assertEqual(lob["sha256"], hashlib.sha256(b"END").hexdigest())
+        self.src.write_bytes(bytes(8192)+b+bytes(8192)+index)
+        rc, rows = self.cli("1","--lob","--strict","--summary")
+        self.assertEqual(rc, 2)
+        self.assertEqual(rows[1]["summary"]["lob_gaps"], 1)
+
+    def test_legacy_lob_retry(self):
+        previous = self.dir/"legacy"
+        for fields in [dict(lob_scan_issues=[9]), dict(mapped_lob_issues={"3":[9]}),
+                       dict(rows=[dict(lobs={"1":dict(status="unresolved")})])]:
+            previous.write_text(json.dumps(dict(block=1, incomplete=False, **fields)))
+            self.assertEqual(self.cli("--retry",str(previous))[1][0]["block"],1)
+
     def test_unchecked_is_not_failed(self):
         rc, rows = self.cli("1","--strict")
         self.assertIsNone(rows[0]["checksum_ok"])
