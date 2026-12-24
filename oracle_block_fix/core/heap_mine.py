@@ -241,10 +241,61 @@ def mine(data, *, columns, order="little", scan_from=None, deleted=False, types=
     return result
 
 
+def _blocks(tokens, retry):
+    seen = set()
+    for token in tokens:
+        left, sep, right = token.partition(":")
+        first = int(left)
+        stop = int(right) if sep else first + 1
+        if not 0 <= first < stop <= 2**32 or stop-first > 1000000:
+            raise ValueError("invalid block interval")
+        for number in range(first, stop):
+            if number not in seen:
+                seen.add(number)
+                yield number
+    if retry:
+        with open(retry, encoding="utf-8") as previous:
+            for line in previous:
+                entry = json.loads(line)
+                if "error" in entry or entry.get("incomplete"):
+                    number = entry["block"]
+                    if type(number) is not int or not 0 <= number < 2**32:
+                        raise ValueError("invalid retry block")
+                    if number not in seen:
+                        seen.add(number)
+                        yield number
+
+
+def _select_block(readers, number, size, hashes, attempts):
+    expected = hashes.get(str(number)) if hashes is not None else None
+    if hashes is not None and (not isinstance(expected, str) or len(expected) != 64):
+        raise ValueError("missing or invalid trusted block digest")
+    for index, reader in enumerate(readers):
+        try:
+            reader.seek(number * size)
+            data = reader.read(size)
+        except OSError:
+            attempts.append(dict(copy=index, reason="read_error"))
+            continue
+        if len(data) != size:
+            attempts.append(dict(copy=index, reason="short block"))
+        elif expected and hashlib.sha256(data).hexdigest() != expected.lower():
+            attempts.append(dict(copy=index, reason="digest_mismatch"))
+        else:
+            return data, index
+    raise ValueError(attempts[-1]["reason"])
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("file")
-    parser.add_argument("blocks", nargs="+", type=int)
+    parser.add_argument("blocks", nargs="*", help="block numbers or start:stop")
+    parser.add_argument("--retry", help="previous JSONL evidence")
+    parser.add_argument("--block-hashes", help="trusted JSON block number to SHA-256")
+    parser.add_argument("--mirror", action="append", default=[])
+    parser.add_argument("--object-id", type=int)
+    parser.add_argument("--slot", type=int, action="append")
+    parser.add_argument("--summary", action="store_true")
     parser.add_argument("--size", type=int, choices=[2048,4096,8192,16384,32768], default=8192)
     parser.add_argument("--columns", type=int, required=True)
     parser.add_argument("--order", choices=["little", "big"], default="little")
@@ -257,6 +308,23 @@ def main():
                         help="trusted same-snapshot smallfile mapping, repeatable")
     parser.add_argument("--secure-map", help="trusted SecureFile fragment map JSON")
     args = parser.parse_args()
+    if not args.blocks and not args.retry:
+        parser.error("specify blocks or --retry")
+    if args.mirror and (not args.block_hashes or args.chains or args.lob):
+        parser.error("mirrors require --block-hashes and single-block mining")
+    if args.object_id is not None and (args.object_id <= 0 or args.scan_from is not None):
+        parser.error("object filter requires positive ID and directory-only mining")
+    hashes = None
+    if args.block_hashes:
+        with open(args.block_hashes, encoding="utf-8") as stream:
+            hashes = json.load(stream)
+        if not isinstance(hashes, dict):
+            parser.error("invalid block manifest")
+    try:
+        numbers = list(_blocks(args.blocks, args.retry))
+    except (KeyError, TypeError, ValueError, OSError, AttributeError) as exc:
+        parser.error(str(exc))
+    totals = dict(blocks=len(numbers), rows=0, fallback=0, errors=0, incomplete=0)
     maps = {}
     if args.secure_map:
         if not args.lob:
@@ -290,25 +358,43 @@ def main():
         if args.lob:
             from recovery.outrow_lob import LobResolver
             resolver = LobResolver(source, forensic=True, files=files, secure_maps=maps)
-        for number in args.blocks:
+        readers = [f] + [stack.enter_context(open(p, "rb", buffering=0)) for p in args.mirror]
+        for number in numbers:
+            attempts = []
             try:
-                if number < 0:
-                    raise ValueError("negative block")
-                f.seek(number * args.size)
-                data = f.read(args.size)
-                if len(data) != args.size:
-                    raise ValueError("short block")
+                data, selected = _select_block(readers, number, args.size, hashes, attempts)
+                if args.object_id is not None and (data[0] != 6 or
+                        int.from_bytes(data[24:28], args.order) != args.object_id):
+                    raise ValueError("object mismatch")
                 report = mine(data, columns=args.columns, order=args.order,
                               scan_from=args.scan_from, deleted=args.deleted, types=types,
                               lob_resolver=resolver, block_no=number,
                               chain_io=source if args.chains else None, chain_files=files)
+                if args.object_id is not None and report.get("object_hint") != args.object_id:
+                    raise ValueError("unverified object")
+                rows = report["rows"]
+                if args.slot:
+                    rows = report["rows"] = [r for r in rows if r["slot"] in args.slot]
+                    report["missing_slots"] = sorted(set(args.slot)-{r["slot"] for r in rows})
+                report.update(selected_copy=selected, digest_checked=hashes is not None)
+                totals["fallback"] += int(selected != 0)
+                totals["rows"] += len(rows)
+                report["incomplete"] = bool(not rows or report.get("missing_slots")
+                    or report["rejected_slots"] or any(
+                        r["unknown_columns"] or r.get("chain_status","assembled") != "assembled"
+                        or any(v["status"] in ("partial","unresolved","physical_candidates")
+                               for v in r.get("lobs", {}).values()) for r in rows))
+                totals["incomplete"] += int(report["incomplete"])
                 if resolver is not None:
                     report["lob_scan_issues"] = resolver.unreadable
                     report["mapped_lob_issues"] = {k: v.unreadable for k, v in resolver.peers.items()}
             except (OSError, ValueError, OverflowError) as exc:
                 failed = True
+                totals["errors"] += 1
                 report = dict(error=str(exc))
-            print(json.dumps(dict(block=number, **report)))
+            print(json.dumps(dict(block=number, attempts=attempts, **report)))
+        if args.summary:
+            print(json.dumps(dict(summary=totals)))
     return int(failed)
 
 

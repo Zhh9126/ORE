@@ -49,3 +49,10 @@ stored_hex 是物理字节。独立 zlib 流通过结尾检查且没有多余字
     }}}
 
 按 children 的顺序展开多级引用。重复节点只读取一次，按每次引用的位置输出。blocks 按映射顺序串接各块高水位以内的载荷，支持 raw 或单个完整 zlib 流。去重共享块允许来自另一 LOB，必须验证块、逻辑片段及整份摘要。单份最多 16 MiB，深度最多 32，访问节点最多 4096，单叶最多 256 块。mapped_verified 表示与所给映射一致，不能证明映射的数据库来源。失败时不输出部分逻辑结果。
+
+## 批量筛选和副本重试
+
+    python -m core.heap_mine primary.dbf 10:50 71 --columns 2 --block-hashes trusted.json --mirror copy.dbf --summary
+    python -m core.heap_mine primary.dbf --retry prior.jsonl --columns 2 --object-id 77 --slot 0 --summary
+
+区间含起点不含终点，重复块只读取一次。可信 JSON 以十进制物理块号为键，值为独立来源的整块 SHA-256。副本按参数顺序选择，0 为主文件，1 为首个副本。副本模式仅限单块挖掘，不混用跨块链或 LOB。--object-id 依据目录和数据对象号筛选，--slot 可重复。--retry 从同一源副本的旧报告提取 error 或 incomplete 块号，不继承其他选项。请使用独立输出文件。incomplete 表示需要复核，不表示已确认数据丢失。退出码 0 也应检查汇总。

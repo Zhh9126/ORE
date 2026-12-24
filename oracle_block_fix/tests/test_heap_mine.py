@@ -222,3 +222,52 @@ class ChainTests(unittest.TestCase):
         dest[8009:8023] = struct.pack(">IHIH", 0x800002, 0, 0x800004, 0) + bytes([1, 66])
         self.pages[3] = bytes(dest)
         self.assertEqual(self.extract(2)["raw"], ["42", "43"])
+
+class BatchTests(unittest.TestCase):
+    def setUp(self):
+        import hashlib
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+        b = page()
+        struct.pack_into("<I", b, 24, 77)
+        self.src = self.dir/"primary"
+        self.src.write_bytes(bytes(8192)+b)
+        self.copy = self.dir/"mirror"
+        self.copy.write_bytes(b+b)
+        self.spec = self.dir/"manifest"
+        self.spec.write_text(json.dumps(dict.fromkeys(["0","1"], hashlib.sha256(b).hexdigest())))
+
+    def cli(self, *args):
+        result = subprocess.run([sys.executable,"-m","core.heap_mine",str(self.src),*args,
+                                 "--columns","2"],cwd=Path(__file__).resolve().parents[1],
+                                capture_output=True)
+        return result.returncode, [json.loads(line) for line in result.stdout.splitlines()]
+
+    def test_mirror(self):
+        rc, rows = self.cli("0:2","1","--mirror",str(self.copy),"--block-hashes",
+                            str(self.spec),"--summary")
+        self.assertEqual(rc,0)
+        self.assertEqual([r["selected_copy"] for r in rows[:-1]],[1,0])
+        self.assertEqual(rows[-1]["summary"]["fallback"],1)
+        self.assertEqual(self.src.read_bytes()[:8192],bytes(8192))
+
+    def test_filters(self):
+        rc, rows = self.cli("1","--slot","0","--object-id","77")
+        self.assertEqual(rows[0]["rows"][0]["raw"][0],"42")
+        self.assertEqual(len(rows[0]["rows"]),1)
+        self.assertNotEqual(self.cli("1","--object-id","78")[0],0)
+
+    def test_retry(self):
+        _, rows = self.cli("0:3","--summary")
+        path = self.dir/"previous"
+        path.write_text("\n".join(map(json.dumps,rows)))
+        rc, retry = self.cli("--retry",str(path))
+        self.assertEqual([r["block"] for r in retry],[0,2])
+        self.assertEqual(rc,1)
+
+    def test_no_unverified_fallback(self):
+        self.assertNotEqual(self.cli("0","--mirror",str(self.copy))[0],0)
+        rc, rows = self.cli("0","--block-hashes",str(self.spec))
+        self.assertEqual(rc,1)
+        self.assertNotIn("rows",rows[0])
