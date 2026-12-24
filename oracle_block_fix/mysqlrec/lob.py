@@ -337,7 +337,7 @@ def _indexed_zlob(reader, root, number, space, version, length):
     if (prev != struct.unpack_from(">IH", root, 98) or link[0] != UINT32_MAX
             or sum(e[1] for e in entries) != length):
         raise LobError("ZLOB index coverage mismatch")
-    visited = set()
+    visited = {}
     slots = {}
     shared = {}
 
@@ -347,9 +347,16 @@ def _indexed_zlob(reader, root, number, space, version, length):
         chunks = bytearray()
         root_len = 0
         while num != UINT32_MAX:
+            if num in visited and visited[num] is not part:
+                previous = visited[num]
+                previous.pop("data", None)
+                previous.pop("sha256", None)
+                previous["gap"] = "shared ZLOB chain page"
+                pages.append(num)
+                raise LobError("shared ZLOB chain page")
             if not num or num in visited:
                 raise LobError("ZLOB chain cycle")
-            visited.add(num)
+            visited[num] = part
             pages.append(num)
             if num == number:
                 root_len = word(root, 54)
@@ -362,7 +369,7 @@ def _indexed_zlob(reader, root, number, space, version, length):
                 if _page_type(page) == PT_ZLOB_FRAG:
                     check(page, num, PT_ZLOB_FRAG)
                     # A damaged slot must not poison independent siblings.
-                    visited.remove(num)
+                    del visited[num]
                     shared[num] = page
                     if not needs_slot:
                         raise LobError("unexpected ZLOB fragment")
@@ -391,7 +398,8 @@ def _indexed_zlob(reader, root, number, space, version, length):
                         if other == frag:
                             continue
                         begin = struct.unpack_from(">H", page, end-2*(other+1))[0]
-                        if not begin:
+                        # An address beyond the payload cannot overlap this slot.
+                        if not begin or begin >= boundary:
                             continue
                         if begin < 64 or begin+8 > boundary:
                             raise LobError("invalid sibling ZLOB slot")
