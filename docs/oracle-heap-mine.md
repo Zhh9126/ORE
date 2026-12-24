@@ -56,3 +56,5 @@ stored_hex 是物理字节。独立 zlib 流通过结尾检查且没有多余字
     python -m core.heap_mine primary.dbf --retry prior.jsonl --columns 2 --object-id 77 --slot 0 --summary
 
 区间含起点不含终点，重复块只读取一次。可信 JSON 以十进制物理块号为键，值为独立来源的整块 SHA-256。副本按参数顺序选择，0 为主文件，1 为首个副本。副本模式仅限单块挖掘，不混用跨块链或 LOB。--object-id 依据目录和数据对象号筛选，--slot 可重复。--retry 从同一源副本的旧报告提取 error 或 incomplete 块号，不继承其他选项。请使用独立输出文件。incomplete 表示需要复核，不表示已确认数据丢失。退出码 0 也应检查汇总。
+
+--strict 在有不完整候选时退出 2，读取错误仍优先退出 1。默认保持原退出码。review_reasons 标注块及链片的校验失败与启发式候选。--retry 同时检查旧报告中的原始校验标记，即使旧版误报 incomplete=false。未启用校验和不等同于已验证。
