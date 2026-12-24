@@ -581,19 +581,31 @@ class InnodbScanner:
         result["frame"] = frame
         return result
     def iter_zip_evidence(self, index_id, space_id, cols, pk_count=1,
-                          include_deleted=False, resolve_external=False):
+                          include_deleted=False, resolve_external=False, *,
+                          start_page=0, stop_page=None, stats=None):
         """Yield JSON-ready evidence for a complete single-space compressed file."""
         if (not 0 < index_id < 2**64 or not 0 <= space_id < 2**32
                 or self.page_size not in (1024, 2048, 4096, 8192)
                 or not 0 < pk_count <= len(cols) or any(c.nullable for c in cols[:pk_count])
                 or len(set(c.name for c in cols)) != len(cols)):
             raise ValueError("invalid Page-Zip identity, layout or physical size")
-        for n in range(self.num_pages):
+        total = self.num_pages + int(bool(len(self.data) % self.page_size))
+        stop = total if stop_page is None else stop_page
+        if type(start_page) is not int or type(stop) is not int or not 0 <= start_page < stop <= total:
+            raise ValueError("invalid physical page interval")
+        if stats is None:
+            stats = {}
+        stats.clear()
+        stats.update(start=start_page, stop=stop, total=total, scanned=0, matched=0,
+                     skipped_deleted=0, failed_ranges=[], next_page=stop if stop < total else None)
+        for n in range(start_page, min(stop, self.num_pages)):
+            stats["scanned"] += 1
             pg = self.page(n)
             if pg[24:26] != b"\x45\xbf" or int.from_bytes(pg[66:74], "big") != index_id:
                 continue
             if pg[64:66] != bytes(2):
                 continue
+            stats["matched"] += 1
             base = dict(page=n, index_id=index_id, space_id=space_id,
                         sha256=hashlib.sha256(pg).hexdigest())
             if (int.from_bytes(pg[4:8], "big") != n or
@@ -609,6 +621,7 @@ class InnodbScanner:
             desc = result["frame"]["field_descriptor"]
             for rec in result["records"]:
                 if rec["deleted"] and not include_deleted:
+                    stats["skipped_deleted"] += 1
                     continue
                 row = dict(base, offset=rec["offset"], deleted=rec["deleted"],
                            trx_id=rec["trx_id"], roll_ptr=rec["roll_ptr"].hex(),
@@ -618,7 +631,8 @@ class InnodbScanner:
                 except (ValueError, IndexError, OverflowError, struct.error, InnoDBError) as exc:
                     row["error"] = str(exc)
                 yield row
-        if len(self.data) % self.page_size:
+        if stop > self.num_pages:
+            stats["scanned"] += 1
             yield dict(page=self.num_pages, error="partial_physical_page",
                        bytes=len(self.data) % self.page_size)
 
