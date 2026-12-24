@@ -5,12 +5,19 @@ With --recover-dir, optional page_hashes maps a bare name to a list of
 SHA-256 strings for successive 8192-byte uncompressed pages. Page runs
 are zero-based and stop-exclusive. Only a verified chain gets WAL names.
 With page hashes the roots may also contain NAME.partial[.gz|.xz|.bz2]
-or prior NAME.PAGE.part outputs. source_offset is in decompressed bytes.
+or prior NAME.PAGE.part[.gz|.xz|.bz2] outputs. NAME.BYTE.slice is
+an uncompressed range with a decimal byte offset. Multi-member .partial.gz
+is accepted only in page-authenticated salvage. source_offset is in decompressed bytes.
 Manifest keys are bare segment names and SHA-256 covers uncompressed bytes.
 A root contributes at most one copy per segment. retry_ranges uses half-open
 byte LSN intervals clipped to the request. Verification reads whole segments.
 """
 import argparse
+import gzip
+import zlib
+from contextlib import ExitStack
+from collections import Counter
+from itertools import product
 import hashlib
 import json
 import os
@@ -78,10 +85,21 @@ _MAGIC = re.compile(b"(?=(?:" + b"|".join(re.escape(m.to_bytes(2, "little"))
                                         for m in XLOG_PAGE_MAGIC_V) + b"))")
 
 
+def _salvage_chunks(stream, path):
+    if path.name.endswith(".partial.gz"):
+        try:
+            with gzip.GzipFile(fileobj=stream, mode="rb") as src:
+                yield from iter(lambda: src.read(BLOCKSZ), b"")
+        except (EOFError, OSError, zlib.error) as exc:
+            raise WalError("damaged partial gzip") from exc
+    else:
+        yield from segment_chunks(stream, path, BLOCKSZ)
+
+
 def _page_candidates(stream, path, size, base, start):
     """Yield logical page, uncompressed source offset and bytes for hash checks."""
     previous = b""
-    for i, chunk in enumerate(segment_chunks(stream, path, BLOCKSZ)):
+    for i, chunk in enumerate(_salvage_chunks(stream, path)):
         # Allow one extra page of drift, never decompress an unbounded archive.
         if i > size // BLOCKSZ:
             break
@@ -112,17 +130,106 @@ def _fragment_inputs(roots, name, count, cache):
             try:
                 with os.scandir(root) as files:
                     for f in files:
-                        m = re.fullmatch(r"([A-F0-9]{24})\.(0|[1-9][0-9]{0,5})\.part", f.name)
-                        if m and int(m[2]) < count:
-                            found.setdefault(m[1], []).append((int(m[2]), f.path))
+                        m = re.fullmatch(r"([A-F0-9]{24})\.(0|[1-9][0-9]{0,9})\.(slice|part(?:\.(?:gz|bz2|xz))?)", f.name)
+                        if m and f.is_file(follow_symlinks=False):
+                            offset = int(m[2]) * (1 if m[3] == "slice" else BLOCKSZ)
+                            if offset < count*BLOCKSZ:
+                                found.setdefault(m[1], []).append((offset, f.path))
             except OSError:
                 pass
-        for start, path in sorted(cache[root].get(name, [])):
-            yield dict(path=path, status="candidate", format="part", start_page=start)
+        for offset, path in sorted(cache[root].get(name, [])):
+            if path.endswith(".slice"):
+                yield dict(path=path, status="candidate", format="slice", byte_offset=offset)
+            else:
+                yield dict(path=path, status="candidate", format="part", start_page=offset//BLOCKSZ)
         for suffix in ("", ".gz", ".bz2", ".xz"):
             path = root / (name + ".partial" + suffix)
             if path.is_file() and not path.is_symlink():
                 yield dict(path=str(path), status="candidate", format="partial")
+
+
+def _repair_pages(entry, out, sources, offsets, hashes):
+    """Bound raw copy fan-in and search work. No guessed bytes are published."""
+    budget = 4096
+    with ExitStack() as stack:
+        inputs = []
+        for attempt in entry["attempts"]:
+            path = Path(attempt["path"])
+            if (attempt["status"] in ("missing", "changed", "not_regular")
+                    or path.suffix in (".gz", ".bz2", ".xz")):
+                continue
+            try:
+                meta = path.lstat()
+                if not stat.S_ISREG(meta.st_mode):
+                    continue
+                stream = stack.enter_context(path.open("rb"))
+                if not os.path.samestat(meta, os.fstat(stream.fileno())):
+                    continue
+            except OSError:
+                continue
+            base = attempt.get("byte_offset", attempt.get("start_page", 0)*BLOCKSZ)
+            inputs.append((base, meta.st_size, stream, str(path)))
+            if len(inputs) == 32:
+                break
+        for index, source in enumerate(sources):
+            if source is not None:
+                continue
+            start = index*BLOCKSZ
+            parts = []
+            for base, size, stream, path in inputs:
+                lo, hi = max(start, base), min(start+BLOCKSZ, base+size)
+                if lo >= hi:
+                    continue
+                try:
+                    stream.seek(lo-base)
+                    data = stream.read(hi-lo)
+                except OSError:
+                    continue
+                if len(data) == hi-lo:
+                    parts.append((lo-start, hi-start, data, path))
+            if not parts or (len(parts) == 1 and not parts[0][3].endswith(".slice")):
+                continue
+            # Split at every slice boundary and at physical sector boundaries.
+            cuts = sorted(set(range(0, BLOCKSZ+1, 512)) |
+                          {x for a,b,_,_ in parts for x in (a,b)})
+            choices = []
+            for a,b in zip(cuts, cuts[1:]):
+                variants = {data[a-lo:b-lo] for lo,hi,data,_ in parts if lo <= a and b <= hi}
+                if not variants:
+                    break
+                choices.append(sorted(variants))
+            else:
+                digest = hashes[index].lower()
+                full = [data for _,_,data,_ in parts if len(data) == BLOCKSZ]
+                page = None
+                if len(full) >= 3 and budget:
+                    budget -= 1
+                    vote = bytearray()
+                    for column in zip(*full):
+                        value, n = Counter(column).most_common(1)[0]
+                        if n*2 <= len(full):
+                            break
+                        vote.append(value)
+                    if len(vote) == BLOCKSZ and hashlib.sha256(vote).hexdigest() == digest:
+                        page, method = vote, "majority"
+                if page is None:
+                    ambiguous = any(len(v) > 1 for v in choices)
+                    for pieces in product(*choices):
+                        if ambiguous:
+                            if not budget:
+                                entry["search_exhausted"] = True
+                                break
+                            budget -= 1
+                        candidate = b"".join(pieces)
+                        if hashlib.sha256(candidate).hexdigest() == digest:
+                            page, method = candidate, "sectors" if ambiguous else "slices"
+                            break
+                if page is not None:
+                    out.seek(start)
+                    out.write(page)
+                    sources[index] = "reconstructed:" + method
+                    offsets[index] = start
+                    entry.setdefault("repair_inputs", {})[str(index)] = sorted({p[3] for p in parts})
 
 
 def _assemble(entry, stage, size, digest, hashes, base):
@@ -138,6 +245,8 @@ def _assemble(entry, stage, size, digest, hashes, base):
     with target.open("xb") as out:
         for attempt in entry["attempts"]:
             if attempt["status"] in ("not_regular", "missing", "changed"):
+                continue
+            if attempt["format"] == "slice":
                 continue
             path = Path(attempt["path"])
             try:
@@ -163,6 +272,9 @@ def _assemble(entry, stage, size, digest, hashes, base):
                 continue
             if not left:
                 break
+        if left:
+            _repair_pages(entry, out, sources, offsets, hashes)
+            left = sources.count(None)
     runs = entry["page_runs"] = []
     for i, source in enumerate(sources):
         if (not runs or runs[-1]["source"] != source
