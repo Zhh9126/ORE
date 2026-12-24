@@ -556,7 +556,7 @@ class InnodbScanner:
     def view_page_zip_records(self, n: int, *, index_is_clustered: bool,
                               logical_page_size: int = 16384,
                               max_output: Optional[int] = None) -> Dict[str, Any]:
-        """Reconstruct raw record bodies on supported secondary Page-Zip leaf pages."""
+        """Reconstruct raw record bodies on supported clustered and secondary Page-Zip leaves."""
         from mysqlrec.pagezip import reconstruct_secondary_leaf_page
         frame = self.view_page_zip(n, logical_page_size=logical_page_size,
                                    max_output=max_output)
