@@ -257,6 +257,7 @@ class _BoundedScanner:
             evidence["verified"] = False
             if entry is None:
                 raise LobError("unlisted LOB page %d" % page_no)
+            images = {}
             evidence["attempts"] = []
             for source in [page_no, *entry.get("copies", [])]:
                 attempt = dict(source_page=source)
@@ -268,15 +269,83 @@ class _BoundedScanner:
                     if self.read_count > self.max_pages:
                         raise
                     continue
+                images[source] = raw
                 attempt["sha256"] = hashlib.sha256(raw).hexdigest()
                 if attempt["sha256"] == entry["sha256"]:
                     evidence.update(verified=True, source_page=source)
                     break
             else:
-                raise LobError("no matching copy for LOB page %d" % page_no)
+                raw = self._reconstruct(entry, images, evidence)
+                if raw is None:
+                    raise LobError("no matching copy for LOB page %d" % page_no)
         if self.trace is not None:
             evidence.update(sha256=hashlib.sha256(raw).hexdigest(), page_type=_page_type(raw))
         return raw
+
+    def _reconstruct(self, entry, images, evidence):
+        """Try bounded physical repairs. Only the trusted full-page hash admits bytes."""
+        from collections import Counter
+        from itertools import product
+
+        def accept(raw, method, sources):
+            if len(raw) == self.page_size and hashlib.sha256(raw).hexdigest() == entry["sha256"]:
+                evidence.update(verified=True, source_page=None,
+                                repair=dict(method=method, sources=sources))
+                return True
+            return False
+
+        def physical(source):
+            if source not in images:
+                images[source] = self._read(source)
+            return images[source]
+
+        # Snapshot replicas only. Parity and slice donors are not replicas.
+        replicas = list(images)
+        if len(replicas) >= 3:
+            voted = bytearray()
+            for column in zip(*images.values()):
+                value, count = Counter(column).most_common(1)[0]
+                if count*2 <= len(replicas):
+                    break
+                voted.append(value)
+            if accept(voted, "vote", replicas):
+                return bytes(voted)
+        if len(replicas) >= 2:
+            choices = []
+            combinations = 1
+            for pos in range(0, self.page_size, 512):
+                sectors = {}
+                for source, image in images.items():
+                    sectors.setdefault(image[pos:pos+512], source)
+                combinations *= len(sectors)
+                if combinations > 256:
+                    break
+                choices.append(list(sectors.items()))
+            else:
+                for selection in product(*choices):
+                    raw = b"".join(data for data, _ in selection)
+                    if accept(raw, "sectors", [source for _, source in selection]):
+                        return raw
+        for method, key in (("spans", "spans"), ("xor", "xor_pages")):
+            if key not in entry:
+                continue
+            donors = entry[key]
+            try:
+                if method == "spans":
+                    raw = b"".join(physical(n)[start:start+length] for n,start,length in donors)
+                else:
+                    value = 0
+                    for n in donors:
+                        value ^= int.from_bytes(physical(n), "big")
+                    raw = value.to_bytes(self.page_size, "big")
+            except LobError as exc:
+                evidence.setdefault("repair_errors", {})[method] = str(exc)
+                if self.read_count > self.max_pages:
+                    raise
+                continue
+            if accept(raw, method, donors):
+                return raw
+        return None
 
     def _read(self, page_no):
         self.read_count += 1
@@ -295,14 +364,14 @@ class _BoundedScanner:
 
 
 class PartialZlobError(LobError):
-    """Only independently decoded chunks from a fully validated local index."""
+    """Independently decoded chunks and bounded holes in a linked local index."""
     def __init__(self, pieces):
         super().__init__(next(p["gap"] for p in pieces if "gap" in p))
         self.pieces = pieces
 
 
 def _indexed_zlob(reader, root, number, space, version, length):
-    """Current version only. Local index entries and nonfragment data pages."""
+    """Current version only. Local index, data chains and shared fragment slots."""
     def word(page, off):
         return struct.unpack_from(">I", page, off)[0]
 
@@ -330,16 +399,30 @@ def _indexed_zlob(reader, root, number, space, version, length):
         prev = link
         link = struct.unpack_from(">IH", root, off+6)
         start, frag, size, packed, revision = struct.unpack_from(">IHIII", root, off+48)
-        if (not 0 < size <= 131072 or not 0 < packed <= 262144
-                or not 0 < revision <= version):
-            raise LobError("unsupported ZLOB chunk or fragment")
-        entries.append((start, size, packed, frag))
-    if (prev != struct.unpack_from(">IH", root, 98) or link[0] != UINT32_MAX
-            or sum(e[1] for e in entries) != length):
+        issue = None
+        if not 0 < revision <= version:
+            issue = "unsupported ZLOB chunk revision"
+        elif not 0 < packed <= 262144:
+            issue = "invalid ZLOB compressed length"
+        entries.append((start, size, packed, frag, issue))
+    if prev != struct.unpack_from(">IH", root, 98) or link[0] != UINT32_MAX:
+        raise LobError("ZLOB index coverage mismatch")
+    # Derive only the hole width, never the contents. Two unknown widths
+    # cannot be positioned uniquely from the external reference.
+    invalid = [i for i,e in enumerate(entries) if not 0 < e[1] <= 131072]
+    if len(invalid) == 1:
+        i = invalid[0]
+        start, old, packed, frag, _ = entries[i]
+        missing = length - sum(e[1] for e in entries) + old
+        if not 0 < missing <= 131072:
+            raise LobError("invalid ZLOB gap length")
+        entries[i] = (start, missing, packed, frag, "inferred ZLOB gap length")
+    elif invalid or sum(e[1] for e in entries) != length:
         raise LobError("ZLOB index coverage mismatch")
     visited = {}
     slots = {}
     shared = {}
+    unreadable = {}
 
     def decode(start, size, packed, frag, pages, part):
         needs_slot = frag != 65535
@@ -347,6 +430,9 @@ def _indexed_zlob(reader, root, number, space, version, length):
         chunks = bytearray()
         root_len = 0
         while num != UINT32_MAX:
+            if num in unreadable:
+                pages.append(num)
+                raise LobError(unreadable[num])
             if num in visited and visited[num] is not part:
                 previous = visited[num]
                 previous.pop("data", None)
@@ -365,7 +451,13 @@ def _indexed_zlob(reader, root, number, space, version, length):
                 page = root
             else:
                 cached = num in shared
-                page = shared[num] if cached else reader.page(num)
+                try:
+                    page = shared[num] if cached else reader.page(num)
+                except LobError as exc:
+                    # A failed read cannot establish exclusive DATA ownership.
+                    # Keep the original cause for every dependent fragment.
+                    unreadable[num] = str(exc)
+                    raise
                 if _page_type(page) == PT_ZLOB_FRAG:
                     check(page, num, PT_ZLOB_FRAG)
                     # A damaged slot must not poison independent siblings.
@@ -456,11 +548,15 @@ def _indexed_zlob(reader, root, number, space, version, length):
 
     pieces = []
     offset = 0
-    for start, size, packed, frag in entries:
+    suspect = {(start, frag) for start, _, _, frag, issue in entries if issue}
+    for start, size, packed, frag, issue in entries:
         pages = []
         part = dict(offset=offset, length=size, pages=pages, start_page=start,
                     fragment=None if frag == 65535 else frag)
         try:
+            if (start, frag) in suspect:
+                pages.append(number)
+                raise LobError(issue or "conflicting damaged ZLOB index entry")
             data = decode(start, size, packed, frag, pages, part)
         except LobError as exc:
             part["gap"] = str(exc)
