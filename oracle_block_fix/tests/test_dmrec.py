@@ -144,6 +144,71 @@ class PageTest(unittest.TestCase):
         self.assertEqual(40, protection_tail_size(32768))
 
 
+class DamageTest(unittest.TestCase):
+    def broken(self, size=PS, count=2):
+        row = _mk_row((7, "测试", 123.0, "ok"))
+        b = bytearray(size)
+        b[:64] = _mk_page([row]*count)[:64]
+        start = size - protection_tail_size(size) - count*2
+        struct.pack_into("<H", b, 0x26, 65535)
+        for i in range(count):
+            off = 64 + len(row)*i
+            b[off:off+len(row)] = row
+            struct.pack_into("<H", b, start+2*i, off)
+        return bytes(b)
+
+    def test_protected_slots(self):
+        for size in (4096, 8192, 16384, 32768):
+            data = self.broken(size)
+            self.assertFalse(parse_page(data, 0, size, True).rows)
+            pg = parse_page(data, 0, size, True, salvage=True)
+            self.assertEqual([r["slot"] for r in pg.rows], [0, 1])
+            self.assertEqual(pg.rows[0]["src"], "adjacent_slots")
+
+    def test_isolated_slot(self):
+        self.assertFalse(parse_page(self.broken(count=1), 0, PS, salvage=True).rows)
+
+    def test_duplicate(self):
+        b = bytearray(self.broken(count=3))
+        struct.pack_into("<H", b, PS-10, 64)
+        pg = parse_page(b, 0, PS, salvage=True)
+        self.assertEqual(pg.bad_slots, 3)
+        self.assertFalse(pg.rows)
+
+    def test_recover_after_damage(self):
+        b = bytearray(self.broken(count=3))
+        struct.pack_into(">H", b, 64, 65535)
+        pg = parse_page(b, 0, PS, salvage=True)
+        self.assertEqual([r["slot"] for r in pg.rows], [1, 2])
+        self.assertEqual(pg.bad_slots, 1)
+
+    def test_directory_boundary(self):
+        b = bytearray(self.broken())
+        off = struct.unpack_from("<H", b, PS-10)[0]
+        struct.pack_into(">H", b, off, PS-off)
+        self.assertFalse(parse_page(b, 0, PS, salvage=True).rows)
+
+    def test_bounds(self):
+        b = self.broken()
+        for offset, size in [(-1, PS), (0, 16), (1, PS)]:
+            self.assertIsNone(parse_page(b, offset, size, salvage=True))
+
+    def test_evidence(self):
+        from pathlib import Path
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/"MAIN.DBF"
+            source = self.broken() + b"short"
+            path.write_bytes(source)
+            result = scan_file(str(path), COLS, charset="utf-8", salvage=True, page_size=PS)
+            self.assertEqual(result["trailing_bytes"], 5)
+            self.assertEqual(result["damaged_pages"][0]["issues"], ["invalid_free_end"])
+            self.assertEqual(len(result["rows"]), 2)
+            self.assertEqual(result["rows"][0]["file_offset"], 64)
+            self.assertEqual(result["rows"][1]["values"][1], "测试")
+            self.assertEqual(path.read_bytes(), source)
+
+
 class CarveTest(unittest.TestCase):
     def test_scan_file_roundtrip(self):
         import tempfile, os
@@ -397,6 +462,22 @@ class DmOfflineCliTest(unittest.TestCase):
         code, out = self._run(["dmrecover", self.data_path])
         self.assertNotEqual(0, code)
         self.assertIn("DICT=<SYSTEM.DBF>", out)
+
+    def test_cli_damage_evidence(self):
+        import json
+        from pathlib import Path
+        data = DamageTest().broken()
+        Path(self.data_path).write_bytes(data)
+        args = ["dmrecover", self.data_path,
+                "COLS=id:int4,name:varchar,salary:float8,note:varchar",
+                "LAYOUT=dmdul", "CHARSET=utf-8"]
+        code, out = self._run(args + ["--salvage", "--page-size", "8192"])
+        self.assertEqual(code, 0, out)
+        report = json.loads(out)
+        self.assertEqual(report["rows"][0]["source"], "adjacent_slots")
+        self.assertEqual(len(report["rows"]), 2)
+        self.assertNotEqual(self._run(args + ["FORMAT=sql", "--salvage"])[0], 0)
+        self.assertEqual(Path(self.data_path).read_bytes(), data)
 
     def test_cli_legacy_cols_still_works(self):
         """The original hand-written COLS path is unchanged."""
