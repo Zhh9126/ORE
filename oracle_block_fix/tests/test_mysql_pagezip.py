@@ -281,6 +281,46 @@ class ClusteredTest(unittest.TestCase):
             self.read(self.frame(slots=(126,), records=1, heap_top=142,
                 stream=b"", descriptor=bytes([1,27,1]), modification_log=b"\x02\x04more\0"))
 
+    def test_lob_cli_evidence(self):
+        import contextlib, io, tempfile, json, hashlib
+        from pathlib import Path
+        from cli.commands import CliRunner
+        leaf = bytearray(self.frame(slots=(127,), records=1, heap_top=166,
+                         descriptor=bytes([9,27,127,1]),
+                         stream=bytes([22,192])+b"key1AB"))
+        leaf[-35:-15] = struct.pack(">IIIQ",0,1,12,5)
+        blob = bytearray(1024)
+        struct.pack_into(">I",blob,4,1)
+        struct.pack_into(">I",blob,12,0xffffffff)
+        blob[25] = 11
+        packed = zlib.compress(b"hello")
+        blob[38:38+len(packed)] = packed
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/"sample.ibd"
+            for valid in (True, False):
+                image = bytes(1024)+(blob if valid else bytes(1024))+bytes(5120)+leaf
+                path.write_bytes(image)
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    code = CliRunner(["mysql-recover","recover",str(path),"PAGEZIP=1",
+                        "PAGESIZE=1024","INDEX_ID=1234","SPACE_ID=0","BLOB=1",
+                        "COLS=id:int4!,v:blob!"]).run()
+                row, summary = map(json.loads,buf.getvalue().splitlines())
+                self.assertEqual(path.read_bytes(),image)
+                info = row["lobs"][0]
+                self.assertEqual(info["prefix_hex"],"4142")
+                if valid:
+                    self.assertEqual(code,0,row)
+                    self.assertEqual(info["sha256"],hashlib.sha256(b"ABhello").hexdigest())
+                    self.assertEqual(info["pages"][0]["sha256"],hashlib.sha256(blob).hexdigest())
+                    self.assertEqual(summary["lob_resolved"],1)
+                else:
+                    self.assertNotEqual(code,0)
+                    self.assertNotIn("values",row)
+                    self.assertIn("id",row["partial_values"])
+                    self.assertIn("v",row["missing_columns"])
+                    self.assertEqual(summary["lob_failed"],1)
+
     def test_zip_evidence_cli(self):
         import contextlib, io, tempfile, json
         from pathlib import Path
