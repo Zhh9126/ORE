@@ -58,3 +58,7 @@ stored_hex 是物理字节。独立 zlib 流通过结尾检查且没有多余字
 区间含起点不含终点，重复块只读取一次。可信 JSON 以十进制物理块号为键，值为独立来源的整块 SHA-256。副本按参数顺序选择，0 为主文件，1 为首个副本。副本模式仅限单块挖掘，不混用跨块链或 LOB。--object-id 依据目录和数据对象号筛选，--slot 可重复。--retry 从同一源副本的旧报告提取 error 或 incomplete 块号，不继承其他选项。请使用独立输出文件。incomplete 表示需要复核，不表示已确认数据丢失。退出码 0 也应检查汇总。
 
 --strict 在有不完整候选时退出 2，读取错误仍优先退出 1。默认保持原退出码。review_reasons 标注块及链片的校验失败与启发式候选。--retry 同时检查旧报告中的原始校验标记，即使旧版误报 incomplete=false。未启用校验和不等同于已验证。
+
+## LOB 复核
+
+--lob --summary 按定位器出现次数统计 lob_status，lob_gaps 统计带 gap 的片段。BASICFILE 的 sha256 对索引顺序下去除填充的完整候选字节计算，不代表块校验通过。重读变化标记 changed_block，空索引与已有片段冲突标记 empty_index_with_chunks。--strict 和 --retry 同时检查扫描异常、片段缺口、块尾与未解析状态。扫描异常涉及整个文件，可能使多行进入复核。
