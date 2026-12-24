@@ -1,0 +1,106 @@
+"""Experimental openGauss Astore evidence reader. Synthetic v5 profile only."""
+import struct
+
+from pgrec.pages import (BLOCKSZ, HEAP_HASEXTERNAL, HEAP_HASNULL,
+                         HEAP_XMAX_IS_MULTI, HeapTuple, LP_DEAD, LP_NORMAL)
+from pgrec.recover import RowDecoder
+from pgrec.types import DecodeError
+
+HEADER = 40
+
+
+def _full(base, short):
+    value = short if short < 3 else base + short
+    if value >= 1 << 64:
+        raise ValueError("transaction id overflow")
+    return value
+
+
+def _page(buf, loc, decoder, dead, slot):
+    if len(buf) < BLOCKSZ:
+        yield dict(loc, error="short page", available=len(buf))
+    if not any(buf) and slot is None:
+        return
+    if len(buf) < HEADER:
+        return
+    lower, upper, special, version = struct.unpack_from("<4H", buf, 12)
+    if (version != 0x2005 or special != BLOCKSZ or lower % 4 or
+            not HEADER <= lower <= upper <= special or lower > len(buf)):
+        yield dict(loc, error="unsupported or damaged Astore header")
+        return
+    base, multi = struct.unpack_from("<QQ", buf, 24)
+    ranges = {}
+    for i, (word,) in enumerate(struct.iter_unpack("<I", buf[HEADER:lower]), 1):
+        start, flag, size = word & 32767, (word >> 15) & 3, word >> 17
+        if flag not in (LP_NORMAL, LP_DEAD) or (flag == LP_DEAD and not size):
+            continue
+        end = start + size
+        if start < upper or start % 8 or end > len(buf) or size < 24:
+            yield dict(loc, slot=i, error="invalid tuple extent")
+            continue
+        ranges.setdefault((start, end), []).append((i, flag))
+
+    # Check all pointers even for targeted recovery. An alias must not
+    # conceal a conflict with an unselected slot.
+    ordered = sorted(ranges)
+    occupied = 0
+    found = False
+    for j, (start, end) in enumerate(ordered):
+        overlap = start < occupied or (j+1 < len(ordered) and ordered[j+1][0] < end)
+        occupied = max(occupied, end)
+        refs = ranges[start, end]
+        slots = [i for i, flag in refs if dead or flag == LP_NORMAL]
+        if not slots or (slot is not None and slot not in slots):
+            continue
+        found = True
+        where = dict(loc, slots=slots, offset=start)
+        if overlap:
+            yield dict(where, error="overlapping tuples")
+            continue
+        if len(refs) > 1:
+            yield dict(where, error="aliased tuple", aliases=[i for i, _ in refs])
+        raw = buf[start:end]
+        t = HeapTuple(raw)
+        bitmap = (t.natts + 7) // 8 if t.infomask & HEAP_HASNULL else 0
+        if not t.natts or not 23 + bitmap <= t.hoff <= len(raw) or t.hoff % 8:
+            yield dict(where, error="invalid tuple header")
+            continue
+        is_multi = bool(t.infomask & HEAP_XMAX_IS_MULTI)
+        high, low, item = struct.unpack_from("<HHH", raw, 12)
+        row = dict(where, profile="experimental-astore-v5", raw_hex=raw.hex(),
+                   dead_slots=[i for i, flag in refs if flag == LP_DEAD],
+                   xmin_short=t.xmin, xmax_short=t.xmax, xmax_multi=is_multi,
+                   ctid=[(high << 16) | low, item])
+        try:
+            row.update(xmin=_full(base, t.xmin),
+                       xmax=_full(multi if is_multi else base, t.xmax))
+            if decoder:
+                if t.natts != len(decoder.cols) or t.infomask & HEAP_HASEXTERNAL:
+                    raise ValueError("schema mismatch or external value")
+                row["values"] = decoder.decode(t, strict_inline=True)
+        except (DecodeError, ValueError, struct.error) as exc:
+            yield dict(where, error=str(exc), raw_hex=raw.hex())
+            continue
+        yield row
+    if slot is not None and not found:
+        yield dict(loc, error="no eligible slot", slot=slot)
+
+
+def scan(path, columns=None, dead=False, page=None, slot=None):
+    decoder = RowDecoder(columns) if columns else None
+    number = page or 0
+    try:
+        with open(path, "rb") as src:
+            src.seek(number * BLOCKSZ)
+            while True:
+                buf = src.read(BLOCKSZ)
+                if not buf:
+                    if page is not None or not number:
+                        yield dict(file=path, page=number, error="page missing")
+                    return
+                yield from _page(buf, dict(file=path, page=number), decoder, dead, slot)
+                if page is not None:
+                    return
+                number += 1
+    except (OSError, OverflowError) as exc:
+        yield dict(file=path, page=number, error=str(exc))
