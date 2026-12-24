@@ -774,7 +774,9 @@ class InnodbScanner:
                                          missing, row)
                     if missing:
                         row.update(partial_values=values, missing_columns=missing,
-                                   error="invalid JSON" if "invalid_json_hex" in row else "unresolved external columns")
+                                   error=("invalid scalar" if "invalid_scalar_hex" in row else
+                                          "invalid JSON" if "invalid_json_hex" in row else
+                                          "unresolved external columns"))
                     else:
                         row["values"] = values
                 except (ValueError, IndexError, OverflowError, struct.error, InnoDBError) as exc:
@@ -1155,6 +1157,30 @@ yields parsed rows lazily so callers can write them out incrementally instead of
 # ---------------------------------------------------------------------------
 # module level helpers (usable on a single page carved out of a raw image)
 # ---------------------------------------------------------------------------
+def _zip_scalar(col, value, text_codec):
+    """A present field must never silently become a SQL NULL."""
+    if col.kind in ("varchar", "char"):
+        if col.size and len(value) > col.size:
+            raise ValueError("text exceeds declared byte width")
+        codec = text_codec or col.charset
+        return value.hex() if codec == "binary" else value.decode(codec, "strict")
+    if col.kind == "decimal":
+        return decode_decimal(value, col.precision, col.scale, strict=True)
+    if col.kind == "date":
+        return decode_date(value, strict=True)
+    if col.kind == "year" and value == b"\0":
+        return 0
+    if col.kind in ("time", "datetime", "timestamp"):
+        decoder = {"time": decode_time2, "datetime": decode_datetime2,
+                   "timestamp": decode_timestamp2}[col.kind]
+        result = decoder(value, col.fsp, strict=True)
+    else:
+        result = decode_value(col, value)
+    if result is None or (isinstance(result, float) and not math.isfinite(result)):
+        raise ValueError("invalid " + col.kind)
+    return result
+
+
 def _zip_values(rec, desc, cols, pk_count, text_codec=None, missing=None, evidence=None):
     """Expand coalesced fixed fields, enforcing boundaries on both sides of TRX."""
     result = {}
@@ -1205,15 +1231,15 @@ def _zip_values(rec, desc, cols, pk_count, text_codec=None, missing=None, eviden
                 else:
                     if result[col.name] is None and evidence is not None:
                         evidence.setdefault("json_null_columns", []).append(col.name)
-            elif col.kind in ("varchar", "char"):
-                if col.size and len(value) > col.size:
-                    raise ValueError("text exceeds declared byte width: " + col.name)
-                codec = text_codec or col.charset
-                result[col.name] = value.hex() if codec == "binary" else value.decode(codec, "strict")
             else:
-                result[col.name] = decode_value(col, value)
-                if isinstance(result[col.name], float) and not math.isfinite(result[col.name]):
-                    raise ValueError("nonfinite value: " + col.name)
+                try:
+                    result[col.name] = _zip_scalar(col, value, text_codec)
+                except (ValueError, OverflowError, struct.error) as exc:
+                    if missing is None:
+                        raise
+                    missing[col.name] = str(exc)
+                    if evidence is not None:
+                        evidence.setdefault("invalid_scalar_hex", {})[col.name] = value.hex()
             pos += width
             if pos == end:
                 break
