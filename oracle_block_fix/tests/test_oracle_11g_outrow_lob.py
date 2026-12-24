@@ -422,6 +422,71 @@ class FragmentTest(unittest.TestCase):
             piece["payload_length"] = size
             self.assertEqual(resolver.fragments(self.locator)["status"], "unresolved")
 
+    def test_index_ranges_cli(self):
+        import hashlib, json, subprocess, sys, tempfile, zlib
+        from pathlib import Path
+        from test_heap_mine import page
+        def digest(data):
+            return hashlib.sha256(data).hexdigest()
+        for mode in ("relative", "repeat", "tail", "members", "slice"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as d:
+                resolver, spec, out = self.mapped()
+                nodes = spec["nodes"]
+                if mode == "relative":
+                    nodes["branch"] = dict(relative=True, children=[
+                        dict(node="z", offset=i, length=3000) for i in (3000,0)])
+                elif mode == "repeat":
+                    nodes["branch"]["children"] = [dict(node="z", repeat=2, length=3000)]
+                elif mode == "tail":
+                    nodes["root"]["children"] = [dict(node="raw", offset=0, length=5)]
+                else:
+                    data = out[5:3005]
+                    if mode == "members":
+                        packed = zlib.compress(data[:123])+zlib.compress(data[123:])
+                        nodes["z"]["members"] = 2
+                    else:
+                        packed = zlib.compress(b"abc"+data+b"xyz")
+                        nodes["z"].update(decoded_offset=3, decoded_length=3000)
+                    b = self.secure_page(packed,2)
+                    resolver.io.blocks[2] = b
+                    nodes["z"]["blocks"] = [dict(rdba=0x800002, block_sha256=digest(b))]
+                block = page()
+                row = bytes([44,0,2,len(self.locator)])+self.locator+b"\xff"
+                block[8006:8006+len(row)] = row
+                db, mapping = Path(d)/"test.dbf", Path(d)/"map.json"
+                image = bytes(block)+bytes(8192)+b"".join(resolver.io.blocks[2:])
+                db.write_bytes(image)
+                mapping.write_text(json.dumps(resolver.secure_maps))
+                run = subprocess.run([sys.executable,"-m","core.heap_mine",str(db),"0",
+                    "--columns","2","--lob","--secure-map",str(mapping),"--summary"],
+                    capture_output=True,cwd=Path(__file__).resolve().parents[1])
+                self.assertEqual(run.returncode,0,run.stderr)
+                report = json.loads(run.stdout.splitlines()[0])
+                lob = report["rows"][1]["lobs"]["1"]
+                self.assertEqual(db.read_bytes(),image)
+                if mode == "tail":
+                    self.assertEqual(lob["status"],"partial")
+                    self.assertEqual(lob["chunks"],{"raw":out[:5].hex()})
+                    self.assertEqual(lob["pieces"][-1]["length"],6000)
+                    self.assertNotIn("hex",lob)
+                else:
+                    self.assertEqual(lob["status"],"mapped_verified")
+                    self.assertEqual(lob["hex"],out.hex())
+                    self.assertEqual([p["offset"] for p in lob["trace"]],[0,5,3005])
+
+    def test_index_range_limits(self):
+        for bad in (dict(members=2), dict(members=True), dict(decoded_offset=-1, decoded_length=3000),
+                    dict(decoded_length=3001)):
+            resolver, spec, _ = self.mapped()
+            spec["nodes"]["z"].update(bad)
+            result = resolver.fragments(self.locator)
+            self.assertEqual(result["status"], "unresolved")
+            self.assertNotIn("hex", result)
+        for count in (0, True, 4097):
+            resolver, spec, _ = self.mapped()
+            spec["nodes"]["branch"]["children"] = [dict(node="z", repeat=count, length=3000)]
+            self.assertEqual(resolver.fragments(self.locator)["status"], "unresolved")
+
     def test_sparse_cli(self):
         import json, tempfile, subprocess, sys
         from pathlib import Path
