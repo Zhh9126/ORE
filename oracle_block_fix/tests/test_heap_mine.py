@@ -158,3 +158,41 @@ class ChainTests(unittest.TestCase):
     def test_foreign_file(self):
         self.pages[2] = self.make(2, 0x28, b"A", 0x400003)
         self.assertEqual(self.extract()["chain_status"], "foreign_file")
+
+    def test_cross_file_return(self):
+        self.pages[2] = self.make(2, 0x28, b"A", 0x400003)
+        other = bytearray(self.make(3, 0, b"B", 4))
+        struct.pack_into("<I", other, 4, 0xc00003)
+        from unittest.mock import Mock
+        reader = Mock()
+        reader.read_raw.return_value = bytes(other)
+        row = mine(self.pages[2], columns=3, chain_io=self, block_no=2,
+                   chain_files={3: reader})["rows"][-1]
+        self.assertEqual(row["raw"], ["41", "42", "43"])
+        self.assertTrue(row["cross_file"])
+        self.assertEqual([p["file_id"] for p in row["chain"]], [2, 3, 2])
+        reader.read_raw.assert_called_once_with(3)
+
+    def test_wrong_mapped_identity(self):
+        self.pages[2] = self.make(2, 0x28, b"A", 0x400003)
+        row = mine(self.pages[2], columns=3, chain_io=self, block_no=2,
+                   chain_files={3: self})["rows"][-1]
+        self.assertEqual(row["chain_status"], "identity_mismatch")
+        self.assertEqual(row["raw"], ["41"])
+
+    def test_cli_mapped_split(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, peer = Path(tmp)/"one.dbf", Path(tmp)/"two.dbf"
+            root.write_bytes(bytes(16384)+self.make(2, 0x29, b"A", 0x400003))
+            target = bytearray(self.make(3, 6, b"B"))
+            struct.pack_into("<I", target, 4, 0xc00003)
+            peer.write_bytes(bytes(24576)+target)
+            cmd = [sys.executable, "-m", "core.heap_mine", str(root), "2",
+                   "--columns", "1", "--chains", "--chain-file", "3="+str(peer)]
+            cwd = Path(__file__).resolve().parents[1]
+            result = json.loads(subprocess.check_output(cmd, cwd=cwd))
+            row = next(r for r in result["rows"] if r.get("cross_file"))
+            self.assertEqual(row["raw"], ["4142"])
+            self.assertEqual(row["chain_status"], "assembled")
+            self.assertNotEqual(subprocess.run(cmd + cmd[-2:], cwd=cwd,
+                                               capture_output=True).returncode, 0)
