@@ -89,6 +89,9 @@ def scan_file(path: str, cols: List[dict],
             raise ValueError("unsupported DM page size")
         ps = page_size or probe_page_size(data[:PROBE_WINDOW])
         damaged_pages = []
+        rejected_rows = []
+        unparsed = []
+        next_page = 0
         if ps is None:
             raise ValueError("not a DM data file (no valid pages found): %s"
                              % path)
@@ -102,6 +105,9 @@ def scan_file(path: str, cols: List[dict],
         stream = (parse_stream(data, ps, protected, salvage=True) if salvage
                   else parse_stream(data, ps, protected))
         for i, pg in stream:
+            if salvage and i > next_page:
+                unparsed.append([next_page, i])
+            next_page = i + 1
             pages_hit += 1
             if not pg.is_data_page:
                 continue
@@ -141,7 +147,12 @@ def scan_file(path: str, cols: List[dict],
                         trx_id = decoded.get("trx", {}).get("trx_id", "") \
                             if isinstance(decoded.get("trx"), dict) else ""
                         deleted = r["deleted"]
-                except DmRowError:
+                except DmRowError as exc:
+                    if salvage:
+                        off = i*ps + r["offset"]
+                        rejected_rows.append(dict(page=i, slot=r["slot"], file_offset=off,
+                                                  seg=pg.storage_id, error=str(exc),
+                                                  raw_hex=data[off:off+r["length"]].hex()))
                     bad += 1
                     continue
                 vals = decoded["values"]
@@ -153,7 +164,7 @@ def scan_file(path: str, cols: List[dict],
                 # a live PROD instance) means the column value is intact and the
                 # "rowid" is garbage - replacing it corrupted the PK.
                 clu = decoded.get("clu_rowid")
-                if (clu is not None and vals and isinstance(vals[0], int)
+                if (not salvage and clu is not None and vals and isinstance(vals[0], int)
                         and 0 < clu <= 0xFFFFFFFFFFFF
                         and clu != vals[0]
                         and (not isinstance(vals[0], int) or clu < vals[0])):
@@ -170,44 +181,23 @@ def scan_file(path: str, cols: List[dict],
                              "oversize": bool(r.get("length", 0) > ps // 4),
                              "page": i, "slot": r["slot"]})
                 if salvage:
+                    if decoded.get("warnings"):
+                        rows[-1]["decode_warnings"] = decoded["warnings"]
+                    if clu is not None and vals and clu != vals[0]:
+                        rows[-1]["cluster_rowid_candidate"] = clu
                     rows[-1].update(file_offset=i*ps + r["offset"], length=r["length"],
                                     source=r.get("src", "slot"), candidate=True)
             if progress:
                 progress(i + 1, pages_seen)
-        # dedup: the 2025-05 build keeps stale row copies on b-tree internal
-        # pages (kind 0x15, tree_level>=1) after page reorganisation; prefer
-        # the fresh leaf copy and drop the b-tree twin when both decode equal
-        seen = {}
-        deduped = []
-
-        def _hashable(v):
-            """Decoded column values can be containers (LOB / array layouts);
-            a stable repr keeps them usable as dedup keys without guessing
-            their types, on every DM build."""
-            try:
-                hash(v)
-            except TypeError:
-                return repr(v)
-            return v
-
-        for row in rows:
-            # a per-segment spec means two tables can legitimately decode to
-            # the same values; keep the storage id in the key so neither is
-            # silently dropped as a "duplicate"
-            key = (row.get("seg", 0),
-                   tuple(_hashable(v) for v in row["values"]))
-            if salvage:
-                deduped.append(row)
-                continue
-            prev = seen.get(key)
-            if prev is None:
-                seen[key] = row
-                deduped.append(row)
-            elif prev["stale"] and not row["stale"]:
-                prev.update(row)
-            elif prev["deleted"] and not row["deleted"] and row["stale"]:
-                prev.update(row)
-        rows = deduped
+        if salvage and next_page < pages_seen:
+            unparsed.append([next_page, pages_seen])
+        # Equal values are not row identity. Only suppress stale internal
+        # copies shadowed by a leaf with the same segment and deletion state.
+        if not salvage and any(row["stale"] for row in rows):
+            def key(row):
+                return row["seg"], row["deleted"], repr(row["values"])
+            leaves = {key(row) for row in rows if not row["stale"]}
+            rows = [row for row in rows if not row["stale"] or key(row) not in leaves]
         segs = {}
         for r in rows:
             segs[r.get("seg", 0)] = segs.get(r.get("seg", 0), 0) + 1
@@ -227,6 +217,11 @@ def scan_file(path: str, cols: List[dict],
                                % ps)}
         if salvage:
             res.update(damaged_pages=damaged_pages, trailing_bytes=len(data) % ps,
+                       rejected_rows=rejected_rows, unparsed_ranges=unparsed,
+                       incomplete=bool(not rows or damaged_pages or rejected_rows or unparsed
+                                       or len(data) % ps or skipped_segs or any(
+                                           "decode_warnings" in row or "cluster_rowid_candidate" in row
+                                           for row in rows)),
                        evidence_only=True)
         if oversize:
             res["warn"] = ("%d wide rows exceed %dB (quarter page) - possible "

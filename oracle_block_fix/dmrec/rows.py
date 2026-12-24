@@ -10,7 +10,7 @@ Row body (the bytes behind the 2-byte length word)::
 Column metadata states (2 bits per column, least significant pair first)::
 
     00 = inline value    01 = out-of-line / LOB locator
-    10 = unsupported     11 = NULL (the column stores NO bytes at all)
+    10 = unsupported     11 = NULL (omitted or reserved in legacy rows)
 
 Variable-length value encoding::
 
@@ -499,49 +499,64 @@ def decode_row(body: bytes, cols: List[dict],
     if META_REJECT in meta:
         raise DmRowError("unsupported row metadata state 10")
     value_area, trx = strip_trx_tail(body[meta_len:])
-    out: List[Any] = []
-    fixed_total = sum(
-        {"int": 4, "int4": 4, "int8": 8, "bigint": 8, "int2": 2,
-         "float4": 4, "float": 4, "float8": 8, "double": 8, "byte": 1}.get(
-             c["type"], 0) + (c.get("size", 0) if c["type"] == "char" else 0)
-        for c in cols)
-    fixed_off = 0
-    var_off = fixed_total
-    for i, col in enumerate(cols):
-        m = meta[i]
-        if m == META_NULL:
-            out.append(None)
+    # Legacy samples use either fully omitted NULLs or reserved storage
+    # (fixed bytes and a zero-length marker). Require exact coverage.
+    modes = (False, True) if META_NULL in meta else (False,)
+    candidates = []
+    for reserved in modes:
+        try:
+            result = _legacy_values(value_area, cols, meta, charset, reserved)
+        except DmRowError:
+            if len(modes) == 1:
+                raise
             continue
-        if m == META_LOB:
-            # try the inline 21-byte locator envelope, else raw marker chain
-            payload, used = read_varlen(value_area, var_off)
-            var_off += used
-            out.append({"_lob": payload.hex()})
-            continue
+        candidates.append(result)
+    if not candidates:
+        raise DmRowError("no matching NULL storage layout")
+    if len(candidates) != 1:
+        raise DmRowError("ambiguous NULL storage layout")
+    values, warnings = candidates[0]
+    return dict(values=values, trx=trx, meta=meta, value_area_len=len(value_area),
+                warnings=warnings)
+
+
+def _legacy_values(area, cols, meta, charset, reserved):
+    widths = [fixed_size(col) if state != META_LOB and
+              (reserved or state != META_NULL) else 0 for col,state in zip(cols,meta)]
+    if any(w < 0 for w in widths) or sum(widths) > len(area):
+        raise DmRowError("fixed columns past end")
+    fixed, variable = 0, sum(widths)
+    values, warnings = [], []
+    for i, (col, state, width) in enumerate(zip(cols, meta, widths)):
         kind = col["type"]
-        if kind in ("char", "varchar", "text", "raw"):
-            if kind == "char" and col.get("size"):
-                ln = col["size"]
-                if fixed_off + ln > len(value_area):
-                    raise DmRowError("fixed char past end: %s" % col["name"])
-                out.append(value_area[fixed_off:fixed_off + ln]
-                           .decode(charset, "replace"))
-                fixed_off += ln
-            else:
-                payload, used = read_varlen(value_area, var_off)
-                var_off += used
-                if kind in ("varchar", "text"):
-                    out.append(payload.decode(charset, "replace"))
-                else:
-                    out.append(payload)
+        if state == META_NULL and not reserved:
+            values.append(None)
+            continue
+        if width:
+            payload = area[fixed:fixed+width]
+            fixed += width
         else:
-            n = 4 if kind in ("int", "int4", "float4", "float") else \
-                8 if kind in ("int8", "bigint", "float8", "double") else \
-                2 if kind == "int2" else 1
-            if fixed_off + n > len(value_area):
-                raise DmRowError("fixed column past end: %s" % col["name"])
-            v, used = _fixed_read(kind, value_area, fixed_off)
-            fixed_off += used
-            out.append(v)
-    return {"values": out, "trx": trx,
-            "meta": meta, "value_area_len": len(value_area)}
+            payload, used = read_varlen(area, variable)
+            variable += used
+        if state == META_NULL:
+            if not width and payload:
+                raise DmRowError("nonempty NULL placeholder")
+            value = None
+        elif state == META_LOB:
+            value = {"_lob": payload.hex()}
+        elif kind in ("char","varchar","text"):
+            try:
+                value = payload.decode(charset)
+            except UnicodeDecodeError:
+                warnings.append(dict(column=i+1, error="invalid_text", hex=payload.hex()))
+                value = payload.decode(charset, "replace")
+        elif kind == "raw":
+            value = payload
+        elif width:
+            value, _ = _fixed_read(kind, payload, 0)
+        else:
+            raise DmRowError("unknown type: %s" % kind)
+        values.append(value)
+    if variable != len(area):
+        raise DmRowError("unconsumed row payload")
+    return values, warnings
