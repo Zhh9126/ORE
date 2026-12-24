@@ -315,3 +315,27 @@ class ClusteredTest(unittest.TestCase):
         wrong = list(scanner.iter_zip_evidence(1234,0,parse_columns("id:int8!")))
         self.assertIn("error",wrong[1])
         self.assertNotIn("values",wrong[1])
+
+    def test_interval_cli(self):
+        import contextlib, io, tempfile, json
+        from pathlib import Path
+        from cli.commands import CliRunner
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/"partial.ibd"
+            path.write_bytes(self.frame()*8+b"x")
+            def scan(*args):
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    rc = CliRunner(["mysql-recover","recover",str(path),"PAGEZIP=1",
+                        "PAGESIZE=1024","INDEX_ID=1234","SPACE_ID=0",
+                        "COLS=id:int4!,v:int2!",*args]).run()
+                return rc, buf.getvalue()
+            rc, out = scan("START_PAGE=7","STOP_PAGE=8")
+            self.assertEqual(rc,0,out)
+            summary = json.loads(out.splitlines()[-1])
+            self.assertEqual(summary["next_page"],8)
+            self.assertEqual(summary["skipped_deleted"],1)
+            rc, out = scan()
+            self.assertNotEqual(rc,0)
+            self.assertEqual(json.loads(out.splitlines()[-1])["failed_ranges"],[[0,7],[8,9]])
+            self.assertNotEqual(scan("STOP_PAGE=10")[0],0)
