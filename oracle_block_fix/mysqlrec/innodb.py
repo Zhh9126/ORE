@@ -557,13 +557,18 @@ class InnodbScanner:
     def view_page_zip_records(self, n: int, *, index_is_clustered: bool,
                               logical_page_size: int = 16384,
                               max_output: Optional[int] = None, resolve_external=False,
-                              max_lob_bytes=64*1024*1024) -> Dict[str, Any]:
+                              max_lob_bytes=64*1024*1024, leaf_image=None, trusted_lobs=None) -> Dict[str, Any]:
         """Reconstruct raw record bodies on supported clustered and secondary Page-Zip leaves."""
-        from mysqlrec.pagezip import reconstruct_secondary_leaf_page
-        frame = self.view_page_zip(n, logical_page_size=logical_page_size,
-                                   max_output=max_output)
+        from mysqlrec.pagezip import (reconstruct_secondary_leaf_page, decode_page_zip_frame,
+                                      PageZipError)
+        image = bytes(self.page(n) if leaf_image is None else leaf_image)
         try:
-            result = reconstruct_secondary_leaf_page(self.page(n), frame,
+            frame = decode_page_zip_frame(image, logical_page_size=logical_page_size,
+                                          max_output=max_output)
+        except PageZipError as exc:
+            raise InnoDBError("InnoDB Page-Zip decode failed: %s" % exc) from exc
+        try:
+            result = reconstruct_secondary_leaf_page(image, frame,
                                                      index_is_clustered=index_is_clustered)
         except ValueError as exc:
             raise InnoDBError("InnoDB Page-Zip record reconstruction failed: %s" % exc) from exc
@@ -576,7 +581,7 @@ class InnodbScanner:
                         field["pages"] = []
                         tail = read_lob_checked(self, field["ref"], self.page_size,
                                                 max_lob_bytes=max_lob_bytes, zip_space=space,
-                                                trace=field["pages"])
+                                                trace=field["pages"], trusted=trusted_lobs)
                         field["value"] = field["prefix"] + tail
                         max_lob_bytes -= len(tail)
                     except LobError as exc:
@@ -592,7 +597,14 @@ class InnodbScanner:
                           include_deleted=False, resolve_external=False, *,
                           start_page=0, stop_page=None, stats=None,
                           manifest=None, text_codec=None):
-        """Yield JSON-ready evidence for a complete single-space compressed file."""
+        """Yield JSON-ready evidence for a complete single-space compressed file.
+
+        Optional manifest lob_pages is exhaustive for accessed external pages.
+        Each entry has page and sha256. Both pages and lob_pages may name
+        copies (up to eight physical slots in the same image with the original
+        logical header and digest). Intervals apply to logical leaves only.
+        verified_lob_pages counts distinct digest matches, not decoded values.
+        """
         if (not 0 < index_id < 2**64 or not 0 <= space_id < 2**32
                 or self.page_size not in (1024, 2048, 4096, 8192)
                 or not 0 < pk_count <= len(cols) or any(c.nullable for c in cols[:pk_count])
@@ -600,6 +612,7 @@ class InnodbScanner:
             raise ValueError("invalid Page-Zip identity, layout or physical size")
         total = self.num_pages + int(bool(len(self.data) % self.page_size))
         expected = {}
+        trusted_lobs = None
         if manifest is not None:
             if (not isinstance(manifest, dict) or any(type(manifest.get(k)) is not int
                     or manifest[k] != v for k,v in (("index_id",index_id),("space_id",space_id),
@@ -614,6 +627,28 @@ class InnodbScanner:
                         or not re.fullmatch("[0-9a-f]{64}", entry["sha256"])):
                     raise ValueError("invalid or duplicate manifest page")
                 expected[entry["page"]] = entry
+            if "lob_pages" in manifest:
+                if not resolve_external or not isinstance(manifest["lob_pages"], list):
+                    raise ValueError("lob_pages requires a list and BLOB=1")
+                trusted_lobs = {}
+                for entry in manifest["lob_pages"]:
+                    if (not isinstance(entry, dict) or type(entry.get("page")) is not int
+                            or not 0 < entry["page"] < 0xffffffff
+                            or entry["page"] in expected or entry["page"] in trusted_lobs
+                            or not isinstance(entry.get("sha256"), str)
+                            or not re.fullmatch("[0-9a-f]{64}", entry["sha256"])):
+                        raise ValueError("invalid or conflicting manifest LOB page")
+                    trusted_lobs[entry["page"]] = entry
+            claimed = set(expected) | set(trusted_lobs or {})
+            for group in (expected, trusted_lobs or {}):
+                for entry in group.values():
+                    copies = entry.get("copies", [])
+                    if not isinstance(copies, list) or len(copies) > 8:
+                        raise ValueError("invalid page copy list")
+                    for source in copies:
+                        if type(source) is not int or not 0 <= source < 2**32 or source in claimed:
+                            raise ValueError("invalid or conflicting copy location")
+                        claimed.add(source)
         stop = (max(total, max(expected, default=-1)+1) if stop_page is None else stop_page)
         if expected:
             total = max(total, max(expected)+1)
@@ -627,11 +662,23 @@ class InnodbScanner:
         numbers = range(start_page, min(stop, self.num_pages))
         if expected:
             numbers = sorted(n for n in expected if start_page <= n < stop)
-            stats.update(expected_pages=len(numbers), verified_pages=0)
+            stats.update(expected_pages=len(numbers), verified_pages=0, leaf_fallbacks=0)
+        checked, failed = set(), set()
+        if trusted_lobs is not None:
+            stats.update(verified_lob_pages=0, failed_lob_pages=[], lob_fallbacks=0)
         for n in numbers:
             stats["scanned"] += 1
-            pg = self.page(n)
+            pg = bytes(self.page(n))
+            source_page = n
             if expected:
+                digest = expected[n]["sha256"]
+                if len(pg) != self.page_size or hashlib.sha256(pg).hexdigest() != digest:
+                    for alternate in expected[n].get("copies", []):
+                        candidate = bytes(self.page(alternate))
+                        if len(candidate) == self.page_size and hashlib.sha256(candidate).hexdigest() == digest:
+                            pg, source_page = candidate, alternate
+                            stats["leaf_fallbacks"] += 1
+                            break
                 error = None
                 if len(pg) != self.page_size:
                     error = "missing_or_short_leaf"
@@ -648,7 +695,7 @@ class InnodbScanner:
             if pg[64:66] != bytes(2):
                 continue
             stats["matched"] += 1
-            base = dict(page=n, index_id=index_id, space_id=space_id,
+            base = dict(page=n, source_page=source_page, index_id=index_id, space_id=space_id,
                         sha256=hashlib.sha256(pg).hexdigest())
             if (int.from_bytes(pg[4:8], "big") != n or
                     int.from_bytes(pg[34:38], "big") != space_id):
@@ -656,7 +703,8 @@ class InnodbScanner:
                 continue
             try:
                 result = self.view_page_zip_records(n, index_is_clustered=True,
-                                                    resolve_external=resolve_external)
+                                                    resolve_external=resolve_external,
+                                                    leaf_image=pg, trusted_lobs=trusted_lobs)
             except InnoDBError as exc:
                 yield dict(base, error=str(exc))
                 continue
@@ -678,6 +726,18 @@ class InnodbScanner:
                 if resolve_external and rec["external"]:
                     row["lobs"] = []
                     for item in rec["external"]:
+                        if trusted_lobs is not None:
+                            for evidence in item["pages"]:
+                                if evidence.get("cached"):
+                                    continue
+                                logical = evidence["page"]
+                                if evidence.get("verified"):
+                                    checked.add(logical)
+                                    stats["lob_fallbacks"] += int(logical != evidence["source_page"])
+                                elif logical not in failed:
+                                    failed.add(logical)
+                                    stats["failed_lob_pages"].append(logical)
+                            stats["verified_lob_pages"] = len(checked)
                         info = dict(group=item["field_group"], pages=item["pages"],
                                     ref_hex=item["ref"].hex(), prefix_hex=item["prefix"].hex())
                         if "value" in item:
