@@ -361,7 +361,7 @@ class LobResolver:
         active, cache = set(), {}
         trace = []
         visits = 0
-        def visit(key):
+        def visit(key, bound=None):
             nonlocal visits
             visits += 1
             if (not isinstance(key, str) or key in active or visits > 4096
@@ -374,7 +374,18 @@ class LobResolver:
                 if set(node) != {"children"} or not isinstance(node["children"], list) or not node["children"]:
                     raise ValueError("invalid child list")
                 active.add(key)
-                for child in node["children"]:
+                children = node["children"]
+                # Only absolute, explicitly positioned siblings can be reordered.
+                positioned = all(isinstance(c, dict) and type(c.get("offset")) is int
+                                 for c in children)
+                if positioned:
+                    children = sorted(children, key=lambda c: c["offset"])
+                for child in children:
+                    if positioned and len(output) < child["offset"] <= size:
+                        hole = child["offset"] - len(output)
+                        trace.append(dict(node=key, offset=len(output), length=hole,
+                                          gap="unmapped_index_range"))
+                        output.extend(bytes(hole))
                     if not isinstance(child, dict):
                         visit(child)
                         continue
@@ -395,7 +406,7 @@ class LobResolver:
                                           length=span, gap="missing_index_subtree"))
                         output.extend(bytes(span))
                     else:
-                        visit(target)
+                        visit(target, span)
                         if len(output) != begin + span:
                             raise ValueError("subtree extent mismatch")
                         if "sha256" in child:
@@ -410,7 +421,7 @@ class LobResolver:
                 return
             if not valid_digest(node["sha256"]):
                 raise ValueError("invalid chunk digest")
-            declared = node.get("length")
+            declared = node.get("length", bound)
             if "length" in node and (type(declared) is not int or not 0 < declared <= size):
                 raise ValueError("invalid chunk length")
             if key not in cache:
@@ -435,6 +446,10 @@ class LobResolver:
                         raise ValueError(failures[0])
                     cache[key] = None, dict(gap=failures[0], failures=failures)
             payload, detail = cache[key]
+            if payload is None and not declared:
+                raise ValueError("unknown missing chunk size")
+            if declared and payload is not None and len(payload) != declared:
+                raise ValueError("cached chunk length conflict")
             length = declared or len(payload)
             if len(output)+length > size:
                 raise ValueError("mapped data exceeds LOB")
@@ -442,34 +457,60 @@ class LobResolver:
             # Placeholders only track offsets. Never export them as recovered bytes.
             output.extend(payload if payload is not None else bytes(length))
 
+        def read_extent(item):
+            if not isinstance(item, dict):
+                raise ValueError("invalid extent")
+
+            addr = item["rdba"]
+            if type(addr) is not int or not 0x400000 <= addr <= 0xffffffff:
+                raise ValueError("invalid mapped address")
+            io = self.peers.get(addr >> 22, self).io
+            data = io.read_raw(addr & 0x3fffff)
+            if (len(data) != 8192 or data[0] != 6 or data[20] != 5
+                    or data[76:78] != bytes([32,0]) or data[100] not in (0,16)
+                    or hashlib.sha256(data).hexdigest() != item["block_sha256"]):
+                raise ValueError("mapped block identity mismatch")
+            header = OracleBlock(data, len(data), io.endian)
+            if (header.rdba != addr or struct.unpack_from(io.endian+"I",data,72)[0] != addr
+                    or (header.flg & 4 and not header.check_checksum())):
+                raise ValueError("mapped address or checksum mismatch")
+            used = struct.unpack_from(io.endian+"H", data, 124)[0]
+            if not 0 < used <= 8060:
+                raise ValueError("invalid high water mark")
+            start = item.get("payload_offset", 0)
+            length = item.get("payload_length", used-start) if type(start) is int else None
+            if (type(start) is not int or type(length) is not int or start < 0
+                    or length <= 0 or start+length > used):
+                raise ValueError("invalid payload range")
+            return data[128+start:128+start+length], dict(
+                rdba=addr, tail_ok=header.check_tailchk(), block_sha256=item["block_sha256"],
+                payload_offset=start, payload_length=length)
+
         def decode(node, blocks, limit):
             codec = node["codec"]
             sources = []
-            if codec not in ("raw", "zlib") or not isinstance(blocks, list) or not 1 <= len(blocks) <= 256:
+            if codec not in ("raw", "zlib", "gzip") or not isinstance(blocks, list) or not 1 <= len(blocks) <= 256:
                 raise ValueError("unsupported compression map")
             packed = bytearray()
             for item in blocks:
-                addr = item["rdba"]
-                if type(addr) is not int or not 0x400000 <= addr <= 0xffffffff:
-                    raise ValueError("invalid mapped address")
-                io = self.peers.get(addr >> 22, self).io
-                data = io.read_raw(addr & 0x3fffff)
-                if (len(data) != 8192 or data[0] != 6 or data[20] != 5
-                        or data[76:78] != bytes([32,0]) or data[100] not in (0,16)
-                        or hashlib.sha256(data).hexdigest() != item["block_sha256"]):
-                    raise ValueError("mapped block identity mismatch")
-                header = OracleBlock(data, len(data), io.endian)
-                if (header.rdba != addr or struct.unpack_from(io.endian+"I",data,72)[0] != addr
-                        or (header.flg & 4 and not header.check_checksum())):
-                    raise ValueError("mapped address or checksum mismatch")
-                used = struct.unpack_from(io.endian+"H", data, 124)[0]
-                if not 0 < used <= 8060:
-                    raise ValueError("invalid high water mark")
-                sources.append(dict(rdba=addr, tail_ok=header.check_tailchk(),
-                                    block_sha256=item["block_sha256"]))
-                packed.extend(data[128:128+used])
-            if codec == "zlib":
-                decoder = zlib.decompressobj()
+                if not isinstance(item, dict):
+                    raise ValueError("invalid extent")
+                copies = item.get("copies", [])
+                if not isinstance(copies, list) or len(copies) > 8:
+                    raise ValueError("invalid extent copies")
+                for index, candidate in enumerate([item, *copies]):
+                    try:
+                        data, source = read_extent(candidate)
+                    except (KeyError, IndexError, ValueError, OSError, ObfIOError) as exc:
+                        if index == len(copies):
+                            raise ValueError("extent unavailable: %s" % exc) from exc
+                        continue
+                    source["extent_copy"] = index
+                    sources.append(source)
+                    packed.extend(data)
+                    break
+            if codec in ("zlib", "gzip"):
+                decoder = zlib.decompressobj(31 if codec == "gzip" else 15)
                 packed = decoder.decompress(packed, limit+1)
                 if not decoder.eof or decoder.unused_data:
                     raise ValueError("incomplete or excess compressed data")
