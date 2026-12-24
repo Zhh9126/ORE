@@ -409,6 +409,20 @@ class FragmentTest(unittest.TestCase):
             self.assertEqual(stats["summary"]["lob_gaps"],2)
             self.assertEqual(db.read_bytes(),image)
 
+            import hashlib
+            copy, hashes = Path(d)/"copy", Path(d)/"hashes"
+            resolver.io.blocks[2][128] ^= 1
+            good = bytes(block)+bytes(8192)+b"".join(resolver.io.blocks[2:])
+            copy.write_bytes(good)
+            hashes.write_text(json.dumps({str(n):hashlib.sha256(good[n*8192:(n+1)*8192]).hexdigest()
+                                          for n in range(5)}))
+            result = subprocess.run(run.args+["--mirror",str(copy),"--block-hashes",str(hashes)],
+                capture_output=True,cwd=Path(__file__).resolve().parents[1])
+            report,stats = map(json.loads,result.stdout.splitlines())
+            self.assertEqual(stats["summary"]["dependent_fallbacks"],1)
+            self.assertEqual(report["rows"][1]["lobs"]["1"]["hex"],out.hex())
+            self.assertEqual(db.read_bytes(),image)
+
     def test_bad_map(self):
         for change in ("cycle","short","hash","missing","order","address","limit"):
             resolver, spec, _ = self.mapped()
