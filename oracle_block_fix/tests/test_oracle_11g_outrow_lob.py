@@ -280,6 +280,8 @@ class FragmentTest(unittest.TestCase):
         self.assertEqual(evidence["status"], "indexed")
         self.assertEqual(evidence["pieces"][1]["file_id"], 3)
         self.assertEqual(evidence["pieces"][1]["hex"], "454e44")
+        import hashlib
+        self.assertEqual(evidence["sha256"], hashlib.sha256(b"A"*CHUNK_BYTES+b"END").hexdigest())
         wrong = LobResolver(root, forensic=True, files={4: peer}).fragments(self.raw)
         self.assertEqual(wrong["status"], "partial")
 
@@ -404,6 +406,22 @@ class FragmentTest(unittest.TestCase):
         other = bytearray(raw)
         other[22] = 64
         self.assertEqual(result.fragments(other)["error"], "out_of_line_inode")
+
+    def test_false_empty(self):
+        block = bytearray(_index_block([]))
+        block[500:504] = self.key.to_bytes(4, "big")
+        result = self.inspect(bytes(block), self.a)
+        self.assertEqual(result["error"], "empty_index_with_chunks")
+        self.assertEqual(result["status"], "unresolved")
+
+    def test_changed_payload(self):
+        io = _FakeIO([self.a, _index_block([(self.key, 3, [81])])])
+        resolver = LobResolver(io, forensic=True)
+        resolver._scan()
+        io.blocks[2] = _data_block(self.key, 0, 81, b"BAD")
+        result = resolver.fragments(self.raw)
+        self.assertEqual(result["pieces"][0]["gap"], "changed_block")
+        self.assertNotIn("sha256", result)
 
     def test_middle_hole(self):
         r = self.inspect(self.index, self.c, self.a)
