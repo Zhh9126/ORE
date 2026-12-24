@@ -112,6 +112,16 @@ class RowsTest(unittest.TestCase):
         r = decode_row(raw[2:], COLS)
         self.assertEqual([7, None, None, None], r["values"])
 
+    def test_null_placements(self):
+        values = (None,None,37.5,"note")
+        body = _mk_row(values)[2:]
+        for sample in (body, body[:1]+body[5:13]+body[14:]):
+            self.assertEqual(decode_row(sample,COLS)["values"],list(values))
+        for mask in range(16):
+            values = [None if mask & 1<<i else val
+                      for i,val in enumerate((17,"中文",21.25,"tail"))]
+            self.assertEqual(decode_row(_mk_row(values)[2:],COLS)["values"],values)
+
     def test_delete_flag_big_endian(self):
         live = _mk_row((1, "a", 1.0, "n"))
         dead = _mk_row((2, "b", 2.0, "n"), deleted=True)
@@ -462,6 +472,56 @@ class DmOfflineCliTest(unittest.TestCase):
         code, out = self._run(["dmrecover", self.data_path])
         self.assertNotEqual(0, code)
         self.assertIn("DICT=<SYSTEM.DBF>", out)
+
+    def test_cli_row_evidence(self):
+        import json
+        from pathlib import Path
+        valid = _mk_row((None,None,37.5,"note"))
+        invalid = _mk_row((1,bytes([255]),3.0,"ok"))
+        bad = bytearray(valid)
+        bad[2] = 2
+        data = _mk_page([valid,valid,invalid,bytes(bad)],0)+bytes(PS)+b"end"
+        Path(self.data_path).write_bytes(data)
+        args = ["dmrecover",self.data_path,"COLS=id:int4,name:varchar,salary:float8,note:varchar",
+                "LAYOUT=dmdul","CHARSET=utf-8","--salvage","--page-size","8192"]
+        code,out = self._run(args)
+        self.assertEqual(code,0,out)
+        report = json.loads(out)
+        self.assertEqual(report["rows"][0]["values"],[None,None,37.5,"note"])
+        self.assertEqual(report["rows"][2]["decode_warnings"][0]["hex"],"ff")
+        self.assertEqual(report["rejected_rows"][0]["raw_hex"],bad.hex())
+        self.assertEqual(report["unparsed_ranges"],[[1,2]])
+        self.assertEqual(report["trailing_bytes"],3)
+        self.assertTrue(report["incomplete"])
+        self.assertEqual(Path(self.data_path).read_bytes(),data)
+
+    def test_preserve_multiplicity(self):
+        from pathlib import Path
+        values = (1,"abc",37.5,"test")
+        row = _mk_row(values)
+        Path(self.data_path).write_bytes(_mk_page([row,row],0)+_mk_page([_mk_row(values,True)],1))
+        report = scan_file(self.data_path,COLS,page_size=PS)
+        self.assertEqual((report["live"],report["deleted"]),(2,1))
+
+        import csv
+        output = self.data_path + ".dups.csv"
+        self.tmp_out.append(output)
+        code, out = self._run(["dmrecover",self.data_path,
+            "COLS=id:int4,name:varchar,salary:float8,note:varchar",
+            "LAYOUT=dmdul","OUTPUT="+output])
+        self.assertEqual(code,0,out)
+        with open(output, encoding="utf-8") as f:
+            records = list(csv.DictReader(f))
+        self.assertEqual([r["_deleted"] for r in records],["False","False","True"])
+
+    def test_salvage_rowid_conflict(self):
+        from unittest.mock import patch
+        with patch("dmrec.carve.decode_row_real",return_value=dict(values=[99],clu_rowid=7)):
+            result = scan_file(self.data_path,[COLS[0]],layout="real",page_size=PS,salvage=True)
+        self.assertEqual(result["rows"][0]["values"],[99])
+        self.assertEqual(result["rows"][0]["cluster_rowid_candidate"],7)
+        self.assertEqual(result["id_fixed"],0)
+        self.assertTrue(result["incomplete"])
 
     def test_cli_damage_evidence(self):
         import json
