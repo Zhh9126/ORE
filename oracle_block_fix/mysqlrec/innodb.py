@@ -580,6 +580,48 @@ class InnodbScanner:
                         field["error"] = str(exc)
         result["frame"] = frame
         return result
+    def iter_zip_evidence(self, index_id, space_id, cols, pk_count=1,
+                          include_deleted=False, resolve_external=False):
+        """Yield JSON-ready evidence for a complete single-space compressed file."""
+        if (not 0 < index_id < 2**64 or not 0 <= space_id < 2**32
+                or self.page_size not in (1024, 2048, 4096, 8192)
+                or not 0 < pk_count <= len(cols) or any(c.nullable for c in cols[:pk_count])
+                or len(set(c.name for c in cols)) != len(cols)):
+            raise ValueError("invalid Page-Zip identity, layout or physical size")
+        for n in range(self.num_pages):
+            pg = self.page(n)
+            if pg[24:26] != b"\x45\xbf" or int.from_bytes(pg[66:74], "big") != index_id:
+                continue
+            if pg[64:66] != bytes(2):
+                continue
+            base = dict(page=n, index_id=index_id, space_id=space_id,
+                        sha256=hashlib.sha256(pg).hexdigest())
+            if (int.from_bytes(pg[4:8], "big") != n or
+                    int.from_bytes(pg[34:38], "big") != space_id):
+                yield dict(base, error="page_identity")
+                continue
+            try:
+                result = self.view_page_zip_records(n, index_is_clustered=True,
+                                                    resolve_external=resolve_external)
+            except InnoDBError as exc:
+                yield dict(base, error=str(exc))
+                continue
+            desc = result["frame"]["field_descriptor"]
+            for rec in result["records"]:
+                if rec["deleted"] and not include_deleted:
+                    continue
+                row = dict(base, offset=rec["offset"], deleted=rec["deleted"],
+                           trx_id=rec["trx_id"], roll_ptr=rec["roll_ptr"].hex(),
+                           raw_hex=rec["raw"].hex(), candidate=True)
+                try:
+                    row["values"] = _zip_values(rec, desc, cols, pk_count)
+                except (ValueError, IndexError, OverflowError, struct.error, InnoDBError) as exc:
+                    row["error"] = str(exc)
+                yield row
+        if len(self.data) % self.page_size:
+            yield dict(page=self.num_pages, error="partial_physical_page",
+                       bytes=len(self.data) % self.page_size)
+
     def resolve_lob_columns(self, row: Dict[str, Any], cols: Sequence[Column],
                             external_columns: Sequence[str], *,
                             max_lob_pages: int = 4096,
@@ -950,6 +992,51 @@ yields parsed rows lazily so callers can write them out incrementally instead of
 # ---------------------------------------------------------------------------
 # module level helpers (usable on a single page carved out of a raw image)
 # ---------------------------------------------------------------------------
+def _zip_values(rec, desc, cols, pk_count):
+    """Expand coalesced fixed fields, enforcing boundaries on both sides of TRX."""
+    result = {}
+    idx = pos = 0
+    external = {e["field_group"]: e for e in rec["external"]}
+    raw = rec["raw"]
+    for j, (field, length) in enumerate(zip(desc["fields"], rec["group_lengths"])):
+        if j == desc["trx_id_column"]:
+            if idx != pk_count or length is None or length < 13:
+                raise ValueError("primary key width mismatch")
+            pos += 13
+            length -= 13
+            if not length:
+                continue
+        end = pos + (length or 0)
+        while True:
+            if idx >= len(cols):
+                raise ValueError("missing schema column")
+            col = cols[idx]
+            if col.nullable == field["not_null"] or col.is_varlen != (field["kind"] == "variable"):
+                raise ValueError("column layout mismatch")
+            idx += 1
+            if length is None:
+                result[col.name] = None
+                break
+            width = length if col.is_varlen else col.fixed_size
+            if (not col.is_varlen and width <= 0) or pos+width > end or end > len(raw):
+                raise ValueError("field exceeds group")
+            value = raw[pos:pos+width]
+            if j in external:
+                item = external[j]
+                if "value" not in item:
+                    raise ValueError(item.get("error", "external field requires BLOB=1"))
+                value = item["value"]
+            result[col.name] = decode_value(col, value)
+            pos += width
+            if pos == end:
+                break
+            if col.nullable or col.is_varlen:
+                raise ValueError("unexpected grouped field")
+    if idx != len(cols) or pos != len(raw):
+        raise ValueError("schema does not cover record")
+    return result
+
+
 def _row_key(parsed: Dict[str, Any], cols: Sequence[Column],
              deleted: bool) -> bytes:
     """Hash of one decoded row (every column + delete flag).
