@@ -2,6 +2,7 @@
 import argparse
 import hashlib
 import json
+import os
 import re
 import stat
 from pathlib import Path
@@ -18,7 +19,7 @@ def lsn(value):
     raise ValueError("invalid_lsn")
 
 
-def check_copy(path, size, digest):
+def check_copy(path, size, digest, *, seen=None):
     try:
         meta = path.lstat()
         if not stat.S_ISREG(meta.st_mode):
@@ -27,6 +28,10 @@ def check_copy(path, size, digest):
             return "wrong_length"
         h = hashlib.sha256()
         with path.open("rb") as f:
+            opened = os.fstat(f.fileno())
+            identity = (opened.st_dev, opened.st_ino)
+            if not os.path.samestat(meta, opened):
+                return "changed"
             remaining = size
             while remaining:
                 data = f.read(min(remaining, 1048576))
@@ -36,14 +41,27 @@ def check_copy(path, size, digest):
                 remaining -= len(data)
             if f.read(1):
                 return "excess_data"
-        return "match" if h.hexdigest() == digest else "digest_mismatch"
+        if h.hexdigest() != digest:
+            return "digest_mismatch"
+        if seen is not None:
+            if identity in seen:
+                return "duplicate"
+            seen.add(identity)
+        return "match"
     except FileNotFoundError:
         return "missing"
     except OSError:
         return "io_error"
 
 
-def inspect_archive(roots, *, start, stop, timeline, segment_size, system_id, hashes):
+def _extend(intervals, pos, size):
+    if intervals and intervals[-1]["stop"] == pos:
+        intervals[-1]["stop"] += size
+    else:
+        intervals.append(dict(start=pos, stop=pos + size))
+
+
+def inspect_archive(roots, *, start, stop, timeline, segment_size, system_id, hashes, min_copies=None):
     """Return a JSON-ready audit and a fresh reader only on full success."""
     roots = [Path(p) for p in roots]
     begin, end = lsn(start), lsn(stop)
@@ -59,31 +77,44 @@ def inspect_archive(roots, *, start, stop, timeline, segment_size, system_id, ha
     if (limit - first) // size > 65536:
         raise ValueError("split_archive_range")
     report = dict(verified=False, start=first, stop=limit, segments=[], gaps=[])
+    audit = min_copies is not None
+    if audit:
+        if type(min_copies) is not int or not 1 <= min_copies <= len(roots):
+            raise ValueError("invalid_min_copies")
+        if (limit - first) // size * len(roots) > 65536:
+            raise ValueError("split_replica_audit")
+        report.update(min_copies=min_copies, under_replicated=[],
+                      roots=[dict(path=str(root), counts={}) for root in roots])
     paths, expected = [], []
     for pos in range(first, limit, size):
         name = f"{timeline:08X}{pos >> 32:08X}{(pos % 2**32) // size:08X}"
+        seen = set() if audit else None
         digest = hashes.get(name)
         entry = dict(name=name, attempts=[], selected=None)
         report["segments"].append(entry)
         if not isinstance(digest, str) or not re.fullmatch("[0-9a-fA-F]{64}", digest):
             entry["error"] = "missing_or_invalid_digest"
         else:
-            for root in roots:
+            for index, root in enumerate(roots):
                 path = root / name
-                status = check_copy(path, size, digest.lower())
+                status = check_copy(path, size, digest.lower(), seen=seen)
+                if audit:
+                    counts = report["roots"][index]["counts"]
+                    counts[status] = counts.get(status, 0) + 1
                 entry["attempts"].append(dict(path=str(path), status=status))
-                if status == "match":
+                if status == "match" and entry["selected"] is None:
                     entry["selected"] = str(path)
                     paths.append(str(path))
                     expected.append(digest.lower())
-                    break
+                    if not audit:
+                        break
+        if audit:
+            entry["copies"] = len(seen)
         if entry["selected"] is None:
-            gaps = report["gaps"]
-            if gaps and gaps[-1]["stop"] == pos:
-                gaps[-1]["stop"] += size
-            else:
-                gaps.append(dict(start=pos, stop=pos + size))
-    if report["gaps"]:
+            _extend(report["gaps"], pos, size)
+        elif audit and len(seen) < min_copies:
+            _extend(report["under_replicated"], pos, size)
+    if report["gaps"] or report.get("under_replicated"):
         return report, None
     reader = WalReader(paths[0])
     try:
