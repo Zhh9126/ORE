@@ -244,21 +244,40 @@ def decode_file(path: str, columns: List, include_deleted: bool = True,
                 include_residual: bool = True, toast_path: Optional[str] = None
                 ) -> Dict[str, Any]:
     """Unload one heap file: live + dead + residual rows."""
-    segs = [path]
-    i = 1
-    while os.path.exists("%s.%d" % (path, i)):
-        segs.append("%s.%d" % (path, i))
-        i += 1
+    path = os.fspath(path)
+    directory, name = os.path.split(path)
+    segs = {0: path}
+    issues = []
+    try:
+        with os.scandir(directory or ".") as entries:
+            for entry in entries:
+                suffix = entry.name[len(name)+1:]
+                if (entry.name.startswith(name+".") and suffix.isascii()
+                        and suffix.isdecimal() and not suffix.startswith("0")
+                        and len(suffix) <= 10 and entry.is_file(follow_symlinks=False)):
+                    segs[int(suffix)] = entry.path
+    except OSError as exc:
+        issues.append(dict(directory=directory, error=str(exc)))
     toast = ToastStore(toast_path)
     dec = RowDecoder(columns, toast_loader=toast)
     rows: List[Dict[str, Any]] = []
     stats = {"pages": 0, "bad_pages": 0, "live": 0, "dead": 0, "residual": 0}
-    for seg in segs:
+    stats["issues"] = issues
+    previous = -1
+    for segment, seg in sorted(segs.items()):
+        if segment > previous+1:
+            if not name.isdecimal():
+                break  # avoid unrelated numbered copies of named files
+            issues.append(dict(missing_segments=[previous+1, segment]))
+        previous = segment
         try:
             with open(seg, "rb") as fh:
                 data = fh.read()
         except OSError as e:
-            return {"error": str(e), "rows": [], **stats}
+            issues.append(dict(segment=segment, error=str(e)))
+            continue
+        if len(data) % BLOCKSZ:
+            issues.append(dict(segment=segment, tail_bytes=len(data) % BLOCKSZ))
         for i in range(len(data) // BLOCKSZ):
             blk = data[i * BLOCKSZ:(i + 1) * BLOCKSZ]
             pno = i
@@ -272,6 +291,8 @@ def decode_file(path: str, columns: List, include_deleted: bool = True,
                 carved_any = False
                 for item in _carve_page(blk, columns):
                     tup = item["tuple"]
+                    if not include_deleted and tup.deleted:
+                        continue
                     try:
                         vals = dec.decode(tup)
                     except Exception:
@@ -280,7 +301,7 @@ def decode_file(path: str, columns: List, include_deleted: bool = True,
                         continue
                     stats["residual"] += 1
                     carved_any = True
-                    rows.append({"page": pno, "offset": item["offset"],
+                    rows.append({"segment": segment, "page": pno, "offset": item["offset"],
                                  "state": "carved", "xmin": tup.xmin,
                                  "xmax": tup.xmax, "values": vals})
                 if not carved_any:
@@ -292,15 +313,17 @@ def decode_file(path: str, columns: List, include_deleted: bool = True,
             for item in pg.tuples(include_deleted=True):
                 pointed.add(item["offset"])
                 tup = item["tuple"]
-                try:
-                    vals = dec.decode(tup)
-                except Exception:
-                    continue
                 dead = tup.deleted
                 if dead and not include_deleted:
                     continue
+                try:
+                    vals = dec.decode(tup)
+                except Exception as exc:
+                    issues.append(dict(segment=segment, page=i, offset=item["offset"],
+                                       error=str(exc), raw_hex=tup.raw.hex()))
+                    continue
                 stats["dead" if dead else "live"] += 1
-                rows.append({"page": pno, "offset": item["offset"],
+                rows.append({"segment": segment, "page": pno, "offset": item["offset"],
                              "state": "deleted" if dead else "live",
                              "xmin": tup.xmin, "xmax": tup.xmax,
                              "values": vals})
@@ -337,14 +360,16 @@ def decode_file(path: str, columns: List, include_deleted: bool = True,
                     page_values.add(vkey)
                     stats["residual"] += 1
                     page_offsets.add(item["offset"])
-                    rows.append({"page": pno, "offset": item["offset"],
+                    rows.append({"segment": segment, "page": pno, "offset": item["offset"],
                                  "state": "residual", "xmin": tup.xmin,
                                  "xmax": tup.xmax, "values": vals})
             # header intact/zeroed but zero tuples recovered while the page
             # holds data: the line-pointer area was destroyed -> carve
-            if len(rows) == n_before and any(blk):
+            if len(rows) == n_before and not pointed and any(blk):
                 for item in _carve_page(blk, columns):
                     tup = item["tuple"]
+                    if not include_deleted and tup.deleted:
+                        continue
                     try:
                         vals = dec.decode(tup)
                     except Exception:
@@ -352,7 +377,7 @@ def decode_file(path: str, columns: List, include_deleted: bool = True,
                     if not any(v is not None and v != '' for v in vals):
                         continue
                     stats["residual"] += 1
-                    rows.append({"page": pno, "offset": item["offset"],
+                    rows.append({"segment": segment, "page": pno, "offset": item["offset"],
                                  "state": "carved", "xmin": tup.xmin,
                                  "xmax": tup.xmax, "values": vals})
     return {"rows": rows, **stats}
@@ -376,30 +401,31 @@ def _sql_literal(v: Any) -> str:
 
 
 def write_csv(path: str, columns: List, rows: List[Dict[str, Any]],
-              null: str = "") -> None:
-    with open(path, "w", newline="", encoding="utf-8") as fh:
+              null: str = "", *, exclusive=False) -> None:
+    with open(path, "x" if exclusive else "w", newline="", encoding="utf-8") as fh:
         w = csv.writer(fh)
-        w.writerow([c.name for c in columns] + ["_page", "_state"])
+        w.writerow([c.name for c in columns] + ["_page", "_state", "_segment", "_offset"])
         for r in rows:
             w.writerow(["" if v is None else
                         (v if not isinstance(v, (dict, list)) else
                          json.dumps(v, ensure_ascii=False))
-                        for v in r["values"]] + [r["page"], r["state"]])
+                        for v in r["values"]] + [r["page"], r["state"], r.get("segment", 0), r.get("offset")])
 
 
 def write_sql(path: str, table: Table, columns: List,
-              rows: List[Dict[str, Any]]) -> None:
-    with open(path, "w", encoding="utf-8") as fh:
+              rows: List[Dict[str, Any]], *, exclusive=False) -> None:
+    with open(path, "x" if exclusive else "w", encoding="utf-8") as fh:
         for r in rows:
             vals = ", ".join(_sql_literal(v) for v in r["values"])
             fh.write("INSERT INTO %s VALUES (%s);\n" % (table.qname, vals))
 
 
-def write_json(path: str, columns: List, rows: List[Dict[str, Any]]) -> None:
+def write_json(path: str, columns: List, rows: List[Dict[str, Any]], *, exclusive=False) -> None:
     names = [c.name for c in columns]
-    with open(path, "w", encoding="utf-8") as fh:
+    with open(path, "x" if exclusive else "w", encoding="utf-8") as fh:
         json.dump([dict(zip(names, r["values"]),
-                        **{"_page": r["page"], "_state": r["state"]})
+                        **{"_page": r["page"], "_state": r["state"],
+                           "_segment": r.get("segment", 0), "_offset": r.get("offset")})
                    for r in rows], fh, ensure_ascii=False, indent=1,
                   default=str)
 
