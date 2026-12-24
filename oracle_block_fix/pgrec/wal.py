@@ -16,6 +16,8 @@ anyway for recovery use).
 """
 from __future__ import annotations
 
+import bz2
+import zlib
 import hashlib
 import re
 import os
@@ -119,6 +121,42 @@ class WalError(Exception):
     pass
 
 
+def segment_chunks(fh, path, chunk_size):
+    """Stream one archive member. Reject trailing bytes and truncated trailers."""
+    name = os.fspath(path)
+    if name.endswith(".gz"):
+        decoder = zlib.decompressobj(31)
+        gzip_stream = True
+    elif name.endswith(".bz2"):
+        decoder = bz2.BZ2Decompressor()
+        gzip_stream = False
+    else:
+        while True:
+            data = fh.read(chunk_size)
+            if not data:
+                return
+            yield data
+    buf = bytearray()
+    pending = b""
+    while not decoder.eof:
+        if not pending and (gzip_stream or decoder.needs_input):
+            pending = fh.read(65536)
+            if not pending:
+                raise WalError("truncated compressed WAL")
+        try:
+            buf.extend(decoder.decompress(pending, chunk_size-len(buf)))
+        except (OSError, EOFError, zlib.error) as exc:
+            raise WalError("corrupt compressed WAL") from exc
+        pending = decoder.unconsumed_tail if gzip_stream else b""
+        if len(buf) == chunk_size:
+            yield bytes(buf)
+            buf.clear()
+    if decoder.unused_data or fh.read(1):
+        raise WalError("trailing compressed WAL data")
+    if buf:
+        yield bytes(buf)
+
+
 class WalManifestError(WalError):
     def __init__(self, code, index=None):
         self.code = code
@@ -141,7 +179,7 @@ class WalRecord:
 
 class WalReader:
     """Stream WAL records from one segment file (24-char hex name, optional
-    .lz4 for archived segments with OS-level compression)."""
+    .gz or .bz2 for single-member compressed segments)."""
 
     def __init__(self, path: str):
         self.path = path
@@ -220,10 +258,7 @@ class WalReader:
             with open(path, "rb") as fh:
                 count = 0
                 segment_size = None
-                while True:
-                    page = fh.read(BLOCKSZ)
-                    if not page:
-                        break
+                for page in segment_chunks(fh, path, BLOCKSZ):
                     if len(page) != BLOCKSZ:
                         if strict:
                             raise WalError("truncated WAL page")
@@ -255,7 +290,10 @@ class WalReader:
                                 raise WalManifestError("wal_identity_mismatch", index)
                             if verify_filenames:
                                 try:
-                                    validate_segment_filename(path, timeline,
+                                    logical = os.fspath(path)
+                                    if logical.endswith((".gz", ".bz2")):
+                                        logical = os.path.splitext(logical)[0]
+                                    validate_segment_filename(logical, timeline,
                                                               segment_size, address)
                                 except ValueError as exc:
                                     raise WalError(str(exc)) from exc
@@ -358,7 +396,10 @@ class WalReader:
                 tot_len = struct.unpack_from("<I", data, pos)[0]
                 if tot_len < SIZEOF_XLOG_RECORD or \
                         tot_len > BLOCKSZ * 32:
-                    break                              # junk: next page
+                    if verify_records and tot_len:
+                        raise WalError("invalid or unsupported WAL record length %d at LSN %X"
+                                       % (tot_len, pageaddr + pos))
+                    break                              # padding or best-effort scan
                 end = pos + tot_len
                 if end > page_start + BLOCKSZ or end > len(data):
                     pending = bytearray(
