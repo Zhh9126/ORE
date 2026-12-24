@@ -423,6 +423,42 @@ class ClusteredTest(unittest.TestCase):
         self.assertIn("error",wrong[1])
         self.assertNotIn("values",wrong[1])
 
+    def test_zlob_export(self):
+        import contextlib, io, json, tempfile
+        from pathlib import Path
+        from cli.commands import CliRunner
+        from test_mysql_lob_checked import CheckedLobReaderTests
+        root, page, ref = CheckedLobReaderTests().shared()
+        leaf = bytearray(self.frame(slots=(127,), records=1, heap_top=166,
+                         descriptor=bytes([9,27,127,1]),stream=bytes([22,192])+b"key1AB"))
+        leaf[-35:-15] = ref
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp)/"mix.ibd"
+            def run(name):
+                dest = Path(tmp)/name
+                image = bytes(5120)+root+page+leaf
+                src.write_bytes(image)
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    code = CliRunner(["mysql-recover","recover",str(src),"PAGEZIP=1",
+                        "PAGESIZE=1024","INDEX_ID=1234","SPACE_ID=0","BLOB=1",
+                        "COLS=id:int4!,v:blob!","START_PAGE=7","LOB_DIR="+str(dest)]).run()
+                self.assertEqual(src.read_bytes(), image)
+                return code,buf.getvalue(),dest
+            rc,out,dest = run("good")
+            self.assertEqual(rc,0,out)
+            self.assertEqual(next(dest.glob("*.bin")).read_bytes(),b"ABonemiddleend")
+            self.assertNotEqual(run("good")[0],0)
+            struct.pack_into(">H",page,1010,65535)
+            rc,out,dest = run("bad")
+            self.assertNotEqual(rc,0,out)
+            row,stats = map(json.loads,out.splitlines())
+            lob = row["lobs"][0]
+            self.assertEqual([(p["offset"],(dest/p["file"]).read_bytes())
+                              for p in lob["exports"]],[(0,b"ABone"),(11,b"end")])
+            self.assertEqual(stats["zlob_retry"]["6"][0]["range"],[5,11])
+            self.assertFalse(list(dest.glob("*.bin")))
+
     def test_interval_cli(self):
         import contextlib, io, tempfile, json
         from pathlib import Path
