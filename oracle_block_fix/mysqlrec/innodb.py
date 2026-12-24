@@ -203,7 +203,10 @@ class Column:
             return (self.size + 7) // 8 if self.size else 1
         if self.kind == "year":
             return 1
-        if self.kind in ("enum", "set"):
+        if self.kind == "set":
+            count = len(self.enum_values)
+            return 8 if count > 32 else max(1, (count + 7) // 8)
+        if self.kind == "enum":
             return 2 if len(self.enum_values) > 255 else 1
         # temporal types with fractional seconds: base bytes + (fsp+1)//2.
         # The old code returned only the base (3/5/4) and let the fsp bytes
@@ -263,6 +266,7 @@ def parse_columns(spec: str) -> List[Column]:
     A trailing ``!`` marks a NOT NULL column.  Examples::
 
         id:int4!,name:varchar(20),amt:decimal(10,2),created:datetime
+        state:enum(Open,Closed),flags:set(A,B,C),key:binary(8),data:varbinary(256)
     """
     cols: List[Column] = []
     for part in _split_spec(spec):
@@ -278,7 +282,8 @@ def parse_columns(spec: str) -> List[Column]:
         else:
             name, typ = part, "varchar"
         name = name.strip()
-        typ = typ.strip().lower()
+        original = typ.strip()
+        typ = original.lower()
         size = 0
         sz_raw = ""
         if "(" in typ and typ.endswith(")"):
@@ -287,6 +292,30 @@ def parse_columns(spec: str) -> List[Column]:
                 size = int(sz_raw)
             except ValueError:
                 size = 0       # e.g. decimal(10,2) - handled below
+        # COLS uses a literal comma-separated domain, not SQL expressions.
+        # Keep label case intact and reject ambiguous declarations.
+        labels = []
+        if typ in ("enum", "set"):
+            if not sz_raw:
+                raise ValueError("ENUM/SET requires a member list")
+            labels = [v.strip() for v in original[:-1].split("(", 1)[1].split(",")]
+            if (len(labels) > (64 if typ == "set" else 65535)
+                    or len(set(labels)) != len(labels)
+                    or any(not v or any(c in v for c in "()'\"") for v in labels)):
+                raise ValueError("invalid ENUM/SET members, use unquoted labels")
+            size = 0
+        if typ == "bit":
+            if "(" not in original:
+                size = 1
+            if not 1 <= size <= 64:
+                raise ValueError("invalid BIT width")
+        binary = typ in ("binary", "varbinary")
+        if binary:
+            if typ == "binary" and "(" not in original:
+                size = 1
+            if not 1 <= size <= (255 if typ == "binary" else 65535):
+                raise ValueError("invalid binary width")
+            typ = "hex" if typ == "binary" else "varchar"
         # Common SQL spellings that are NOT canonical InnoDB kinds.  They
         # used to fall through to kind="hex" (fixed 4 bytes), which silently
         # shifted every following column: "amt:dec(10,2)" produced
@@ -348,7 +377,7 @@ def parse_columns(spec: str) -> List[Column]:
         if fsp:
             size = 0        # fixed_size computes from fsp, not from size
         cols.append(Column(name or "col%d" % (len(cols) + 1), kind, size,
-                           nullable, prec, scale_, 0, fsp))
+                           nullable, prec, scale_, 63 if binary else 0, fsp, labels))
     return cols
 
 
@@ -1181,8 +1210,18 @@ def _zip_scalar(col, value, text_codec):
     if col.kind in ("varchar", "char"):
         if col.size and len(value) > col.size:
             raise ValueError("text exceeds declared byte width")
+        if col.collation_id == 63:
+            return value.hex()
         codec = text_codec or col.charset
         return value.hex() if codec == "binary" else value.decode(codec, "strict")
+    if col.kind in ("enum", "set", "bit"):
+        code = int.from_bytes(value, "big")
+        if col.kind == "enum" and not 1 <= code <= len(col.enum_values):
+            raise ValueError("unknown ENUM ordinal")
+        if col.kind == "set" and code.bit_length() > len(col.enum_values):
+            raise ValueError("unknown SET member")
+        if col.kind == "bit" and col.size and code.bit_length() > col.size:
+            raise ValueError("BIT padding is nonzero")
     if col.kind == "decimal":
         return decode_decimal(value, col.precision, col.scale, strict=True)
     if col.kind == "date":

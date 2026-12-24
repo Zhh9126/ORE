@@ -76,7 +76,7 @@ class CheckedLobReaderTests(unittest.TestCase):
             with self.assertRaises(LobError):
                 read_lob_checked(Scanner({5:root,6:bad}),ref,4096,zip_space=9)
 
-    def shared(self):
+    def shared(self, chunks=(b"one", b"middle", b"end")):
         import zlib
         root = bytearray(1024)
         page = bytearray(1024)
@@ -87,7 +87,7 @@ class CheckedLobReaderTests(unittest.TestCase):
         struct.pack_into(">I",root,40,1)
         struct.pack_into(">IIHIH",root,88,3,5,136,5,268)
         struct.pack_into(">H",page,1014,3)
-        for i, value in enumerate((b"one",b"middle",b"end")):
+        for i, value in enumerate(chunks):
             data = zlib.compress(value)
             pos = 200+i*80
             off = 136+i*66
@@ -97,7 +97,7 @@ class CheckedLobReaderTests(unittest.TestCase):
             struct.pack_into(">H",page,1012-i*2,pos)
             struct.pack_into(">HH",page,pos+4,8+len(data),i)
             page[pos+8:pos+8+len(data)] = data
-        return root,page,struct.pack(">IIIQ",0,5,1,12)
+        return root,page,struct.pack(">IIIQ",0,5,1,sum(map(len, chunks)))
 
     def test_verified_fragment_copy(self):
         import hashlib
