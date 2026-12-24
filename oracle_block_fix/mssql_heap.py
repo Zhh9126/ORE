@@ -5,19 +5,83 @@ import hashlib
 import json
 import re
 import struct
+import math
+import uuid
+from datetime import date
 from collections import Counter
 
 PAGE = 8192
 HEADER = 96
 
 
+_WIDTHS = {"u8":1, "i16":2, "i32":4, "i64":8, "date":3, "uuid":16,
+           "uniqueidentifier":16, "real":4, "float64":8}
+
+
+def _value(kind, raw):
+    """Decode only explicitly declared physical types, never infer collation."""
+    if kind in ("i16", "i32", "i64", "u8"):
+        return int.from_bytes(raw, "little", signed=kind != "u8")
+    if kind in ("uniqueidentifier", "uuid"):
+        return str(uuid.UUID(bytes_le=bytes(raw)))
+    if kind in ("real", "float64"):
+        value = struct.unpack("<f" if kind == "real" else "<d", raw)[0]
+        if math.isfinite(value):
+            return value
+        return dict(hex=raw.hex(), warning="nonfinite_float")
+    if kind.startswith("decimal:"):
+        _, precision, scale = kind.split(":")
+        magnitude = int.from_bytes(raw[1:], "little")
+        if raw[0] not in (0, 1) or magnitude >= 10**int(precision):
+            return dict(hex=raw.hex(), warning="invalid_decimal")
+        scale = int(scale)
+        digits = str(magnitude).zfill(scale+1)
+        if scale:
+            digits = digits[:-scale]+"."+digits[-scale:]
+        return ("-" if raw[0] == 0 and magnitude else "") + digits
+    if kind == "date" or kind.startswith(("time:", "datetime2:")):
+        parts = []
+        if kind != "date":
+            scale = int(kind.split(":")[1])
+            width = 3 + (scale >= 3) + (scale >= 5)
+            seconds, frac = divmod(int.from_bytes(raw[:width], "little"), 10**scale)
+            if seconds >= 86400:
+                return dict(hex=raw.hex(), warning="invalid_time")
+            clock = f"{seconds//3600:02}:{seconds//60%60:02}:{seconds%60:02}"
+            parts.append(clock + (f".{frac:0{scale}d}" if scale else ""))
+        if not kind.startswith("time:"):
+            ordinal = int.from_bytes(raw[-3:], "little")+1
+            if ordinal > date.max.toordinal():
+                return dict(hex=raw.hex(), warning="invalid_date")
+            parts.insert(0, date.fromordinal(ordinal).isoformat())
+        return "T".join(parts)
+    if kind in ("utf8", "nvarchar") or kind.startswith("nchar:"):
+        try:
+            return raw.decode("utf-8" if kind == "utf8" else "utf-16-le")
+        except UnicodeDecodeError:
+            return dict(hex=raw.hex(), warning="invalid_utf8" if kind == "utf8" else "invalid_utf16")
+    return raw.hex()
+
+
 def layout(spec):
     fields = []
     for item in spec.split(","):
-        if item in ("var", "nvarchar"):
+        if item in ("var", "nvarchar", "utf8"):
             width = 0
-        elif item in ("i32", "i64"):
-            width = int(item[1:]) // 8
+        elif item in _WIDTHS:
+            width = _WIDTHS[item]
+        elif re.fullmatch(r"nchar:[1-9][0-9]{0,3}", item):
+            width = 2*int(item.split(":")[1])
+            if width > 8000:
+                raise ValueError("invalid_nchar_width")
+        elif re.fullmatch(r"(time|datetime2):[0-7]", item):
+            scale = int(item[-1])
+            width = 3 + (scale >= 3) + (scale >= 5) + 3*item.startswith("datetime2")
+        elif re.fullmatch(r"decimal:[0-9]{1,2}:[0-9]{1,2}", item):
+            precision, scale = map(int, item.split(":")[1:])
+            if not 0 <= scale <= precision <= 38 or not precision:
+                raise ValueError("invalid_decimal_layout")
+            width = 5 + 4*sum(precision > threshold for threshold in (9,19,28))
         elif re.fullmatch(r"raw:[1-9][0-9]{0,3}", item):
             width = int(item[4:])
         else:
@@ -52,8 +116,7 @@ def decode(data, fields, *, evidence=None):
                 continue
             raw = data[pos:pos+width]
             pos += width
-            value = int.from_bytes(raw, "little", signed=True) if kind in ("i32","i64") else raw.hex()
-            evidence[str(i+1)] = None if data[bitmap+i//8] & (1 << (i%8)) else value
+            evidence[str(i+1)] = None if data[bitmap+i//8] & (1 << (i%8)) else _value(kind, raw)
     ends = []
     if data[0] & 0x20:
         n = u16(data, cursor)
@@ -62,6 +125,31 @@ def decode(data, fields, *, evidence=None):
         cursor += 2
         ends = [u16(data, cursor + 2*i) for i in range(n)]
         cursor += 2*n
+        # A corrupt end offset compromises both adjoining values. A later
+        # pair of intact boundaries can still delimit an independent suffix.
+        if evidence is not None:
+            variables = [(i, kind) for i,(kind,w) in enumerate(fields) if not w]
+            suffix = {}
+            for j in range(n-1, -1, -1):
+                i, kind = variables[j]
+                start = ends[j-1] if j else cursor
+                end = ends[j]
+                null = bool(data[bitmap+i//8] & (1 << (i%8)))
+                if not cursor <= start <= end <= len(data) or (null and start != end):
+                    break
+                suffix[str(i+1)] = None if null else _value(kind, data[start:end])
+            if suffix and j > 0:
+                # Stop the forward walk at the first invalid interval. Never
+                # reuse bytes already claimed by an intact prefix.
+                prefix_end = cursor
+                for k in range(j):
+                    i = variables[k][0]
+                    null = bool(data[bitmap+i//8] & (1 << (i%8)))
+                    if not prefix_end <= ends[k] <= len(data) or (null and ends[k] != prefix_end):
+                        break
+                    prefix_end = ends[k]
+                if ends[j] >= prefix_end:
+                    evidence.update(suffix)
     pos = 4
     variable = 0
     values = []
@@ -81,17 +169,7 @@ def decode(data, fields, *, evidence=None):
                 raise ValueError("bad_variable_range")
             raw = data[cursor:end]
             cursor = end
-        if null:
-            values.append(None)
-        elif kind in ("i32", "i64"):
-            values.append(int.from_bytes(raw, "little", signed=True))
-        elif kind == "nvarchar":
-            try:
-                values.append(raw.decode("utf-16-le"))
-            except UnicodeDecodeError:
-                values.append(dict(hex=raw.hex(), warning="invalid_utf16"))
-        else:
-            values.append(raw.hex())
+        values.append(None if null else _value(kind, raw))
         if evidence is not None and not width:
             evidence[str(i+1)] = values[-1]
     return values, cursor
@@ -173,8 +251,8 @@ def main():
     parser.add_argument("file")
     parser.add_argument("pages", nargs="*", help="page number or half-open start:stop")
     parser.add_argument("--file-id", required=True, type=int)
-    parser.add_argument("--layout", required=True, help="physical order, e.g. i32,nvarchar,var,raw:8")
-    parser.add_argument("--strict",action="store_true",help="fail on invalid text as well as rejected rows")
+    parser.add_argument("--layout", required=True, help="physical order: u8,i16,i32,i64,date,time:S,datetime2:S,decimal:P:S,uuid,real,float64,nchar:N,nvarchar,utf8,var,raw:N")
+    parser.add_argument("--strict",action="store_true",help="fail on invalid values as well as rejected rows")
     parser.add_argument("--summary",action="store_true")
     parser.add_argument("--retry",help="retry failed or incomplete pages from previous JSONL")
     parser.add_argument("--mirror",action="append",default=[],help="same-snapshot MDF/NDF copy")
