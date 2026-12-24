@@ -460,6 +460,75 @@ class ClusteredTest(unittest.TestCase):
         self.assertEqual(scan("中".encode("gbk"),2,"gbk")["values"]["v"],"中")
         self.assertEqual(scan(b"\xff",1,"binary")["values"]["v"],"ff")
 
+    def test_manifest_external_cli(self):
+        import json, tempfile, contextlib, io, hashlib
+        from pathlib import Path
+        from cli.commands import CliRunner
+        leaf = bytearray(self.frame(slots=(127,), records=1, heap_top=166,
+                         descriptor=bytes([9,27,127,1]),stream=bytes([22,192])+b"key1AB"))
+        leaf[-35:-15] = struct.pack(">IIIQ",0,1,12,5)
+        def blob(data):
+            raw = bytearray(1024)
+            struct.pack_into(">I",raw,4,1)
+            struct.pack_into(">I",raw,12,0xffffffff)
+            raw[25] = 11
+            packed = zlib.compress(data)
+            raw[38:38+len(packed)] = packed
+            return raw
+        good = blob(b"hello")
+        other = blob(b"wrong")
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp)/"mix.ibd"
+            mf = Path(tmp)/"trusted.json"
+            def scan(entries, torn=False):
+                image = bytes(1024)+other+good+leaf+bytes(3072)+(bytes(1024) if torn else leaf)
+                src.write_bytes(image)
+                entry = dict(page=7, records=1, sha256=hashlib.sha256(leaf).hexdigest(),copies=[3])
+                mf.write_text(json.dumps(dict(index_id=1234,space_id=0,page_size=1024,
+                                               pages=[entry],lob_pages=entries)))
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    code = CliRunner(["mysql-recover","recover",str(src),"PAGEZIP=1",
+                        "PAGESIZE=1024","INDEX_ID=1234","SPACE_ID=0","BLOB=1",
+                        "COLS=id:int4!,v:blob!","LEAF_MANIFEST="+str(mf)]).run()
+                self.assertEqual(src.read_bytes(), image)
+                return code, buf.getvalue()
+            item = dict(page=1,sha256=hashlib.sha256(good).hexdigest())
+            for entries in ([item],[]):
+                rc, out = scan(entries)
+                self.assertNotEqual(rc,0,out)
+                row, stats = map(json.loads,out.splitlines())
+                self.assertNotIn("values",row)
+                self.assertIn("id",row["partial_values"])
+                self.assertEqual(stats["failed_lob_pages"],[1])
+            rc,out = scan([dict(item,copies=[2])],True)
+            self.assertEqual(rc,0,out)
+            row, stats = map(json.loads,out.splitlines())
+            self.assertEqual(row["values"]["v"],"ABhello")
+            self.assertEqual(row["source_page"],3)
+            self.assertEqual(row["lobs"][0]["pages"][0]["source_page"],2)
+            self.assertEqual(stats["lob_fallbacks"],1)
+            self.assertEqual(stats["leaf_fallbacks"],1)
+            self.assertEqual(stats["verified_lob_pages"],1)
+            for bad in ([item,item],[dict(item,copies=[3])],[dict(item,copies=[True])]):
+                self.assertNotEqual(scan(bad)[0],0)
+
+    def test_leaf_read_once(self):
+        import hashlib
+        from mysqlrec.innodb import InnodbScanner,parse_columns
+        frame = self.frame()
+        scanner = InnodbScanner.from_bytes(bytes(7168)+frame,1024)
+        calls = []
+        def page(n):
+            calls.append(n)
+            return frame if len(calls)==1 else bytes(1024)
+        scanner.page = page
+        mf = dict(index_id=1234,space_id=0,page_size=1024,
+                  pages=[dict(page=7,records=2,sha256=hashlib.sha256(frame).hexdigest())])
+        rows = list(scanner.iter_zip_evidence(1234,0,parse_columns("id:int4!,v:int2!"),manifest=mf))
+        self.assertEqual(calls,[7])
+        self.assertIn("values",rows[0])
+
     def test_manifest_cli(self):
         import json, tempfile, contextlib, io, hashlib
         from pathlib import Path
