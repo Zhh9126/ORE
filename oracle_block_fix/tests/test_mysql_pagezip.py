@@ -486,6 +486,70 @@ class ClusteredTest(unittest.TestCase):
         self.assertIn("error",wrong[1])
         self.assertNotIn("values",wrong[1])
 
+    def test_zlob_reconstruction_cli(self):
+        import contextlib, hashlib, io, json, tempfile
+        from pathlib import Path
+        from cli.commands import CliRunner
+        from test_mysql_lob_checked import CheckedLobReaderTests
+        def digest(data):
+            return hashlib.sha256(data).hexdigest()
+        def torn(data, offset):
+            copy = bytearray(data)
+            copy[offset] ^= 1
+            return bytes(copy)
+        for mode in ("sectors", "vote", "xor", "spans", "revision", "size", "wrong_hash"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
+                root, page, ref = CheckedLobReaderTests().shared()
+                leaf = bytearray(self.frame(slots=(127,),records=1,heap_top=166,
+                    descriptor=bytes([9,27,127,1]),stream=bytes([22,192])+b"key1AB"))
+                leaf[-35:-15] = ref
+                pages = [bytes(1024)]*5 + [root, torn(page,290), leaf]
+                target = dict(page=6, sha256=digest(page))
+                if mode in ("sectors","wrong_hash"):
+                    pages.append(torn(page,800))
+                    target.update(copies=[8])
+                    if mode == "wrong_hash":
+                        target["sha256"] = "0"*64
+                elif mode == "vote":
+                    pages.extend([torn(page,292), torn(page,294)])
+                    target.update(copies=[8,9])
+                elif mode == "xor":
+                    pages.append(bytes(a^b for a,b in zip(root,page)))
+                    target.update(xor_pages=[5,8])
+                elif mode == "spans":
+                    pages.append(bytes(17)+page[200:400]+bytes(807))
+                    target.update(spans=[[6,0,200],[8,17,200],[6,400,624]])
+                else:
+                    pages[6] = page
+                    struct.pack_into(">I",root,264 if mode=="revision" else 256,0)
+                manifest = dict(page_size=1024,space_id=0,index_id=1234,
+                    pages=[dict(page=7,records=1,sha256=digest(leaf))],
+                    lob_pages=[dict(page=5,sha256=digest(root)),target])
+                src, mf, dest = (Path(tmp)/name for name in ("db.ibd","mf.json","out"))
+                image = b"".join(pages)
+                src.write_bytes(image)
+                mf.write_text(json.dumps(manifest))
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    rc = CliRunner(["mysql-recover","recover",str(src),"PAGEZIP=1",
+                        "PAGESIZE=1024","INDEX_ID=1234","SPACE_ID=0","BLOB=1",
+                        "COLS=id:int4!,v:blob!","LEAF_MANIFEST="+str(mf),"LOB_DIR="+str(dest)]).run()
+                self.assertEqual(src.read_bytes(),image)
+                row, stats = map(json.loads,buf.getvalue().splitlines())
+                lob = row["lobs"][0]
+                if mode in ("revision","size","wrong_hash"):
+                    self.assertNotEqual(rc,0)
+                    self.assertFalse(list(dest.glob("*.bin")))
+                    if mode != "wrong_hash":
+                        self.assertEqual([(p["offset"],(dest/p["file"]).read_bytes())
+                            for p in lob["exports"]],[(0,b"ABone"),(11,b"end")])
+                        self.assertEqual(stats["zlob_retry"]["5"][0]["range"],[5,11])
+                else:
+                    self.assertEqual(rc,0)
+                    self.assertEqual(lob["pages"][1]["repair"]["method"],mode)
+                    self.assertEqual(next(dest.glob("*.bin")).read_bytes(),b"ABonemiddleend")
+                    self.assertEqual(stats["verified_lob_pages"],2)
+
     def test_zlob_export(self):
         import contextlib, io, json, tempfile
         from pathlib import Path
