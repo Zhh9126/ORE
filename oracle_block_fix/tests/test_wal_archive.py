@@ -204,6 +204,64 @@ class ArchiveTests(unittest.TestCase):
         self.assertEqual(report["selected_formats"],{"bzip2":1,"raw":1})
         self.assertIn("invalid_compression",[a["status"] for a in report["segments"][0]["attempts"]])
 
+    def test_salvage_inputs_cli(self):
+        import gzip, json, subprocess, sys
+        first, second = self.hashes
+        raw = (self.secondary/first).read_bytes()
+        tail = (self.secondary/second).read_bytes()
+        (self.secondary/first).unlink()
+        block = 8192
+        spec = self.primary/"scan.json"
+        pages = [hashlib.sha256(raw[i:i+block]).hexdigest() for i in range(0,SIZE,block)]
+        spec.write_text(json.dumps(dict(start=0,stop=2*SIZE,system_id=42,
+            segment_size=SIZE,timeline=1,hashes=self.hashes,page_hashes={first:pages})))
+        def run(dest, *roots):
+            result = subprocess.run([sys.executable,"-m","pgrec.wal_archive",str(spec),
+                *map(str,roots),"--recover-dir",str(dest)],
+                cwd=Path(__file__).resolve().parents[1], capture_output=True)
+            return result.returncode,json.loads(result.stdout)
+        for mode in ("partial","resume","shuffle","drift","island"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as d:
+                root = Path(d)
+                out = root/"out"
+                if mode == "partial":
+                    (root/(first+".partial.gz")).write_bytes(gzip.compress(raw[:block]))
+                    (root/first).write_bytes(bytes(block)+raw[block:])
+                elif mode == "resume":
+                    (root/first).write_bytes(raw[:block]+bytes(block)+raw[2*block:])
+                    rc,report = run(root/"prior", root, self.secondary)
+                    self.assertEqual(rc,1)
+                    (root/first).write_bytes(bytes(block)+raw[block:2*block])
+                elif mode == "shuffle":
+                    (root/first).write_bytes(raw[block:]+raw[:block])
+                elif mode == "drift":
+                    (root/first).write_bytes(raw[:block]+b"torn!"+raw[block:])
+                else:
+                    (root/first).write_bytes(raw[:block])
+                before = {p:p.read_bytes() for p in root.iterdir() if p.is_file()}
+                rc, report = run(out,root,self.secondary,*([root/"prior"] if mode=="resume" else []))
+                for p, image in before.items():
+                    self.assertEqual(p.read_bytes(),image)
+                if mode == "island":
+                    self.assertEqual(rc,1)
+                    self.assertFalse((out/second).exists())
+                    self.assertEqual((out/(second+".0.part")).read_bytes(),tail)
+                    self.assertEqual(report["page_retry_ranges"],[dict(start=block,stop=SIZE)])
+                    (root/first).write_bytes(raw)
+                    rc, resumed = run(root/"resumed",root,out)
+                    self.assertEqual(rc,0,resumed)
+                    self.assertEqual((root/"resumed"/second).read_bytes(),tail)
+                    broken = out/(second+".0.part")
+                    broken.write_bytes(tail[:-1]+b"X")
+                    rc, rejected = run(root/"rejected",root,out)
+                    self.assertEqual(rc,1,rejected)
+                    self.assertFalse((root/"rejected"/second).exists())
+                else:
+                    self.assertEqual(rc,0)
+                    self.assertEqual(report["records"],2)
+                    self.assertEqual((out/first).read_bytes(),raw)
+                    self.assertEqual((out/second).read_bytes(),tail)
+
     def test_recover_cli(self):
         import json, lzma, subprocess, sys, gzip
         first, second = self.hashes
