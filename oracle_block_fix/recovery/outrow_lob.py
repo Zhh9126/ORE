@@ -321,7 +321,37 @@ class LobResolver:
                     raise ValueError("invalid child list")
                 active.add(key)
                 for child in node["children"]:
-                    visit(child)
+                    if not isinstance(child, dict):
+                        visit(child)
+                        continue
+                    # A bounded edge can describe an unavailable subtree.
+                    target = child.get("node")
+                    span = child.get("length")
+                    begin = len(output)
+                    if (not isinstance(target, str) or type(span) is not int
+                            or span <= 0 or begin + span > size
+                            or type(child.get("offset", begin)) is not int
+                            or child.get("offset", begin) != begin):
+                        raise ValueError("invalid subtree extent")
+                    if target not in nodes:
+                        visits += 1
+                        if visits > 4096:
+                            raise ValueError("index traversal limit")
+                        trace.append(dict(node=target, parent=key, offset=begin,
+                                          length=span, gap="missing_index_subtree"))
+                        output.extend(bytes(span))
+                    else:
+                        visit(target)
+                        if len(output) != begin + span:
+                            raise ValueError("subtree extent mismatch")
+                        if "sha256" in child:
+                            if not valid_digest(child["sha256"]):
+                                raise ValueError("invalid subtree digest")
+                            if any(
+                                    "gap" in p and p["offset"] >= begin for p in trace):
+                                continue  # never hash placeholders
+                            if hashlib.sha256(output[begin:]).hexdigest() != child["sha256"]:
+                                raise ValueError("subtree digest mismatch")
                 active.remove(key)
                 return
             if not valid_digest(node["sha256"]):
