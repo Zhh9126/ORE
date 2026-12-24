@@ -43,6 +43,7 @@ from __future__ import annotations
 
 import datetime
 import hashlib
+import math
 import re
 import struct
 from typing import Any, Dict, List, Optional, Sequence
@@ -582,7 +583,8 @@ class InnodbScanner:
         return result
     def iter_zip_evidence(self, index_id, space_id, cols, pk_count=1,
                           include_deleted=False, resolve_external=False, *,
-                          start_page=0, stop_page=None, stats=None):
+                          start_page=0, stop_page=None, stats=None,
+                          manifest=None, text_codec=None):
         """Yield JSON-ready evidence for a complete single-space compressed file."""
         if (not 0 < index_id < 2**64 or not 0 <= space_id < 2**32
                 or self.page_size not in (1024, 2048, 4096, 8192)
@@ -590,7 +592,24 @@ class InnodbScanner:
                 or len(set(c.name for c in cols)) != len(cols)):
             raise ValueError("invalid Page-Zip identity, layout or physical size")
         total = self.num_pages + int(bool(len(self.data) % self.page_size))
-        stop = total if stop_page is None else stop_page
+        expected = {}
+        if manifest is not None:
+            if (not isinstance(manifest, dict) or any(type(manifest.get(k)) is not int
+                    or manifest[k] != v for k,v in (("index_id",index_id),("space_id",space_id),
+                                                    ("page_size",self.page_size)))
+                    or not isinstance(manifest.get("pages"), list) or not manifest["pages"]):
+                raise ValueError("manifest identity or page list invalid")
+            for entry in manifest["pages"]:
+                if (not isinstance(entry, dict) or type(entry.get("page")) is not int
+                        or not 0 <= entry["page"] < 2**32 or entry["page"] in expected
+                        or type(entry.get("records")) is not int or not 0 <= entry["records"] <= 8192
+                        or not isinstance(entry.get("sha256"), str)
+                        or not re.fullmatch("[0-9a-f]{64}", entry["sha256"])):
+                    raise ValueError("invalid or duplicate manifest page")
+                expected[entry["page"]] = entry
+        stop = (max(total, max(expected, default=-1)+1) if stop_page is None else stop_page)
+        if expected:
+            total = max(total, max(expected)+1)
         if type(start_page) is not int or type(stop) is not int or not 0 <= start_page < stop <= total:
             raise ValueError("invalid physical page interval")
         if stats is None:
@@ -598,9 +617,25 @@ class InnodbScanner:
         stats.clear()
         stats.update(start=start_page, stop=stop, total=total, scanned=0, matched=0,
                      skipped_deleted=0, failed_ranges=[], next_page=stop if stop < total else None)
-        for n in range(start_page, min(stop, self.num_pages)):
+        numbers = range(start_page, min(stop, self.num_pages))
+        if expected:
+            numbers = sorted(n for n in expected if start_page <= n < stop)
+            stats.update(expected_pages=len(numbers), verified_pages=0)
+        for n in numbers:
             stats["scanned"] += 1
             pg = self.page(n)
+            if expected:
+                error = None
+                if len(pg) != self.page_size:
+                    error = "missing_or_short_leaf"
+                elif hashlib.sha256(pg).hexdigest() != expected[n]["sha256"]:
+                    error = "leaf_digest_mismatch"
+                elif (pg[24:26] != bytes([69,191]) or pg[64:66] != bytes(2)
+                      or int.from_bytes(pg[66:74], "big") != index_id):
+                    error = "unexpected_leaf_header"
+                if error:
+                    yield dict(page=n, error=error)
+                    continue
             if pg[24:26] != b"\x45\xbf" or int.from_bytes(pg[66:74], "big") != index_id:
                 continue
             if pg[64:66] != bytes(2):
@@ -618,6 +653,12 @@ class InnodbScanner:
             except InnoDBError as exc:
                 yield dict(base, error=str(exc))
                 continue
+            if expected:
+                if len(result["records"]) != expected[n]["records"]:
+                    yield dict(base, error="leaf_record_count_mismatch",
+                               actual=len(result["records"]), expected=expected[n]["records"])
+                    continue
+                stats["verified_pages"] += 1
             desc = result["frame"]["field_descriptor"]
             for rec in result["records"]:
                 if rec["deleted"] and not include_deleted:
@@ -627,11 +668,11 @@ class InnodbScanner:
                            trx_id=rec["trx_id"], roll_ptr=rec["roll_ptr"].hex(),
                            raw_hex=rec["raw"].hex(), candidate=True)
                 try:
-                    row["values"] = _zip_values(rec, desc, cols, pk_count)
+                    row["values"] = _zip_values(rec, desc, cols, pk_count, text_codec)
                 except (ValueError, IndexError, OverflowError, struct.error, InnoDBError) as exc:
                     row["error"] = str(exc)
                 yield row
-        if stop > self.num_pages:
+        if not expected and stop > self.num_pages:
             stats["scanned"] += 1
             yield dict(page=self.num_pages, error="partial_physical_page",
                        bytes=len(self.data) % self.page_size)
@@ -1006,7 +1047,7 @@ yields parsed rows lazily so callers can write them out incrementally instead of
 # ---------------------------------------------------------------------------
 # module level helpers (usable on a single page carved out of a raw image)
 # ---------------------------------------------------------------------------
-def _zip_values(rec, desc, cols, pk_count):
+def _zip_values(rec, desc, cols, pk_count, text_codec=None):
     """Expand coalesced fixed fields, enforcing boundaries on both sides of TRX."""
     result = {}
     idx = pos = 0
@@ -1040,7 +1081,15 @@ def _zip_values(rec, desc, cols, pk_count):
                 if "value" not in item:
                     raise ValueError(item.get("error", "external field requires BLOB=1"))
                 value = item["value"]
-            result[col.name] = decode_value(col, value)
+            if col.kind in ("varchar", "char"):
+                if col.size and len(value) > col.size:
+                    raise ValueError("text exceeds declared byte width: " + col.name)
+                codec = text_codec or col.charset
+                result[col.name] = value.hex() if codec == "binary" else value.decode(codec, "strict")
+            else:
+                result[col.name] = decode_value(col, value)
+                if isinstance(result[col.name], float) and not math.isfinite(result[col.name]):
+                    raise ValueError("nonfinite value: " + col.name)
             pos += width
             if pos == end:
                 break

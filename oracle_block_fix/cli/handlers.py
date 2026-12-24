@@ -2189,10 +2189,10 @@ def cmd_myrecover(args) -> int:
                       ("COLS", "PK", "PAGESIZE", "DB", "TABLE", "OUT", "FORMAT",
                        "DICTDIR", "SDIDIR", "INCLUDE_DELETED", "RECOVER_DELETED",
                        "RECOVER_CORRUPT", "BLOB", "INDEX_ID", "ROWS_PER_TXN",
-                       "CHARSET", "VERSION", "STRUCT", "PAGEZIP", "SPACE_ID", "START_PAGE", "STOP_PAGE"))
+                       "CHARSET", "VERSION", "STRUCT", "PAGEZIP", "SPACE_ID", "START_PAGE", "STOP_PAGE", "LEAF_MANIFEST"))
     try:
         ps = int(kw.get("PAGESIZE", "0") or 0)
-        if ("START_PAGE" in kw or "STOP_PAGE" in kw) and "PAGEZIP" not in kw:
+        if ("START_PAGE" in kw or "STOP_PAGE" in kw or "LEAF_MANIFEST" in kw) and "PAGEZIP" not in kw:
             raise ValueError("page intervals require PAGEZIP=1")
         if "PAGEZIP" in kw:
             import mmap
@@ -2201,6 +2201,16 @@ def cmd_myrecover(args) -> int:
                     or not all(kw.get(k) for k in ("PAGESIZE", "COLS", "INDEX_ID", "SPACE_ID"))):
                 print("Error: PAGEZIP=1 requires recover with PAGESIZE COLS INDEX_ID SPACE_ID and stdout")
                 return C.EXIT_ARG
+            codec = kw.get("CHARSET", "utf-8").lower()
+            codec = {"utf8mb4":"utf-8", "utf8":"utf-8"}.get(codec, codec)
+            if codec not in ("utf-8","gbk","gb18030","latin1","ascii","binary"):
+                raise ValueError("unsupported Page-Zip charset")
+            manifest = None
+            if "LEAF_MANIFEST" in kw:
+                with open(kw["LEAF_MANIFEST"], encoding="utf-8") as mf:
+                    manifest = json.load(mf)
+                if not isinstance(manifest, dict):
+                    raise ValueError("invalid leaf manifest")
             good = bad = 0
             stats = {}
             with open(path, "rb") as fh, mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ) as image:
@@ -2209,7 +2219,8 @@ def cmd_myrecover(args) -> int:
                         int(kw["INDEX_ID"]), int(kw["SPACE_ID"]), parse_columns(kw["COLS"]),
                         int(kw.get("PK", "1")), kw.get("RECOVER_DELETED") == "1",
                         kw.get("BLOB") == "1", start_page=int(kw.get("START_PAGE", 0)),
-                        stop_page=int(kw["STOP_PAGE"]) if "STOP_PAGE" in kw else None, stats=stats):
+                        stop_page=int(kw["STOP_PAGE"]) if "STOP_PAGE" in kw else None, stats=stats,
+                        manifest=manifest, text_codec=codec):
                     print(json.dumps(item, default=lambda x: x.hex() if isinstance(x, bytes) else str(x)))
                     if "error" in item:
                         bad += 1

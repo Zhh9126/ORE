@@ -339,3 +339,46 @@ class ClusteredTest(unittest.TestCase):
             self.assertNotEqual(rc,0)
             self.assertEqual(json.loads(out.splitlines()[-1])["failed_ranges"],[[0,7],[8,9]])
             self.assertNotEqual(scan("STOP_PAGE=10")[0],0)
+
+    def test_strict_text(self):
+        from mysqlrec.innodb import InnodbScanner, parse_columns
+        def scan(value, width, codec):
+            frame = self.frame(slots=(127,),records=1,heap_top=144+len(value),
+                descriptor=bytes([9,27,0,1]),stream=bytes([len(value),0,128,0,0,7])+value)
+            scanner = InnodbScanner.from_bytes(bytes(7168)+frame,1024)
+            return next(scanner.iter_zip_evidence(1234,0,
+                parse_columns(f"id:int4!,v:varchar({width})"),text_codec=codec))
+        self.assertIn("error",scan(b"abc",1,"utf-8"))
+        self.assertIn("error",scan(b"\xff",1,"utf-8"))
+        self.assertEqual(scan("中".encode("gbk"),2,"gbk")["values"]["v"],"中")
+        self.assertEqual(scan(b"\xff",1,"binary")["values"]["v"],"ff")
+
+    def test_manifest_cli(self):
+        import json, tempfile, contextlib, io, hashlib
+        from pathlib import Path
+        from cli.commands import CliRunner
+        with tempfile.TemporaryDirectory() as folder:
+            src = Path(folder)/"data.ibd"
+            mf = Path(folder)/"leaves.json"
+            frame = self.frame()
+            src.write_bytes(bytes(7168)+frame)
+            entry = dict(page=7, records=2, sha256=hashlib.sha256(frame).hexdigest())
+            def run(entries):
+                mf.write_text(json.dumps(dict(index_id=1234,space_id=0,page_size=1024,pages=entries)))
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    code = CliRunner(["mysql-recover","recover",str(src),"PAGEZIP=1",
+                        "PAGESIZE=1024","INDEX_ID=1234","SPACE_ID=0","COLS=id:int4!,v:int2!",
+                        "LEAF_MANIFEST="+str(mf)]).run()
+                return code,buf.getvalue()
+            code,out = run([entry])
+            self.assertEqual(code,0,out)
+            self.assertEqual(json.loads(out.splitlines()[-1])["verified_pages"],1)
+            self.assertNotEqual(run([entry,entry])[0],0)
+            for change,reason in [({"page":9},"missing_or_short_leaf"),
+                    ({"records":1},"leaf_record_count_mismatch"),
+                    ({"sha256":"0"*64},"leaf_digest_mismatch")]:
+                code,out = run([dict(entry,**change)])
+                self.assertNotEqual(code,0)
+                self.assertEqual(json.loads(out.splitlines()[0])["error"],reason)
+                self.assertNotIn('"values"',out)
