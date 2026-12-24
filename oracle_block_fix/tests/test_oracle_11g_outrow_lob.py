@@ -441,6 +441,58 @@ class FragmentTest(unittest.TestCase):
         row = mine(bytes(block), columns=2, lob_resolver=resolver)["rows"][1]
         self.assertEqual(row["lobs"]["1"]["pieces"][0]["stored_hex"], "78797a")
 
+    def test_pair_cli(self):
+        import json, tempfile, subprocess, sys, zlib, hashlib
+        from pathlib import Path
+        from test_heap_mine import page
+        plain = b"compressed"*100
+        packed = zlib.compress(plain)
+        head = self.secure_page(packed[:8],3)
+        head[100] = 16
+        block = page()
+        data = bytes([44,0,2,len(self.locator)])+self.locator+bytes([255])
+        block[8006:8006+len(data)] = data
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d)/"probe.dbf"
+            image = bytes(block)+bytes(8192)+self.secure_page(packed[8:],2)+head
+            path.write_bytes(image)
+            run = subprocess.run([sys.executable,"-m","core.heap_mine",str(path),"0",
+                "--columns","2","--lob","--strict","--summary"],capture_output=True,
+                cwd=Path(__file__).resolve().parents[1])
+            self.assertEqual(run.returncode,2,run.stderr)
+            report, stats = map(json.loads,run.stdout.splitlines())
+            lob = report["rows"][1]["lobs"]["1"]
+            self.assertFalse(lob["ordered"])
+            self.assertNotIn("hex",lob)
+            stream = lob["stream_candidates"][0]
+            self.assertEqual(stream["rdbas"],[0x800003,0x800002])
+            self.assertEqual(stream["sha256"],hashlib.sha256(plain).hexdigest())
+            self.assertEqual(stats["summary"]["secure_stream_candidates"],1)
+            self.assertEqual(path.read_bytes(),image)
+
+    def test_cross_file_split_and_conflicts(self):
+        import zlib, hashlib
+        comp = zlib.compressobj(wbits=10)
+        packed = comp.compress(b"sample")+comp.flush()
+        def recover(a,b,duplicate=False):
+            head = self.secure_page(a)
+            for off in (4,72):
+                struct.pack_into("<I",head,off,0xc00002)
+            tails = [self.secure_page(b)]
+            if duplicate:
+                tails.append(self.secure_page(b,3))
+            return LobResolver(_FakeIO([head]),forensic=True,files={2:_FakeIO(tails)},
+                secure_maps={hashlib.sha256(self.locator).hexdigest():{}}).fragments(self.locator)
+        out = recover(packed[:1],packed[1:])
+        self.assertEqual(out["status"],"unresolved")
+        self.assertEqual(out["stream_candidates"][0]["hex"],b"sample".hex())
+        self.assertIn("map rejected",out["error"])
+        self.assertEqual(recover(packed,b"x")["pieces"][0]["inflated_hex"],b"sample".hex())
+        self.assertNotIn("stream_candidates",recover(packed[:5],packed[5:]+b"x"))
+        conflict = recover(packed[:5],packed[5:],True)
+        self.assertEqual(conflict["ambiguous_heads"],[0xc00002])
+        self.assertNotIn("stream_candidates",conflict)
+
     def test_secure_unordered(self):
         import zlib
         a = self.secure_page(b"abc")
