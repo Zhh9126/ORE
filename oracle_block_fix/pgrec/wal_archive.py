@@ -4,6 +4,8 @@ Each root may contain raw segments or single-member .gz, .bz2 or .xz archives.
 With --recover-dir, optional page_hashes maps a bare name to a list of
 SHA-256 strings for successive 8192-byte uncompressed pages. Page runs
 are zero-based and stop-exclusive. Only a verified chain gets WAL names.
+With page hashes the roots may also contain NAME.partial[.gz|.xz|.bz2]
+or prior NAME.PAGE.part outputs. source_offset is in decompressed bytes.
 Manifest keys are bare segment names and SHA-256 covers uncompressed bytes.
 A root contributes at most one copy per segment. retry_ranges uses half-open
 byte LSN intervals clipped to the request. Verification reads whole segments.
@@ -17,7 +19,7 @@ import stat
 import tempfile
 from pathlib import Path
 
-from .wal import BLOCKSZ, WalReader, WalError, segment_chunks
+from .wal import XLOG_PAGE_MAGIC_V, BLOCKSZ, WalReader, WalError, segment_chunks
 
 
 def lsn(value):
@@ -72,13 +74,65 @@ def _extend(intervals, pos, size):
         intervals.append(dict(start=pos, stop=pos + size))
 
 
-def _assemble(entry, stage, size, digest, hashes):
+_MAGIC = re.compile(b"(?=(?:" + b"|".join(re.escape(m.to_bytes(2, "little"))
+                                        for m in XLOG_PAGE_MAGIC_V) + b"))")
+
+
+def _page_candidates(stream, path, size, base, start):
+    """Yield logical page, uncompressed source offset and bytes for hash checks."""
+    previous = b""
+    for i, chunk in enumerate(segment_chunks(stream, path, BLOCKSZ)):
+        # Allow one extra page of drift, never decompress an unbounded archive.
+        if i > size // BLOCKSZ:
+            break
+        if len(chunk) == BLOCKSZ and start+i < size // BLOCKSZ:
+            yield start+i, i*BLOCKSZ, chunk
+        window = previous + chunk
+        origin = i*BLOCKSZ-len(previous)
+        # Scan each complete window once. A header suggests a destination only.
+        for match in _MAGIC.finditer(window):
+            pos = match.start()
+            if pos+BLOCKSZ > len(window):
+                break
+            physical = origin+pos
+            if previous and pos == 0:
+                continue
+            address = int.from_bytes(window[pos+8:pos+16], "little") - base
+            if (0 <= address < size and address % BLOCKSZ == 0
+                    and address != start*BLOCKSZ+physical):
+                yield address//BLOCKSZ, physical, window[pos:pos+BLOCKSZ]
+        previous = chunk
+
+
+def _fragment_inputs(roots, name, count, cache):
+    """Index prior recovery outputs once per root without following links."""
+    for root in roots:
+        if root not in cache:
+            found = cache[root] = {}
+            try:
+                with os.scandir(root) as files:
+                    for f in files:
+                        m = re.fullmatch(r"([A-F0-9]{24})\.(0|[1-9][0-9]{0,5})\.part", f.name)
+                        if m and int(m[2]) < count:
+                            found.setdefault(m[1], []).append((int(m[2]), f.path))
+            except OSError:
+                pass
+        for start, path in sorted(cache[root].get(name, [])):
+            yield dict(path=path, status="candidate", format="part", start_page=start)
+        for suffix in ("", ".gz", ".bz2", ".xz"):
+            path = root / (name + ".partial" + suffix)
+            if path.is_file() and not path.is_symlink():
+                yield dict(path=str(path), status="candidate", format="partial")
+
+
+def _assemble(entry, stage, size, digest, hashes, base):
     """Only individually authenticated full pages can enter the scratch image."""
     count = size // BLOCKSZ
     if (not isinstance(hashes, list) or len(hashes) != count or
             not all(isinstance(h, str) and re.fullmatch("[0-9a-fA-F]{64}", h) for h in hashes)):
         raise ValueError("invalid_page_hashes")
     sources = [None] * count
+    offsets = [None] * count
     target = stage / entry["name"]
     left = count
     with target.open("xb") as out:
@@ -93,14 +147,17 @@ def _assemble(entry, stage, size, digest, hashes):
                 with path.open("rb") as f:
                     if not os.path.samestat(before, os.fstat(f.fileno())):
                         continue
-                    for i, page in enumerate(segment_chunks(f, path, BLOCKSZ)):
-                        if i >= count or len(page) != BLOCKSZ:
+                    for i, physical, page in _page_candidates(
+                            f, path, size, base, attempt.get("start_page", 0)):
+                        if sources[i] is not None or hashlib.sha256(page).hexdigest() != hashes[i].lower():
+                            continue
+                        out.seek(i * BLOCKSZ)
+                        out.write(page)
+                        sources[i] = str(path)
+                        offsets[i] = physical
+                        left -= 1
+                        if not left:
                             break
-                        if sources[i] is None and hashlib.sha256(page).hexdigest() == hashes[i].lower():
-                            out.seek(i * BLOCKSZ)
-                            out.write(page)
-                            sources[i] = str(path)
-                            left -= 1
             except WalError:
                 # Pages already authenticated do not depend on the archive trailer.
                 continue
@@ -108,8 +165,11 @@ def _assemble(entry, stage, size, digest, hashes):
                 break
     runs = entry["page_runs"] = []
     for i, source in enumerate(sources):
-        if not runs or runs[-1]["source"] != source:
+        if (not runs or runs[-1]["source"] != source
+                or (source and offsets[i] != offsets[i-1]+BLOCKSZ)):
             runs.append(dict(start=i, stop=i, source=source))
+            if source:
+                runs[-1]["source_offset"] = offsets[i]
         runs[-1]["stop"] += 1
     if left:
         entry["error"] = "missing_verified_pages"
@@ -125,7 +185,7 @@ def _publish(report, stage, output, size, hashes):
     output.mkdir(mode=0o700)
     for entry in report["segments"]:
         name = entry["name"]
-        if report["verified"]:
+        if report["verified"] or (entry["selected"] and "page_runs" not in entry):
             path = Path(entry["selected"])
             dest = output / name
             if entry["format"] == "rebuilt":
@@ -140,7 +200,13 @@ def _publish(report, stage, output, size, hashes):
                 path = tmp
             if check_copy(path, size, hashes[name].lower()) != "match":
                 raise WalError("export digest mismatch")
-            entry["output"] = str(dest)
+            if report["verified"]:
+                entry["output"] = str(dest)
+            else:
+                # An intact segment separated by a gap is evidence only.
+                fragment = output / (name + ".0.part")
+                os.link(path, fragment)
+                entry["fragment_output"] = str(fragment)
         elif "page_runs" in entry:
             entry["selected"] = None
             with (stage/name).open("rb") as src:
@@ -188,6 +254,7 @@ def inspect_archive(roots, *, start, stop, timeline, segment_size, system_id, ha
         report.update(min_copies=min_copies, under_replicated=[],
                       roots=[dict(path=str(root), counts={}) for root in roots])
     report.update(retry_ranges=[], selected_formats={})
+    fragment_cache = {}
     paths, expected = [], []
     for pos in range(first, limit, size):
         name = f"{timeline:08X}{pos >> 32:08X}{(pos % 2**32) // size:08X}"
@@ -223,19 +290,51 @@ def inspect_archive(roots, *, start, stop, timeline, segment_size, system_id, ha
                     break
         if (entry["selected"] is None and "error" not in entry
                 and page_hashes is not None and name in page_hashes):
-            rebuilt = _assemble(entry, _stage, size, digest.lower(), page_hashes[name])
+            entry["attempts"].extend(_fragment_inputs(roots, name, size//BLOCKSZ, fragment_cache))
+            rebuilt = _assemble(entry, _stage, size, digest.lower(), page_hashes[name], pos)
             if entry.get("error") == "missing_verified_pages":
                 for run in entry["page_runs"]:
                     if run["source"] is None:
                         _extend(report.setdefault("missing_page_ranges", []),
                                 pos + run["start"]*BLOCKSZ,
                                 (run["stop"]-run["start"])*BLOCKSZ)
+                        left = max(begin, pos+run["start"]*BLOCKSZ)
+                        right = min(end, pos+run["stop"]*BLOCKSZ)
+                        if left < right:
+                            _extend(report.setdefault("page_retry_ranges", []), left, right-left)
             if rebuilt:
                 entry.update(selected=str(rebuilt), format="rebuilt")
                 paths.append(str(rebuilt))
                 expected.append(digest.lower())
                 formats = report["selected_formats"]
                 formats["rebuilt"] = formats.get("rebuilt", 0)+1
+        elif entry["selected"] is None and "error" not in entry and _stage is not None:
+            # A full isolated run can be reused with just the segment hash.
+            # It is not an additional replica for min_copies accounting.
+            for root in roots:
+                prior = root / (name + ".0.part")
+                status = check_copy(prior, size, digest.lower())
+                if status == "missing":
+                    continue
+                entry["attempts"].append(dict(path=str(prior), status=status, format="part"))
+                if status != "match":
+                    continue
+                target = _stage / name
+                with prior.open("rb") as src, target.open("xb") as dst:
+                    for chunk in segment_chunks(src, prior, 65536):
+                        if dst.tell()+len(chunk) > size:
+                            raise WalError("prior fragment grew during recovery")
+                        dst.write(chunk)
+                if check_copy(target, size, digest.lower()) != "match":
+                    raise WalError("prior fragment changed during recovery")
+                entry.update(selected=str(target), format="rebuilt",
+                             page_runs=[dict(start=0, stop=size//BLOCKSZ,
+                                             source=str(prior), source_offset=0)])
+                paths.append(str(target))
+                expected.append(digest.lower())
+                formats = report["selected_formats"]
+                formats["rebuilt"] = formats.get("rebuilt", 0)+1
+                break
         if audit:
             entry["copies"] = len(matched_roots)
         if entry["selected"] is None:
