@@ -14,12 +14,59 @@ PAGE = 8192
 HEADER = 96
 
 
-_WIDTHS = {"u8":1, "i16":2, "i32":4, "i64":8, "date":3, "uuid":16,
+_CODECS = {"cp936", "cp950", "cp932", "cp949", "cp1252", "utf8"}
+_WIDTHS = {"datetime":8, "smalldatetime":4, "smallmoney":4,
+           "u8":1, "i16":2, "i32":4, "i64":8, "date":3, "uuid":16,
            "uniqueidentifier":16, "real":4, "float64":8}
 
 
 def _value(kind, raw):
     """Decode only explicitly declared physical types, never infer collation."""
+    if kind == "smallmoney":
+        amount = int.from_bytes(raw, "little", signed=True)
+        units, fraction = divmod(abs(amount), 10000)
+        return ("-" if amount < 0 else "") + f"{units}.{fraction:04d}"
+    if kind in ("datetime", "smalldatetime"):
+        if kind == "datetime":
+            days, ticks = struct.unpack("<iI", raw)
+            if ticks >= 86400*300:
+                return dict(hex=raw.hex(), warning="invalid_datetime")
+            # SQL Server displays 1/300-second ticks rounded to milliseconds.
+            seconds, remainder = divmod(ticks, 300)
+            suffix = ".%03d" % ((remainder*10+1)//3)
+        else:
+            days, minutes = struct.unpack("<HH", raw)
+            if minutes >= 1440:
+                return dict(hex=raw.hex(), warning="invalid_smalldatetime")
+            seconds, suffix = minutes*60, ""
+        ordinal = date(1900,1,1).toordinal()+days
+        if not date(1753,1,1).toordinal() <= ordinal <= date.max.toordinal():
+            return dict(hex=raw.hex(), warning="invalid_datetime")
+        return (date.fromordinal(ordinal).isoformat() +
+                f"T{seconds//3600:02}:{seconds//60%60:02}:{seconds%60:02}" + suffix)
+    if kind.startswith("datetimeoffset:"):
+        # The datetime2 payload is UTC. Shift whole minutes only so that
+        # scale 7 never passes through Python's microsecond representation.
+        offset = int.from_bytes(raw[-2:], "little", signed=True)
+        scale = int(kind[-1])
+        ticks = int.from_bytes(raw[:-5], "little")
+        day_ticks = 86400 * 10**scale
+        ordinal = int.from_bytes(raw[-5:-2], "little")+1
+        if abs(offset) > 840 or ticks >= day_ticks or ordinal > date.max.toordinal():
+            return dict(hex=raw.hex(), warning="invalid_datetimeoffset")
+        delta, local = divmod(ticks + offset*60*10**scale, day_ticks)
+        if not 1 <= ordinal+delta <= date.max.toordinal():
+            return dict(hex=raw.hex(), warning="invalid_datetimeoffset")
+        clock = _value("time:"+kind[-1], local.to_bytes(len(raw)-5, "little"))
+        return (date.fromordinal(ordinal+delta).isoformat() + "T" + clock
+                + ("-" if offset < 0 else "+")
+                + f"{abs(offset)//60:02}:{abs(offset)%60:02}")
+    if kind.startswith(("char:", "varchar:")):
+        codec = kind.rsplit(":",1)[1]
+        try:
+            return raw.decode(codec, "strict")
+        except UnicodeDecodeError:
+            return dict(hex=raw.hex(), warning="invalid_"+codec)
     if kind in ("i16", "i32", "i64", "u8"):
         return int.from_bytes(raw, "little", signed=kind != "u8")
     if kind in ("uniqueidentifier", "uuid"):
@@ -68,15 +115,22 @@ def layout(spec):
     for item in spec.split(","):
         if item in ("var", "nvarchar", "utf8"):
             width = 0
+        elif re.fullmatch(r"(char:[1-9][0-9]{0,3}|varchar):[a-z0-9]+", item):
+            if item.rsplit(":",1)[1] not in _CODECS:
+                raise ValueError("unsupported_code_page")
+            width = int(item.split(":")[1]) if item.startswith("char:") else 0
+            if width > 8000:
+                raise ValueError("invalid_char_width")
         elif item in _WIDTHS:
             width = _WIDTHS[item]
         elif re.fullmatch(r"nchar:[1-9][0-9]{0,3}", item):
             width = 2*int(item.split(":")[1])
             if width > 8000:
                 raise ValueError("invalid_nchar_width")
-        elif re.fullmatch(r"(time|datetime2):[0-7]", item):
+        elif re.fullmatch(r"(time|datetime2|datetimeoffset):[0-7]", item):
             scale = int(item[-1])
-            width = 3 + (scale >= 3) + (scale >= 5) + 3*item.startswith("datetime2")
+            width = 3 + (scale >= 3) + (scale >= 5)
+            width += {"time":0, "datetime2":3, "datetimeoffset":5}[item.split(":")[0]]
         elif re.fullmatch(r"decimal:[0-9]{1,2}:[0-9]{1,2}", item):
             precision, scale = map(int, item.split(":")[1:])
             if not 0 <= scale <= precision <= 38 or not precision:
@@ -251,7 +305,7 @@ def main():
     parser.add_argument("file")
     parser.add_argument("pages", nargs="*", help="page number or half-open start:stop")
     parser.add_argument("--file-id", required=True, type=int)
-    parser.add_argument("--layout", required=True, help="physical order: u8,i16,i32,i64,date,time:S,datetime2:S,decimal:P:S,uuid,real,float64,nchar:N,nvarchar,utf8,var,raw:N")
+    parser.add_argument("--layout", required=True, help="physical order: u8,i16,i32,i64,date,datetime,smalldatetime,time:S,datetime2:S,datetimeoffset:S,smallmoney,char:N:CODEC,varchar:CODEC (CODEC: cp936/cp950/cp932/cp949/cp1252/utf8),decimal:P:S,uuid,real,float64,nchar:N,nvarchar,utf8,var,raw:N")
     parser.add_argument("--strict",action="store_true",help="fail on invalid values as well as rejected rows")
     parser.add_argument("--summary",action="store_true")
     parser.add_argument("--retry",help="retry failed or incomplete pages from previous JSONL")
