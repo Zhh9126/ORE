@@ -142,7 +142,7 @@ def read_first_blob(scanner, first_page: int, real_size: int,
 # ZLOB (compressed LOB): zlib stream across pages
 # ---------------------------------------------------------------------------
 def read_zblob(scanner, first_page: int, real_size: int,
-               page_size: int) -> Optional[bytes]:
+               page_size: int, *, expected_space=None) -> Optional[bytes]:
     out = bytearray()
     page = first_page
     seen = set()
@@ -155,10 +155,28 @@ def read_zblob(scanner, first_page: int, real_size: int,
         t = _page_type(pg)
         if t not in (PT_ZBLOB, PT_ZBLOB2, PT_ZLOB_FIRST, PT_ZLOB_DATA):
             break
+        if expected_space is not None:
+            expected = PT_ZBLOB if page == first_page else PT_ZBLOB2
+            if (t != expected or struct.unpack_from(">I", pg, 4)[0] != page
+                    or struct.unpack_from(">I", pg, 34)[0] != expected_space):
+                raise LobError("wrong ZBLOB page identity")
         # ZBLOB pages carry payload from offset 38; prev/next at 8:16
         payload = pg[38:]
         try:
-            out += dec.decompress(payload)
+            out += dec.decompress(payload, real_size + 1 - len(out) if real_size else 0)
+            if expected_space is not None:
+                if len(out) > real_size:
+                    raise LobError("ZBLOB exceeds reference length")
+                terminal = struct.unpack_from(">I", pg, 12)[0] == UINT32_MAX
+                if dec.eof != terminal:
+                    raise LobError("ZBLOB stream and page chain disagree")
+                if terminal:
+                    break
+                continue_page = struct.unpack_from(">I", pg, 12)[0]
+                if not continue_page or continue_page in seen:
+                    raise LobError("cyclic or missing ZBLOB page")
+                page = continue_page
+                continue
         except zlib.error:
             break
         if real_size and len(out) >= real_size:
@@ -167,6 +185,10 @@ def read_zblob(scanner, first_page: int, real_size: int,
         if nxt == page or nxt == UINT32_MAX:
             break
         page = nxt
+    if expected_space is not None:
+        if not dec.eof or len(out) != real_size:
+            raise LobError("incomplete ZBLOB")
+        return bytes(out)
     try:
         out += dec.flush()
     except zlib.error as exc:
@@ -237,7 +259,7 @@ class _BoundedScanner:
 
 def read_lob_checked(scanner, ref: bytes, page_size: int = 16384,
                      max_pages: int = 4096,
-                     max_lob_bytes: int = 256 * 1024 * 1024) -> bytes:
+                     max_lob_bytes: int = 256 * 1024 * 1024, *, zip_space=None) -> bytes:
     """Fail-closed LOB read with explicit resource and completeness checks.
 
     The legacy readers remain available for compatibility. This entry point
@@ -246,7 +268,7 @@ def read_lob_checked(scanner, ref: bytes, page_size: int = 16384,
     checksum, transaction visibility, server-version compatibility or LOB
     ownership.
     """
-    if page_size not in (4096, 8192, 16384, 32768, 65536):
+    if page_size not in (4096, 8192, 16384, 32768, 65536) and not (zip_space is not None and page_size in (1024, 2048)):
         raise LobError("unsupported page size")
     if (not isinstance(max_pages, int) or isinstance(max_pages, bool)
             or max_pages <= 0):
@@ -261,6 +283,11 @@ def read_lob_checked(scanner, ref: bytes, page_size: int = 16384,
         raise LobError("invalid LOB root page")
     if real_size > max_lob_bytes:
         raise LobError("LOB length exceeds configured limit")
+    if zip_space is not None:
+        if _space != zip_space or _hdr not in (12, 38) or not real_size:
+            raise LobError("unsupported ZBLOB reference")
+        return read_zblob(_BoundedScanner(scanner, page_size, max_pages),
+                          page_no, real_size, page_size, expected_space=zip_space)
     if real_size == 0:
         return b""
     bounded = _BoundedScanner(scanner, page_size, max_pages)
