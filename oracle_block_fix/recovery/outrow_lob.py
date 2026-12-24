@@ -451,10 +451,32 @@ class LobResolver:
             if not isinstance(node, dict):
                 raise ValueError("invalid index node")
             if "children" in node:
-                if set(node) != {"children"} or not isinstance(node["children"], list) or not node["children"]:
+                if set(node) - {"children","relative"} or not isinstance(node["children"], list) or not node["children"]:
                     raise ValueError("invalid child list")
                 active.add(key)
-                children = node["children"]
+                base = len(output)
+                relative = node.get("relative", False)
+                if type(relative) is not bool:
+                    raise ValueError("invalid index origin")
+                children = []
+                # Each repetition is a separate bounded reference to the same
+                # verified chunk/subtree. Offsets advance by the logical span.
+                for edge in node["children"]:
+                    count = edge.get("repeat", 1) if isinstance(edge, dict) else 1
+                    if type(count) is not int or not 1 <= count <= 4096-len(children):
+                        raise ValueError("invalid repetition count")
+                    if not isinstance(edge, dict):
+                        children.append(edge)
+                        continue
+                    if type(edge.get("length")) is not int or edge["length"] <= 0:
+                        raise ValueError("invalid edge length")
+                    if type(edge.get("offset", 0)) is not int or edge.get("offset", 0) < 0:
+                        raise ValueError("invalid edge offset")
+                    for i in range(count):
+                        child = edge.copy()
+                        if "offset" in edge:
+                            child["offset"] += (base if relative else 0) + i*edge["length"]
+                        children.append(child)
                 # Only absolute, explicitly positioned siblings can be reordered.
                 positioned = all(isinstance(c, dict) and type(c.get("offset")) is int
                                  for c in children)
@@ -497,6 +519,13 @@ class LobResolver:
                                 continue  # never hash placeholders
                             if hashlib.sha256(output[begin:]).hexdigest() != child["sha256"]:
                                 raise ValueError("subtree digest mismatch")
+                # Only explicitly positioned children establish a sparse
+                # range. Sequential short lists remain ambiguous.
+                end = base + bound if bound is not None else size if key == spec["root"] else None
+                if positioned and end is not None and len(output) < end:
+                    trace.append(dict(node=key, offset=len(output), length=end-len(output),
+                                      gap="unmapped_index_range"))
+                    output.extend(bytes(end-len(output)))
                 active.remove(key)
                 return
             if not valid_digest(node["sha256"]):
@@ -589,11 +618,30 @@ class LobResolver:
                     sources.append(source)
                     packed.extend(data)
                     break
+            members = node.get("members", 1)
+            if type(members) is not int or not 1 <= members <= 256 or (codec == "raw" and members != 1):
+                raise ValueError("invalid compression member count")
+            sliced = "decoded_offset" in node or "decoded_length" in node
             if codec in ("zlib", "gzip"):
-                decoder = zlib.decompressobj(31 if codec == "gzip" else 15)
-                packed = decoder.decompress(packed, limit+1)
-                if not decoder.eof or decoder.unused_data:
-                    raise ValueError("incomplete or excess compressed data")
+                # Require the exact member count, including when extracting
+                # just one logical range from a shared compressed container.
+                ceiling = 16*1024*1024 if sliced else limit
+                decoded = bytearray()
+                for _ in range(members):
+                    decoder = zlib.decompressobj(31 if codec == "gzip" else 15)
+                    decoded.extend(decoder.decompress(packed, ceiling-len(decoded)+1))
+                    if not decoder.eof or len(decoded) > ceiling:
+                        raise ValueError("incomplete or excess compressed data")
+                    packed = decoder.unused_data
+                if packed:
+                    raise ValueError("unexpected trailing compressed data")
+                packed = decoded
+            if sliced:
+                start, length = node.get("decoded_offset", 0), node.get("decoded_length")
+                if (type(start) is not int or type(length) is not int or start < 0
+                        or not 0 < length <= limit or start+length > len(packed)):
+                    raise ValueError("invalid decoded range")
+                packed = packed[start:start+length]
             if not packed or hashlib.sha256(packed).hexdigest() != node["sha256"]:
                 raise ValueError("logical chunk digest mismatch")
             return bytes(packed), sources
