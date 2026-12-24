@@ -159,6 +159,54 @@ class HeapTest(unittest.TestCase):
             self.assertEqual(len(report["rows"]), 2)
             self.assertEqual(path.read_bytes(), original)
 
+    def test_legacy_heap_cli(self):
+        from datetime import date
+        day = (date(2024,2,29).toordinal()-1).to_bytes(3,"little")
+        ticks = (86399*10**7+1234567).to_bytes(5,"little")
+        for kind, raw, expected, variable in [
+            ("datetime", struct.pack("<iI",-1,2), "1899-12-31T00:00:00.007", False),
+            ("smalldatetime", struct.pack("<HH",1,1439), "1900-01-02T23:59:00", False),
+            ("datetimeoffset:7", ticks+day+struct.pack("<h",330),
+             "2024-03-01T05:29:59.1234567+05:30", False),
+            ("datetimeoffset:0", bytes(3)+day+struct.pack("<h",-30),
+             "2024-02-28T23:30:00-00:30", False),
+            ("smallmoney",struct.pack("<i",-2147483648),"-214748.3648",False),
+            ("char:5:cp936","数据 ".encode("gbk"),"数据 ",False),
+            ("varchar:cp1252",b"\x80","€",True),
+            ("varchar:cp936","恢复".encode("gbk"),"恢复",True),
+            ("datetime",struct.pack("<iI",0,25920000),None,False),
+            ("smalldatetime",struct.pack("<HH",0,1440),None,False),
+            ("datetimeoffset:0",bytes(6)+struct.pack("<h",-1),None,False),
+            ("varchar:cp936",b"\x81",None,True),
+        ]:
+            with self.subTest(kind=kind, raw=raw), tempfile.TemporaryDirectory() as tmp:
+                fixed = (b"" if variable else raw)+b"\x2a"
+                row = struct.pack("<BBH",48 if variable else 16,0,4+len(fixed))+fixed
+                row += struct.pack("<HB",2,0)
+                if variable:
+                    row += struct.pack("<HH",1,len(row)+4+len(raw))+raw
+                data = fixture()
+                for off in (100,150):
+                    data[off:off+len(row)] = row
+                image = bytes(PAGE)+data
+                src = Path(tmp)/"copy.mdf"
+                src.write_bytes(image)
+                run = subprocess.run([sys.executable,"-m","mssql_heap",str(src),"1",
+                    "--file-id","3","--layout",kind+",u8","--strict","--summary"],
+                    cwd=Path(__file__).resolve().parents[1],capture_output=True)
+                self.assertEqual(src.read_bytes(),image)
+                self.assertEqual(run.returncode,int(expected is None),run.stderr)
+                report, totals = map(json.loads,run.stdout.splitlines())
+                self.assertEqual(totals["summary"]["rows"],2)
+                for item in report["rows"]:
+                    value, tail = item["values"]
+                    self.assertEqual(tail,42)
+                    if expected is None:
+                        self.assertEqual(value["hex"],raw.hex())
+                        self.assertTrue(report["incomplete"])
+                    else:
+                        self.assertEqual(value,expected)
+
     def test_typed_cli(self):
         import datetime
         fields = "date,datetime2:7,time:3,decimal:38:7,uuid,nchar:3,u8,i16,real,float64,utf8"
