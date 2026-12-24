@@ -3845,6 +3845,26 @@ def cmd_dmrecover(args) -> int:
         print("Error: LAYOUT must be real|dmdul")
         return C.EXIT_ARG
     cols = _dm_cols(cols_spec)
+    salvage = getattr(args, "salvage", False)
+    size = getattr(args, "page_size", None)
+    if size and not salvage:
+        print("Error: --page-size requires --salvage")
+        return C.EXIT_ARG
+    if salvage:
+        if (not cols or auto or dict_file or fmt != "csv" or kw.get("OUT")
+                or kw.get("OUTPUT") or getattr(args, "out", "") not in ("", "dm_recovered")):
+            print("Error: --salvage requires COLS and emits JSON evidence on stdout only")
+            return C.EXIT_ARG
+        import json
+        try:
+            evidence = scan_file(path, cols, layout=layout, charset=charset,
+                                 salvage=True, page_size=size)
+            print(json.dumps(evidence, default=lambda x: {"hex": x.hex()}
+                             if isinstance(x, (bytes, bytearray)) else str(x)))
+        except (OSError, ValueError) as e:
+            print("Error: %s" % e)
+            return C.EXIT_IO
+        return 0
 
     if not cols and dict_file:
         try:
