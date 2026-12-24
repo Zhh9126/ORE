@@ -46,6 +46,17 @@ class CheckedLobReaderTests(unittest.TestCase):
         raw[900:900+len(packed)] = packed
         return raw, struct.pack(">IIIQ",9,5,1,6)
 
+    def test_window_and_ambiguity(self):
+        import zlib
+        root, ref = self.indexed()
+        compressor = zlib.compressobj(wbits=10)
+        packed = compressor.compress(b"sample") + compressor.flush()
+        root[900:914] = packed
+        self.assertEqual(read_lob_checked(Scanner({5:root}),ref,4096,zip_space=9), b"sample")
+        root[950:964] = zlib.compress(b"sample")
+        with self.assertRaisesRegex(LobError, "ambiguous"):
+            read_lob_checked(Scanner({5:root}),ref,4096,zip_space=9)
+
     def test_indexed(self):
         page, ref = self.indexed()
         self.assertEqual(read_lob_checked(Scanner({5:page}),ref,4096,zip_space=9), b"sample")
@@ -66,6 +77,21 @@ class CheckedLobReaderTests(unittest.TestCase):
         page[25] = 26
         page[49:49+n] = root[905:905+n]
         self.assertEqual(read_lob_checked(Scanner({5:root,6:page}),ref,4096,zip_space=9), b"sample")
+
+    def test_split_header(self):
+        root, ref = self.indexed()
+        data = bytearray(4096)
+        data[25] = 26
+        for off, value in ((4,6),(12,0xffffffff),(34,9),(39,13)):
+            struct.pack_into(">I",data,off,value)
+        data[49:62] = root[901:914]
+        root[901:914] = bytes(13)
+        struct.pack_into(">I",root,54,1)
+        struct.pack_into(">I",root,12,6)
+        trace = []
+        self.assertEqual(read_lob_checked(Scanner({5:root,6:data}),ref,4096,
+                                          zip_space=9,trace=trace), b"sample")
+        self.assertEqual([p["page"] for p in trace], [5,6])
 
     def test_zip_two_pages(self):
         import zlib
