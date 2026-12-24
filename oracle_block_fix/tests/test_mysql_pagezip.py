@@ -281,6 +281,40 @@ class ClusteredTest(unittest.TestCase):
             self.read(self.frame(slots=(126,), records=1, heap_top=142,
                 stream=b"", descriptor=bytes([1,27,1]), modification_log=b"\x02\x04more\0"))
 
+    def test_fragment_cli(self):
+        import contextlib, io, tempfile, json
+        from pathlib import Path
+        from cli.commands import CliRunner
+        from test_mysql_lob_checked import CheckedLobReaderTests
+        root, ref = CheckedLobReaderTests().indexed()
+        root = root[:1024]
+        struct.pack_into(">I",root,34,0)
+        struct.pack_into(">IH",root,184,6,0)
+        struct.pack_into(">I",root,54,0)
+        page = bytearray(1024)
+        page[25] = 27
+        struct.pack_into(">I",page,4,6)
+        struct.pack_into(">HH",page,1012,200,1)
+        struct.pack_into(">HH",page,204,22,0)
+        page[208:222] = root[900:914]
+        leaf = bytearray(self.frame(slots=(127,), records=1, heap_top=166,
+                         descriptor=bytes([9,27,127,1]),stream=bytes([22,192])+b"key1AB"))
+        leaf[-35:-15] = bytes(4)+ref[4:]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/"sample.ibd"
+            image = bytes(5120)+root+page+leaf
+            path.write_bytes(image)
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                code = CliRunner(["mysql-recover","recover",str(path),"PAGEZIP=1",
+                    "PAGESIZE=1024","INDEX_ID=1234","SPACE_ID=0","BLOB=1",
+                    "COLS=id:int4!,v:blob!"]).run()
+            self.assertEqual(code,0,buf.getvalue())
+            row = json.loads(buf.getvalue().splitlines()[0])
+            self.assertEqual(row["lobs"][0]["pages"][-1]["fragment"],0)
+            self.assertEqual(row["values"]["v"],"ABsample")
+            self.assertEqual(path.read_bytes(),image)
+
     def test_lob_cli_evidence(self):
         import contextlib, io, tempfile, json, hashlib
         from pathlib import Path
