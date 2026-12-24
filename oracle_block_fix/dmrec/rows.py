@@ -215,7 +215,7 @@ def _dm_number(raw: bytes) -> str:
 
 def _decode_columns(body: bytes, cols: List[dict], charset: str,
                     states: Optional[List[int]] = None,
-                    off0: Optional[int] = None):
+                    off0: Optional[int] = None, warnings=None):
     """Decode the columns of a row body.
 
     Returns ``(values, off, violations)``.  ``off`` is the offset behind
@@ -229,6 +229,14 @@ def _decode_columns(body: bytes, cols: List[dict], charset: str,
     n = len(body)
     if states is not None and len(states) < len(cols):
         states = None
+    def text_value(payload, index):
+        try:
+            return payload.decode(charset)
+        except UnicodeDecodeError:
+            if warnings is not None:
+                warnings.append(dict(column=index+1, error="invalid_text", hex=payload.hex()))
+            return payload.decode(charset, "replace")
+
     for ci, col in enumerate(cols):
         if states is not None and states[ci] == META_NULL:
             vals.append(None)               # NULL: no bytes stored
@@ -273,7 +281,7 @@ def _decode_columns(body: bytes, cols: List[dict], charset: str,
                 continue
             if off + ln > n:
                 return None, 0, viol + 1
-            vals.append(body[off:off + ln].decode(charset, "replace"))
+            vals.append(text_value(body[off:off + ln], ci))
             off += ln
         elif kind in ("varchar", "text"):
             marker = body[off]
@@ -291,11 +299,10 @@ def _decode_columns(body: bytes, cols: List[dict], charset: str,
                 used = 2
             if off + used + ln > n:
                 viol += 1
-                vals.append(body[off + used:n].decode(charset, "replace"))
+                vals.append(text_value(body[off + used:n], ci))
                 off = n
             else:
-                vals.append(body[off + used:off + used + ln]
-                            .decode(charset, "replace"))
+                vals.append(text_value(body[off + used:off + used + ln], ci))
                 off += used + ln
         elif kind.split("(")[0].strip().lower() in \
                 ("numeric", "decimal", "number", "dec"):
@@ -381,12 +388,13 @@ def decode_row_v2(body: bytes, cols: List[dict], charset: str = "gbk",
         raise DmRowError("row shorter than the metadata bitmap")
     if states is None:
         states = bitmap_states(body, meta, len(cols))
+    warnings = []
     vals, off, viol = _decode_columns(body, cols, charset, states,
-                                       meta if off0 is None else off0)
+                                       meta if off0 is None else off0, warnings)
     if vals is None:
         raise DmRowError("column layout does not fit the row")
     tail = body[off:]
-    return {"values": vals, "tail": tail.hex(), "tail_len": len(tail),
+    return {"values": vals, "warnings": warnings, "tail": tail.hex(), "tail_len": len(tail),
             "layout": {"meta_bytes": meta, "off": off, "viol": viol}}
 
 
@@ -465,14 +473,20 @@ def decode_row_real(body: bytes, cols: List[dict],
                 continue
             key = _score_layout(dec, order)
             if best is None or key < best[0]:
-                best = (key, dec, meta, off0)
+                best = (key, dec, meta, off0, order)
     if best is None:
         raise DmRowError("no column layout matches the trx tail")
-    key, dec, meta, off0 = best
+    key, dec, meta, off0, order = best
     if key[0] > max(1, len(cols) // 3):
         raise DmRowError("too many column violations (%d/%d) - layout "
                          "mismatch, row skipped" % (key[0], len(cols)))
     out = dict(dec)
+    # Score physical order, but expose values and diagnostics in caller order.
+    positions = {id(col): i for i,col in enumerate(order)}
+    out["values"] = [dec["values"][positions[id(col)]] for col in cols]
+    logical = {id(col): i for i,col in enumerate(cols,1)}
+    out["warnings"] = [dict(w, column=logical[id(order[w["column"]-1])])
+                       for w in dec.get("warnings", [])]
     out["layout"] = {"meta_bytes": meta, "off": dec["layout"]["off"],
                      "viol": key[0], "off0": off0}
     return out
