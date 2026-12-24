@@ -30,6 +30,43 @@ def reference(page_no, length):
 
 
 class CheckedLobReaderTests(unittest.TestCase):
+    def indexed(self):
+        import zlib
+        raw = bytearray(4096)
+        for off, value in [(4,5),(12,0xffffffff),(34,9),(40,1),(88,1)]:
+            struct.pack_into(">I", raw, off, value)
+        raw[25] = PT_ZLOB_FIRST
+        for off in (92,98):
+            struct.pack_into(">IH", raw, off, 5,136)
+        for off in (136,142):
+            struct.pack_into(">IH", raw, off, 0xffffffff,0)
+        packed = zlib.compress(b"sample")
+        struct.pack_into(">I", raw, 54, len(packed))
+        struct.pack_into(">IHIII",raw,184,5,65535,6,len(packed),1)
+        raw[900:900+len(packed)] = packed
+        return raw, struct.pack(">IIIQ",9,5,1,6)
+
+    def test_indexed(self):
+        page, ref = self.indexed()
+        self.assertEqual(read_lob_checked(Scanner({5:page}),ref,4096,zip_space=9), b"sample")
+        for pos in (4,34,40,88,92,98,142,188,190,900):
+            bad = bytearray(page)
+            bad[pos] ^= 1
+            with self.assertRaises(LobError):
+                read_lob_checked(Scanner({5:bad}),ref,4096,zip_space=9)
+
+    def test_indexed_continuation(self):
+        root, ref = self.indexed()
+        page = bytearray(4096)
+        n = struct.unpack_from(">I",root,54)[0]-5
+        struct.pack_into(">I",root,54,5)
+        struct.pack_into(">I",root,12,6)
+        for off, value in ((4,6),(12,0xffffffff),(34,9),(39,n)):
+            struct.pack_into(">I",page,off,value)
+        page[25] = 26
+        page[49:49+n] = root[905:905+n]
+        self.assertEqual(read_lob_checked(Scanner({5:root,6:page}),ref,4096,zip_space=9), b"sample")
+
     def test_zip_two_pages(self):
         import zlib
         payload = bytes(range(256))*6
