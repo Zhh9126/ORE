@@ -500,6 +500,47 @@ class StreamStopTest(unittest.TestCase):
             self.assertEqual(row["key"],"00010203-0405-0607-0809-0a0b0c0d0e0f")
             self.assertNotEqual(scan()[0],0)
 
+    def test_kes_fixed_cli(self):
+        import tempfile, contextlib, io, json
+        from pathlib import Path
+        from cli.commands import CliRunner
+        for kind, data, want in [
+            ("time",struct.pack("<q",86400000000),"24:00:00"),
+            ("timetz",struct.pack("<qi",1234567,-19800),"00:00:01.234567+05:30"),
+            ("timetz",struct.pack("<qi",0,12630),"00:00:00-03:30:30"),
+            ("oid",struct.pack("<I",4294967294),4294967294),
+            ("macaddr",bytes.fromhex("02030405aaff"),"02:03:04:05:aa:ff"),
+            ("tid",struct.pack("<HHH",1,2,3),"(65538,3)"),
+            ("interval",struct.pack("<qii",-1000001,4,-2),
+             "-2 mons +4 days -1000001 microseconds"),
+            ("time",struct.pack("<q",-1),None),
+            ("timetz",struct.pack("<qi",0,57600),None),
+            ("bool",b"\x02",None),
+        ]:
+            with self.subTest(kind=kind,data=data), tempfile.TemporaryDirectory() as d:
+                src,out = Path(d)/"42",Path(d)/"rows.json"
+                page = bytearray(self._page(20,1))
+                body = data+bytes(-len(data)%4)+struct.pack("<i",73)
+                raw = struct.pack("<IIIHHHHHBx",20,0,0,0,0,1,2,0,24)+body
+                pos = 8192-len(raw)
+                page[28:] = bytes(8192-28)
+                page[pos:] = raw
+                struct.pack_into("<H",page,14,pos)
+                struct.pack_into("<I",page,24,pos | 32768 | len(raw)<<17)
+                src.write_bytes(page)
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    rc = CliRunner(["kbrecover",str(src),"--cols",f"v:{kind},id:int4",
+                                    "--format","json","--out",str(out)]).run()
+                self.assertEqual(src.read_bytes(),page)
+                if want is None:
+                    self.assertNotEqual(rc,0)
+                    self.assertIn("raw_hex",buf.getvalue())
+                else:
+                    self.assertEqual(rc,0,buf.getvalue())
+                    row = json.loads(out.read_text())[0]
+                    self.assertEqual((row["v"],row["id"]),(want,73))
+
     def test_stop_keeps_partial_file(self):
         import tempfile
         d = tempfile.mkdtemp(prefix="pgstream_")

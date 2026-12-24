@@ -3095,10 +3095,10 @@ def _pg_columns_from_spec(spec: str, kes: bool = False):
             typlen = {"int2": 2, "int4": 4, "int8": 8, "float4": 4, "float8": 8,
                       "bool": 1, "date": 4, "time": 8, "timetz": 12, "timestamp": 8,
                       "timestamptz": 8, "char": 1, "name": 64, "uuid": 16,
-                      "oid": 4}.get(tname, -1)
+                      "oid": 4, "tid": 6, "interval": 16, "macaddr": 6}.get(tname, -1)
             align = {"bool": "c", "char": "c", "uuid": "c", "name": "c",
                      "int2": "s", "int8": "d", "float8": "d", "time": "d",
-                     "timetz": "d", "timestamp": "d", "timestamptz": "d"}.get(tname, "i")
+                     "tid": "s", "interval": "d", "timetz": "d", "timestamp": "d", "timestamptz": "d"}.get(tname, "i")
         cols.append(Column(cname.strip(), oid, typlen, len(cols) + 1,
                            typmod, align))
     return cols
