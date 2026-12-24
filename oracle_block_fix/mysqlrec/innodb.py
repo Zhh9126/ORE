@@ -573,8 +573,10 @@ class InnodbScanner:
             for record in result["records"]:
                 for field in record.get("external", []):
                     try:
+                        field["pages"] = []
                         tail = read_lob_checked(self, field["ref"], self.page_size,
-                                                max_lob_bytes=max_lob_bytes, zip_space=space)
+                                                max_lob_bytes=max_lob_bytes, zip_space=space,
+                                                trace=field["pages"])
                         field["value"] = field["prefix"] + tail
                         max_lob_bytes -= len(tail)
                     except LobError as exc:
@@ -667,8 +669,29 @@ class InnodbScanner:
                 row = dict(base, offset=rec["offset"], deleted=rec["deleted"],
                            trx_id=rec["trx_id"], roll_ptr=rec["roll_ptr"].hex(),
                            raw_hex=rec["raw"].hex(), candidate=True)
+                missing = {}
+                if resolve_external and rec["external"]:
+                    row["lobs"] = []
+                    for item in rec["external"]:
+                        info = dict(group=item["field_group"], pages=item["pages"],
+                                    ref_hex=item["ref"].hex(), prefix_hex=item["prefix"].hex())
+                        if "value" in item:
+                            info.update(length=len(item["value"]),
+                                        sha256=hashlib.sha256(item["value"]).hexdigest())
+                            counter = "lob_resolved"
+                        else:
+                            info["error"] = item["error"]
+                            counter = "lob_failed"
+                        stats[counter] = stats.get(counter, 0) + 1
+                        row["lobs"].append(info)
                 try:
-                    row["values"] = _zip_values(rec, desc, cols, pk_count, text_codec)
+                    values = _zip_values(rec, desc, cols, pk_count, text_codec,
+                                         missing if resolve_external else None)
+                    if missing:
+                        row.update(partial_values=values, missing_columns=missing,
+                                   error="unresolved external columns")
+                    else:
+                        row["values"] = values
                 except (ValueError, IndexError, OverflowError, struct.error, InnoDBError) as exc:
                     row["error"] = str(exc)
                 yield row
@@ -1047,7 +1070,7 @@ yields parsed rows lazily so callers can write them out incrementally instead of
 # ---------------------------------------------------------------------------
 # module level helpers (usable on a single page carved out of a raw image)
 # ---------------------------------------------------------------------------
-def _zip_values(rec, desc, cols, pk_count, text_codec=None):
+def _zip_values(rec, desc, cols, pk_count, text_codec=None, missing=None):
     """Expand coalesced fixed fields, enforcing boundaries on both sides of TRX."""
     result = {}
     idx = pos = 0
@@ -1079,6 +1102,10 @@ def _zip_values(rec, desc, cols, pk_count, text_codec=None):
             if j in external:
                 item = external[j]
                 if "value" not in item:
+                    if missing is not None and "error" in item:
+                        missing[col.name] = item["error"]
+                        pos = end
+                        break
                     raise ValueError(item.get("error", "external field requires BLOB=1"))
                 value = item["value"]
             if col.kind in ("varchar", "char"):
