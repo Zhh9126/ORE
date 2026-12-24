@@ -76,6 +76,63 @@ class CheckedLobReaderTests(unittest.TestCase):
             with self.assertRaises(LobError):
                 read_lob_checked(Scanner({5:root,6:bad}),ref,4096,zip_space=9)
 
+    def shared(self):
+        import zlib
+        root = bytearray(1024)
+        page = bytearray(1024)
+        for pg, num, kind in ((root,5,25),(page,6,27)):
+            pg[25] = kind
+            struct.pack_into(">I",pg,4,num)
+            struct.pack_into(">I",pg,12,0xffffffff)
+        struct.pack_into(">I",root,40,1)
+        struct.pack_into(">IIHIH",root,88,3,5,136,5,268)
+        struct.pack_into(">H",page,1014,3)
+        for i, value in enumerate((b"one",b"middle",b"end")):
+            data = zlib.compress(value)
+            pos = 200+i*80
+            off = 136+i*66
+            struct.pack_into(">IH",root,off,*((5,off-66) if i else (0xffffffff,0)))
+            struct.pack_into(">IH",root,off+6,*((5,off+66) if i<2 else (0xffffffff,0)))
+            struct.pack_into(">IHIII",root,off+48,6,i,len(value),len(data),1)
+            struct.pack_into(">H",page,1012-i*2,pos)
+            struct.pack_into(">HH",page,pos+4,8+len(data),i)
+            page[pos+8:pos+8+len(data)] = data
+        return root,page,struct.pack(">IIIQ",0,5,1,12)
+
+    def test_shared_budget(self):
+        root,page,ref = self.shared()
+        io = Scanner({5:root,6:page})
+        self.assertEqual(read_lob_checked(io,ref,1024,zip_space=0,max_pages=2),b"onemiddleend")
+        self.assertEqual(io.calls,[5,6])
+
+    def test_torn_slot_keeps_siblings(self):
+        from mysqlrec.lob import PartialZlobError
+        for damage in ("slot","missing","duplicate"):
+            root,page,ref = self.shared()
+            if damage == "slot":
+                page[287] ^= 1
+            elif damage == "missing":
+                struct.pack_into(">I",root,250,9)
+            else:
+                struct.pack_into(">H",root,254,0)
+            with self.assertRaises(PartialZlobError) as caught:
+                read_lob_checked(Scanner({5:root,6:page}),ref,1024,zip_space=0)
+            first,middle,last = caught.exception.pieces
+            self.assertIn("gap",middle)
+            if damage == "duplicate":
+                self.assertNotIn("hex",first)
+            else:
+                self.assertEqual(first["hex"],b"one".hex())
+            self.assertEqual(last["hex"],b"end".hex())
+            self.assertEqual(last["fragment_offset"],368)
+
+    def test_alias(self):
+        root,page,ref = self.shared()
+        struct.pack_into(">HH",page,1012,200,4)
+        struct.pack_into(">H",page,1006,200)
+        with self.assertRaises(LobError):
+            read_lob_checked(Scanner({5:root,6:page}),ref,1024,zip_space=0)
+
     def test_indexed(self):
         page, ref = self.indexed()
         self.assertEqual(read_lob_checked(Scanner({5:page}),ref,4096,zip_space=9), b"sample")
