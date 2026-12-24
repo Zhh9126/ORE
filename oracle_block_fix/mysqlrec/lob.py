@@ -142,14 +142,15 @@ def read_first_blob(scanner, first_page: int, real_size: int,
 # ZLOB (compressed LOB): zlib stream across pages
 # ---------------------------------------------------------------------------
 def read_zblob(scanner, first_page: int, real_size: int,
-               page_size: int, *, expected_space=None) -> Optional[bytes]:
+               page_size: int, *, expected_space=None, first_image=None) -> Optional[bytes]:
     out = bytearray()
     page = first_page
     seen = set()
     dec = zlib.decompressobj()
     while page and page != UINT32_MAX and page not in seen:
         seen.add(page)
-        pg = scanner.page(page)
+        pg = first_image if first_image is not None else scanner.page(page)
+        first_image = None
         if len(pg) < 40:
             break
         t = _page_type(pg)
@@ -257,6 +258,92 @@ class _BoundedScanner:
         return bytes(raw)
 
 
+def _indexed_zlob(reader, root, number, space, version, length):
+    """Current version only. Local index entries and nonfragment data pages."""
+    def word(page, off):
+        return struct.unpack_from(">I", page, off)[0]
+
+    def check(page, num, kind):
+        if (word(page, 4) != num or word(page, 34) != space or
+                _page_type(page) != kind or page[38] != 0):
+            raise LobError("ZLOB page identity mismatch")
+
+    check(root, number, PT_ZLOB_FIRST)
+    if not version or word(root, 40) != version:
+        raise LobError("unsupported ZLOB version")
+    count = word(root, 88)
+    if not 1 <= count <= (len(root)-136)//66:
+        raise LobError("invalid local ZLOB index size")
+    link = struct.unpack_from(">IH", root, 92)
+    prev = (UINT32_MAX, 0)
+    entries = []
+    seen = set()
+    for _ in range(count):
+        pg, off = link
+        if (pg != number or off < 136 or (off-136)%66 or off+66 > len(root)
+                or off in seen or struct.unpack_from(">IH", root, off) != prev):
+            raise LobError("invalid local ZLOB index link")
+        seen.add(off)
+        prev = link
+        link = struct.unpack_from(">IH", root, off+6)
+        start, frag, size, packed, revision = struct.unpack_from(">IHIII", root, off+48)
+        if (frag != 65535 or not 0 < size <= 131072 or not 0 < packed <= 262144
+                or not 0 < revision <= version):
+            raise LobError("unsupported ZLOB chunk or fragment")
+        entries.append((start, size, packed))
+    if (prev != struct.unpack_from(">IH", root, 98) or link[0] != UINT32_MAX
+            or sum(e[1] for e in entries) != length):
+        raise LobError("ZLOB index coverage mismatch")
+    output = bytearray()
+    visited = set()
+    for start, size, packed in entries:
+        num = start
+        chunks = bytearray()
+        root_len = 0
+        while num != UINT32_MAX:
+            if not num or num in visited:
+                raise LobError("ZLOB chain cycle")
+            visited.add(num)
+            if num == number:
+                root_len = word(root, 54)
+                if not 0 < root_len <= min(packed, len(root)-max(seen)-66):
+                    raise LobError("invalid ZLOB first payload size")
+                page = root
+            else:
+                page = reader.page(num)
+                check(page, num, PT_ZLOB_DATA)
+                n = word(page, 39)
+                if not 0 < n <= len(page)-49:
+                    raise LobError("invalid ZLOB data length")
+                chunks.extend(page[49:49+n])
+            if root_len + len(chunks) > packed:
+                raise LobError("excess ZLOB data")
+            num = word(page, 12)
+        if root_len + len(chunks) != packed:
+            raise LobError("short ZLOB stream")
+        # The reserved index/fragment area varies with page size. Accept
+        # only one exact zlib stream satisfying both independently stored lengths.
+        candidates = [0]
+        if root_len:
+            candidates = [i for i in range(max(seen)+66, len(root)-root_len+1)
+                          if root[i] == 120 and int.from_bytes(root[i:i+2], "big") % 31 == 0]
+        if len(candidates) > 16:
+            raise LobError("too many ZLOB stream candidates")
+        matches = []
+        for i in candidates:
+            dec = zlib.decompressobj()
+            try:
+                plain = dec.decompress(root[i:i+root_len] + chunks, size+1)
+            except zlib.error:
+                continue
+            if len(plain) == size and dec.eof and not dec.unused_data:
+                matches.append(plain)
+        if len(matches) != 1:
+            raise LobError("missing or ambiguous ZLOB stream")
+        output.extend(matches[0])
+    return bytes(output)
+
+
 def read_lob_checked(scanner, ref: bytes, page_size: int = 16384,
                      max_pages: int = 4096,
                      max_lob_bytes: int = 256 * 1024 * 1024, *, zip_space=None) -> bytes:
@@ -284,10 +371,16 @@ def read_lob_checked(scanner, ref: bytes, page_size: int = 16384,
     if real_size > max_lob_bytes:
         raise LobError("LOB length exceeds configured limit")
     if zip_space is not None:
-        if _space != zip_space or _hdr not in (12, 38) or not real_size:
+        if _space != zip_space or not real_size:
             raise LobError("unsupported ZBLOB reference")
-        return read_zblob(_BoundedScanner(scanner, page_size, max_pages),
-                          page_no, real_size, page_size, expected_space=zip_space)
+        bounded = _BoundedScanner(scanner, page_size, max_pages)
+        root = bounded.page(page_no)
+        if _page_type(root) == PT_ZLOB_FIRST:
+            return _indexed_zlob(bounded, root, page_no, _space, _hdr, real_size)
+        if _hdr not in (12, 38):
+            raise LobError("unsupported ZBLOB offset")
+        return read_zblob(bounded,
+                          page_no, real_size, page_size, expected_space=zip_space, first_image=root)
     if real_size == 0:
         return b""
     bounded = _BoundedScanner(scanner, page_size, max_pages)
