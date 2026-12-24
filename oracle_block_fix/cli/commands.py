@@ -635,6 +635,10 @@ class CliRunner:
         dr.add_argument("file")
         dr.add_argument("kwargs", nargs="*",
                         help="KEY=VALUE options (COLS/DICT/TABLE/AUTO/...)")
+        dr.add_argument("--salvage", action="store_true",
+                        help="DM candidate evidence on stdout only (requires COLS)")
+        dr.add_argument("--page-size", type=int, choices=(4096, 8192, 16384, 32768),
+                        help="known physical page size for --salvage")
         dr.add_argument("--cols", default="",
                         help="COLS=id:int4,name:varchar,salary:float8")
         dr.add_argument("--dict-file", default="",
