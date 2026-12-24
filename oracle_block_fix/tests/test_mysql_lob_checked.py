@@ -57,6 +57,25 @@ class CheckedLobReaderTests(unittest.TestCase):
         with self.assertRaisesRegex(LobError, "ambiguous"):
             read_lob_checked(Scanner({5:root}),ref,4096,zip_space=9)
 
+    def test_fragment_tail(self):
+        root, ref = self.indexed()
+        page = bytearray(4096)
+        page[25] = 27
+        for off,val in ((4,6),(34,9)):
+            struct.pack_into(">I",page,off,val)
+        struct.pack_into(">I",root,12,6)
+        struct.pack_into(">I",root,54,5)
+        struct.pack_into(">H",root,188,1)
+        struct.pack_into(">HHH",page,4082,200,0,2)
+        struct.pack_into(">HH",page,204,17,1)
+        page[208:217] = root[905:914]
+        self.assertEqual(read_lob_checked(Scanner({5:root,6:page}),ref,4096,zip_space=9),b"sample")
+        for off in (4082,4087,205,207,209):
+            bad = bytearray(page)
+            bad[off] ^= 2
+            with self.assertRaises(LobError):
+                read_lob_checked(Scanner({5:root,6:bad}),ref,4096,zip_space=9)
+
     def test_indexed(self):
         page, ref = self.indexed()
         self.assertEqual(read_lob_checked(Scanner({5:page}),ref,4096,zip_space=9), b"sample")

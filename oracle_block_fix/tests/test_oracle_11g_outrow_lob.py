@@ -333,6 +333,23 @@ class FragmentTest(unittest.TestCase):
         self.assertEqual(result["unique_chunks"], 2)
         self.assertEqual([p["offset"] for p in result["trace"]], [0,5,3005])
 
+    def test_index_extents(self):
+        import hashlib
+        resolver, spec, out = self.mapped()
+        edge = dict(node="branch", offset=5, length=6000,
+                    sha256=hashlib.sha256(out[5:]).hexdigest())
+        spec["nodes"]["root"]["children"][1] = edge
+        self.assertEqual(resolver.fragments(self.locator)["hex"],out.hex())
+        for field, bad in (("offset",4), ("length",5999), ("sha256","0"*64)):
+            old = edge[field]
+            edge[field] = bad
+            self.assertEqual(resolver.fragments(self.locator)["status"],"unresolved")
+            edge[field] = old
+        del spec["nodes"]["branch"]
+        result = resolver.fragments(self.locator)
+        self.assertEqual(result["chunks"], {"raw":b"start".hex()})
+        self.assertEqual(result["pieces"][1]["gap"],"missing_index_subtree")
+
     def test_sparse_map(self):
         resolver, spec, out = self.mapped()
         spec["nodes"]["raw"]["length"] = 5
@@ -369,6 +386,7 @@ class FragmentTest(unittest.TestCase):
         from pathlib import Path
         from test_heap_mine import page
         resolver, spec, out = self.mapped()
+        spec["nodes"]["root"]["children"][1] = dict(node="branch", offset=5, length=6000)
         spec["nodes"]["z"]["length"] = 3000
         resolver.io.blocks[2][128] ^= 1
         block = page()
