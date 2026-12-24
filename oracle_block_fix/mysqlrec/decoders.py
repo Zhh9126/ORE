@@ -290,6 +290,31 @@ def decode_json(raw: bytes, *, strict=False) -> Any:
             return "0x" + raw.hex()
 
 
+def _json_opaque(kind, data):
+    """Retain physical evidence even for vendor-specific opaque payloads."""
+    result = {"_mysql_type": kind, "_opaque": data.hex()}
+    try:
+        if kind == 246 and len(data) >= 2:
+            result["_decoded"] = decode_decimal(data[2:], data[0], data[1], strict=True)
+        elif kind in (7, 10, 11, 12) and len(data) == 8:
+            # Binary JSON uses signed little-endian packed time with a
+            # 24-bit microsecond suffix. No timezone conversion is implied.
+            packed = int.from_bytes(data, "little", signed=True)
+            if kind == 11:
+                raw = (packed + (TIMEF_INT_OFS << 24)).to_bytes(6, "big")
+                result["_decoded"] = decode_time2(raw, 6, strict=True)
+            else:
+                if kind == 10 and packed & ((1 << 41) - 1):
+                    return result
+                raw = (packed + (DATETIMEF_INT_OFS << 24)).to_bytes(8, "big")
+                stamp = decode_datetime2(raw, 6, strict=True)
+                result["_decoded"] = stamp[:10] if kind == 10 else stamp
+    except (OverflowError, ValueError):
+        # Preserve the existing raw-only representation for untrusted layouts.
+        pass
+    return result
+
+
 def _json_value(buf, tag, start, limit, depth):
     """Offsets are relative to the container body. Entries already carry the tag."""
     if depth > 100:
@@ -330,7 +355,7 @@ def _json_value(buf, tag, start, limit, depth):
         require(pos, length)
         data = buf[pos:pos+length]
         if tag == 15:
-            return {"_mysql_type": buf[start], "_opaque": data.hex()}, pos+length
+            return _json_opaque(buf[start], data), pos+length
         return data.decode("utf-8"), pos+length
     if tag not in (0, 1, 2, 3):
         raise ValueError("unknown binary JSON type")
