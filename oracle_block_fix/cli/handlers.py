@@ -3092,15 +3092,13 @@ def _pg_columns_from_spec(spec: str, kes: bool = False):
         if oid in KES_TYPE_PHYS:
             typlen, align = KES_TYPE_PHYS[oid]
         else:
-            typlen = {-2: -2, -1: -1, 1: 1, 2: 2, 4: 4, 8: 8}.get(
-                {"int2": 2, "int4": 4, "int8": 8, "float4": 4, "float8": 8,
-                 "bool": 1, "date": 4, "time": 8, "timetz": 12, "timestamp": 8,
-                 "timestamptz": 8, "char": 1, "name": 64, "uuid": 16,
-                 "oid": 4}.get(tname, -1), -1)
-            align = {"c": "c", "s": "s", "i": "i", "d": "d"}.get(
-                {"int2": "s", "int4": "i", "int8": "d", "float8": "d",
-                 "date": "i", "timestamp": "d", "name": "c"}.get(
-                     tname, "i"), "i")
+            typlen = {"int2": 2, "int4": 4, "int8": 8, "float4": 4, "float8": 8,
+                      "bool": 1, "date": 4, "time": 8, "timetz": 12, "timestamp": 8,
+                      "timestamptz": 8, "char": 1, "name": 64, "uuid": 16,
+                      "oid": 4}.get(tname, -1)
+            align = {"bool": "c", "char": "c", "uuid": "c", "name": "c",
+                     "int2": "s", "int8": "d", "float8": "d", "time": "d",
+                     "timetz": "d", "timestamp": "d", "timestamptz": "d"}.get(tname, "i")
         cols.append(Column(cname.strip(), oid, typlen, len(cols) + 1,
                            typmod, align))
     return cols
@@ -3194,16 +3192,10 @@ def cmd_pgrecover(args) -> int:
             if probe == "plaintext":
                 print("TDE           : %s declared in initdb.conf, but a page "
                       "probe decodes plaintext" % enc)
-                print("                -> encryption is NOT active on this "
-                      "cluster; recovering normally")
+                print("                -> readable heap samples found")
             elif not getattr(args, "force", False):
-                print("TDE           : %s - whole-cluster transparent "
-                      "encryption is ON (page probe: %s)" % (enc, probe))
-                print("                every data page is ciphertext; physical "
-                      "row recovery is NOT possible")
-                print("                (initdb --encrypt-algorithm). Use vendor "
-                      "export tools instead;")
-                print("                pass --force to attempt the scan anyway.")
+                print("No readable heap sample. Damage or encryption possible. "
+                      "Use --force for a manual scan.")
                 return C.EXIT_IO
     dbspec = str(getattr(args, "db", "") or "")
     dboid = 0
@@ -3227,7 +3219,7 @@ def cmd_pgrecover(args) -> int:
     deleted = str(getattr(args, "deleted", "1") or "1") in ("1", "yes", "true")
     # KES 的 date 是 8020（8B/align d），与 PG 的 1082（4B/align i）不同：
     # 显式 --cols 声明必须按目标引擎的类型规格解析，否则定长列全错位。
-    is_kb = bool(pgdata) and detect_kingbase(pgdata)
+    is_kb = getattr(args, "cmd", "") == "kbrecover" or (bool(pgdata) and detect_kingbase(pgdata))
     columns = _pg_columns_from_spec(spec, kes=is_kb)
     tab = None
     cat = None
@@ -3341,13 +3333,22 @@ def cmd_pgrecover(args) -> int:
                              "residual": res["residual"],
                              "rows_total": res["written"]})
         return C.EXIT_OK
+    if os.path.lexists(out):
+        print("Refusing to overwrite existing output: %s" % out)
+        return C.EXIT_IO
     res = decode_file(path, columns, include_deleted=deleted, toast_path=tf)
     print("pages=%(pages)d live=%(live)d deleted=%(dead)d residual=%(residual)d"
           % res)
+    import json
+    incomplete = bool(res["issues"] or res["bad_pages"])
+    for issue in res["issues"]:
+        print(json.dumps(issue, ensure_ascii=False))
+    if res["bad_pages"]:
+        print("bad_pages=%d" % res["bad_pages"])
     rows = res["rows"]
     from core.audit import record as _ar
     _ar(action="pgrecover", source="cli", user=_cli_user(), target=path,
-        ok=True, detail={"db": dboid or None, "table": table or None,
+        ok=not incomplete, detail={"db": dboid or None, "table": table or None,
                          "pgdata": pgdata or None,
                          "live": res["live"], "dead": res["dead"],
                          "residual": res["residual"],
@@ -3355,15 +3356,15 @@ def cmd_pgrecover(args) -> int:
     if fmt == "sql":
         qname = tab.qname if tab else "recovered_table"
         fake = type("T", (), {"qname": qname})()
-        write_sql(out, fake, columns, rows)
+        write_sql(out, fake, columns, rows, exclusive=True)
         print("written: %s" % out)
     elif fmt == "json":
-        write_json(out, columns, rows)
+        write_json(out, columns, rows, exclusive=True)
         print("written: %s" % out)
     else:
-        write_csv(out, columns, rows)
+        write_csv(out, columns, rows, exclusive=True)
         print("written: %s" % out)
-    return C.EXIT_OK
+    return C.EXIT_IO if incomplete else C.EXIT_OK
 
 
 def cmd_pgwal(args) -> int:
