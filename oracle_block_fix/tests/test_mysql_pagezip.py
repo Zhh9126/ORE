@@ -287,9 +287,10 @@ class ClusteredTest(unittest.TestCase):
         from cli.commands import CliRunner
         from test_mysql_lob_checked import CheckedLobReaderTests
 
-        def scan(value, external=False):
+        def scan(value, external=False, kind="json", chunks=None):
             if external:
-                root, page, ref = CheckedLobReaderTests().shared()
+                fixture = CheckedLobReaderTests()
+                root, page, ref = fixture.shared(chunks) if chunks else fixture.shared()
                 prefix = bytes(5120)+root+page
                 leaf = bytearray(self.frame(slots=(127,), records=1, heap_top=166,
                     descriptor=bytes([9,27,127,1]), stream=bytes([22,192])+b"key1"+value))
@@ -299,7 +300,7 @@ class ClusteredTest(unittest.TestCase):
                 prefix = bytes(7168)
                 leaf = self.frame(slots=(127,), records=1, heap_top=144+len(value),
                     descriptor=bytes([9,27,0,1]), stream=bytes([len(value),0,128,0,0,7])+value)
-                spec = "id:int4!,v:json"
+                spec = "id:int4!,v:" + kind
             with tempfile.TemporaryDirectory() as tmp:
                 src = Path(tmp)/"json.ibd"
                 src.write_bytes(prefix+leaf)
@@ -313,6 +314,33 @@ class ClusteredTest(unittest.TestCase):
                 self.assertEqual(summary["errors"],int(code != 0))
                 return code, row
 
+        with self.subTest(kind="varbinary"):
+            rc, row = scan(bytes.fromhex("ff0001"), kind="varbinary(3)")
+            self.assertEqual(rc, 0, row)
+            self.assertEqual(row["values"]["v"], "ff0001")
+        date = (((2024*13+2)<<22) + (29<<17)) << 24
+        clock = ((12<<12 | 34<<6 | 56)<<24) + 789
+        for tag, payload, expected in [
+                (246, bytes.fromhex("05027ff3e1"), "-12.30"),
+                (10, struct.pack("<q", date), "2024-02-29"),
+                (11, struct.pack("<q", -clock), "-12:34:56.000789"),
+                (12, struct.pack("<q", date+clock), "2024-02-29 12:34:56.000789"),
+                (7, struct.pack("<q", date+clock), "2024-02-29 12:34:56.000789")]:
+            with self.subTest(tag=tag):
+                opaque = bytes([15,tag,len(payload)])+payload
+                rc, row = scan(opaque)
+                self.assertEqual(rc, 0, row)
+                self.assertEqual(row["values"]["v"], {
+                    "_mysql_type":tag, "_opaque":payload.hex(), "_decoded":expected})
+                wrapped = bytes.fromhex("02 0100")+struct.pack("<H", 6+len(opaque))+bytes([15,7,0])+opaque[1:]
+                rc, row = scan(wrapped)
+                self.assertEqual(row["values"]["v"][0]["_decoded"], expected)
+
+        suffix = bytes([8]) + struct.pack("<q", date+clock)
+        rc, row = scan(bytes([15,12]), True, chunks=(suffix[:3], suffix[3:6], suffix[6:]))
+        self.assertEqual(rc, 0, row)
+        self.assertEqual(row["values"]["v"]["_decoded"], "2024-02-29 12:34:56.000789")
+        self.assertEqual(row["lobs"][0]["length"], 11)
         array = bytes.fromhex("02 0100 0700 05 ffff")
         large = bytes([1])+struct.pack("<IIIHBi",1,20,19,1,7,-123456)+b"k"
         nested = bytes.fromhex("00 0100 1300 0b00 0100 02 0c00 61")+array[1:]
@@ -614,6 +642,19 @@ class ClusteredTest(unittest.TestCase):
             else:
                 self.assertEqual(row["values"]["tail"], 42)
                 return row["values"]["v"]
+
+    def test_packed_domains(self):
+        for kind, raw, expected in [
+                ("enum(Red,Green,蓝)", b"\x02", "Green"),
+                ("set(A,B,C,D,E,F,G,H,I)", bytes.fromhex("0101"), "A,I"),
+                ("set("+",".join(map(str,range(33)))+")", (1<<32).to_bytes(8,"big"), "32"),
+                ("binary(3)", bytes.fromhex("ff0100"), "ff0100")]:
+            with self.subTest(kind=kind):
+                self.assertEqual(self.zip_scalar_cli(kind, raw), expected)
+        for kind, raw in [("enum(A,B)", b"\x03"), ("set(A,B)", b"\x04"),
+                          ("bit(3)", b"\x08")]:
+            with self.subTest(damaged=kind):
+                self.zip_scalar_cli(kind, raw, True)
 
     def test_scalar_cli(self):
         dt = (1<<39) + ((2024*13+2)<<22) + (29<<17) + (12<<12)
