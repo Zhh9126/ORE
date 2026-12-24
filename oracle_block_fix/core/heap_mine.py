@@ -40,7 +40,8 @@ def _piece(data, off, end, order, count):
                 raw=values, unknown_columns=count-len(values))
 
 
-def mine(data, *, columns, order="little", scan_from=None, deleted=False, types=None):
+def mine(data, *, columns, order="little", scan_from=None, deleted=False, types=None,
+         lob_resolver=None):
     size = len(data)
     if (size not in (2048, 4096, 8192, 16384, 32768)
             or order not in ("little", "big") or not 1 <= columns <= 255
@@ -74,6 +75,13 @@ def mine(data, *, columns, order="little", scan_from=None, deleted=False, types=
             row["preview"] = [None if raw is None else
                               decode_column_value(bytes.fromhex(raw), code, endian)
                               for raw, code in zip(row["raw"], types)]
+        if lob_resolver is not None:
+            row["lobs"] = {}
+            for index, raw in enumerate(row["raw"], 1):
+                if raw and len(raw) == 40:
+                    evidence = lob_resolver.fragments(bytes.fromhex(raw))
+                    if evidence is not None:
+                        row["lobs"][str(index)] = evidence
         rows.append(row)
 
     offsets = sorted(slots) + [size-4]
@@ -115,10 +123,18 @@ def main():
     parser.add_argument("--scan-from", type=int)
     parser.add_argument("--deleted", action="store_true")
     parser.add_argument("--types", help="comma-separated Oracle type codes")
+    parser.add_argument("--lob", action="store_true", help="scan same-file BASICFILE evidence")
     args = parser.parse_args()
     types = list(map(int, args.types.split(","))) if args.types else None
     failed = False
     with open(args.file, "rb", buffering=0) as f:
+        resolver = None
+        if args.lob:
+            from core.blockio import BlockIO
+            from recovery.outrow_lob import LobResolver
+            source = BlockIO(args.file, args.size, "<" if args.order == "little" else ">")
+            source.fh = f
+            resolver = LobResolver(source, forensic=True)
         for number in args.blocks:
             try:
                 if number < 0:
@@ -128,7 +144,10 @@ def main():
                 if len(data) != args.size:
                     raise ValueError("short block")
                 report = mine(data, columns=args.columns, order=args.order,
-                              scan_from=args.scan_from, deleted=args.deleted, types=types)
+                              scan_from=args.scan_from, deleted=args.deleted, types=types,
+                              lob_resolver=resolver)
+                if resolver is not None:
+                    report["lob_scan_issues"] = resolver.unreadable
             except (OSError, ValueError, OverflowError) as exc:
                 failed = True
                 report = dict(error=str(exc))

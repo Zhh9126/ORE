@@ -44,6 +44,9 @@ have a different layout and are not claimed here.
 from __future__ import annotations
 
 import struct
+import hashlib
+from core.constants import ObfIOError
+from core.oracle import OracleBlock
 from typing import Dict, List, Optional, Tuple
 
 LOCATOR_PREFIX = b"\x00\x54\x00\x01"
@@ -90,10 +93,12 @@ class LobResolver:
     whole-table unload pays for the scan once.
     """
 
-    def __init__(self, io):
+    def __init__(self, io, *, forensic=False):
+        self.forensic = forensic
+        self.unreadable = []
         self.io = io
         self._scanned = False
-        self._chunks: Dict[int, List[Tuple[int, int, bytes]]] = {}
+        self._chunks: Dict[int, List[Tuple[int, int, bytes, int]]] = {}
         self._index_blocks: List[bytes] = []
         self.last_error = ""
 
@@ -109,7 +114,9 @@ class LobResolver:
     def _scan(self) -> None:
         if self._scanned:
             return
-        self._scanned = True
+        self._chunks.clear()
+        self._index_blocks.clear()
+        self.unreadable.clear()
         if self.chunk_bytes <= 0:
             self.last_error = "unknown block size"
             return
@@ -117,24 +124,37 @@ class LobResolver:
         if endian not in ("<", ">"):
             endian = ">"
         for bno in range(2, self.io.num_blocks()):
-            d = self.io.read_raw(bno)
-            if len(d) < _PAYLOAD_OFF + _TAILCHK:
+            try:
+                d = self.io.read_raw(bno)
+                if len(d) != self.block_size:
+                    raise OSError("short LOB scan block")
+            except (OSError, ObfIOError):
+                if not self.forensic:
+                    self._chunks.clear()
+                    self._index_blocks.clear()
+                    raise
+                self.unreadable.append(bno)
                 continue
             if d[0] == _BLOCK_LOB_DATA:
                 lob_id = int.from_bytes(
                     d[_CHUNK_ID_OFF:_CHUNK_ID_OFF + 4], "big")
                 seq = struct.unpack_from(endian + "I", d, _CHUNK_SEQ_OFF)[0]
                 rdba = struct.unpack_from(endian + "I", d, 4)[0]
-                payload = d[_PAYLOAD_OFF:len(d) - _TAILCHK]
+                payload = b"" if self.forensic else d[_PAYLOAD_OFF:len(d) - _TAILCHK]
                 self._chunks.setdefault(lob_id, []).append(
-                    (seq, rdba, payload))
+                    (seq, rdba, payload, bno))
             elif d[0] == _BLOCK_INDEX and d[20] == _KTBBH_INDEX:
+                if self.forensic and d[15] & 4 and not OracleBlock(d, len(d), endian).check_checksum():
+                    self.unreadable.append(bno)
+                    continue
                 self._index_blocks.append(d)
+        self._scanned = True
 
     # --------------------------------------------------------------- index
     def _index_entry(self, lob_id: int) -> Optional[Tuple[int, List[int]]]:
         """Return ``(last_chunk_bytes, [rdba...])`` for one LOB id."""
         pat = lob_id.to_bytes(4, "big")
+        match = None
         for d in self._index_blocks:
             p = d.find(pat)
             while p >= 0:
@@ -143,7 +163,7 @@ class LobResolver:
                         ">H", d, p + _IDX_LASTLEN_REL)[0]
                     rdbas: List[int] = []
                     off = p + _IDX_RDBA_REL
-                    while off + 4 <= len(d):
+                    while off + 4 <= (p if self.forensic else len(d)):
                         word = int.from_bytes(d[off:off + 4], "big")
                         if word == 0:
                             break
@@ -153,9 +173,65 @@ class LobResolver:
                             return None
                     if last_len <= self.chunk_bytes and \
                             (rdbas or last_len == 0):
-                        return last_len, rdbas
+                        if not self.forensic:
+                            return last_len, rdbas
+                        if off + 4 > p or len(set(rdbas)) != len(rdbas):
+                            return None
+                        if match is not None and match != (last_len, rdbas):
+                            return None
+                        match = (last_len, rdbas)
                 p = d.find(pat, p + 1)
-        return None
+        return match
+
+    def fragments(self, raw: bytes):
+        """Forensic evidence only. Never concatenate across missing bytes."""
+        if not self.forensic:
+            raise ValueError("forensic mode required")
+        parsed = parse_locator(raw)
+        if not parsed or not parsed[0]:
+            return None
+        lob_id, mark = parsed
+        self._scan()
+        result = dict(lob_id=lob_id, kind=mark, pieces=[], status="unresolved")
+        entry = self._index_entry(lob_id)
+        if entry is None:
+            return result
+        last, addresses = entry
+        if addresses and not last:
+            return result
+        by_address = {}
+        for seq, addr, _, number in self._chunks.get(lob_id, []):
+            by_address.setdefault(addr, []).append((seq, number))
+        result["length"] = max(0, len(addresses)-1) * self.chunk_bytes + last
+        result["status"] = "indexed"
+        for i, addr in enumerate(addresses):
+            length = last if i == len(addresses)-1 else self.chunk_bytes
+            part = dict(offset=i*self.chunk_bytes, length=length, rdba=addr)
+            result["pieces"].append(part)
+            hits = by_address.get(addr, [])
+            if len(hits) != 1 or hits[0][0] != i:
+                part["gap"] = "missing" if not hits else "ambiguous_or_wrong_sequence"
+            else:
+                number = part["block"] = hits[0][1]
+                try:
+                    data = self.io.read_raw(number)
+                except (OSError, ObfIOError):
+                    data = b""
+                endian = self.io.endian
+                if (len(data) != self.block_size or data[0] != _BLOCK_LOB_DATA
+                        or data[30:34] != raw[16:20]
+                        or struct.unpack_from(endian+"I", data, 4)[0] != addr
+                        or struct.unpack_from(endian+"I", data, 44)[0] != i):
+                    part["gap"] = "unreadable_or_changed"
+                elif data[15] & 4 and not OracleBlock(data, len(data), endian).check_checksum():
+                    part["gap"] = "checksum"
+                else:
+                    payload = data[_PAYLOAD_OFF:_PAYLOAD_OFF+length]
+                    part.update(hex=payload.hex(), sha256=hashlib.sha256(payload).hexdigest(),
+                                checksum_checked=bool(data[15] & 4))
+            if "gap" in part:
+                result["status"] = "partial"
+        return result
 
     # ------------------------------------------------------------- resolve
     def resolve(self, raw: bytes, kind: int = 0) -> Optional[bytes]:
@@ -165,6 +241,8 @@ class LobResolver:
         agree with the locator's own kind byte.  ``None`` means "not enough
         trustworthy on-disk evidence" and the caller must keep hex output.
         """
+        if self.forensic:
+            raise ValueError("use fragments for forensic evidence")
         parsed = parse_locator(raw)
         if parsed is None:
             self.last_error = "not a 20-byte out-of-row locator"
@@ -186,7 +264,7 @@ class LobResolver:
             return None
         if not rdbas:
             return b"" if last_len == 0 else None
-        by_rdba = {rdba: (seq, payload) for seq, rdba, payload in chunks}
+        by_rdba = {rdba: (seq, payload) for seq, rdba, payload, _ in chunks}
         if len(by_rdba) != len(chunks) or any(r not in by_rdba
                                               for r in rdbas):
             self.last_error = "chunk rdba mismatch"
