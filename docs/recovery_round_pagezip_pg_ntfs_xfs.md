@@ -12,13 +12,14 @@ when the system zlib ABI is available. The scanner exposes this through
 
 For secondary-index leaf pages with an empty modification log, ORE now reconstructs
 raw record bodies, heap numbers, linked-list headers and the sparse page directory.
-It deliberately does not claim SQL-row decoding. Remaining work includes clustered
-leaf and internal-node reconstruction, non-empty modification-log replay,
-transaction/roll-pointer and external-LOB pointer reconstruction, then binding
-those pointers to recovered rows. The checked external-LOB reader requires a
-compressed ZLOB chain to reach zlib end-of-stream and the declared reference
-length. The real MySQL 8 integration job exercises exported secondary-index pages;
-synthetic fixtures alone do not certify production compatibility.
+For inline clustered leaf records call scanner.view_page_zip_records(n, index_is_clustered=True)
+with the physical frame stride. The logical page is 16 KiB. The decoder uses
+compact NULL flags and reverse variable lengths to restore the 6-byte transaction
+ID and 7-byte roll pointer in physical heap order. Records are returned in key
+order with raw bytes, trx_id, roll_ptr and delete flags. Free slots are excluded.
+Structural checks do not establish checksum validity or transaction visibility.
+Synthetic fixtures only. SQL decoding, nonempty log replay, external clustered
+fields and internal pages remain unsupported.
 
 ## PostgreSQL 12/13/14+
 

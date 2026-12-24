@@ -7,7 +7,7 @@ from mysqlrec.pagezip import (PageZipError, decode_page_zip_frame, reconstruct_s
 
 def pagezip_frame(*, slots=(0x4000 | 130,), records=1, heap=None,
                   stream=b"\x01\x02\x03", modification_log=b"\x00",
-                  heap_top=140, page_dir_slots=None, free_head=0, page_level=0):
+                  heap_top=140, page_dir_slots=None, free_head=0, page_level=0, descriptor=bytes((3, 3, 0))):
     heap = heap if heap is not None else len(slots) + 2
     raw = bytearray(1024)
     struct.pack_into(">I", raw, 4, 7)
@@ -21,7 +21,6 @@ def pagezip_frame(*, slots=(0x4000 | 130,), records=1, heap=None,
     struct.pack_into(">H", raw, 54, records)
     struct.pack_into(">Q", raw, 66, 1234)
     compressor = zlib.compressobj(wbits=14)
-    descriptor = bytes((3, 3, 0))
     compressed = (compressor.compress(descriptor) + compressor.flush(zlib.Z_BLOCK) +
                   compressor.compress(stream) + compressor.flush())
     raw[94:94 + len(compressed)] = compressed
@@ -103,3 +102,64 @@ class PageZipFrameTests(unittest.TestCase):
             decode_page_zip_frame(raw)
 
 
+
+class ClusteredTest(unittest.TestCase):
+    def frame(self, **kwargs):
+        params = dict(slots=(0x8000 | 149, 125), records=2, heap_top=168,
+                      stream=b"key1AAkey2BB", descriptor=bytes([9, 31, 1]))
+        params.update(kwargs)
+        raw = bytearray(pagezip_frame(**params))
+        for i in range(len(params["slots"])):
+            end = len(raw) - len(params["slots"])*2 - i*13
+            raw[end-13:end] = (101+i).to_bytes(6, "big") + bytes([i+1])*7
+        return bytes(raw)
+
+    def read(self, raw):
+        from mysqlrec.innodb import InnodbScanner
+        return InnodbScanner.from_bytes(raw, 1024).view_page_zip_records(0, index_is_clustered=True)
+
+    def test_physical_and_key_order(self):
+        result = self.read(self.frame())
+        b, a = result["records"]
+        self.assertEqual(a["raw"], b"key1" + (101).to_bytes(6, "big") + bytes([1])*7 + b"AA")
+        self.assertEqual(b["trx_id"], 102)
+        self.assertEqual(b["roll_ptr"], bytes([2])*7)
+        self.assertTrue(b["deleted"])
+        self.assertEqual(struct.unpack_from(">h", result["page"], 147)[0], -24)
+
+    def test_nullable_variable(self):
+        raw = self.frame(slots=(127,), records=1, heap_top=143,
+                         descriptor=bytes([1, 27, 0, 1]), stream=bytes([3, 1])+b"key")
+        row = self.read(raw)["records"][0]
+        self.assertEqual(row["raw"][:3], b"key")
+        self.assertEqual(len(row["raw"]), 16)
+
+    def test_free_slot(self):
+        result = self.read(self.frame(records=1, free_head=125, slots=(149, 125)))
+        self.assertEqual([r["trx_id"] for r in result["records"]], [102])
+
+    def test_rejections(self):
+        from mysqlrec.innodb import InnoDBError
+        for kwargs in [dict(modification_log=bytes([1])), dict(heap_top=169),
+                       dict(descriptor=bytes([9, 25, 1])), dict(page_level=1),
+                       dict(descriptor=bytes([9, 31, 0]))]:
+            with self.subTest(kwargs=kwargs), self.assertRaises(InnoDBError):
+                self.read(self.frame(**kwargs))
+
+    def test_changed_trailer(self):
+        raw = self.frame()
+        changed = bytearray(raw)
+        changed[-6] ^= 1
+        with self.assertRaises(PageZipError):
+            reconstruct_secondary_leaf_page(changed, decode_page_zip_frame(raw),
+                                            index_is_clustered=True)
+
+    def test_extended_key_and_external_guard(self):
+        from mysqlrec.innodb import InnoDBError
+        options = dict(slots=(127,), records=1, heap_top=440,
+                       descriptor=bytes([127, 27, 1]))
+        key = bytes(range(100))*3
+        row = self.read(self.frame(stream=bytes([44, 129])+key, **options))["records"][0]
+        self.assertEqual(row["raw"][:300], key)
+        with self.assertRaisesRegex(InnoDBError, "external"):
+            self.read(self.frame(stream=bytes([44, 193])+key, **options))

@@ -1,5 +1,6 @@
 """Read-only evidence extraction for damaged plain Oracle heap blocks."""
 import argparse
+from contextlib import ExitStack
 import hashlib
 import json
 from collections import defaultdict
@@ -43,7 +44,7 @@ def _columns(data, off, pos, end, order, count):
                 raw=values, unknown_columns=count-len(values))
 
 
-def _chain(source, data, block, slot, off, end, order, count):
+def _chain(source, data, block, slot, off, end, order, count, files):
     """Walk smallfile heap pieces. Only emit a supported physical prefix."""
     from core.constants import ObfIOError
 
@@ -92,7 +93,8 @@ def _chain(source, data, block, slot, off, end, order, count):
                 break
             raw[0] = pending + raw[0]
         header = OracleBlock(data, len(data), endian)
-        pieces.append(dict(tail_ok=header.check_tailchk(),
+        pieces.append(dict(file_id=block.rdba >> 22, block_no=block.rdba & 0x3fffff,
+                           tail_ok=header.check_tailchk(),
                            checksum_ok=header.check_checksum() if header.flg & 4 else None,
                            rdba=block.rdba, slot=slot, offset=off, end=part["end"],
                            sha256=hashlib.sha256(data).hexdigest()))
@@ -111,12 +113,14 @@ def _chain(source, data, block, slot, off, end, order, count):
             reason = "assembled" if len(values) == count else "column_count"
             break
         pieces[-1].update(next_rdba=addr, next_slot=target)
-        if not file_id or addr >> 22 != file_id:
+        target_file = addr >> 22
+        reader = source if target_file == file_id else files.get(target_file)
+        if not file_id or not target_file or reader is None:
             reason = "foreign_file"
             break
         if addr != block.rdba:
             try:
-                data = source.read_raw(addr & 0x3fffff)
+                data = reader.read_raw(addr & 0x3fffff)
             except (OSError, ObfIOError):
                 reason = "unreadable_block"
                 break
@@ -147,7 +151,7 @@ def _chain(source, data, block, slot, off, end, order, count):
 
 
 def mine(data, *, columns, order="little", scan_from=None, deleted=False, types=None,
-         lob_resolver=None, chain_io=None, block_no=None):
+         lob_resolver=None, chain_io=None, block_no=None, chain_files=None):
     size = len(data)
     if (size not in (2048, 4096, 8192, 16384, 32768)
             or order not in ("little", "big") or not 1 <= columns <= (1000 if chain_io else 255)
@@ -177,6 +181,8 @@ def mine(data, *, columns, order="little", scan_from=None, deleted=False, types=
         if row["deleted"] and not deleted:
             return
         row.update(source=source, slot=slot)
+        if source == "chain" and len({p["file_id"] for p in row["chain"]}) > 1:
+            row["cross_file"] = True
         if types is not None:
             row["preview"] = [None if raw is None else
                               decode_column_value(bytes.fromhex(raw), code, endian)
@@ -185,6 +191,9 @@ def mine(data, *, columns, order="little", scan_from=None, deleted=False, types=
             row["lobs"] = {}
             for index, raw in enumerate(row["raw"], 1):
                 if raw and len(raw) == 40:
+                    if row.get("cross_file"):
+                        row["lobs"][str(index)] = {"status": "cross_file_unresolved"}
+                        continue
                     evidence = lob_resolver.fragments(bytes.fromhex(raw))
                     if evidence is not None:
                         row["lobs"][str(index)] = evidence
@@ -196,7 +205,8 @@ def mine(data, *, columns, order="little", scan_from=None, deleted=False, types=
         row = _piece(data, off, end, order, columns)
         if (chain_io is not None and len(slots[off]) == 1 and data[off] in (0x28, 0x29)
                 and block.sid and block.rdba & 0x3fffff == block_no):
-            row = _chain(chain_io, data, block, slots[off][0], off, end, order, columns)
+            row = _chain(chain_io, data, block, slots[off][0], off, end, order, columns,
+                         chain_files or {})
         if row is None or len(slots[off]) != 1:
             result["rejected_slots"].extend(slots[off])
             continue
@@ -233,16 +243,32 @@ def main():
     parser.add_argument("--deleted", action="store_true")
     parser.add_argument("--types", help="comma-separated Oracle type codes")
     parser.add_argument("--lob", action="store_true", help="scan same-file BASICFILE evidence")
-    parser.add_argument("--chains", action="store_true", help="follow same-file heap row pieces")
+    parser.add_argument("--chains", action="store_true", help="follow heap row pieces")
+    parser.add_argument("--chain-file", action="append", default=[], metavar="RFILE=DBF",
+                        help="trusted same-snapshot smallfile mapping, repeatable")
     args = parser.parse_args()
+    if args.chain_file and not args.chains:
+        parser.error("--chain-file requires --chains")
     types = list(map(int, args.types.split(","))) if args.types else None
     failed = False
-    with open(args.file, "rb", buffering=0) as f:
+    with ExitStack() as stack:
+        f = stack.enter_context(open(args.file, "rb", buffering=0))
+        files = {}
         resolver = None
         if args.lob or args.chains:
             from core.blockio import BlockIO
             source = BlockIO(args.file, args.size, "<" if args.order == "little" else ">")
             source.fh = f
+            for spec in args.chain_file:
+                ident, _, path = spec.partition("=")
+                if not ident.isdecimal() or len(ident) > 4 or not 1 <= int(ident) <= 1023 or not path:
+                    parser.error("expected relative file number 1..1023 and DBF path")
+                number = int(ident)
+                if number in files:
+                    parser.error("duplicate relative file number")
+                reader = BlockIO(path, args.size, source.endian)
+                reader.fh = stack.enter_context(open(path, "rb", buffering=0))
+                files[number] = reader
         if args.lob:
             from recovery.outrow_lob import LobResolver
             resolver = LobResolver(source, forensic=True)
@@ -257,7 +283,7 @@ def main():
                 report = mine(data, columns=args.columns, order=args.order,
                               scan_from=args.scan_from, deleted=args.deleted, types=types,
                               lob_resolver=resolver, block_no=number,
-                              chain_io=source if args.chains else None)
+                              chain_io=source if args.chains else None, chain_files=files)
                 if resolver is not None:
                     report["lob_scan_issues"] = resolver.unreadable
             except (OSError, ValueError, OverflowError) as exc:
