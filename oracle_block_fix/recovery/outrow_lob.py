@@ -115,7 +115,8 @@ class LobResolver:
     whole-table unload pays for the scan once.
     """
 
-    def __init__(self, io, *, forensic=False, files=None):
+    def __init__(self, io, *, forensic=False, files=None, secure_maps=None):
+        self.secure_maps = secure_maps or {}
         self.peers = {k: LobResolver(v, forensic=True) for k, v in (files or {}).items()}
         for ident, peer in self.peers.items():
             peer.expected_rfile = ident
@@ -288,6 +289,75 @@ class LobResolver:
             info["status"] = "physical_candidates"
         return info
 
+    def _mapped_secure(self, spec):
+        """Follow an independently supplied index, never infer ordering from RDBA."""
+        nodes = spec["nodes"]
+        size = spec["length"]
+        if type(size) is not int or not 0 < size <= 16*1024*1024 or not isinstance(nodes, dict):
+            raise ValueError("invalid logical size or nodes")
+        output = bytearray()
+        active, cache = set(), {}
+        trace = []
+        visits = 0
+        def visit(key):
+            nonlocal visits
+            visits += 1
+            if (not isinstance(key, str) or key in active or visits > 4096
+                    or len(active) >= 32 or key not in nodes):
+                raise ValueError("invalid index traversal")
+            node = nodes[key]
+            if not isinstance(node, dict):
+                raise ValueError("invalid index node")
+            if "children" in node:
+                if set(node) != {"children"} or not isinstance(node["children"], list) or not node["children"]:
+                    raise ValueError("invalid child list")
+                active.add(key)
+                for child in node["children"]:
+                    visit(child)
+                active.remove(key)
+                return
+            if key not in cache:
+                codec = node["codec"]
+                blocks = node["blocks"]
+                if codec not in ("raw", "zlib") or not isinstance(blocks, list) or not 1 <= len(blocks) <= 256:
+                    raise ValueError("unsupported compression map")
+                packed = bytearray()
+                for item in blocks:
+                    addr = item["rdba"]
+                    if type(addr) is not int or not 0x400000 <= addr <= 0xffffffff:
+                        raise ValueError("invalid mapped address")
+                    io = self.peers.get(addr >> 22, self).io
+                    data = io.read_raw(addr & 0x3fffff)
+                    if (len(data) != 8192 or data[0] != 6 or data[20] != 5
+                            or data[76:78] != bytes([32,0]) or data[100] not in (0,16)
+                            or hashlib.sha256(data).hexdigest() != item["block_sha256"]):
+                        raise ValueError("mapped block identity mismatch")
+                    header = OracleBlock(data, len(data), io.endian)
+                    if (header.rdba != addr or struct.unpack_from(io.endian+"I",data,72)[0] != addr
+                            or (header.flg & 4 and not header.check_checksum())):
+                        raise ValueError("mapped address or checksum mismatch")
+                    used = struct.unpack_from(io.endian+"H", data, 124)[0]
+                    if not 0 < used <= 8060:
+                        raise ValueError("invalid high water mark")
+                    packed.extend(data[128:128+used])
+                if codec == "zlib":
+                    decoder = zlib.decompressobj()
+                    packed = decoder.decompress(packed, size-len(output)+1)
+                    if not decoder.eof or decoder.unused_data:
+                        raise ValueError("incomplete or excess compressed data")
+                if not packed or hashlib.sha256(packed).hexdigest() != node["sha256"]:
+                    raise ValueError("logical chunk digest mismatch")
+                cache[key] = bytes(packed)
+            if len(output)+len(cache[key]) > size:
+                raise ValueError("mapped data exceeds LOB")
+            trace.append(dict(node=key, offset=len(output), length=len(cache[key])))
+            output.extend(cache[key])
+        visit(spec["root"])
+        if len(output) != size or hashlib.sha256(output).hexdigest() != spec["sha256"]:
+            raise ValueError("whole LOB mismatch")
+        return dict(status="mapped_verified", ordered=True, hex=output.hex(),
+                    length=size, sha256=spec["sha256"], trace=trace, unique_chunks=len(cache))
+
     def fragments(self, raw: bytes):
         """Forensic evidence only. Never concatenate across missing bytes."""
         if not self.forensic:
@@ -295,6 +365,15 @@ class LobResolver:
         secure = _securefile(raw)
         if secure is not None:
             if secure.get("error") == "out_of_line_inode":
+                key = hashlib.sha256(raw).hexdigest()
+                secure["locator_sha256"] = key
+                if key in self.secure_maps:
+                    try:
+                        secure.update(self._mapped_secure(self.secure_maps[key]))
+                        secure.pop("error", None)
+                    except (ValueError, KeyError, TypeError, OSError, ObfIOError, zlib.error) as exc:
+                        secure["error"] = "map rejected: %s" % exc
+                    return secure
                 return self._secure_fragments(secure)
             return secure
         parsed = parse_locator(raw)

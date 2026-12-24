@@ -303,6 +303,56 @@ class FragmentTest(unittest.TestCase):
 
     locator = bytes.fromhex("00540001010c008000010000000100000000000100124090000c21002acf0100010080000202")
 
+    def mapped(self):
+        import hashlib
+        import zlib
+        def digest(x):
+            return hashlib.sha256(x).hexdigest()
+        data = b"repeat"*500
+        packed = zlib.compress(data)
+        blocks = [self.secure_page(packed[:9],2), self.secure_page(packed[9:],3),
+                  self.secure_page(b"start",4)]
+        blocks[0][100] = 16
+        blocks[2][84] ^= 1
+        refs = [dict(rdba=0x800002+i, block_sha256=digest(b)) for i,b in enumerate(blocks)]
+        nodes = dict(root=dict(children=["raw","branch"]), branch=dict(children=["z","z"]),
+                     raw=dict(codec="raw", blocks=refs[2:], sha256=digest(b"start")),
+                     z=dict(codec="zlib", blocks=refs[:2], sha256=digest(data)))
+        out = b"start"+data*2
+        spec = dict(nodes=nodes, root="root", length=len(out), sha256=digest(out))
+        resolver = LobResolver(_FakeIO(blocks), forensic=True, secure_maps={digest(self.locator):spec})
+        return resolver, spec, out
+
+    def test_shared_multilevel(self):
+        resolver, spec, out = self.mapped()
+        result = resolver.fragments(self.locator)
+        self.assertEqual(result["status"], "mapped_verified")
+        self.assertEqual(result["hex"], out.hex())
+        self.assertEqual(result["unique_chunks"], 2)
+        self.assertEqual([p["offset"] for p in result["trace"]], [0,5,3005])
+
+    def test_bad_map(self):
+        for change in ("cycle","short","hash","missing","order","address","limit"):
+            resolver, spec, _ = self.mapped()
+            nodes = spec["nodes"]
+            if change == "cycle":
+                nodes["branch"]["children"].append("root")
+            elif change == "short":
+                nodes["z"]["blocks"].pop()
+            elif change == "hash":
+                spec["sha256"] = "0"*64
+            elif change == "missing":
+                del nodes["raw"]
+            elif change == "order":
+                nodes["z"]["blocks"].reverse()
+            elif change == "address":
+                nodes["raw"]["blocks"][0]["rdba"] += 1
+            else:
+                spec["length"] = 42
+            result = resolver.fragments(self.locator)
+            self.assertEqual(result["status"], "unresolved")
+            self.assertNotIn("hex",result)
+
     def test_secure_heap_path(self):
         from test_heap_mine import page
         from core.heap_mine import mine

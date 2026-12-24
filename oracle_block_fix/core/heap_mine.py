@@ -255,7 +255,16 @@ def main():
     parser.add_argument("--chains", action="store_true", help="follow heap row pieces")
     parser.add_argument("--chain-file", action="append", default=[], metavar="RFILE=DBF",
                         help="trusted same-snapshot smallfile mapping, repeatable")
+    parser.add_argument("--secure-map", help="trusted SecureFile fragment map JSON")
     args = parser.parse_args()
+    maps = {}
+    if args.secure_map:
+        if not args.lob:
+            parser.error("--secure-map requires --lob")
+        with open(args.secure_map, encoding="utf-8") as stream:
+            maps = json.load(stream)
+        if not isinstance(maps, dict):
+            parser.error("expected locator SHA-256 map")
     if args.chain_file and not (args.chains or args.lob):
         parser.error("--chain-file requires --chains or --lob")
     types = list(map(int, args.types.split(","))) if args.types else None
@@ -280,7 +289,7 @@ def main():
                 files[number] = reader
         if args.lob:
             from recovery.outrow_lob import LobResolver
-            resolver = LobResolver(source, forensic=True, files=files)
+            resolver = LobResolver(source, forensic=True, files=files, secure_maps=maps)
         for number in args.blocks:
             try:
                 if number < 0:

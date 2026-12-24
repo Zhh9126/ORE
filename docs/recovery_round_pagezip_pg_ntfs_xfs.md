@@ -25,13 +25,21 @@ replacement. Inserts require sequential heap numbers and a packed suffix of
 fixed-width non-null records. Skipped heap numbers and overlaps reject the page.
 updated_heap_numbers gives log order, inserted_heap_numbers lists allocations,
 and cleared_heap_numbers lists records still cleared at the end of replay.
-No SQL decoding, internal nodes or general variable-width inserts.
+For short variable fields and nullable columns, the first log records may
+allocate a contiguous packed suffix in order. Long-variable descriptors,
+interleaved allocations and external-field inserts remain unsupported.
+No SQL decoding or internal nodes.
 
 Use resolve_external=True with a scanner over the complete same-space file
 to bind legacy ZBLOB and ZBLOB2 pages. Each external entry retains the inline
 prefix and reference plus either value or error. max_lob_bytes limits the
 aggregate remote payload. Only unflagged references with offsets 12 or 38
-are supported. No ZLOB_FIRST, external free slots or versioned chains.
+are supported. For ZLOB_FIRST the reference must match the current LOB version.
+The checked Page-Zip route follows first-page local index links and reads
+nonfragment ZLOB_DATA continuations. It requires a unique exact zlib stream
+when locating the first page payload heuristically. External index pages,
+fragment pages, older versions and external free slots are unsupported.
+Synthetic tests only. See [MySQL z_first_page_t](https://dev.mysql.com/doc/dev/mysql-server/latest/structlob_1_1z__first__page__t.html).
 See [InnoDB zipdecompress](https://dev.mysql.com/doc/dev/mysql-server/8.4.0/zipdecompress_8cc.html).
 
 ## PostgreSQL 12/13/14+
