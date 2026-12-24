@@ -3835,6 +3835,7 @@ def _dmrecover_auto(path: str, dic, out: str, fmt: str,
     print("note: confidence measures row/layout fit only, not whether the "
           "table name is correct; a table may be reused for several segments")
     ext = "sql" if fmt == "sql" else "csv"
+    review = {}
     written = []
     for seg, rows in sorted(groups.items()):
         att = attributed[seg]
@@ -3846,7 +3847,11 @@ def _dmrecover_auto(path: str, dic, out: str, fmt: str,
         # silently overwrites the earlier one (171 DM8 regression)
         fname = "%s.seg%s.%s.%s" % (out, seg, safe, ext)
         if fmt == "sql":
-            write_sql(fname, name, specs[seg], rows)
+            try:
+                write_sql(fname, name, specs[seg], rows, review=review)
+            except ValueError as exc:
+                print("Error: %s" % exc)
+                return C.EXIT_ARG
         else:
             write_csv(fname, specs[seg], rows)
         written.append(fname)
@@ -3859,12 +3864,15 @@ def _dmrecover_auto(path: str, dic, out: str, fmt: str,
         print("segment %-6s -> (no dictionary match; rows skipped)" % seg)
     for w in dic.warnings:
         print("dictionary warning: %s" % w)
+    if review:
+        print("SQL review only (not inserted): %s" % review)
+    incomplete = fmt == "sql" and bool(review or res["bad_rows"] or not res["rows"] or res.get("skipped_segs"))
     from core.audit import record as _ar
     _ar(action="dmrecover-auto", source="cli", user=_cli_user(),
-        target=path, ok=True,
+        target=path, ok=not incomplete,
         detail={"rows": len(res["rows"]), "segments": len(written),
                 "files": written, "dict_tables": len(dic.tables)})
-    return C.EXIT_OK
+    return C.EXIT_IO if incomplete else C.EXIT_OK
 
 
 def cmd_dmrecover(args) -> int:
@@ -3964,8 +3972,13 @@ def cmd_dmrecover(args) -> int:
             k, int) else k, v) for k, v in sorted(segs.items())))
         print("note: multiple segments = rows from different tables (D1); "
               "split by page-header storage id (@0x3A)")
+    review = {}
     if fmt == "sql":
-        p = write_sql(out, table or "recovered_table", cols, res["rows"])
+        try:
+            p = write_sql(out, table or "recovered_table", cols, res["rows"], review=review)
+        except ValueError as exc:
+            print("Error: %s" % exc)
+            return C.EXIT_ARG
     else:
         _rt = write_csv_grouped(out, cols, res["rows"])
         p = _rt[0]
@@ -3974,12 +3987,15 @@ def cmd_dmrecover(args) -> int:
             for f in _rt[1:]:
                 print("  %s" % f)
     print("written: %s" % p)
+    if review:
+        print("SQL review only (not inserted): %s" % review)
+    incomplete = fmt == "sql" and bool(review or res["bad_rows"] or not res["rows"] or res.get("skipped_segs"))
     from core.audit import record as _ar
     _ar(action="dmrecover", source="cli", user=_cli_user(), target=path,
-        ok=True, detail={"live": res["live"], "deleted": res["deleted"],
+        ok=not incomplete, detail={"live": res["live"], "deleted": res["deleted"],
                          "bad_rows": res["bad_rows"], "out": p,
                          "page_size": res["page_size"]})
-    return C.EXIT_OK
+    return C.EXIT_IO if incomplete else C.EXIT_OK
 
 
 def cmd_dmfixredo(args) -> int:
