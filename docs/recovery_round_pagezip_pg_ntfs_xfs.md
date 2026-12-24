@@ -18,10 +18,14 @@ compact NULL flags and reverse variable lengths to restore the 6-byte transactio
 ID and 7-byte roll pointer in physical heap order. Records are returned in key
 order with raw bytes, trx_id, roll_ptr and delete flags. Free slots are excluded.
 Structural checks do not establish checksum validity or transaction visibility.
-Synthetic fixtures only. The clustered path replays ordered replacement images
-on existing physical records when compact extra bytes match. It refuses clear
-operations, unknown heap numbers and layout changes. updated_heap_numbers
-lists replay order. No SQL decoding or internal-node reconstruction.
+Synthetic fixtures only. The clustered path replays changes to inline variable lengths
+and NULL flags within physical record bounds. External fields require unchanged
+metadata. Clear operations must finish on the free list or be followed by
+replacement. Inserts require sequential heap numbers and a packed suffix of
+fixed-width non-null records. Skipped heap numbers and overlaps reject the page.
+updated_heap_numbers gives log order, inserted_heap_numbers lists allocations,
+and cleared_heap_numbers lists records still cleared at the end of replay.
+No SQL decoding, internal nodes or general variable-width inserts.
 
 Use resolve_external=True with a scanner over the complete same-space file
 to bind legacy ZBLOB and ZBLOB2 pages. Each external entry retains the inline
