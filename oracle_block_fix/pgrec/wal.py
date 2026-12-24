@@ -17,6 +17,7 @@ anyway for recovery use).
 from __future__ import annotations
 
 import bz2
+import lzma
 import zlib
 import hashlib
 import re
@@ -127,6 +128,9 @@ def segment_chunks(fh, path, chunk_size):
     if name.endswith(".gz"):
         decoder = zlib.decompressobj(31)
         gzip_stream = True
+    elif name.endswith(".xz"):
+        decoder = lzma.LZMADecompressor(format=lzma.FORMAT_XZ, memlimit=128 << 20)
+        gzip_stream = False
     elif name.endswith(".bz2"):
         decoder = bz2.BZ2Decompressor()
         gzip_stream = False
@@ -145,7 +149,7 @@ def segment_chunks(fh, path, chunk_size):
                 raise WalError("truncated compressed WAL")
         try:
             buf.extend(decoder.decompress(pending, chunk_size-len(buf)))
-        except (OSError, EOFError, zlib.error) as exc:
+        except (OSError, EOFError, lzma.LZMAError, zlib.error) as exc:
             raise WalError("corrupt compressed WAL") from exc
         pending = decoder.unconsumed_tail if gzip_stream else b""
         if len(buf) == chunk_size:
@@ -291,7 +295,7 @@ class WalReader:
                             if verify_filenames:
                                 try:
                                     logical = os.fspath(path)
-                                    if logical.endswith((".gz", ".bz2")):
+                                    if logical.endswith((".gz", ".bz2", ".xz")):
                                         logical = os.path.splitext(logical)[0]
                                     validate_segment_filename(logical, timeline,
                                                               segment_size, address)
@@ -362,6 +366,11 @@ class WalReader:
             previous_page = (tli, pageaddr)
             continuation = bool(xlp_info & XLP_FIRST_IS_CONTRECORD)
             overwrite = bool(xlp_info & XLP_FIRST_IS_OVERWRITE_CONTRECORD)
+            if verify_records and not overwrite:
+                if continuation and not pending:
+                    raise WalError("orphan WAL continuation at LSN %X" % pageaddr)
+                if rem_len and not continuation:
+                    raise WalError("unexpected WAL continuation length at LSN %X" % pageaddr)
             if pending and (not continuation or overwrite or
                             rem_len != struct.unpack_from("<I", pending)[0] - len(pending)):
                 self.warnings.append("WAL continuation length or flags mismatch")
@@ -395,7 +404,7 @@ class WalReader:
             while pos + 4 <= page_start + BLOCKSZ:
                 tot_len = struct.unpack_from("<I", data, pos)[0]
                 if tot_len < SIZEOF_XLOG_RECORD or \
-                        tot_len > BLOCKSZ * 32:
+                        tot_len > (16 << 20 if verify_records else BLOCKSZ * 32):
                     if verify_records and tot_len:
                         raise WalError("invalid or unsupported WAL record length %d at LSN %X"
                                        % (tot_len, pageaddr + pos))
