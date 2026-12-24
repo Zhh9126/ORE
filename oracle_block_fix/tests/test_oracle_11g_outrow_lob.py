@@ -271,6 +271,35 @@ class FragmentTest(unittest.TestCase):
     def inspect(self, *blocks):
         return LobResolver(_FakeIO(blocks), forensic=True).fragments(self.raw)
 
+    def test_cross_file(self):
+        a, b = 0x800002, 0xc00002
+        root = _FakeIO([_data_block(self.key, 0, a, b"A"*CHUNK_BYTES),
+                        _index_block([(self.key, 3, [a, b])])])
+        peer = _FakeIO([_data_block(self.key, 1, b, b"ENDpadding")])
+        evidence = LobResolver(root, forensic=True, files={3: peer}).fragments(self.raw)
+        self.assertEqual(evidence["status"], "indexed")
+        self.assertEqual(evidence["pieces"][1]["file_id"], 3)
+        self.assertEqual(evidence["pieces"][1]["hex"], "454e44")
+        wrong = LobResolver(root, forensic=True, files={4: peer}).fragments(self.raw)
+        self.assertEqual(wrong["status"], "partial")
+
+    def test_peer_index(self):
+        root = _FakeIO([])
+        index = bytearray(_index_block([(self.key, 3, [0xc00002])]))
+        struct.pack_into("<I", index, 4, 0xc00003)
+        peer = _FakeIO([_data_block(self.key, 0, 0xc00002, b"END"), bytes(index)])
+        result = LobResolver(root, forensic=True, files={3: peer}).fragments(self.raw)
+        self.assertEqual(result["pieces"][0]["hex"], "454e44")
+
+    def test_securefile_inline(self):
+        raw = bytes.fromhex("00540001010c0080000100000001000000000001000e489000080100000301") + b"abc"
+        result = LobResolver(_FakeIO([]), forensic=True)
+        self.assertEqual(result.fragments(raw)["hex"], "616263")
+        self.assertEqual(result.fragments(raw[:-1])["status"], "unresolved")
+        other = bytearray(raw)
+        other[22] = 64
+        self.assertEqual(result.fragments(other)["error"], "out_of_line_inode")
+
     def test_middle_hole(self):
         r = self.inspect(self.index, self.c, self.a)
         self.assertEqual(r["status"], "partial")

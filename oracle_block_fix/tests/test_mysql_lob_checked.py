@@ -30,6 +30,28 @@ def reference(page_no, length):
 
 
 class CheckedLobReaderTests(unittest.TestCase):
+    def test_zip_two_pages(self):
+        import zlib
+        payload = bytes(range(256))*6
+        stream = zlib.compress(payload, 0)
+        pages = {}
+        for i, data in enumerate((stream[:986], stream[986:])):
+            raw = bytearray(1024)
+            struct.pack_into(">I", raw, 4, 5+i)
+            struct.pack_into(">I", raw, 12, 6 if not i else 0xffffffff)
+            struct.pack_into(">H", raw, 24, 11+i)
+            struct.pack_into(">I", raw, 34, 9)
+            raw[38:38+len(data)] = data
+            pages[5+i] = bytes(raw)
+        ref = struct.pack(">3LQ", 9, 5, 12, len(payload))
+        self.assertEqual(read_lob_checked(Scanner(pages), ref, 1024, zip_space=9), payload)
+        for size in (100, len(payload)+1):
+            with self.assertRaises(LobError):
+                read_lob_checked(Scanner(pages), struct.pack(">3LQ", 9, 5, 12, size),
+                                 1024, zip_space=9)
+        with self.assertRaises(LobError):
+            read_lob_checked(Scanner(pages), ref, 1024, max_pages=1, zip_space=9)
+
     def test_reads_complete_legacy_blob(self):
         payload = b"verified-payload"
         scanner = Scanner({5: blob_page(payload)})

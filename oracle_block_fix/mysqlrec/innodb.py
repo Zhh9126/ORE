@@ -555,7 +555,8 @@ class InnodbScanner:
             raise InnoDBError("InnoDB Page-Zip decode failed: %s" % exc) from exc
     def view_page_zip_records(self, n: int, *, index_is_clustered: bool,
                               logical_page_size: int = 16384,
-                              max_output: Optional[int] = None) -> Dict[str, Any]:
+                              max_output: Optional[int] = None, resolve_external=False,
+                              max_lob_bytes=64*1024*1024) -> Dict[str, Any]:
         """Reconstruct raw record bodies on supported clustered and secondary Page-Zip leaves."""
         from mysqlrec.pagezip import reconstruct_secondary_leaf_page
         frame = self.view_page_zip(n, logical_page_size=logical_page_size,
@@ -565,6 +566,18 @@ class InnodbScanner:
                                                      index_is_clustered=index_is_clustered)
         except ValueError as exc:
             raise InnoDBError("InnoDB Page-Zip record reconstruction failed: %s" % exc) from exc
+        if resolve_external:
+            from mysqlrec.lob import read_lob_checked, LobError
+            space = int.from_bytes(result["page"][34:38], "big")
+            for record in result["records"]:
+                for field in record.get("external", []):
+                    try:
+                        tail = read_lob_checked(self, field["ref"], self.page_size,
+                                                max_lob_bytes=max_lob_bytes, zip_space=space)
+                        field["value"] = field["prefix"] + tail
+                        max_lob_bytes -= len(tail)
+                    except LobError as exc:
+                        field["error"] = str(exc)
         result["frame"] = frame
         return result
     def resolve_lob_columns(self, row: Dict[str, Any], cols: Sequence[Column],

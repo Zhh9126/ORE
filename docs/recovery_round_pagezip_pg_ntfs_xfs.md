@@ -12,14 +12,23 @@ when the system zlib ABI is available. The scanner exposes this through
 
 For secondary-index leaf pages with an empty modification log, ORE now reconstructs
 raw record bodies, heap numbers, linked-list headers and the sparse page directory.
-For inline clustered leaf records call scanner.view_page_zip_records(n, index_is_clustered=True)
+For clustered leaf records call scanner.view_page_zip_records(n, index_is_clustered=True)
 with the physical frame stride. The logical page is 16 KiB. The decoder uses
 compact NULL flags and reverse variable lengths to restore the 6-byte transaction
 ID and 7-byte roll pointer in physical heap order. Records are returned in key
 order with raw bytes, trx_id, roll_ptr and delete flags. Free slots are excluded.
 Structural checks do not establish checksum validity or transaction visibility.
-Synthetic fixtures only. SQL decoding, nonempty log replay, external clustered
-fields and internal pages remain unsupported.
+Synthetic fixtures only. The clustered path replays ordered replacement images
+on existing physical records when compact extra bytes match. It refuses clear
+operations, unknown heap numbers and layout changes. updated_heap_numbers
+lists replay order. No SQL decoding or internal-node reconstruction.
+
+Use resolve_external=True with a scanner over the complete same-space file
+to bind legacy ZBLOB and ZBLOB2 pages. Each external entry retains the inline
+prefix and reference plus either value or error. max_lob_bytes limits the
+aggregate remote payload. Only unflagged references with offsets 12 or 38
+are supported. No ZLOB_FIRST, external free slots or versioned chains.
+See [InnoDB zipdecompress](https://dev.mysql.com/doc/dev/mysql-server/8.4.0/zipdecompress_8cc.html).
 
 ## PostgreSQL 12/13/14+
 

@@ -163,3 +163,53 @@ class ClusteredTest(unittest.TestCase):
         self.assertEqual(row["raw"][:300], key)
         with self.assertRaisesRegex(InnoDBError, "external"):
             self.read(self.frame(stream=bytes([44, 193])+key, **options))
+
+    def test_replay(self):
+        log = b"\x02new1XX\x04new2YY\x02end1ZZ\0"
+        result = self.read(self.frame(modification_log=log))
+        self.assertEqual(result["updated_heap_numbers"], [2, 3, 2])
+        b, a = result["records"]
+        self.assertEqual(a["raw"][:4] + a["raw"][-2:], b"end1ZZ")
+        self.assertEqual(b["raw"][:4], b"new2")
+        self.assertEqual(b["trx_id"], 102)
+
+    def test_reject_clear_or_unknown(self):
+        from mysqlrec.innodb import InnoDBError
+        for tag in (3, 6):
+            with self.assertRaises(InnoDBError):
+                self.read(self.frame(modification_log=bytes([tag])))
+
+    def test_external_and_update(self):
+        from mysqlrec.innodb import InnodbScanner
+        page = bytearray(self.frame(slots=(127,), records=1, heap_top=166,
+                        descriptor=bytes([9, 27, 127, 1]),
+                        stream=bytes([22, 192])+b"key1AB",
+                        modification_log=bytes([2, 192, 22])+b"key2CD"+bytes(1)))
+        ref = struct.pack(">IIIQ", 0, 1, 12, 5)
+        page[-35:-15] = ref
+        blob = bytearray(1024)
+        struct.pack_into(">I", blob, 4, 1)
+        struct.pack_into(">I", blob, 12, 0xffffffff)
+        struct.pack_into(">H", blob, 24, 11)
+        data = zlib.compress(b"hello")
+        blob[38:38+len(data)] = data
+        for space in [0, 99]:
+            struct.pack_into(">I", blob, 34, space)
+            scanner = InnodbScanner.from_bytes(bytes(page+blob), 1024)
+            row = scanner.view_page_zip_records(0, index_is_clustered=True,
+                                               resolve_external=True)["records"][0]
+            self.assertEqual(row["raw"][-20:], ref)
+            field = row["external"][0]
+            if space:
+                self.assertIn("error", field)
+            else:
+                self.assertEqual(field["value"], b"CDhello")
+
+    def test_log_variable_layout(self):
+        params = dict(slots=(126,), records=1, heap_top=142,
+                      descriptor=bytes([1, 27, 1]), stream=bytes([3])+b"key")
+        good = self.frame(**params, modification_log=bytes([2, 3])+b"new"+bytes(1))
+        self.assertEqual(self.read(good)["records"][0]["raw"][:3], b"new")
+        from mysqlrec.innodb import InnoDBError
+        with self.assertRaises(InnoDBError):
+            self.read(self.frame(**params, modification_log=bytes([2, 4])+b"test"))

@@ -16,14 +16,23 @@
 
 在上述命令加 --lob，可对同一离线文件内的 Oracle 11g BASICFILE 20 字节定位器进行只读取证。首次遇到定位器时全文件扫描一次，缓存索引块和数据块位置。输出可能包含敏感原文。lobs 的键是从 1 开始的列号。保留原始定位器，CLOB 按原始字节提取，避免跨缺口解码。
 
-indexed 表示通过索引定位全部片段，partial 表示有缺口，unresolved 表示缺少可用的唯一索引。每片给出逻辑字节偏移、长度、RDBA，可读片另含物理块号、hex 和 SHA-256。gap 不补零，不跨缺口拼接。lob_scan_issues 列出扫描中读不到或索引校验失败的块。未启用校验和时 checksum_checked 为 false。仅处理地址列表在定位 ID 前以零终止的短索引，不处理 SECUREFILE、跨文件或多级索引。基于字节模式的关联可能误判，不能证明事务可见性或数据完整性。
+indexed 表示通过索引定位全部片段，partial 表示有缺口，unresolved 表示缺少可用的唯一索引。每片给出逻辑字节偏移、长度、RDBA，可读片另含物理块号、hex 和 SHA-256。gap 不补零，不跨缺口拼接。lob_scan_issues 列出扫描中读不到或索引校验失败的块。未启用校验和时 checksum_checked 为 false。仅处理地址列表在定位 ID 前以零终止的短索引，不处理多级索引。跨文件和 SecureFile 限制见下文。基于字节模式的关联可能误判，不能证明事务可见性或数据完整性。
 
 ## 链行取证
 
     python -m core.heap_mine copy.dbf 132 --columns 300 --chains
 
-指定起始物理块与预计存储列数（1–1000）。只读跟踪 smallfile 普通堆表的目录行，最多 64 片。可配合 --types、--lob 使用。源块地址须与文件偏移吻合，目标须有与指针一致的相对文件号、与源块一致的对象号、匹配的 RDBA 与唯一行槽。仅适用于 0x28/0x29 头片和支持的续片。迁移桩、已删除链、压缩、缺目录链不支持。
+指定起始物理块与预计存储列数（1–1000）。只读跟踪 smallfile 普通堆表的目录行，最多 64 片。可配合 --types、--lob 使用。源块地址须与文件偏移吻合，目标须有与指针一致的相对文件号、与源块一致的对象号、匹配的 RDBA 与唯一行槽。支持 0x28/0x29 头片以及带 0x20 零列迁移桩的行。迁移目标必须有指向原块和行槽的 HRID，可继续跟踪后续 NRID。已删除链、压缩、缺目录链不支持。
 
 chain 逐片保留块地址、行槽、块内范围、块摘要和校验结果。chain_status 为 assembled 仅表示片段结构及列数吻合。损坏块仍可能返回候选，必须检查每片校验和并独立核对内容。断链时 raw 仅保留完整前缀，未结束的列单独保存在 partial_column_hex。unknown_columns 包括未结束的列。退出码不能用于判断链完整性。
 
-跨文件时增加 --chain-file 3=other.dbf，可重复指定不同的相对文件号。仅使用经独立核实来自同一数据库、表空间及相同快照的 smallfile 副本，块大小和字节序须一致。工具不验证 DBID 或快照一致性。未映射的文件会停止跟踪并保留可读前缀。chain 中的 file_id 和 block_no 可用于复核。跨文件行不自动解析外置 LOB。跨文件路径仅有合成测试。
+跨文件时增加 --chain-file 3=other.dbf，可重复指定不同的相对文件号。仅使用经独立核实来自同一数据库、表空间及相同快照的 smallfile 副本，块大小和字节序须一致。工具不验证 DBID 或快照一致性。未映射的文件会停止跟踪并保留可读前缀。chain 中的 file_id 和 block_no 可用于复核。跨文件路径仅有合成测试。
+
+## 跨文件 LOB 和 SecureFile 取证
+
+    python -m core.heap_mine copy.dbf 132 --columns 3 --chains --lob --chain-file 3=lob.dbf
+
+--lob 可独立使用 --chain-file。对 BASICFILE 同时搜索映射文件中的短索引和片段，按地址、LOB ID 和序号匹配。mapped_lob_issues 列出映射文件的扫描问题。使用者须先确认各文件身份及快照。请检查缺片和冲突，勿直接回灌。
+
+仅识别 v1 SecureFile BLOB 的特定短 INODE 布局。inline_candidate 是按长度提取的候选字节，不能证明内容正确。行外 INODE 保留原始字节，未实现行外 SecureFile 重组、加密、压缩或去重解析。
+参考 [Oracle SecureFiles Internals，第 38–40 页](https://www.nocoug.org/download/2014-11/NoCOUG-2014_11_LOB_Internals.pdf)。
