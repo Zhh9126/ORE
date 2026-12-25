@@ -7,7 +7,7 @@ are zero-based and stop-exclusive. Only a verified chain gets WAL names.
 With page hashes the roots may also contain NAME.partial[.gz|.xz|.bz2]
 or prior NAME.PAGE.part[.gz|.xz|.bz2] outputs. NAME.BYTE.slice is
 an uncompressed range with a decimal byte offset. Multi-member .partial.gz
-is accepted only in page-authenticated salvage. source_offset is in decompressed bytes.
+requires page hashes or explicit --segment-salvage. source_offset is in decompressed bytes.
 Manifest keys are bare segment names and SHA-256 covers uncompressed bytes.
 A root contributes at most one copy per segment. retry_ranges uses half-open
 byte LSN intervals clipped to the request. Verification reads whole segments.
@@ -319,6 +319,8 @@ def _publish(report, stage, output, size, hashes):
                 fragment = output / (name + ".0.part")
                 os.link(path, fragment)
                 entry["fragment_output"] = str(fragment)
+                if entry["format"] == "rebuilt":
+                    entry["selected"] = None
         elif "page_runs" in entry:
             entry["selected"] = None
             with (stage/name).open("rb") as src:
@@ -339,7 +341,132 @@ def _publish(report, stage, output, size, hashes):
             os.link(stage/entry["name"], entry["output"])
 
 
-def inspect_archive(roots, *, start, stop, timeline, segment_size, system_id, hashes, min_copies=None, page_hashes=None, _stage=None):
+def _segment_index(roots, images, size, hashes, timeline, first, limit):
+    """Index raw mislabeled segments and embedded long headers once per run."""
+    index = {}
+    wanted = {v.lower() for v in hashes.values() if isinstance(v, str)}
+    for root in roots:
+        try:
+            with os.scandir(root) as files:
+                for item in files:
+                    if not re.fullmatch("[0-9A-Fa-f]{24}", item.name):
+                        continue
+                    try:
+                        if not item.is_file(follow_symlinks=False) or item.stat().st_size != size:
+                            continue
+                        with open(item.path, "rb") as src:
+                            h = hashlib.sha256()
+                            for chunk in iter(lambda: src.read(65536), b""):
+                                h.update(chunk)
+                            digest = h.hexdigest()
+                        if digest in wanted:
+                            index.setdefault(digest, [(item.path, 0, "renamed")])
+                    except OSError:
+                        continue
+        except OSError:
+            continue
+    for image in images:
+        if not stat.S_ISREG(image.lstat().st_mode):
+            raise ValueError("expected regular WAL image")
+        with image.open("rb") as src:
+            # Keep the last 39 bytes for headers crossing read boundaries.
+            carry = b""
+            while chunk := src.read(65536):
+                window = carry + chunk
+                origin = src.tell() - len(window)
+                for match in _MAGIC.finditer(window):
+                    p = match.start()
+                    if p+40 > len(window):
+                        break
+                    addr = int.from_bytes(window[p+8:p+16], "little")
+                    if (not window[p+2] & 2 or not first <= addr < limit or addr % size
+                            or int.from_bytes(window[p+4:p+8], "little") != timeline
+                            or int.from_bytes(window[p+32:p+36], "little") != size):
+                        continue
+                    name = f"{timeline:08X}{addr >> 32:08X}{(addr % 2**32)//size:08X}"
+                    digest = hashes.get(name)
+                    if isinstance(digest, str):
+                        hits = index.setdefault(digest.lower(), [])
+                        if len(hits) < 32:
+                            hits.append((str(image), origin+p, "image"))
+                carry = window[-39:]
+    return index
+
+
+def _salvage_segment(entry, target, size, digest, index, fragments):
+    """Only a whole digest match may leave scratch. Never infer zero-filled gaps."""
+    for path, offset, method in index.get(digest, ()):
+        try:
+            with open(path, "rb") as src, target.open("wb") as dst:
+                src.seek(offset)
+                remaining = size
+                while remaining:
+                    data = src.read(min(remaining, 65536))
+                    if not data:
+                        break
+                    dst.write(data)
+                    remaining -= len(data)
+        except OSError:
+            target.unlink(missing_ok=True)
+            continue
+        if check_copy(target, size, digest) == "match":
+            entry["salvage"] = dict(method=method, source=path, offset=offset)
+            return target
+        target.unlink()
+    pieces = [a for a in entry["attempts"] if a["status"] in
+              ("wrong_length", "digest_mismatch", "short_read")] + list(fragments)
+    # Apply later offsets over earlier ranges, retaining source order on ties.
+    def position(a):
+        return a.get("byte_offset", a.get("start_page", 0)*BLOCKSZ)
+
+    runs = []
+    with target.open("xb") as dst:
+        for item in sorted(pieces, key=position):
+            path = Path(item["path"])
+            start = position(item)
+            # A failed decoder must not overwrite a good range before its
+            # trailer is checked. Bound scratch to one segment per candidate.
+            with tempfile.TemporaryFile(dir=target.parent) as piece:
+                try:
+                    meta = path.lstat()
+                    if not stat.S_ISREG(meta.st_mode):
+                        continue
+                    with path.open("rb") as src:
+                        if not os.path.samestat(meta, os.fstat(src.fileno())):
+                            continue
+                        for chunk in _salvage_chunks(src, path):
+                            if start+piece.tell()+len(chunk) > size:
+                                raise WalError("oversized segment fragment")
+                            piece.write(chunk)
+                except (WalError, OSError) as exc:
+                    entry.setdefault("fragment_errors", []).append(dict(path=str(path), error=str(exc)))
+                    continue
+                piece.seek(0)
+                dst.seek(start)
+                for chunk in iter(lambda: piece.read(65536), b""):
+                    dst.write(chunk)
+                if dst.tell() > start:
+                    runs.append(dict(source=str(path), start=start, stop=dst.tell()))
+    end = 0
+    gaps = []
+    for run in runs:
+        if end < run["start"]:
+            gaps.append([end, run["start"]])
+        end = max(end, run["stop"])
+    if end < size:
+        gaps.append([end, size])
+    if gaps:
+        entry["missing_bytes"] = gaps
+    elif check_copy(target, size, digest) == "match":
+        entry["salvage"] = dict(method="ranges", writes=runs)
+        return target
+    else:
+        entry["salvage_error"] = "segment_digest_mismatch"
+    target.unlink()
+    return None
+
+
+def inspect_archive(roots, *, start, stop, timeline, segment_size, system_id, hashes, min_copies=None, page_hashes=None, _stage=None, _salvage=False, _images=()):
     """Return a JSON-ready audit and a fresh reader only on full success."""
     if page_hashes is not None and (not isinstance(page_hashes, dict) or _stage is None):
         raise ValueError("page_hashes requires --recover-dir")
@@ -367,6 +494,7 @@ def inspect_archive(roots, *, start, stop, timeline, segment_size, system_id, ha
                       roots=[dict(path=str(root), counts={}) for root in roots])
     report.update(retry_ranges=[], selected_formats={})
     fragment_cache = {}
+    salvage_index = None
     paths, expected = [], []
     for pos in range(first, limit, size):
         name = f"{timeline:08X}{pos >> 32:08X}{(pos % 2**32) // size:08X}"
@@ -400,6 +528,18 @@ def inspect_archive(roots, *, start, stop, timeline, segment_size, system_id, ha
                             break
                 if entry["selected"] and not audit:
                     break
+        if (_salvage and entry["selected"] is None and "error" not in entry
+                and (page_hashes is None or name not in page_hashes)):
+            if salvage_index is None:
+                salvage_index = _segment_index(roots, _images, size, hashes, timeline, first, limit)
+            target = _salvage_segment(entry, _stage/name, size, digest.lower(), salvage_index,
+                                      _fragment_inputs(roots, name, size//BLOCKSZ, fragment_cache))
+            if target:
+                entry.update(selected=str(target), format="rebuilt")
+                paths.append(str(target))
+                expected.append(digest.lower())
+                formats = report["selected_formats"]
+                formats["rebuilt"] = formats.get("rebuilt", 0)+1
         if (entry["selected"] is None and "error" not in entry
                 and page_hashes is not None and name in page_hashes):
             entry["attempts"].extend(_fragment_inputs(roots, name, size//BLOCKSZ, fragment_cache))
@@ -439,6 +579,8 @@ def inspect_archive(roots, *, start, stop, timeline, segment_size, system_id, ha
                         dst.write(chunk)
                 if check_copy(target, size, digest.lower()) != "match":
                     raise WalError("prior fragment changed during recovery")
+                entry.pop("salvage_error", None)
+                entry.pop("missing_bytes", None)
                 entry.update(selected=str(target), format="rebuilt",
                              page_runs=[dict(start=0, stop=size//BLOCKSZ,
                                              source=str(prior), source_offset=0)])
@@ -473,13 +615,21 @@ def inspect_archive(roots, *, start, stop, timeline, segment_size, system_id, ha
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--recover-dir", type=Path, help="new directory for verified WAL or authenticated page runs")
+    parser.add_argument("--segment-salvage", action="store_true",
+                        help="recover renamed raw WAL and assemble fragments with segment SHA-256 when page hashes are absent")
+    parser.add_argument("--wal-image", type=Path, action="append", default=[],
+                        help="scan raw image for embedded WAL segments, implies --segment-salvage")
     parser.add_argument("manifest", type=Path)
     parser.add_argument("roots", nargs="+")
     args = parser.parse_args()
     try:
         spec = json.loads(args.manifest.read_text(encoding="utf-8"))
-        if not isinstance(spec, dict) or "_stage" in spec:
+        if not isinstance(spec, dict) or any(k.startswith("_") for k in spec):
             raise ValueError("invalid manifest")
+        if args.segment_salvage or args.wal_image:
+            if args.recover_dir is None:
+                raise ValueError("segment salvage requires --recover-dir")
+            spec.update(_salvage=True, _images=args.wal_image)
         if args.recover_dir is None:
             report, _ = inspect_archive(args.roots, **spec)
         else:

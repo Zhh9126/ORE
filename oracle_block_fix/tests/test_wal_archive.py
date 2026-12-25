@@ -285,6 +285,61 @@ class ArchiveTests(unittest.TestCase):
                     self.assertEqual((out/first).read_bytes(),raw)
                     self.assertEqual((out/second).read_bytes(),tail)
 
+    def test_segment_salvage_cli(self):
+        import gzip, json, subprocess, sys
+        first, second = self.hashes
+        raw, tail = [(self.secondary/n).read_bytes() for n in self.hashes]
+        spec = self.primary/"spec.json"
+        manifest = dict(start=0, stop=SIZE*2, system_id=42, timeline=1,
+                        segment_size=SIZE, hashes=self.hashes)
+        for mode in ("join","overlay","members","swapped","image","gap","wrong","cluster","broken"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as d:
+                root = Path(d)
+                out = root/"out"
+                spec.write_text(json.dumps(dict(manifest, system_id=43 if mode=="cluster" else 42)))
+                args = [sys.executable,"-m","pgrec.wal_archive",str(spec),str(root),
+                        "--recover-dir",str(out),"--segment-salvage"]
+                (root/second).write_bytes(tail)
+                if mode == "broken":
+                    (root/(first+".partial")).write_bytes(raw)
+                    (root/(first+".2.part.gz")).write_bytes(gzip.compress(b"x"*32768)[:-4])
+                elif mode in ("join","gap","wrong"):
+                    (root/first).write_bytes(raw[:777])
+                    offset = 778 if mode=="gap" else 777
+                    (root/(first+f".{offset}.slice")).write_bytes(raw[offset:8192])
+                    piece = raw[8192:] if mode!="wrong" else bytes(SIZE-8192)
+                    (root/(first+".1.part.gz")).write_bytes(gzip.compress(piece))
+                elif mode == "overlay":
+                    (root/first).write_bytes(raw[:100]+b"x"*999+raw[1099:])
+                    (root/(first+".100.slice")).write_bytes(raw[100:1099])
+                elif mode == "members":
+                    (root/(first+".partial.gz")).write_bytes(
+                        gzip.compress(raw[:500])+gzip.compress(raw[500:]))
+                elif mode == "swapped":
+                    (root/second).write_bytes(raw)
+                    (root/first).write_bytes(tail)
+                else:
+                    (root/second).unlink()
+                    image = root/"disk"
+                    image.write_bytes(b"x"*65525+tail+b"noise"+raw)
+                    args.extend(["--wal-image",str(image)])
+                before = {p:p.read_bytes() for p in root.iterdir()}
+                result = subprocess.run(args, cwd=Path(__file__).resolve().parents[1], capture_output=True)
+                self.assertIn(result.returncode, (0,1), result.stderr)
+                self.assertTrue(result.stdout, result.stderr)
+                report = json.loads(result.stdout)
+                self.assertTrue(all(p.read_bytes()==v for p,v in before.items()))
+                if mode in ("gap","wrong","cluster"):
+                    self.assertEqual(result.returncode,1)
+                    self.assertFalse((out/first).exists())
+                    if mode=="gap":
+                        self.assertEqual(report["segments"][0]["missing_bytes"], [[777,778]])
+                else:
+                    self.assertEqual(result.returncode,0,report)
+                    self.assertEqual(report["records"],2)
+                    self.assertEqual((out/first).read_bytes(),raw)
+                    self.assertEqual((out/second).read_bytes(),tail)
+
     def test_recover_cli(self):
         import json, lzma, subprocess, sys, gzip
         first, second = self.hashes
