@@ -148,9 +148,47 @@ def _fragment_inputs(roots, name, count, cache):
                 yield dict(path=str(path), status="candidate", format="partial")
 
 
+def _physical_candidates(full):
+    """Yield page hypotheses only. The caller authenticates every candidate."""
+    if len(full) == 2:
+        # A continuous mismatch can still contain a write boundary. Try
+        # either side of the seam without assuming which copy was newer.
+        a, b = full
+        first = next((i for i in range(BLOCKSZ) if a[i] != b[i]), None)
+        if first is not None:
+            last = next(i for i in reversed(range(BLOCKSZ)) if a[i] != b[i])
+            for cut in range(first+1, last+1):
+                if a[cut-1] != b[cut-1]:
+                    yield "torn_seam", a[:cut]+b[cut:]
+                    yield "torn_seam", b[:cut]+a[cut:]
+    for data in full:
+        # Some image readers swap adjacent bytes in each 16-bit word.
+        words = bytearray(BLOCKSZ)
+        words[::2], words[1::2] = data[1::2], data[::2]
+        yield "word_order", words
+        sectors = [data[i:i+512] for i in range(0, BLOCKSZ, 512)]
+        half = len(sectors)//2
+        for left, right in ((sectors[:half], sectors[half:]),
+                            (sectors[half:], sectors[:half])):
+            yield "stripe_merge", b"".join(s for pair in zip(left, right) for s in pair)
+        zero = bytes(512)
+        for i, sector in enumerate(sectors):
+            if sector != zero:
+                yield "zero_sector", b"".join(sectors[:i]+[zero]+sectors[i+1:])
+        for i in range(len(sectors)):
+            for j in range(i+1, len(sectors)):
+                if sectors[i] != sectors[j]:
+                    sectors[i], sectors[j] = sectors[j], sectors[i]
+                    yield "sector_swap", b"".join(sectors)
+                    sectors[i], sectors[j] = sectors[j], sectors[i]
+
+
 def _repair_pages(entry, out, sources, offsets, hashes):
     """Bound raw copy fan-in and search work. No guessed bytes are published."""
     budget = 4096
+    # Separate 32 MiB of digest trials so new probes cannot starve the
+    # existing sector assembly on subsequent pages.
+    physical_budget = 4096
     with ExitStack() as stack:
         inputs = []
         for attempt in entry["attempts"]:
@@ -293,6 +331,15 @@ def _repair_pages(entry, out, sources, offsets, hashes):
                         candidate = raw[shift:] + raw[:shift]
                         if hashlib.sha256(candidate).hexdigest() == digest:
                             page, method = candidate, "sector_rotation"
+                            break
+                if page is None and full:
+                    for method, candidate in _physical_candidates(full):
+                        if not physical_budget:
+                            entry["search_exhausted"] = True
+                            break
+                        physical_budget -= 1
+                        if hashlib.sha256(candidate).hexdigest() == digest:
+                            page = candidate
                             break
                 if page is None and not budget:
                     entry["search_exhausted"] = True
