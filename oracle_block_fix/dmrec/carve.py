@@ -123,6 +123,9 @@ def scan_file(path: str, cols: List[dict],
         begin, stop = pair(pages) if pages is not None else (0, total)
         if pages is not None and not 0 <= begin < stop <= total:
             raise ValueError("page range outside complete pages")
+        # Only inspect a short final page in whole-image evidence mode.
+        if salvage and pages is None and tail >= 64:
+            stop += 1
         next_page = begin
         pages_seen = stop-begin
         matches = 0
@@ -132,7 +135,8 @@ def scan_file(path: str, cols: List[dict],
         def selected_pages():
             for number in range(begin, stop):
                 pos = base + number*ps
-                page = parse_page(data[pos:pos+ps], 0, ps, protected, salvage=True)
+                page = parse_page(data[pos:pos+ps], 0, ps, protected, salvage=True,
+                                  allow_partial=True)
                 if page is not None:
                     yield number, page
 
