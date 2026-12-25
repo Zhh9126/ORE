@@ -245,13 +245,101 @@ def _merge_rows(chain: List[dict], slots: List[dict]) -> List[dict]:
     return out
 
 
+def _heap_candidate(pg, start, end, slot, source, word):
+    return dict(offset=start, length=end-start, deleted=bool(word & 0x8000),
+                body=pg[start+ROW_HEADER_SIZE:end], slot=slot, src=source, stale=False)
+
+
+def _counted_heap(pg, p):
+    """No usable directory. Require exact forward tiling and record count."""
+    if p.n_slot and p.n_rec > p.n_slot:
+        return None
+    if not (2 <= p.n_rec and ROW_AREA_START < p.free_end <= min(len(pg), p.slot_start)):
+        return None
+    cursor = ROW_AREA_START
+    rows = []
+    while cursor + MIN_ROW_SIZE <= p.free_end:
+        word = struct.unpack_from(">H", pg, cursor)[0]
+        length = word & 0x7fff
+        if length < MIN_ROW_SIZE or cursor + length > p.free_end:
+            return None
+        rows.append(_heap_candidate(pg, cursor, cursor+length, -1, "counted_chain", word))
+        cursor += length
+    if cursor != p.free_end or len(rows) != p.n_rec:
+        return None
+    p.rows = rows
+    p.bad_slots = p.n_slot
+    return p
+
+
+def _repair_heap(pg, p, rows):
+    """Use independent physical boundaries to corroborate damaged rows."""
+    offsets = struct.unpack_from("<%dH" % p.n_slot, pg, p.slot_start)
+    directory = sorted((o, i) for i, o in enumerate(offsets)
+                       if ROW_AREA_START <= o < p.slot_start)
+    if not directory:
+        return rows
+    # Extend a low watermark only with a complete, contiguous BE directory.
+    # Never combine an inferred endpoint with a swapped length.
+    if (len(directory) == p.n_slot == p.n_rec and p.n_rec >= 2
+            and directory[0][0] == ROW_AREA_START
+            and directory[-1][0] + MIN_ROW_SIZE <= p.slot_start):
+        last = directory[-1][0]
+        end = last + (struct.unpack_from(">H", pg, last)[0] & 0x7fff)
+        extend = end > p.free_end and p.free_end in offsets
+        boundary = end if extend else p.free_end
+        confirmed = []
+        swapped = False
+        for (start, slot), (stop, _) in zip(directory, directory[1:] + [(boundary, -1)]):
+            if stop-start < MIN_ROW_SIZE or stop > p.slot_start:
+                break
+            word = struct.unpack_from(">H", pg, start)[0]
+            source = "slot"
+            if word & 0x7fff != stop-start:
+                word = struct.unpack_from("<H", pg, start)[0]
+                if extend or word & 0x7fff != stop-start:
+                    break
+                swapped = True
+                source = "little_endian_slot"
+            confirmed.append(_heap_candidate(pg, start, stop, slot, source, word))
+        else:
+            if extend or swapped:
+                p.damage.append("low_free_end" if extend else "swapped_row_word")
+                p.bad_slots = 0
+                return confirmed
+
+    # Bridge a missing slot only if the preceding slotted row and the
+    # next directory offset delimit exactly one self-sized BE record.
+    if p.bad_slots and len(rows) < p.n_rec:
+        indexed = {r["offset"]: r for r in rows if r["slot"] >= 0}
+        extra = []
+        for (left, _), (right, _) in zip(directory, directory[1:]):
+            if left not in indexed or right > p.free_end:
+                continue
+            start = left + indexed[left]["length"]
+            if right-start < MIN_ROW_SIZE:
+                continue
+            word = struct.unpack_from(">H", pg, start)[0]
+            if word & 0x7fff == right-start:
+                extra.append(_heap_candidate(pg, start, right, -1, "slot_gap", word))
+        if extra and len(rows) + len(extra) <= p.n_rec:
+            merged = _merge_rows(rows, extra)
+            if len(merged) > len(rows):
+                p.damage.append("missing_row_slot")
+            rows = merged
+    return rows
+
+
 def parse_page(data: bytes, off: int, page_size: int,
-               protected: bool = False, *, salvage=False) -> Optional[DMPage]:
+               protected: bool = False, *, salvage=False, allow_partial=False) -> Optional[DMPage]:
     """Parse one DM page at ``off``.  Returns None when the header does
     not look like a plausible DM page (used by the carver)."""
-    if off < 0 or page_size not in VALID_PAGE_SIZES or off + page_size > len(data):
+    if off < 0 or page_size not in VALID_PAGE_SIZES or off + ROW_AREA_START > len(data):
         return None
     pg = data[off:off + page_size]
+    partial = len(pg) < page_size
+    if partial and not (salvage and allow_partial):
+        return None
     group_id, file_id, page_no = struct.unpack_from("<H H I", pg, 0)
     page_kind, = struct.unpack_from("<I", pg, 0x14)
     # NOTE: page-kind codes differ across DM builds (0x13/0x11 observed on a
@@ -264,10 +352,12 @@ def parse_page(data: bytes, off: int, page_size: int,
     n_rec, free_row_head = struct.unpack_from("<H H", pg, 0x2C)
     tree_level, = struct.unpack_from("<H", pg, 0x38)
     storage_id, = struct.unpack_from("<I", pg, 0x3A)
-    if n_slot == 0 or n_slot > page_size // 4:
+    heap = salvage and page_kind == PAGE_KIND_DATA and tree_level == 0
+    invalid_count = n_slot == 0 or n_slot > page_size // 4
+    if (invalid_count or partial) and not heap:
         return None
     tail = protection_tail_size(page_size) if protected else 8
-    slot_start = page_size - tail - n_slot * 2
+    slot_start = page_size - tail - (n_rec if invalid_count else n_slot) * 2
     if slot_start < ROW_AREA_START:
         return None
     p = DMPage(page_no=page_no, group_id=group_id, file_id=file_id,
@@ -275,6 +365,13 @@ def parse_page(data: bytes, off: int, page_size: int,
                free_end=free_end, free_row_head=free_row_head,
                tree_level=tree_level, storage_id=storage_id,
                page_size=page_size, slot_start=slot_start)
+    if partial or invalid_count:
+        if partial:
+            p.damage.append("truncated_page")
+        if invalid_count:
+            p.damage.append("invalid_slot_count")
+            p.n_slot = 0
+        return _counted_heap(pg, p)
     if page_kind in (PAGE_KIND_DATA, PAGE_KIND_BTREE_INTERNAL):
         stale = page_kind == PAGE_KIND_BTREE_INTERNAL and tree_level >= 1
         damaged = not ROW_AREA_START <= free_end <= slot_start
@@ -291,6 +388,11 @@ def parse_page(data: bytes, off: int, page_size: int,
             match = by_offset.get(row["offset"])
             if match and match["length"] == row["length"]:
                 row["slot"] = match["slot"]
+        if heap and not damaged:
+            if p.bad_slots:
+                rows = _repair_heap(pg, p, rows)
+            if len(rows) < n_rec:
+                p.damage.append("record_count_shortfall")
         for r in rows:
             r["stale"] = stale
         p.rows = rows
