@@ -47,7 +47,7 @@ class RowDecoder:
             bounded = False
             try:
                 if col.typlen == -1:
-                    if strict_inline and off < n and (buf[off] == 1 or buf[off] & 3 == 2):
+                    if (strict_inline or col.typid in (T.T_PATH, T.T_POLYGON)) and off < n and (buf[off] == 1 or buf[off] & 3 == 2):
                         raise T.DecodeError("external/compressed datum")
                     if (col.typid in (T.T_NUMERIC, T.T_INET, T.T_CIDR, T.T_BIT, T.T_VARBIT)
                             and off < n and buf[off] == 1):
@@ -89,7 +89,7 @@ class RowDecoder:
         # KingBase 专属类型（blob/clob/varcharbyte/...）与 PG text/bytea
         # 物理格式一致：解码前做语义归一化
         typid = T.semantic_oid(col.typid)
-        if typid in (T.T_INET, T.T_CIDR, T.T_BIT, T.T_VARBIT):
+        if typid in (T.T_INET, T.T_CIDR, T.T_BIT, T.T_VARBIT, T.T_PATH, T.T_POLYGON):
             return T.decode_by_oid(typid, payload, col.typmod)
         if typid == T.T_NUMERIC:
             return T.decode_numeric(payload)

@@ -508,6 +508,24 @@ class StreamStopTest(unittest.TestCase):
         from cli.commands import CliRunner
         var = _mk_varlena
         for kind, data, want in [
+            ("point", struct.pack("<dd",1.25,-2), "(1.25,-2)"),
+            ("line", struct.pack("<ddd",1,-1,0), "{1,-1,0}"),
+            ("lseg", struct.pack("<4d",1,2,3,4), "[(1,2),(3,4)]"),
+            ("box", struct.pack("<4d",3,4,1,2), "(3,4),(1,2)"),
+            ("circle", struct.pack("<3d",1,2,0.5), "<(1,2),0.5>"),
+            ("path", var(struct.pack("<iii4d",2,0,0,1,2,3,4)), "[(1,2),(3,4)]"),
+            ("path", struct.pack("<Iiii4d",48<<2,2,1,0,1,2,3,4), "((1,2),(3,4))"),
+            ("polygon", var(struct.pack("<i10d",3,3,4,1,2,1,2,3,4,2,3)), "((1,2),(3,4),(2,3))"),
+            ("point", struct.pack("<dd",float("nan"),2), None),
+            ("line", struct.pack("<ddd",0,0,3), None),
+            ("circle", struct.pack("<ddd",1,2,-1), None),
+            ("box", struct.pack("<4d",1,2,3,4), None),
+            ("path", var(struct.pack("<iii2d",2,0,0,1,2)), None),
+            ("path", var(struct.pack("<iii2d",1,2,0,1,2)), None),
+            ("polygon", var(struct.pack("<i",2147483647)), None),
+            ("path", bytes([1,18])+bytes(16), None),
+            ("path", struct.pack("<Iiii2d",(32<<2)|2,1,0,0,1,2), None),
+            ("polygon", var(struct.pack("<i10d",3,9,4,1,2,1,2,3,4,2,3)), None),
             ("numeric", var(struct.pack("<HhHH",0x4002,0,123,4500)), "-123.45"),
             ("numeric", var(struct.pack("<HhH",64,-16,1)), "0."+"0"*63+"1"),
             ("numeric", var(struct.pack("<HhH",0,1100,7)), "7"+"0"*4400),
@@ -536,7 +554,9 @@ class StreamStopTest(unittest.TestCase):
                 src, out = Path(tmp)/"42", Path(tmp)/"data.json"
                 # Force alignment after a one-byte field, and check the next column.
                 align = 1 if kind.startswith(("bit","varbit","cidr","inet","numeric")) else (
-                    8 if kind == "pg_lsn" else 4)
+                    8 if kind in ("point","line","lseg","box","circle","pg_lsn") else 4)
+                if kind in ("path","polygon"):
+                    align = 1 if data[0] & 1 else 8
                 body = bytes([1])+bytes(align-1)+data
                 body += bytes(-len(body)%4)+struct.pack("<i",73)
                 page, _, _ = WalLayoutTest._kes_security_page(struct.pack("<HHBx",3,2,24)+body)

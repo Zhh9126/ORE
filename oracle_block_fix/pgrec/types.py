@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import datetime
 import ipaddress
+import math
 import json
 import struct
 import uuid as _uuid
@@ -24,6 +25,10 @@ T_INT4 = 23
 T_TEXT = 25
 T_OID = 26
 T_JSON = 114
+T_POINT, T_LSEG, T_PATH, T_BOX, T_POLYGON = 600, 601, 602, 603, 604
+T_LINE, T_CIRCLE = 628, 718
+GEOMETRY_WIDTH = {T_POINT:16, T_LSEG:32, T_PATH:-1, T_BOX:32,
+                  T_POLYGON:-1, T_LINE:24, T_CIRCLE:24}
 T_FLOAT4 = 700
 T_FLOAT8 = 701
 T_VARCHAR = 1043
@@ -53,6 +58,8 @@ T_INT16 = 4659            # KingBaseES int16: 16B, align d, signed 128-bit
 T_KES_DATE = 8020         # KingBaseES `date`: 8B, align d, µs since 2000-01-01
 
 TYPE_NAMES = {
+    T_POINT: "point", T_LSEG: "lseg", T_PATH: "path", T_BOX: "box",
+    T_POLYGON: "polygon", T_LINE: "line", T_CIRCLE: "circle",
     T_BPCHAR: "bpchar", T_BOOL: "bool", T_BYTEA: "bytea", T_CHAR: "char", T_NAME: "name",
     T_INT8: "int8", T_INT2: "int2", T_INT4: "int4", T_TEXT: "text",
     T_TID: "tid", T_INTERVAL: "interval",
@@ -91,6 +98,8 @@ KES_TYPE_NAMES = {
 # KES 专属类型的物理规格 (typlen, typalign)。--cols 显式声明时按此解析，
 # 避免用 PG 的同名类型规格（如 PG date 是 4B/align i）去切 KES 的定长列。
 KES_TYPE_PHYS = {
+    # Shared PG/KES --cols overrides for double-aligned geometric types.
+    **{oid: (width, "d") for oid, width in GEOMETRY_WIDTH.items()},
     8013: (-1, "i"), 8014: (-1, "i"), 8015: (-1, "i"),
     8016: (-1, "i"), 8018: (-1, "i"), 7020: (-1, "i"), 7023: (-1, "i"),
     8100: (1, "c"), 7014: (4, "i"), 4659: (16, "d"),
@@ -357,8 +366,66 @@ def decode_int16(data: bytes) -> Any:
     return int.from_bytes(data[:16], "little", signed=True)
 
 
+def _geometry(oid, data):
+    """Decode bounded, little-endian inline geometric values as SQL input text."""
+    def numbers(offset, count):
+        if count <= 0 or len(data) != offset + 8*count:
+            raise DecodeError("geometry length mismatch")
+        values = struct.unpack_from(f"<{count}d", data, offset)
+        if not all(math.isfinite(x) for x in values):
+            raise DecodeError("nonfinite geometry")
+        return values
+
+    def fmt(x):
+        return repr(x).removesuffix(".0")
+
+    def point(x, y):
+        return f"({fmt(x)},{fmt(y)})"
+
+    if oid in (T_PATH, T_POLYGON):
+        if len(data) < 4:
+            raise DecodeError("short geometry header")
+        count, = struct.unpack_from("<i", data)
+        offset = 12 if oid == T_PATH else 36
+        coords = numbers(offset, count*2)
+        closed = 1
+        if oid == T_PATH:
+            closed, = struct.unpack_from("<i", data, 4)
+            if closed not in (0, 1):
+                raise DecodeError("invalid path closure")
+        else:
+            bounds = struct.unpack_from("<4d", data, 4)
+            xs, ys = coords[::2], coords[1::2]
+            if bounds != (max(xs), max(ys), min(xs), min(ys)):
+                raise DecodeError("polygon bounds disagree with vertices")
+        points = ",".join(point(coords[i], coords[i+1]) for i in range(0,len(coords),2))
+        return f"({points})" if closed else f"[{points}]"
+
+    values = numbers(0, GEOMETRY_WIDTH[oid]//8)
+    x, y = values[:2]
+    if oid == T_POINT:
+        return point(x,y)
+    if oid == T_LINE:
+        if x == y == 0:
+            raise DecodeError("degenerate line")
+        return "{" + ",".join(map(fmt, values)) + "}"
+    if oid == T_CIRCLE:
+        if values[2] < 0:
+            raise DecodeError("negative circle radius")
+        return f"<{point(x,y)},{fmt(values[2])}>"
+    a, b = values[2:]
+    pair = f"{point(x,y)},{point(a,b)}"
+    if oid == T_LSEG:
+        return f"[{pair}]"
+    if x < a or y < b:
+        raise DecodeError("inverted box bounds")
+    return pair
+
+
 def decode_by_oid(oid: int, data: bytes, typmod: int = 0) -> Any:
     """Decode one datum (already de-varlena'd / fixed-length slice)."""
+    if oid in GEOMETRY_WIDTH:
+        return _geometry(oid, data)
     if oid == 8100:                       # KES tinyint: 1 byte signed
         return struct.unpack("<b", data[:1])[0]
     if oid == T_INT16:                    # KES int16: 16B LE signed 128-bit
