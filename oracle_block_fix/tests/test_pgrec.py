@@ -56,8 +56,10 @@ class TypesTest(unittest.TestCase):
         self.assertEqual("8500.50", T.decode_numeric(d))
 
     def test_numeric_long_negative(self):
-        # -123.45: ndigits=2 weight=0 sign=NEG dscale=2 digits=[123, 4500]
-        d = struct.pack("<H h h H H H H", 0x0000, 2, 0, 0x4000, 2, 123, 4500)
+        # NumericLong on disk has no separate ndigits or sign word.
+        d = struct.pack("<HhHH", 0x4002, 0, 123, 4500)
+        with self.assertRaises(T.DecodeError):
+            T.decode_numeric(struct.pack("<H h h H H H H", 0, 2, 0, 0x4000, 2, 123, 4500))
         self.assertEqual("-123.45", T.decode_numeric(d))
 
     def test_time_family(self):
@@ -499,6 +501,58 @@ class StreamStopTest(unittest.TestCase):
             self.assertEqual(row["id"],91)
             self.assertEqual(row["key"],"00010203-0405-0607-0809-0a0b0c0d0e0f")
             self.assertNotEqual(scan()[0],0)
+
+    def test_kes_security_scalar_cli(self):
+        import contextlib, io, json, tempfile
+        from pathlib import Path
+        from cli.commands import CliRunner
+        var = _mk_varlena
+        for kind, data, want in [
+            ("numeric", var(struct.pack("<HhHH",0x4002,0,123,4500)), "-123.45"),
+            ("numeric", var(struct.pack("<HhH",64,-16,1)), "0."+"0"*63+"1"),
+            ("numeric", var(struct.pack("<HhH",0,1100,7)), "7"+"0"*4400),
+            ("numeric", var(struct.pack("<Hh",4,0)), "0.0000"),
+            ("cidr", var(bytes.fromhex("0218c0a80100")), "192.168.1.0/24"),
+            ("cidr", var(bytes.fromhex("034020010db8")+bytes(12)), "2001:db8::/64"),
+            ("macaddr8", bytes.fromhex("001122fffe334455"), "00:11:22:ff:fe:33:44:55"),
+            ("bit(9)", var(struct.pack("<i",9)+bytes.fromhex("0180")), "000000011"),
+            ("varbit(20)", var(struct.pack("<i",3)+bytes([160])), "101"),
+            ("pg_lsn", struct.pack("<Q",0x12345678000000ab), "12345678/AB"),
+            ("xid", struct.pack("<I",0xfffffffe), 4294967294),
+            ("cid", struct.pack("<I",0xffffffff), 4294967295),
+            ("inet", var(bytes.fromhex("0221c0a80100")), None),
+            ("cidr", var(bytes.fromhex("0218c0a80101")), None),
+            ("bit(8)", var(struct.pack("<i",3)+bytes([160])), None),
+            ("varbit", var(struct.pack("<i",3)+bytes([161])), None),
+            ("numeric", var(struct.pack("<HH",0x8000,10000)), None),
+            ("numeric", var(struct.pack("<HhH",2,-1,1234)), None),
+            ("numeric", bytes([1,18])+bytes(16), None),
+            ("numeric", bytes([101])+bytes(3), None),
+            ("numeric(12)", var(struct.pack("<HhHH",0,1,123,4567)), "1234567"),
+            ("inet", var(bytes.fromhex("0218c0a80101")), "192.168.1.1/24"),
+            ("cidr", var(bytes.fromhex("0220c0a80101")), "192.168.1.1/32"),
+        ]:
+            with self.subTest(kind=kind,data=data), tempfile.TemporaryDirectory() as tmp:
+                src, out = Path(tmp)/"42", Path(tmp)/"data.json"
+                # Force alignment after a one-byte field, and check the next column.
+                align = 1 if kind.startswith(("bit","varbit","cidr","inet","numeric")) else (
+                    8 if kind == "pg_lsn" else 4)
+                body = bytes([1])+bytes(align-1)+data
+                body += bytes(-len(body)%4)+struct.pack("<i",73)
+                page, _, _ = WalLayoutTest._kes_security_page(struct.pack("<HHBx",3,2,24)+body)
+                src.write_bytes(page)
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    rc = CliRunner(["kbrecover",str(src),"--cols",f"ok:bool,v:{kind},id:int4",
+                                    "--format","json","--out",str(out)]).run()
+                self.assertEqual(src.read_bytes(),page)
+                if want is None:
+                    self.assertNotEqual(rc,0)
+                    self.assertIn("raw_hex",buf.getvalue())
+                else:
+                    self.assertEqual(rc,0,buf.getvalue())
+                    row, = json.loads(out.read_text())
+                    self.assertEqual((row["v"],row["id"]),(want,73))
 
     def test_kes_fixed_cli(self):
         import tempfile, contextlib, io, json
