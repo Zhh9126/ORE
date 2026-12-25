@@ -843,3 +843,107 @@ class ClusteredTest(unittest.TestCase):
                 self.assertNotEqual(code,0)
                 self.assertEqual(json.loads(out.splitlines()[0])["error"],reason)
                 self.assertNotIn('"values"',out)
+
+    def test_joint_leaf_and_zlob_repair_cli(self):
+        import contextlib, hashlib, io, json, tempfile
+        from pathlib import Path
+        from cli.commands import CliRunner
+        from test_mysql_lob_checked import CheckedLobReaderTests
+
+        def digest(data):
+            return hashlib.sha256(data).hexdigest()
+
+        def damage(raw, position):
+            result = bytearray(raw)
+            result[position] ^= 1
+            return bytes(result)
+
+        root, frag, ref = CheckedLobReaderTests().shared()
+        leaf = bytearray(self.frame(slots=(127,), records=1, heap_top=166,
+            descriptor=bytes([9,27,127,1]), stream=bytes([22,192])+b"key1AB"))
+        leaf[-35:-15] = ref
+        for mode in ("vote", "sectors", "xor", "spans", "runs", "byte_offsets"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as folder:
+                image = bytearray(bytes(5120)+root+damage(frag,290)+damage(leaf,100))
+                entry = dict(page=7, records=1, sha256=digest(leaf))
+                target = dict(page=6, sha256=digest(frag))
+                if mode == "vote":
+                    image.extend(damage(leaf,102)+damage(leaf,104))
+                    entry.update(copies=[8,9])
+                elif mode == "sectors":
+                    image.extend(damage(leaf,990))
+                    entry.update(copies=[8])
+                elif mode == "xor":
+                    image.extend(bytes(a ^ b for a,b in zip(root,leaf)))
+                    entry.update(xor_pages=[5,8])
+                elif mode == "spans":
+                    image.extend(bytes(12)+leaf[90:110]+bytes(992))
+                    entry.update(spans=[[7,0,90],[8,12,20],[7,110,914]])
+                elif mode == "runs":
+                    image.extend(damage(leaf,105)+damage(frag,302))
+                    entry.update(copies=[8])
+                    target.update(copies=[9])
+                else:
+                    image.extend(bytes(37)+leaf+frag)
+                    entry.update(byte_offsets=[8229])
+                    target.update(byte_offsets=[9253])
+                if mode not in ("runs","byte_offsets"):
+                    image[6144:7168] = frag
+                manifest = dict(page_size=1024, space_id=0, index_id=1234, pages=[entry],
+                    lob_pages=[dict(page=5, sha256=digest(root)), target])
+                src, mf = Path(folder)/"db.ibd", Path(folder)/"manifest.json"
+                src.write_bytes(image)
+                for valid in (True, False):
+                    dest = Path(folder)/str(valid)
+                    if not valid:
+                        entry["sha256"] = "0"*64
+                    mf.write_text(json.dumps(manifest))
+                    buf = io.StringIO()
+                    with contextlib.redirect_stdout(buf):
+                        rc = CliRunner(["mysql-recover","recover",str(src),"PAGEZIP=1",
+                            "PAGESIZE=1024","INDEX_ID=1234","SPACE_ID=0","BLOB=1",
+                            "COLS=id:int4!,v:blob!","LEAF_MANIFEST="+str(mf),
+                            "LOB_DIR="+str(dest)]).run()
+                    self.assertEqual(src.read_bytes(),image)
+                    if not valid:
+                        self.assertNotEqual(rc,0)
+                        self.assertNotIn('"values"',buf.getvalue())
+                        self.assertFalse(list(dest.iterdir()))
+                        continue
+                    self.assertEqual(rc,0,buf.getvalue())
+                    row, stats = map(json.loads,buf.getvalue().splitlines())
+                    self.assertEqual(stats["leaf_fallbacks"],1)
+                    self.assertIsNone(row["source_page"])
+                    self.assertEqual(row["leaf_repair"]["method"],mode)
+                    self.assertEqual(row["sha256"],digest(leaf))
+                    self.assertEqual(stats["verified_lob_pages"],2)
+                    if mode in ("runs","byte_offsets"):
+                        self.assertEqual(row["lobs"][0]["pages"][1]["repair"]["method"],mode)
+                    self.assertEqual(next(dest.glob("*.bin")).read_bytes(),b"ABonemiddleend")
+
+    def test_repair_limits_and_truncation(self):
+        import hashlib
+        from mysqlrec.innodb import InnodbScanner
+        from mysqlrec.innodb import parse_columns
+        leaf = self.frame()
+        entry = dict(page=7, records=2, sha256=hashlib.sha256(leaf).hexdigest())
+        manifest = dict(page_size=1024, space_id=0, index_id=1234, pages=[entry])
+
+        def scan(image):
+            scanner = InnodbScanner.from_bytes(image,1024)
+            return list(scanner.iter_zip_evidence(1234,0,
+                parse_columns("id:int4!,v:int2!"),manifest=manifest))
+
+        entry.update(byte_offsets=[17])
+        self.assertEqual(scan(bytes(17)+leaf[:-1])[0]["error"],"missing_or_short_leaf")
+        self.assertEqual(scan(bytes(17)+leaf)[0]["sha256"],entry["sha256"])
+        for offsets in ([True], [-1], [17]*9):
+            entry.update(byte_offsets=offsets)
+            with self.assertRaisesRegex(ValueError,"byte offsets"):
+                scan(bytes(17)+leaf)
+        del entry["byte_offsets"]
+        entry.update(copies=[8])
+        a, b = bytearray(leaf), bytearray(leaf)
+        for i in range(9):
+            (a if i%2 else b)[100+i*2] ^= 1
+        self.assertEqual(scan(bytes(7168)+a+b)[0]["error"],"leaf_digest_mismatch")
