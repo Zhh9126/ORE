@@ -691,12 +691,30 @@ class FragmentTest(unittest.TestCase):
         block[8006:8006+len(data)] = data
         value = b"oracle"*100
         packed = zlib.compress(value)
-        for mode in ("unordered","mixed","dedup","missing","stale","member","partial","wrong"):
+        repairs = {
+            "repeat": ([b"ab"], b"ab"*17),
+            "overlap": ([b"cdef", b"abcd"], b"abcdef"),
+            "slice": ([b"X"+packed+b"Y"], packed[2:-4]),
+            "runs": ([b"AxCDE",b"ABCyE"],b"ABCDE"),
+            "bit_vote": ([b"@BC",b"CBC",b"EBC"],b"ABC"),
+            "deflate": ([packed[2:-4]],value),
+        }
+        for mode in ("unordered","mixed","dedup","missing","stale","member","partial","wrong",
+                     *repairs,"bad_repair","nested_repair","bad_whole","repair_off"):
             with self.subTest(mode=mode), tempfile.TemporaryDirectory() as d:
                 chunks = [b"end",b"start"]
                 expected = b"startend"
                 spec = dict(mine_missing=True)
-                if mode == "mixed":
+                if mode in repairs or mode in ("bad_repair","nested_repair","bad_whole","repair_off"):
+                    spec.update(mine_repair=mode!="repair_off")
+                    chunks, expected = repairs.get(mode,repairs["runs"])
+                    if mode in ("nested_repair","bad_whole"):
+                        edge = dict(node="lost",length=len(expected),sha256=digest(expected))
+                        spec.update(root="root",nodes=dict(root=dict(children=["branch"]),
+                                                           branch=dict(children=[edge])))
+                    if mode == "bad_repair":
+                        expected = b"wrong"
+                elif mode == "mixed":
                     chunks = [packed[7:],b"start",packed[:7]]
                     expected = b"start"+value
                 elif mode == "dedup":
@@ -716,6 +734,8 @@ class FragmentTest(unittest.TestCase):
                         chunks[0] = b"not end"
                     spec.update(nodes=nodes, root="root")
                 spec.update(length=len(expected),sha256=digest(expected) if mode!="wrong" else "0"*64)
+                if mode == "bad_whole":
+                    spec["sha256"] = "0"*64
                 db,mapping = Path(d)/"test.dbf",Path(d)/"map.json"
                 image = bytes(block)+bytes(8192)+b"".join(self.secure_page(c,i+2)
                                                           for i,c in enumerate(chunks))
@@ -727,7 +747,10 @@ class FragmentTest(unittest.TestCase):
                 self.assertEqual(run.returncode,0,run.stderr)
                 lob = json.loads(run.stdout.splitlines()[0])["rows"][1]["lobs"]["1"]
                 self.assertEqual(db.read_bytes(),image)
-                if mode == "wrong":
+                if mode == "bad_whole":
+                    self.assertIn("whole LOB mismatch",lob["error"])
+                    self.assertNotIn("hex",lob)
+                elif mode in ("wrong","bad_repair","repair_off"):
                     self.assertEqual(len(lob["physical_pieces"]),2)
                     self.assertNotIn("hex",lob)
                 elif mode == "partial":
@@ -737,6 +760,9 @@ class FragmentTest(unittest.TestCase):
                     self.assertEqual(lob["status"],"mapped_verified",lob)
                     self.assertEqual(lob["hex"],expected.hex())
                     self.assertTrue(lob["trace"][-1]["mined_sources"])
+                    if mode in repairs or mode == "nested_repair":
+                        self.assertEqual(lob["trace"][-1]["repair"]["method"],
+                                         "runs" if mode == "nested_repair" else mode)
 
     def test_pair_cli(self):
         import json, tempfile, subprocess, sys, zlib, hashlib

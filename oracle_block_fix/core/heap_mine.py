@@ -635,7 +635,9 @@ def main():
     parser.add_argument("--secure-map", help="trusted SecureFile map JSON keyed by locator SHA-256. "
                         "Set mine_missing=true with length and sha256 to search matching "
                         "physical pieces without nodes, or to fill digest-bound index gaps "
-                        "(up to six pieces, 4096 combinations per locator)")
+                        "(up to six pieces, 4096 combinations per locator). Add mine_repair=true "
+                        "for stored payload repeats, overlaps, bit voting, disjoint tears, "
+                        "raw DEFLATE and slices (32 payloads, 8192 trials, 64 MiB per locator)")
     parser.add_argument("--strict", action="store_true",
                         help="exit 2 for incomplete evidence, retaining candidate output")
     args = parser.parse_args()
