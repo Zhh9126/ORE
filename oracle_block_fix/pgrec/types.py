@@ -76,6 +76,8 @@ TYPE_NAMES = {
 # Inline ArrayType with fixed-width elements. The array datum itself uses
 # int alignment unless the element requires double alignment.
 ARRAY_ELEMENTS = {
+    1017:(T_POINT,16), 1018:(T_LSEG,32), 1020:(T_BOX,32),
+    629:(T_LINE,24), 719:(T_CIRCLE,24), 1010:(T_TID,6), 1187:(T_INTERVAL,16),
     1000:(T_BOOL,1), 1005:(T_INT2,2), 1007:(T_INT4,4), 1016:(T_INT8,8),
     1021:(T_FLOAT4,4), 1022:(T_FLOAT8,8), 1028:(T_OID,4), 2951:(T_UUID,16),
 }
@@ -107,7 +109,7 @@ KES_TYPE_NAMES = {
 # KES 专属类型的物理规格 (typlen, typalign)。--cols 显式声明时按此解析，
 # 避免用 PG 的同名类型规格（如 PG date 是 4B/align i）去切 KES 的定长列。
 KES_TYPE_PHYS = {
-    **{oid: (-1, "d" if elem in (T_INT8,T_FLOAT8) else "i")
+    **{oid: (-1, "d" if elem in (T_INT8,T_FLOAT8,T_INTERVAL) or elem in GEOMETRY_WIDTH else "i")
        for oid,(elem,_) in ARRAY_ELEMENTS.items()},
     # Shared PG/KES --cols overrides for double-aligned geometric types.
     **{oid: (width, "d") for oid, width in GEOMETRY_WIDTH.items()},
@@ -477,11 +479,16 @@ def _array_text(oid, data):
         pos += width
         if isinstance(value, float) and not math.isfinite(value):
             value = "NaN" if math.isnan(value) else ("Infinity" if value > 0 else "-Infinity")
+        # Geometry and TID include delimiters. Interval includes spaces.
+        # These scalar encoders emit only numeric components and fixed syntax.
+        if elem in GEOMETRY_WIDTH or elem in (T_TID, T_INTERVAL):
+            value = f'"{value}"'
         items.append(str(value))
     if pos != len(data):
         raise DecodeError("trailing array bytes")
+    delimiter = ";" if elem == T_BOX else ","
     for size in reversed(dims):
-        items = ["{"+",".join(items[i:i+size])+"}" for i in range(0,len(items),size)]
+        items = ["{"+delimiter.join(items[i:i+size])+"}" for i in range(0,len(items),size)]
     prefix = ""
     if any(start != 1 for start in lower):
         prefix = "".join(f"[{a}:{a+n-1}]" for a,n in zip(lower,dims))+"="
