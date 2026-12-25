@@ -45,16 +45,38 @@ class RowDecoder:
             off = T.att_align_pointer(off, col.typlen, col.align, buf, off)
             start = off
             bounded = False
+            external = None
             try:
                 if col.typlen == -1:
-                    if (strict_inline or col.typid in (T.T_PATH, T.T_POLYGON)) and off < n and (buf[off] == 1 or buf[off] & 3 == 2):
-                        raise T.DecodeError("external/compressed datum")
-                    if (col.typid in (T.T_NUMERIC, T.T_INET, T.T_CIDR, T.T_BIT, T.T_VARBIT)
-                            and off < n and buf[off] == 1):
-                        raise T.DecodeError("unresolved external scalar")
-                    payload, consumed = T.varlena_read(buf, off)
-                    off += consumed
-                    bounded = True
+                    marker = buf[off] if off < n else 0
+                    if strict_inline and marker == 1:
+                        # Only the on-disk tag has a known physical extent.
+                        if (tup.infomask & HEAP_HASEXTERNAL and off+18 <= n
+                                and buf[off+1] == 18):
+                            rawsize, stored, value_id, relation = struct.unpack_from("<IIII",buf,off+2)
+                            external = dict(raw_size=rawsize, stored_word=stored,
+                                            value_id=value_id, relation_id=relation)
+                            off += 18
+                            bounded = True
+                        raise T.DecodeError("unresolved external datum")
+                    if strict_inline and marker & 3 == 2:
+                        total = struct.unpack_from("<I", buf, off)[0] >> 2
+                        if total < 8 or total > n-off:
+                            raise T.DecodeError("bad compressed extent")
+                        off += total
+                        bounded = True
+                        size = struct.unpack_from("<I", buf, start+4)[0]
+                        if not 0 < size <= 1024*1024:
+                            raise T.DecodeError("unsupported compression or size")
+                        payload = T.pglz_decompress(buf[start+8:off], size, strict=True)
+                    else:
+                        if col.typid in (T.T_PATH, T.T_POLYGON) and (marker == 1 or marker & 3 == 2):
+                            raise T.DecodeError("external/compressed datum")
+                        if col.typid in (T.T_NUMERIC, T.T_INET, T.T_CIDR, T.T_BIT, T.T_VARBIT) and marker == 1:
+                            raise T.DecodeError("unresolved external scalar")
+                        payload, consumed = T.varlena_read(buf, off)
+                        off += consumed
+                        bounded = True
                     if strict_inline and col.typid in (T.T_TEXT, T.T_VARCHAR):
                         val = payload.decode(encoding, "strict")
                     else:
@@ -77,6 +99,8 @@ class RowDecoder:
                 column_errors.append(dict(column=col.name, index=idx, error=str(exc),
                                           body_offset=start, bounded=bounded,
                                           raw_hex=buf[start:off if bounded else n].hex()))
+                if external is not None:
+                    column_errors[-1]["external"] = external
                 if not bounded:
                     return out  # no reliable starting point for subsequent fields
                 val = None  # omitted by the caller, never emitted as SQL NULL
