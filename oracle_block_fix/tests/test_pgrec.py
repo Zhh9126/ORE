@@ -438,6 +438,20 @@ class StreamStopTest(unittest.TestCase):
         struct.pack_into("<H H", page, 12, 28, upper)
         return bytes(page)
 
+    def test_free_space_residue_survives(self):
+        import tempfile
+        from pathlib import Path
+        page = bytearray(self._page(20, 1))
+        donor = self._page(21, 2)
+        offset, = struct.unpack_from("<H", donor, 14)
+        page[128:128+len(donor)-offset] = donor[offset:]
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp)/"42"
+            src.write_bytes(page)
+            rows = decode_file(str(src), self.COLS)["rows"]
+            self.assertEqual([(r["state"],r["values"][0]) for r in rows],
+                             [("live",1),("residual",2)])
+
     def test_kes_file_cli(self):
         import tempfile, contextlib, io, json
         from pathlib import Path
@@ -512,7 +526,33 @@ class StreamStopTest(unittest.TestCase):
 
         matrix = struct.pack("<iiI4i",2,40,23,2,2,0,1)
         matrix += bytes([13])+bytes(7)+struct.pack("<3i",1,3,4)
+        def element(value):
+            # Internal element headers remain four bytes even in short arrays.
+            return struct.pack("<I", (4+len(value)) << 2)+value+bytes(-len(value)%4)
+
+        texts = struct.pack("<iiI4i", 2, 40, 25, 2, 2, 0, 1)
+        texts += bytes([13])+bytes(7)+element(b"NULL")+element(b"")+element(b"a,b")
         for kind, data, want in [
+            ("text[]", var(texts), '[0:1][1:2]={{"NULL",NULL},{"","a,b"}}'),
+            ("varchar[]", array(1043, element("恢复".encode())+element(b'a"b\\c')),
+             r'{"恢复","a\"b\\c"}'),
+            ("bytea[]", array(17, element(bytes([0,255]))+element(b"")), r'{"\\x00ff","\\x"}'),
+            ("numeric[]", array(1700, element(struct.pack("<HhHH",0x4002,0,123,4500))+
+                                element(struct.pack("<H",0xc000))), "{-123.45,NaN}"),
+            ("inet[]", array(869, element(bytes.fromhex("0218c0a80101"))+
+                             element(bytes([3,128])+bytes(15)+bytes([1]))), "{192.168.1.1/24,::1}"),
+            ("cidr[]", array(650, element(bytes.fromhex("0218c0a80100")),1), "{192.168.1.0/24}"),
+            ("bit[]", array(1560, element(struct.pack("<iB",3,160)),1), "{101}"),
+            ("varbit[]", array(1562, element(bytes(4))+element(struct.pack("<iB",2,64))), '{"",01}'),
+            ("text[]", array(25, element(b"x"*150),1), '{"'+"x"*150+'"}'),
+            ("text[]", array(25, element(b"\xff"),1), None),
+            ("varchar[]", array(1043, element(b"abc")[:-1],1), None),
+            ("bytea[]", array(17, bytes([1,18])+bytes(18),1), None),
+            ("numeric[]", array(1700, element(struct.pack("<HH",0x8000,10000)),1), None),
+            ("inet[]", array(869, element(bytes.fromhex("0221c0a80101")),1), None),
+            ("cidr[]", array(650, element(bytes.fromhex("0218c0a80101")),1), None),
+            ("bit[]", array(1560, element(struct.pack("<iB",3,161)),1), None),
+            ("varbit[]", array(1562, element(struct.pack("<i",9)),1), None),
             ("point[]", array(600, struct.pack("<4d",1,2,3,4)), '{"(1,2)","(3,4)"}'),
             ("line[]", array(628, struct.pack("<3d",1,-1,0),1), '{"{1,-1,0}"}'),
             ("lseg[]", array(601, struct.pack("<4d",1,2,3,4),1), '{"[(1,2),(3,4)]"}'),
