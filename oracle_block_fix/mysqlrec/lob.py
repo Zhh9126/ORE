@@ -233,6 +233,93 @@ def read_lob(scanner, ref: bytes, page_size: int = 16384) -> Optional[bytes]:
 
 
 
+def _zlob_candidates(raw, number):
+    """Page-local hypotheses only. Caller must verify a trusted page digest."""
+    kind = _page_type(raw)
+    if kind == PT_ZLOB_FIRST:
+        count, = struct.unpack_from(">I", raw, 88)
+        if not 1 <= count <= (len(raw)-136)//66:
+            return
+        # Walk the intact direction from its endpoint. Preserve physical
+        # ordering from links, never sort the index by address.
+        for direction in (0, 6):
+            link = struct.unpack_from(">IH", raw, 98-direction)
+            seen = set()
+            fixed = bytearray(raw)
+            previous = (UINT32_MAX, 0)
+            for _ in range(count):
+                pg, pos = link
+                if (pg != number or pos in seen or pos < 136 or
+                        (pos-136)%66 or pos+66 > len(raw)):
+                    break
+                seen.add(pos)
+                struct.pack_into(">IH", fixed, pos+6-direction, *previous)
+                previous = link
+                link = struct.unpack_from(">IH", raw, pos+direction)
+            else:
+                if link[0] == UINT32_MAX:
+                    struct.pack_into(">IH", fixed, 92+direction, *previous)
+                    yield "links", fixed
+    if kind != PT_ZLOB_FRAG:
+        return
+    end = len(raw)-10
+    count, = struct.unpack_from(">H", raw, end)
+    boundary = end-2*count
+    if not count or boundary < 64:
+        return
+    # A live fragment repeats its slot identity in its eight-byte header.
+    # Bound ambiguous header combinations before allocating the product.
+    positions = {}
+    for pos in range(64, boundary-8):
+        extent, slot = struct.unpack_from(">HH", raw, pos+4)
+        if slot < count and 8 < extent <= boundary-pos:
+            positions.setdefault(slot, []).append(pos)
+    from itertools import islice, product
+    fixed = bytearray(raw)
+    options = []
+    for slot, hits in positions.items():
+        loc = end-2*(slot+1)
+        current, = struct.unpack_from(">H", raw, loc)
+        if current in hits:
+            continue
+        if len(hits) == 1:
+            struct.pack_into(">H", fixed, loc, hits[0])
+        elif len(options) < 8:
+            options.append([(loc, pos) for pos in hits])
+    for selection in islice(product(*options), 128):
+        candidate = fixed.copy()
+        for loc, pos in selection:
+            struct.pack_into(">H", candidate, loc, pos)
+        yield "directory", candidate
+
+    # Only standalone zlib streams can supply their own lost Adler trailer.
+    # Never apply this to an incomplete DATA-chain suffix.
+    fixed = bytearray(raw)
+    budget = 1 << 20
+    for slot in range(count):
+        pos, = struct.unpack_from(">H", raw, end-2*(slot+1))
+        if pos < 64 or pos+14 > boundary:
+            continue
+        extent, identity = struct.unpack_from(">HH", raw, pos+4)
+        stop = pos+extent
+        if identity != slot or extent <= 14 or stop > boundary:
+            continue
+        header, = struct.unpack_from(">H", raw, pos+8)
+        if header % 31 or (header >> 8) & 15 != 8 or header & 32:
+            continue
+        if budget < 131072:
+            break
+        budget -= 131072
+        dec = zlib.decompressobj(-15)
+        try:
+            plain = dec.decompress(raw[pos+10:stop-4], 131073)
+        except zlib.error:
+            continue
+        if dec.eof and not dec.unused_data and 0 < len(plain) <= 131072:
+            struct.pack_into(">I", fixed, stop-4, zlib.adler32(plain))
+    yield "adler", fixed
+
+
 class _BoundedScanner:
     """Read-only scanner facade enforcing page geometry and a read budget."""
     def __init__(self, scanner, page_size: int, max_pages: int, trace=None, trusted=None):
@@ -367,6 +454,27 @@ class _BoundedScanner:
                     if accept(candidate, "runs", replicas):
                         evidence["repair"]["patches_from_second"] = patches
                         return bytes(candidate)
+        if len(replicas) == 3:
+            a, b, c = (int.from_bytes(data, "big") for data in images.values())
+            voted = ((a & b) | (a & c) | (b & c)).to_bytes(self.page_size, "big")
+            if accept(voted, "bit_vote", replicas):
+                return voted
+        for source, data in images.items():
+            number = evidence["page"]
+            if int.from_bytes(data[4:8], "big") != number:
+                fixed = data[:4]+struct.pack(">I", number)+data[8:]
+                if accept(fixed, "fil_page", [source]):
+                    return fixed
+            for shift in range(512, self.page_size, 512):
+                if int.from_bytes(data[shift+4:shift+8], "big") != number:
+                    continue
+                fixed = data[shift:]+data[:shift]
+                if accept(fixed, "rotate", [source]):
+                    evidence["repair"]["left_bytes"] = shift
+                    return fixed
+            for method, fixed in _zlob_candidates(data, number):
+                if fixed != data and accept(fixed, method, [source]):
+                    return bytes(fixed)
         for method, key in (("spans", "spans"), ("xor", "xor_pages")):
             if key not in entry:
                 continue

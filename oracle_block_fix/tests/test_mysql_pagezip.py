@@ -862,12 +862,33 @@ class ClusteredTest(unittest.TestCase):
         leaf = bytearray(self.frame(slots=(127,), records=1, heap_top=166,
             descriptor=bytes([9,27,127,1]), stream=bytes([22,192])+b"key1AB"))
         leaf[-35:-15] = ref
-        for mode in ("vote", "sectors", "xor", "spans", "runs", "byte_offsets"):
+        native = ("directory", "links", "fil_page", "adler", "bit_vote", "rotate")
+        for mode in ("vote", "sectors", "xor", "spans", "runs", "byte_offsets", *native):
             with self.subTest(mode=mode), tempfile.TemporaryDirectory() as folder:
                 image = bytearray(bytes(5120)+root+damage(frag,290)+damage(leaf,100))
                 entry = dict(page=7, records=1, sha256=digest(leaf))
                 target = dict(page=6, sha256=digest(frag))
-                if mode == "vote":
+                if mode in native:
+                    image[7168:] = leaf
+                    image[6144:7168] = frag
+                    if mode == "directory":
+                        image[6144+1008:6144+1014] = bytes(6)
+                    elif mode == "links":
+                        image[5120+142:5120+148] = bytes(6)
+                        image[5120+208:5120+214] = bytes(6)
+                    elif mode == "fil_page":
+                        image[6148:6152] = bytes(4)
+                    elif mode == "adler":
+                        end = 6144+280+struct.unpack_from(">H",frag,284)[0]
+                        image[end-4:end] = bytes(4)
+                    elif mode == "bit_vote":
+                        image.extend(frag+frag)
+                        for n, mask in [(6,1),(8,2),(9,4)]:
+                            image[n*1024+290] ^= mask
+                        target.update(copies=[8,9])
+                    else:
+                        image[6144:7168] = frag[512:]+frag[:512]
+                elif mode == "vote":
                     image.extend(damage(leaf,102)+damage(leaf,104))
                     entry.update(copies=[8,9])
                 elif mode == "sectors":
@@ -887,7 +908,7 @@ class ClusteredTest(unittest.TestCase):
                     image.extend(bytes(37)+leaf+frag)
                     entry.update(byte_offsets=[8229])
                     target.update(byte_offsets=[9253])
-                if mode not in ("runs","byte_offsets"):
+                if mode not in ("runs","byte_offsets",*native):
                     image[6144:7168] = frag
                 manifest = dict(page_size=1024, space_id=0, index_id=1234, pages=[entry],
                     lob_pages=[dict(page=5, sha256=digest(root)), target])
@@ -896,7 +917,10 @@ class ClusteredTest(unittest.TestCase):
                 for valid in (True, False):
                     dest = Path(folder)/str(valid)
                     if not valid:
-                        entry["sha256"] = "0"*64
+                        if mode in native:
+                            manifest["lob_pages"][int(mode != "links")]["sha256"] = "0"*64
+                        else:
+                            entry["sha256"] = "0"*64
                     mf.write_text(json.dumps(manifest))
                     buf = io.StringIO()
                     with contextlib.redirect_stdout(buf):
@@ -908,10 +932,16 @@ class ClusteredTest(unittest.TestCase):
                     if not valid:
                         self.assertNotEqual(rc,0)
                         self.assertNotIn('"values"',buf.getvalue())
-                        self.assertFalse(list(dest.iterdir()))
+                        self.assertFalse(list(dest.glob("*.bin")) if mode in native else list(dest.iterdir()))
                         continue
                     self.assertEqual(rc,0,buf.getvalue())
                     row, stats = map(json.loads,buf.getvalue().splitlines())
+                    if mode in native:
+                        pages = row["lobs"][0]["pages"]
+                        self.assertEqual(pages[int(mode != "links")]["repair"]["method"],mode)
+                        self.assertEqual(stats["lob_fallbacks"],1)
+                        self.assertEqual(next(dest.glob("*.bin")).read_bytes(),b"ABonemiddleend")
+                        continue
                     self.assertEqual(stats["leaf_fallbacks"],1)
                     self.assertIsNone(row["source_page"])
                     self.assertEqual(row["leaf_repair"]["method"],mode)
