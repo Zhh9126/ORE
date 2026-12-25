@@ -430,6 +430,60 @@ class HeapTest(unittest.TestCase):
         for scale,width in enumerate((3,3,3,4,4,5,5,5)):
             self.assertEqual(layout("time:%d"%scale)[0][1],width)
 
+    def test_spatial_heap_cli(self):
+        def spatial(points, figures=(), shapes=(), flags=4, extra=b""):
+            data = struct.pack("<iBB", 4326, 1, flags)
+            if not flags & 24:
+                data += struct.pack("<I", len(points))
+            data += b"".join(struct.pack("<dd", *p) for p in points)+extra
+            if not flags & 24:
+                data += struct.pack("<I", len(figures))
+                data += b"".join(struct.pack("<BI", *f) for f in figures)
+                data += struct.pack("<I", len(shapes))
+                data += b"".join(struct.pack("<iiB", *s) for s in shapes)
+            return data
+
+        a, b, c = [1,2], [3,4], [5,1]
+        ring = [a,b,c,a]
+        hole = [[2,2],[2.5,2.5],[3,2],[2,2]]
+        other = [[x+10,y] for x,y in ring]
+        multi = lambda t: [(-1,0,t+3),(0,0,t),(0,1,t)]
+        for kind, raw, shape, coords in [
+            ("geometry", spatial([a], flags=15, extra=struct.pack("<dd",3,4)),
+             "Point", [1,2,3,4]),
+            ("geography", spatial([[31,121]], flags=12), "Point", [121,31]),
+            ("geometry", spatial([a,b], flags=20), "LineString", [a,b]),
+            ("geometry", spatial([a,b,c], [(1,0)], [(-1,0,2)]), "LineString", [a,b,c]),
+            ("geometry", spatial(ring+hole, [(2,0),(0,4)], [(-1,0,3)]), "Polygon", [ring,hole]),
+            ("geometry", spatial([a,b], [(1,0),(1,1)], multi(1)), "MultiPoint", [a,b]),
+            ("geometry", spatial([a,b,b,c], [(1,0),(1,2)], multi(2)), "MultiLineString", [[a,b],[b,c]]),
+            ("geometry", spatial(ring+other, [(2,0),(2,4)], multi(3)), "MultiPolygon", [[ring],[other]]),
+            ("geometry", spatial([a,b], [(1,0),(1,7)], multi(1)), None, None),
+            ("geometry", spatial(ring[:-1], [(2,0)], [(-1,0,3)]), None, None),
+            ("geography", spatial([[91,1]], flags=12), None, None),
+            ("geometry", spatial([a], flags=12)[:-1], None, None),
+        ]:
+            with self.subTest(kind=kind, shape=shape), tempfile.TemporaryDirectory() as tmp:
+                data = fixture()
+                struct.pack_into("<H", data, 22, 1)
+                row = struct.pack("<BBHBHBHHH",48,0,5,42,3,0,2,14+len(raw),16+len(raw))+raw+b"ok"
+                data[150:150+len(row)] = row
+                src = Path(tmp)/"copy.mdf"
+                image = bytes(PAGE)+data
+                src.write_bytes(image)
+                run = subprocess.run([sys.executable,"-m","mssql_heap",str(src),"1",
+                    "--file-id","3","--layout","u8,"+kind+",utf8","--strict"],
+                    cwd=Path(__file__).resolve().parents[1], capture_output=True)
+                self.assertEqual(run.returncode, int(shape is None), run.stderr)
+                self.assertEqual(src.read_bytes(), image)
+                head, value, tail = json.loads(run.stdout)["rows"][0]["values"]
+                self.assertEqual((head,tail), (42,"ok"))
+                if shape:
+                    self.assertEqual((value["srid"],value["type"],value["coordinates"]),
+                                     (4326,shape,coords))
+                else:
+                    self.assertEqual(value["hex"], raw.hex())
+
     def test_structural_repair_cli(self):
         import hashlib
         good = fixture()

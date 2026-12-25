@@ -23,8 +23,95 @@ _WIDTHS = {"datetime":8, "smalldatetime":4, "smallmoney":4,
            "uniqueidentifier":16, "real":4, "float64":8}
 
 
+def _spatial(kind, raw):
+    """Read inline SQL Server spatial v1. Preserve Z/M without projecting SRIDs."""
+    pos = 0
+
+    def read(fmt):
+        nonlocal pos
+        values = struct.unpack_from("<"+fmt, raw, pos)
+        pos += struct.calcsize("<"+fmt)
+        return values
+
+    def require(ok):
+        if not ok:
+            raise ValueError("invalid spatial layout")
+
+    srid, version, flags = read("iBB")
+    compact = flags & 24
+    require(version == 1 and flags < 32 and compact != 24 and flags & 4)
+    count = {8:1, 16:2}[compact] if compact else read("I")[0]
+    require(0 < count <= (len(raw)-pos)//16)
+    points = []
+    for _ in range(count):
+        x, y = read("dd")
+        require(math.isfinite(x) and math.isfinite(y))
+        if kind == "geography":
+            # SQL Server stores latitude first. Export longitude first.
+            require(-90 <= x <= 90 and -180 <= y <= 180)
+            x, y = y, x
+        points.append([x, y])
+    axes = "XY"
+    for flag, axis in ((1, "Z"), (2, "M")):
+        if flags & flag:
+            axes += axis
+            for point in points:
+                value, = read("d")
+                require(not math.isinf(value))
+                point.append(None if math.isnan(value) else value)
+
+    if compact:
+        root = 1 if compact == 8 else 2
+        coords = points[0] if root == 1 else points
+    else:
+        n, = read("I")
+        require(0 < n <= count)
+        figures = [read("BI") for _ in range(n)]
+        require(figures[0][1] == 0)
+        paths = []
+        for i, (attr, start) in enumerate(figures):
+            stop = figures[i+1][1] if i+1 < n else count
+            require(start < stop <= count)
+            paths.append(points[start:stop])
+        total, = read("I")
+        require(1 <= total <= n+1)
+        shapes = [read("iiB") for _ in range(total)]
+        parent, first, root = shapes[0]
+        require(parent == -1 and first == 0 and 1 <= root <= 6)
+        if root <= 3:
+            require(total == 1)
+            children = shapes
+        else:
+            children = shapes[1:]
+            require(children and children[0][1] == 0)
+            require(all(p == 0 and t == root-3 for p, _, t in children))
+        objects = []
+        for i, (_, start, typ) in enumerate(children):
+            stop = children[i+1][1] if i+1 < len(children) else n
+            require(0 <= start < stop <= n)
+            if typ == 3:
+                for j in range(start, stop):
+                    require(figures[j][0] == (2 if j == start else 0))
+                    require(len(paths[j]) >= 4 and paths[j][0][:2] == paths[j][-1][:2])
+                objects.append(paths[start:stop])
+            else:
+                require(stop == start+1 and figures[start][0] == 1)
+                path = paths[start]
+                require(len(path) == 1 if typ == 1 else len(path) >= 2)
+                objects.append(path[0] if typ == 1 else path)
+        coords = objects if root > 3 else objects[0]
+    require(pos == len(raw))
+    names = ("Point", "LineString", "Polygon", "MultiPoint", "MultiLineString", "MultiPolygon")
+    return dict(type=names[root-1], srid=srid, axes=axes, coordinates=coords)
+
+
 def _value(kind, raw):
     """Decode only explicitly declared physical types, never infer collation."""
+    if kind in ("geometry", "geography"):
+        try:
+            return _spatial(kind, raw)
+        except (ValueError, struct.error):
+            return dict(hex=raw.hex(), warning="invalid_or_unsupported_"+kind)
     if kind.startswith("bit:"):
         return bool(raw[0] & (1 << int(kind[-1])))
     if kind == "smallmoney":
@@ -126,7 +213,7 @@ def layout(spec):
             bit = (bit+1) % 8
             continue
         bit = 0
-        if item in ("var", "nvarchar", "utf8"):
+        if item in ("var", "nvarchar", "utf8", "geometry", "geography"):
             width = 0
         elif re.fullmatch(r"(char:[1-9][0-9]{0,3}|varchar):[a-z0-9]+", item):
             if item.rsplit(":",1)[1] not in _CODECS:
@@ -643,7 +730,7 @@ def main():
     parser.add_argument("file")
     parser.add_argument("pages", nargs="*", help="page number or half-open start:stop")
     parser.add_argument("--file-id", required=True, type=int)
-    parser.add_argument("--layout", required=True, help="physical order: bit (consecutive packed group),u8,i16,i32,i64,date,datetime,smalldatetime,time:S,datetime2:S,datetimeoffset:S,smallmoney,char:N:CODEC,varchar:CODEC (CODEC: cp936/cp950/cp932/cp949/cp1250-1258/utf8),decimal:P:S,uuid,real,float64,nchar:N,nvarchar,utf8,var,raw:N")
+    parser.add_argument("--layout", required=True, help="physical order: bit (consecutive packed group),u8,i16,i32,i64,date,datetime,smalldatetime,time:S,datetime2:S,datetimeoffset:S,smallmoney,char:N:CODEC,varchar:CODEC (CODEC: cp936/cp950/cp932/cp949/cp1250-1258/utf8),decimal:P:S,uuid,real,float64,nchar:N,nvarchar,utf8,geometry,geography (inline spatial v1),var,raw:N")
     parser.add_argument("--ghosts", action="store_true", help="include marked ghost data records as evidence")
     parser.add_argument("--opaque-complex", action="store_true", help="keep complex variable bytes opaque and decode neighbors")
     parser.add_argument("--allow-short-layout", action="store_true", help="accept older physical prefixes with absent trailing columns")
