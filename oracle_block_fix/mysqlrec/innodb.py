@@ -266,6 +266,7 @@ def parse_columns(spec: str) -> List[Column]:
     A trailing ``!`` marks a NOT NULL column.  Examples::
 
         id:int4!,name:varchar(20),amt:decimal(10,2),created:datetime
+        count:bigint unsigned,ratio:float(53),elapsed:time_old,created:datetime_old
         state:enum(Open,Closed),flags:set(A,B,C),key:binary(8),data:varbinary(256)
     """
     cols: List[Column] = []
@@ -284,6 +285,35 @@ def parse_columns(spec: str) -> List[Column]:
         name = name.strip()
         original = typ.strip()
         typ = original.lower()
+        # SQL display widths are not byte counts. Preserve ORE's existing
+        # int(1/2/3/4/6/8) shorthand; use INTEGER(n) for ambiguous SQL widths.
+        integer = re.fullmatch(
+            r"(tinyint|smallint|mediumint|int|integer|bigint)(?:\s*\((\d+)\))?"
+            r"(?:\s+(unsigned|signed))?(?:\s+(zerofill))?", typ)
+        if integer:
+            base, width, sign, fill = integer.groups()
+            if fill and sign == "signed":
+                raise ValueError("conflicting integer modifiers")
+            if width and not 1 <= int(width) <= 255:
+                raise ValueError("invalid integer display width")
+            if not (base == "int" and width and int(width) in (1,2,3,4,6,8)
+                    and not sign and not fill):
+                kind = "uint" if sign == "unsigned" or fill else "int"
+                cols.append(Column(name or "col%d" % (len(cols)+1), kind,
+                                   _INT_SIZE.get(base, 4), nullable))
+                continue
+        if typ in ("time_old", "datetime_old"):
+            cols.append(Column(name or "col%d" % (len(cols)+1), typ,
+                               3 if typ == "time_old" else 8, nullable))
+            continue
+        if typ.startswith(("time_old", "datetime_old")):
+            raise ValueError("legacy temporal types do not accept precision")
+        precision = re.fullmatch(r"float\s*\((\d+)\)", typ)
+        if precision:
+            bits = int(precision.group(1))
+            if bits > 53:
+                raise ValueError("invalid FLOAT precision")
+            typ = "double" if bits >= 25 else "float"
         size = 0
         sz_raw = ""
         if "(" in typ and typ.endswith(")"):
@@ -400,6 +430,26 @@ def decode_value(col: Column, raw: bytes) -> Any:
     the binlog path cannot drift apart again (TIME2 / DATETIME2 now use the
     correct 5.6+ binary format, not the legacy HHMMSS integer form)."""
     k = col.kind
+    if k in ("time_old", "datetime_old"):
+        # Explicit sign-biased InnoDB integer layout, never infer from TIME2.
+        from mysqlrec.decoders import decode_time_old, decode_datetime_old
+        if len(raw) != (3 if k == "time_old" else 8):
+            raise ValueError("short legacy temporal value")
+        packed = _decode_int(raw)
+        date, clock = divmod(abs(packed), 1000000)
+        if clock % 100 > 59 or clock // 100 % 100 > 59:
+            raise ValueError("invalid legacy minute or second")
+        if k == "time_old":
+            if abs(packed) // 10000 > 838:
+                raise ValueError("invalid legacy hour")
+            return decode_time_old(packed.to_bytes(3, "big", signed=True))
+        if (packed < 0 or date // 10000 > 9999 or date // 100 % 100 > 12
+                or date % 100 > 31 or clock // 10000 > 23):
+            raise ValueError("invalid legacy DATETIME")
+        # Preserve zero and partially specified dates without inventing NULLs.
+        return decode_datetime_old(raw) or "%04d-%02d-%02d %02d:%02d:%02d" % (
+            date // 10000, date // 100 % 100, date % 100,
+            clock // 10000, clock // 100 % 100, clock % 100)
     if k == "int":
         return _decode_int(raw, col.is_unsigned)
     if k == "uint":
