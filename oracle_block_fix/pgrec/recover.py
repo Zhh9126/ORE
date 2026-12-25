@@ -70,7 +70,7 @@ class RowDecoder:
                             raise T.DecodeError("unsupported compression or size")
                         payload = T.pglz_decompress(buf[start+8:off], size, strict=True)
                     else:
-                        if col.typid in (T.T_PATH, T.T_POLYGON) and (marker == 1 or marker & 3 == 2):
+                        if (col.typid in T.ARRAY_ELEMENTS or col.typid in (T.T_PATH, T.T_POLYGON)) and (marker == 1 or marker & 3 == 2):
                             raise T.DecodeError("external/compressed datum")
                         if col.typid in (T.T_NUMERIC, T.T_INET, T.T_CIDR, T.T_BIT, T.T_VARBIT) and marker == 1:
                             raise T.DecodeError("unresolved external scalar")
@@ -113,7 +113,7 @@ class RowDecoder:
         # KingBase 专属类型（blob/clob/varcharbyte/...）与 PG text/bytea
         # 物理格式一致：解码前做语义归一化
         typid = T.semantic_oid(col.typid)
-        if typid in (T.T_INET, T.T_CIDR, T.T_BIT, T.T_VARBIT, T.T_PATH, T.T_POLYGON):
+        if typid in T.ARRAY_ELEMENTS or typid in (T.T_INET, T.T_CIDR, T.T_BIT, T.T_VARBIT, T.T_PATH, T.T_POLYGON):
             return T.decode_by_oid(typid, payload, col.typmod)
         if typid == T.T_NUMERIC:
             return T.decode_numeric(payload)
