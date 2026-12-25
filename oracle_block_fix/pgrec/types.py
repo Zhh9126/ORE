@@ -200,7 +200,7 @@ def att_align_pointer(off: int, attlen: int, align: str, buf: bytes,
 # ---------------------------------------------------------------------------
 # pglz (pure Python) - used by TOAST inline compression and WAL FPIs
 # ---------------------------------------------------------------------------
-def pglz_decompress(src: bytes, expect: int) -> bytes:
+def pglz_decompress(src: bytes, expect: int, *, strict=False) -> bytes:
     """PostgreSQL pglz decompression (src/include/common/pg_lzcompress.h)."""
     out = bytearray()
     sp = 0
@@ -212,6 +212,8 @@ def pglz_decompress(src: bytes, expect: int) -> bytes:
             if sp >= n or len(out) >= expect:
                 break
             if ctrl & (1 << bit):                     # match command
+                if strict and sp + 1 >= n:
+                    raise DecodeError("short pglz match")
                 if sp + 1 >= n + 1:
                     break
                 b1 = src[sp]
@@ -224,6 +226,8 @@ def pglz_decompress(src: bytes, expect: int) -> bytes:
                         break
                     length += src[sp]
                     sp += 1
+                if strict and (not 0 < offset <= len(out) or len(out)+length > expect):
+                    raise DecodeError("invalid pglz match")
                 for _ in range(length):
                     if len(out) >= expect or offset > len(out):
                         break
@@ -231,6 +235,8 @@ def pglz_decompress(src: bytes, expect: int) -> bytes:
             else:                                     # literal byte
                 out.append(src[sp])
                 sp += 1
+    if strict and (sp != n or len(out) != expect):
+        raise DecodeError("pglz length mismatch")
     return bytes(out[:expect])
 
 

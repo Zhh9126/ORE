@@ -138,3 +138,66 @@ class AstoreCLI(unittest.TestCase):
         self.assertEqual(result["partial_values"], {"n":None})
         self.assertEqual(result["unread_columns"], ["tail"])
         self.assertEqual([e["bounded"] for e in result["column_errors"]],[True,False])
+
+    def test_pglz_inline(self):
+        # One literal followed by a nine-byte overlapping match.
+        packed = struct.pack("<II", (12<<2)|2, 10)+bytes([2,65,6,1])
+        body = packed + struct.pack("<i",73)
+        result, = self.run_scan(page((4096,1,row(body,2,2))),"--cols","v:text,id:int4")
+        self.assertEqual(result["values"],["A"*10,73])
+
+    def test_damaged_pglz_neighbors(self):
+        for stream in (bytes([2,65,6,0]),bytes([2,65,7,1]),bytes([2,65,5,1])):
+            body = struct.pack("<II",50,10)+stream+struct.pack("<i",73)
+            r, = self.run_scan(page((4096,1,row(body,2,2))),"--cols","v:text,id:int4",
+                               "--partial-columns",partial=True)
+            self.assertEqual(r["partial_values"],{"id":73})
+
+    def test_external_neighbors(self):
+        pointer = bytes([1,18])+struct.pack("<IIII",104,100,99,123)
+        body = struct.pack("<i",42)+pointer+bytes(2)+struct.pack("<i",73)
+        data = page((4096,1,row(body,6,3)))
+        r, = self.run_scan(data,"--cols","a:int4,v:bytea,b:int4","--partial-columns",partial=True)
+        self.assertEqual(r["partial_values"],{"a":42,"b":73})
+        self.assertEqual(r["column_errors"][0]["external"]["value_id"],99)
+        self.assertEqual(r["column_errors"][0]["raw_hex"],pointer.hex())
+
+    def test_pre_add_column(self):
+        data = page((4096,1,row(struct.pack("<i",42))))
+        r, = self.run_scan(data,"--cols","a:int4,b:text","--partial-columns",partial=True)
+        self.assertEqual(r["partial_values"],{"a":42})
+        self.assertEqual(r["unread_columns"],["b"])
+
+    def test_torn_last_tuple(self):
+        data = page((4096,1,row(struct.pack("<ii",42,73),0,2)))[:4126]
+        r, = self.run_scan(data,"--cols","a:int4,b:int4","--partial-columns",partial=True)
+        self.assertEqual(r["partial_values"],{"a":42})
+        self.assertEqual(r["missing_tuple_bytes"],2)
+
+    def test_redirect_target(self):
+        data = page((2,2,b""),(4096,1,row(struct.pack("<i",73))))
+        r, = self.run_scan(data,"--slot","1","--cols","a:int4")
+        self.assertEqual((r["slots"],r["redirect_from"],r["values"]),([2],1,[73]))
+        self.assertEqual(len(self.run_scan(data)),1)
+        self.assertEqual(self.run_scan(page((1,2,b"")),"--slot","1",partial=True),[])
+
+    def test_zero_target(self):
+        self.assertEqual(self.run_scan(bytes(8192),"--page","0",partial=True),[])
+
+    def test_unknown_pointer_stops(self):
+        body = struct.pack("<i",42)+bytes([1,99])+bytes(18)+struct.pack("<i",73)
+        r, = self.run_scan(page((4096,1,row(body,6,3))),"--cols","a:int4,v:bytea,b:int4",
+                           "--partial-columns",partial=True)
+        self.assertEqual(r["partial_values"],{"a":42})
+        self.assertEqual(r["unread_columns"],["b"])
+
+    def test_pglz_extended_and_limits(self):
+        stream = bytes([2,65,15,1,81])
+        for size in (100,2**30):
+            raw = struct.pack("<II",54,size)+stream
+            data = page((4096,1,row(raw,2)))
+            rows = self.run_scan(data,"--cols","v:text",partial=size!=100)
+            if size == 100:
+                self.assertEqual(rows[0]["values"],["A"*100])
+            else:
+                self.assertEqual(rows,[])
