@@ -574,6 +574,50 @@ class DmOfflineCliTest(unittest.TestCase):
         self.assertNotEqual(self._run(args+["--pages","1:3"])[0],0)
         self.assertNotEqual(self._run(args+["--base-offset","-1"])[0],0)
 
+    def test_binary_business_fields_cli(self):
+        import json
+        from pathlib import Path
+        cases = [
+            ("uuid_be", bytes(range(16)), "00010203-0405-0607-0809-0a0b0c0d0e0f", None),
+            ("epoch_ms_le", struct.pack("<q",-1), "1969-12-31T23:59:59.999Z", bytes([127])*8),
+            ("ymd_le", struct.pack("<I",20240229), "2024-02-29", struct.pack("<I",20230229)),
+            ("utf16le(6)", "达梦 ".encode("utf-16-le"), "达梦 ", bytes(5)+bytes([216])),
+            ("bcd:2(4)", bytes.fromhex("0123456d"), "-1234.56", bytes.fromhex("01234a6d")),
+            ("flag8", bytes([1]), 1, bytes([2])),
+        ]
+        for kind, payload, expected, damaged in cases:
+            with self.subTest(kind=kind):
+                def make(value):
+                    body = bytes(1)+value+struct.pack("<i",-7)+bytes([130])+b"ok"+_trx_tail()
+                    return struct.pack(">H",len(body)+2)+body
+                rows = [make(payload)]
+                if damaged:
+                    rows.append(make(damaged))
+                image = _mk_page(rows,0)
+                Path(self.data_path).write_bytes(image)
+                args = ["dmrecover",self.data_path,"COLS=x:"+kind+",n:int4,t:varchar",
+                        "LAYOUT=dmdul","--salvage","--page-size","8192","--strict"]
+                rc,out = self._run(args)
+                report = json.loads(out)
+                self.assertEqual(len(report["rows"]),len(rows),out)
+                self.assertEqual(report["rows"][0]["values"],[expected,-7,"ok"])
+                self.assertEqual(rc,int(bool(damaged)),out)
+                if damaged:
+                    item = report["rows"][1]
+                    self.assertEqual(item["values"][1:],[-7,"ok"])
+                    self.assertEqual(item["decode_warnings"][0]["hex"],damaged.hex())
+                self.assertEqual(Path(self.data_path).read_bytes(),image)
+
+    def test_business_null_and_scale(self):
+        cols = [dict(type="uuid_be"), dict(type="bcd:3",size=2),dict(type="flag8")]
+        for placeholder in (b"",bytes(16)):
+            body = bytes([3])+placeholder+bytes.fromhex("007f00")+_trx_tail()
+            self.assertEqual(decode_row(body,cols)["values"],[None,"0.007",0])
+        from dmrec.rows import DmRowError
+        for kind in ("bcd:4","bcd:-1","bcd:","utf16le"):
+            with self.assertRaises(DmRowError):
+                decode_row(bytes(4)+_trx_tail(),[dict(type=kind,size=1)])
+
     def test_cli_row_evidence(self):
         import json
         from pathlib import Path
