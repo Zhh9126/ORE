@@ -304,6 +304,61 @@ class ArchiveTests(unittest.TestCase):
                     self.assertEqual((out/first).read_bytes(),raw)
                     self.assertEqual((out/second).read_bytes(),tail)
 
+    def test_physical_page_cli(self):
+        import json, struct, subprocess, sys
+        from pgrec.wal_integrity import crc32c
+        first, second = self.hashes
+        raw = bytearray((self.secondary/first).read_bytes())
+        (self.secondary/first).unlink()
+        # Distinct sectors in the record spanning the end of the page.
+        for i in range(1, 15):
+            if i != 7:
+                raw[-8192+i*512:-8192+(i+1)*512] = bytes([i])*512
+        struct.pack_into("<I", raw, SIZE-8192+44, crc32c(raw[-8144:-16], raw[-8168:-8148]))
+        digest = lambda b: hashlib.sha256(b).hexdigest()
+        self.hashes[first] = digest(raw)
+        pages = [digest(raw[i:i+8192]) for i in range(0, SIZE, 8192)]
+        spec = self.primary/"physical.json"
+        spec.write_text(json.dumps(dict(start=0, stop=2*SIZE, system_id=42,
+            segment_size=SIZE, timeline=1, hashes=self.hashes, page_hashes={first:pages})))
+        page = bytes(raw[-8192:])
+        sectors = [page[i:i+512] for i in range(0,8192,512)]
+        swapped = sectors.copy()
+        swapped[3], swapped[11] = swapped[11], swapped[3]
+        words = bytearray(page)
+        words[::2], words[1::2] = page[1::2], page[::2]
+        for method, copies in {
+            "sector_swap": [b"".join(swapped)],
+            "stripe_merge": [b"".join(sectors[::2]+sectors[1::2])],
+            "word_order": [words],
+            "zero_sector": [page[:3584]+b"X"*512+page[4096:]],
+            "torn_seam": [page[:80]+b"X"*40+page[120:], page[:40]+b"Y"*40+page[80:]],
+            "unrecoverable": [page[:78]+b"wrong"+page[83:]],
+        }.items():
+            with self.subTest(method=method), tempfile.TemporaryDirectory() as d:
+                root = Path(d)
+                images = {}
+                for name, copy in zip((first, first+".partial"), copies):
+                    images[root/name] = raw[:-8192]+copy
+                    (root/name).write_bytes(images[root/name])
+                out = root/"out"
+                run = subprocess.run([sys.executable,"-m","pgrec.wal_archive",str(spec),
+                    str(root),str(self.secondary),"--recover-dir",str(out)],
+                    cwd=Path(__file__).resolve().parents[1], capture_output=True)
+                for src, image in images.items():
+                    self.assertEqual(src.read_bytes(), image)
+                if method == "unrecoverable":
+                    self.assertEqual(run.returncode, 1)
+                    self.assertFalse((out/first).exists())
+                    continue
+                self.assertEqual(run.returncode, 0, run.stderr)
+                report = json.loads(run.stdout)
+                self.assertEqual(report["records"], 2)
+                self.assertEqual(report["segments"][0]["page_runs"][-1]["source"],
+                                 "reconstructed:"+method)
+                self.assertEqual((out/first).read_bytes(), raw)
+                self.assertEqual((out/second).read_bytes(), (self.secondary/second).read_bytes())
+
     def test_segment_salvage_cli(self):
         import gzip, json, subprocess, sys
         first, second = self.hashes
