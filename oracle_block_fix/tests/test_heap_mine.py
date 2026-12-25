@@ -267,6 +267,12 @@ class ChainTests(unittest.TestCase):
             self.assertEqual(result["dependent_reads"][0]["file_id"],3)
             self.assertEqual(next(r for r in result["rows"] if r.get("cross_file"))["raw"],["4142"])
 
+            peer.write_bytes(bytes(24576)+b"x"*512+target[512:])
+            copy.write_bytes(bytes(24576)+target[:512]+b"y"*512+target[1024:])
+            result = json.loads(subprocess.check_output(cmd,cwd=cwd))
+            self.assertEqual(result["dependent_reads"][0]["selected_copy"], "sectors")
+            self.assertEqual(next(r for r in result["rows"] if r.get("cross_file"))["raw"], ["4142"])
+
     def test_migrated(self):
         stub = bytearray(self.make(2, 0x20, b"", 3))
         stub[8008] = 0
@@ -331,6 +337,66 @@ class BatchTests(unittest.TestCase):
                                  "--columns","2"],cwd=Path(__file__).resolve().parents[1],
                                 capture_output=True)
         return result.returncode, [json.loads(line) for line in result.stdout.splitlines()]
+
+    def recover(self, *args):
+        return self.cli("0", "--block-hashes", str(self.spec), *args)
+
+    def test_sector_recovery(self):
+        block = self.copy.read_bytes()[:8192]
+        self.src.write_bytes(bytes(512)+block[512:])
+        self.copy.write_bytes(block[:512]+b"x"*7680)
+        rc, rows = self.recover("--mirror", str(self.copy))
+        self.assertEqual(rc, 0, rows)
+        self.assertEqual(rows[0]["selected_copy"], "sectors")
+        self.assertTrue(rows[0]["rows"])
+        self.copy.write_bytes(b"x"*8192)
+        self.assertEqual(self.recover("--mirror", str(self.copy))[0], 1)
+
+    def test_byte_vote(self):
+        block = self.copy.read_bytes()[:8192]
+        third = self.dir/"third"
+        for i, path in enumerate([self.src, self.copy, third]):
+            damaged = bytearray(block)
+            damaged[8000+i] ^= 255
+            path.write_bytes(damaged)
+        rc, rows = self.recover("--mirror", str(self.copy), "--mirror", str(third))
+        self.assertEqual(rc, 0, rows)
+        self.assertEqual(rows[0]["selected_copy"], "majority")
+
+    def test_unaligned_fragments(self):
+        block = self.copy.read_bytes()[:8192]
+        self.src.write_bytes(block[:123])
+        self.copy.write_bytes(block[123:4097])
+        tail = self.dir/"tail"
+        tail.write_bytes(block[4097:])
+        args = ["--fragment", "123="+str(self.copy), "--fragment", "4097="+str(tail)]
+        rc, rows = self.recover(*args)
+        self.assertEqual(rc, 0, rows)
+        self.assertTrue(rows[0]["rows"])
+        self.assertEqual(self.recover(*args[:-2])[0], 1)
+
+    def test_overlay(self):
+        block = self.copy.read_bytes()[:8192]
+        self.src.write_bytes(block[:91]+b"x"*8000+block[8091:])
+        self.copy.write_bytes(block[91:8091])
+        rc, rows = self.recover("--fragment", "91="+str(self.copy))
+        self.assertEqual(rc, 0, rows)
+        self.assertEqual(rows[0]["selected_copy"], "overlay")
+        self.assertEqual(self.src.read_bytes()[91:8091], b"x"*8000)
+
+    def test_relocated_pack(self):
+        self.copy.write_bytes(bytes(16384)+self.copy.read_bytes())
+        rc, rows = self.recover("--block-pack", str(self.copy))
+        self.assertEqual(rc, 0, rows)
+        self.assertEqual(rows[0]["attempts"][-1]["pack_offset"], 16384)
+        self.assertTrue(rows[0]["rows"])
+
+    def test_verified_binary_output(self):
+        import base64
+        rc, rows = self.recover("--mirror", str(self.copy), "--emit-block-base64")
+        self.assertEqual(rc, 0, rows)
+        self.assertEqual(base64.b64decode(rows[0]["block_base64"]), self.copy.read_bytes()[:8192])
+        self.assertEqual(self.cli("0","--emit-block-base64")[0], 2)
 
     def test_mirror(self):
         rc, rows = self.cli("0:2","1","--mirror",str(self.copy),"--block-hashes",
@@ -454,6 +520,12 @@ class BatchTests(unittest.TestCase):
         self.assertEqual([e["block"] for e in rows[0]["dependent_reads"]],[2,3])
         lob = next(r["lobs"]["1"] for r in rows[0]["rows"] if r["lobs"])
         self.assertEqual(lob["sha256"],hashlib.sha256(b"END").hexdigest())
+
+        self.copy.write_bytes(index+chunk)
+        rc, rows = self.cli("1","--lob","--block-pack",str(self.copy),"--block-hashes",str(self.spec))
+        self.assertEqual(rc, 0, rows)
+        lob = next(r["lobs"]["1"] for r in rows[0]["rows"] if r["lobs"])
+        self.assertEqual(lob["sha256"], hashlib.sha256(b"END").hexdigest())
 
     def test_legacy_lob_retry(self):
         previous = self.dir/"legacy"
