@@ -73,6 +73,15 @@ TYPE_NAMES = {
     T_BIT: "bit", T_VARBIT: "varbit", T_PG_LSN: "pg_lsn",
 }
 
+# Inline ArrayType with fixed-width elements. The array datum itself uses
+# int alignment unless the element requires double alignment.
+ARRAY_ELEMENTS = {
+    1000:(T_BOOL,1), 1005:(T_INT2,2), 1007:(T_INT4,4), 1016:(T_INT8,8),
+    1021:(T_FLOAT4,4), 1022:(T_FLOAT8,8), 1028:(T_OID,4), 2951:(T_UUID,16),
+}
+TYPE_NAMES.update({oid: TYPE_NAMES[elem]+"[]" for oid,(elem,_) in ARRAY_ELEMENTS.items()})
+
+
 # ---------------------------------------------------------------------------
 # KingBase (人大金仓) 专属类型 —— oid 实测自真实 V9R3C011 实例
 # (server_version 12.1, 192.168.220.137:54321, pg_type 查询 2026-10-25)。
@@ -98,6 +107,8 @@ KES_TYPE_NAMES = {
 # KES 专属类型的物理规格 (typlen, typalign)。--cols 显式声明时按此解析，
 # 避免用 PG 的同名类型规格（如 PG date 是 4B/align i）去切 KES 的定长列。
 KES_TYPE_PHYS = {
+    **{oid: (-1, "d" if elem in (T_INT8,T_FLOAT8) else "i")
+       for oid,(elem,_) in ARRAY_ELEMENTS.items()},
     # Shared PG/KES --cols overrides for double-aligned geometric types.
     **{oid: (width, "d") for oid, width in GEOMETRY_WIDTH.items()},
     8013: (-1, "i"), 8014: (-1, "i"), 8015: (-1, "i"),
@@ -428,8 +439,59 @@ def _geometry(oid, data):
     return pair
 
 
+def _array_text(oid, data):
+    """Preserve dimensions and SQL NULLs in PostgreSQL array text syntax."""
+    elem, width = ARRAY_ELEMENTS[oid]
+    if len(data) < 12:
+        raise DecodeError("short array header")
+    ndim, offset, actual = struct.unpack_from("<iiI", data)
+    if actual != elem or not 0 <= ndim <= 6 or len(data) < 12+8*ndim:
+        raise DecodeError("invalid array descriptor")
+    if not ndim:
+        if offset or len(data) != 12:
+            raise DecodeError("invalid empty array")
+        return "{}"
+    dims = struct.unpack_from(f"<{ndim}i", data, 12)
+    lower = struct.unpack_from(f"<{ndim}i", data, 12+4*ndim)
+    count = 1
+    for size, start in zip(dims, lower):
+        count *= size
+        if size <= 0 or count > 65536 or start+size > 2147483647:
+            raise DecodeError("invalid or oversized array dimensions")
+    # dataoffset counts the original four-byte varlena header even when
+    # the tuple stores a short datum. MAXALIGN is eight on this layout.
+    header = 12+8*ndim
+    bitmap = (count+7)//8 if offset else 0
+    aligned = (header+4+bitmap+7) & ~7
+    if offset not in (0, aligned) or aligned-4 > len(data):
+        raise DecodeError("invalid array bitmap extent")
+    pos = aligned-4
+    items = []
+    for i in range(count):
+        if offset and not data[header+i//8] & (1 << (i%8)):
+            items.append("NULL")
+            continue
+        if pos+width > len(data):
+            raise DecodeError("truncated array element")
+        value = decode_by_oid(elem, data[pos:pos+width])
+        pos += width
+        if isinstance(value, float) and not math.isfinite(value):
+            value = "NaN" if math.isnan(value) else ("Infinity" if value > 0 else "-Infinity")
+        items.append(str(value))
+    if pos != len(data):
+        raise DecodeError("trailing array bytes")
+    for size in reversed(dims):
+        items = ["{"+",".join(items[i:i+size])+"}" for i in range(0,len(items),size)]
+    prefix = ""
+    if any(start != 1 for start in lower):
+        prefix = "".join(f"[{a}:{a+n-1}]" for a,n in zip(lower,dims))+"="
+    return prefix+items[0]
+
+
 def decode_by_oid(oid: int, data: bytes, typmod: int = 0) -> Any:
     """Decode one datum (already de-varlena'd / fixed-length slice)."""
+    if oid in ARRAY_ELEMENTS:
+        return _array_text(oid, data)
     if oid in GEOMETRY_WIDTH:
         return _geometry(oid, data)
     if oid == 8100:                       # KES tinyint: 1 byte signed
