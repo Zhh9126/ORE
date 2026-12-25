@@ -30,7 +30,7 @@ class RowDecoder:
         self.cols = [c for c in columns if not c.dropped]
         self.toast_loader = toast_loader
 
-    def decode(self, tup, *, strict_inline=False) -> List[Any]:
+    def decode(self, tup, *, strict_inline=False, encoding="utf-8", column_errors=None) -> List[Any]:
         buf = tup.body()
         out: List[Any] = []
         off = 0
@@ -43,33 +43,43 @@ class RowDecoder:
                 out.append(None)
                 continue
             off = T.att_align_pointer(off, col.typlen, col.align, buf, off)
-            if col.typlen == -1:                  # varlena
-                if strict_inline and off < n and (buf[off] == 1 or buf[off] & 3 == 2):
-                    raise T.DecodeError("external/compressed datum")
-                if (col.typid in (T.T_NUMERIC, T.T_INET, T.T_CIDR, T.T_BIT, T.T_VARBIT)
-                        and off < n and buf[off] == 1):
-                    raise T.DecodeError("unresolved external scalar")
-                payload, consumed = T.varlena_read(buf, off)
-                if strict_inline:
-                    if off + consumed > n:
-                        raise T.DecodeError("short varlena truncated")
-                    if col.typid in (T.T_TEXT, T.T_VARCHAR):
-                        payload.decode("utf-8")
-                val = self._varlena_value(col, payload)
-                off += consumed
-            elif col.typlen == -2:
-                end = buf.find(b"\x00", off)
-                if end < 0:
-                    end = n
-                val = buf[off:end].decode("utf-8", "replace")
-                off = end + 1
-            else:
-                ln = abs(col.typlen)
-                if off + ln > n:
-                    raise T.DecodeError("tuple body short")
-                val = T.decode_by_oid(T.semantic_oid(col.typid),
-                                      buf[off:off + ln])
-                off += ln
+            start = off
+            bounded = False
+            try:
+                if col.typlen == -1:
+                    if strict_inline and off < n and (buf[off] == 1 or buf[off] & 3 == 2):
+                        raise T.DecodeError("external/compressed datum")
+                    if (col.typid in (T.T_NUMERIC, T.T_INET, T.T_CIDR, T.T_BIT, T.T_VARBIT)
+                            and off < n and buf[off] == 1):
+                        raise T.DecodeError("unresolved external scalar")
+                    payload, consumed = T.varlena_read(buf, off)
+                    off += consumed
+                    bounded = True
+                    if strict_inline and col.typid in (T.T_TEXT, T.T_VARCHAR):
+                        val = payload.decode(encoding, "strict")
+                    else:
+                        val = self._varlena_value(col, payload)
+                elif col.typlen == -2:
+                    end = buf.find(b"\x00", off)
+                    if end < 0:
+                        end = n
+                    val = buf[off:end].decode("utf-8", "replace")
+                    off = end + 1
+                else:
+                    off += abs(col.typlen)
+                    if off > n:
+                        raise T.DecodeError("tuple body short")
+                    bounded = True
+                    val = T.decode_by_oid(T.semantic_oid(col.typid), buf[start:off])
+            except (T.DecodeError, ValueError, OverflowError, struct.error) as exc:
+                if not strict_inline or column_errors is None:
+                    raise
+                column_errors.append(dict(column=col.name, index=idx, error=str(exc),
+                                          body_offset=start, bounded=bounded,
+                                          raw_hex=buf[start:off if bounded else n].hex()))
+                if not bounded:
+                    return out  # no reliable starting point for subsequent fields
+                val = None  # omitted by the caller, never emitted as SQL NULL
             out.append(val)
         if strict_inline and off != n:
             raise T.DecodeError("unconsumed tuple bytes")
