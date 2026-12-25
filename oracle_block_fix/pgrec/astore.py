@@ -31,11 +31,11 @@ def _page(buf, loc, decoder, dead, slot, partial, encoding):
     base, multi = struct.unpack_from("<QQ", buf, 24)
     ranges = {}
     requested = slot
-    redirect = None
+    redirects = {}
     for i, (word,) in enumerate(struct.iter_unpack("<I", buf[HEADER:lower]), 1):
         start, flag, size = word & 32767, (word >> 15) & 3, word >> 17
-        if flag == LP_REDIRECT and i == requested and not size:
-            redirect = start
+        if flag == LP_REDIRECT and requested is not None and not size:
+            redirects[i] = start
         if flag not in (LP_NORMAL, LP_DEAD) or (flag == LP_DEAD and not size):
             continue
         end = start + size
@@ -47,8 +47,15 @@ def _page(buf, loc, decoder, dead, slot, partial, encoding):
 
     # Check all pointers even for targeted recovery. An alias must not
     # conceal a conflict with an unselected slot.
-    if redirect is not None:
-        slot = redirect
+    chain = []
+    visited = set()
+    while slot in redirects:
+        if slot in visited:
+            yield dict(loc, slot=requested, error="cyclic redirect", redirect_chain=chain+[slot])
+            return
+        visited.add(slot)
+        chain.append(slot)
+        slot = redirects[slot]
     ordered = sorted(ranges)
     occupied = 0
     found = False
@@ -61,8 +68,9 @@ def _page(buf, loc, decoder, dead, slot, partial, encoding):
             continue
         found = True
         where = dict(loc, slots=slots, offset=start)
-        if redirect is not None:
+        if chain:
             where["redirect_from"] = requested
+            where["redirect_chain"] = chain+[slot]
         if end > len(buf):
             where["missing_tuple_bytes"] = end-len(buf)
         if overlap:
@@ -121,6 +129,7 @@ def scan(path, columns=None, dead=False, page=None, slot=None, *,
          partial=False, encoding="utf-8"):
     decoder = RowDecoder(columns) if columns else None
     number = page or 0
+    blank = True
     try:
         with open(path, "rb") as src:
             src.seek(number * BLOCKSZ)
@@ -129,7 +138,11 @@ def scan(path, columns=None, dead=False, page=None, slot=None, *,
                 if not buf:
                     if page is not None or not number:
                         yield dict(file=path, page=number, error="page missing")
+                    elif blank and slot is None:
+                        yield dict(file=path, pages=number, error="all pages zero-filled")
                     return
+                if blank and (len(buf) != BLOCKSZ or any(buf)):
+                    blank = False
                 if page is not None and len(buf) == BLOCKSZ and not any(buf):
                     yield dict(file=path, page=number, error="empty target page")
                     return
