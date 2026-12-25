@@ -647,6 +647,13 @@ class CliRunner:
                         help="KEY=VALUE options (COLS/DICT/TABLE/AUTO/...)")
         dr.add_argument("--salvage", action="store_true",
                         help="DM candidate evidence on stdout only (requires COLS)")
+        dr.add_argument("--base-offset", type=int, help="byte offset of DM image in source")
+        dr.add_argument("--pages", help="physical page range START:STOP, zero-based, stop exclusive")
+        dr.add_argument("--logical-page", help="match header FILE_ID:PAGE_NO even if displaced")
+        dr.add_argument("--segment", type=int, help="match exact 32-bit storage id")
+        dr.add_argument("--deleted-only", action="store_true", help="only deleted candidates")
+        dr.add_argument("--raw-rows", action="store_true", help="include full physical row hex")
+        dr.add_argument("--strict", action="store_true", help="nonzero exit on incomplete salvage")
         dr.add_argument("--page-size", type=int, choices=(4096, 8192, 16384, 32768),
                         help="known physical page size for --salvage")
         dr.add_argument("--cols", default="",
