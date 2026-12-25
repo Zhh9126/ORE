@@ -3930,8 +3930,11 @@ def cmd_dmrecover(args) -> int:
     cols = _dm_cols(cols_spec)
     salvage = getattr(args, "salvage", False)
     size = getattr(args, "page_size", None)
-    if size and not salvage:
-        print("Error: --page-size requires --salvage")
+    options = {key: getattr(args, key, None) for key in
+               ("base_offset", "pages", "logical_page", "segment", "deleted_only", "raw_rows")}
+    strict = getattr(args, "strict", False)
+    if not salvage and (size or strict or any(v is not None and v is not False for v in options.values())):
+        print("Error: physical selection and evidence options require --salvage")
         return C.EXIT_ARG
     if salvage:
         if (not cols or auto or dict_file or fmt != "csv" or kw.get("OUT")
@@ -3941,13 +3944,13 @@ def cmd_dmrecover(args) -> int:
         import json
         try:
             evidence = scan_file(path, cols, layout=layout, charset=charset,
-                                 salvage=True, page_size=size)
+                                 salvage=True, page_size=size, **options)
             print(json.dumps(evidence, default=lambda x: {"hex": x.hex()}
                              if isinstance(x, (bytes, bytearray)) else str(x)))
         except (OSError, ValueError) as e:
             print("Error: %s" % e)
             return C.EXIT_IO
-        return 0
+        return C.EXIT_IO if strict and evidence["incomplete"] else C.EXIT_OK
 
     if not cols and dict_file:
         try:
