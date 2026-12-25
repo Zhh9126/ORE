@@ -54,12 +54,82 @@ def probe_page_size(data: bytes) -> Optional[int]:
     return best
 
 
+def _verified_page(primary, streams, offset, size, digest, budget):
+    """Use the snapshot digest as the only admission test for repairs."""
+    import hashlib
+    from itertools import product
+
+    def matches(data):
+        return len(data) == size and hashlib.sha256(data).hexdigest() == digest
+
+    if matches(primary):
+        return primary, "primary", [0]
+    copies = {0: primary} if len(primary) == size else {}
+    for i, stream in enumerate(streams, 1):
+        stream.seek(offset)
+        data = stream.read(size)
+        if matches(data):
+            return data, "mirror", [i]
+        if len(data) == size:
+            copies[i] = data
+
+    def candidates():
+        images = list(copies.values())
+        if len(images) == 3:
+            a,b,c = (int.from_bytes(x, "little") for x in images)
+            yield ((a&b)|(a&c)|(b&c)).to_bytes(size, "little"), "bit_vote"
+        if len(images) >= 2:
+            # Split at sector boundaries. Preserve source order for deterministic retries.
+            choices = [list(dict.fromkeys(x[i:i+512] for x in images))
+                       for i in range(0, size, 512)]
+            for parts in product(*choices):
+                yield b"".join(parts), "sectors"
+        if len(images) == 2:
+            a,b = images
+            spans = []
+            for i, (x,y) in enumerate(zip(a,b)):
+                if x == y:
+                    continue
+                if spans and spans[-1][1] == i:
+                    spans[-1][1] += 1
+                else:
+                    spans.append([i,i+1])
+                    if len(spans) > 8:
+                        return
+            for mask in range(1, (1 << len(spans))-1):
+                patch = bytearray(a)
+                for bit,(start,end) in enumerate(spans):
+                    if mask & (1 << bit):
+                        patch[start:end] = b[start:end]
+                yield bytes(patch), "runs"
+        if len(images) == 1:
+            raw = images[0]
+            for cut in range(512, size, 512):
+                yield raw[cut:]+raw[:cut], "rotate"
+            sectors = [raw[i:i+512] for i in range(0,size,512)]
+            for i in range(len(sectors)):
+                for j in range(i):
+                    if sectors[i] != sectors[j]:
+                        sectors[i], sectors[j] = sectors[j], sectors[i]
+                        yield b"".join(sectors), "swap"
+                        sectors[i], sectors[j] = sectors[j], sectors[i]
+
+    for candidate, method in candidates():
+        if not budget[0]:
+            return None, "limit", list(copies)
+        budget[0] -= 1
+        if matches(candidate):
+            return bytes(candidate), method, list(copies)
+    return None, "failed", list(copies)
+
+
 def scan_file(path: str, cols: List[dict],
               progress: Optional[Callable[[int, int], None]] = None,
               layout: str = "dmdul", charset: str = "gbk",
               cols_by_seg: Optional[Dict[int, List[dict]]] = None, *,
               salvage=False, page_size=None, base_offset=None, pages=None,
-              logical_page=None, segment=None, deleted_only=False, raw_rows=False) -> Dict:
+              logical_page=None, segment=None, deleted_only=False, raw_rows=False,
+              page_hashes=None, mirror=None) -> Dict:
     """Scan a DM data file: auto page size, extract rows (live + deleted).
 
     ``cols_by_seg`` is the offline-dictionary path: a column spec keyed by
@@ -71,6 +141,7 @@ def scan_file(path: str, cols: List[dict],
     The file is mmap'd, not read into memory: peak RSS stays flat on TB-class
     files (measured: 128MB file -> 145MB RSS before, ~40MB with mmap).  The
     README's "never loads the whole file" claim is now true for DM too."""
+    from contextlib import ExitStack
     import mmap
     import re
 
@@ -103,7 +174,22 @@ def scan_file(path: str, cols: List[dict],
                 data = mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ)
             except ValueError:
                 data = fh.read()      # empty file
+    stack = ExitStack()
+    checks = []
+    hashes = None
+    budget = [4096]
     try:
+        if mirror and (not page_hashes or len(mirror) > 2):
+            raise ValueError("up to two mirrors require page hashes")
+        if page_hashes is not None:
+            if not salvage or not page_size:
+                raise ValueError("page hashes require salvage and explicit page size")
+            with open(page_hashes, encoding="utf-8") as f:
+                hashes = json.load(f)
+            if not isinstance(hashes, list) or not hashes or not all(
+                    isinstance(h, str) and re.fullmatch("[a-fA-F0-9]{64}", h) for h in hashes):
+                raise ValueError("expected a nonempty JSON array of SHA-256 digests")
+            streams = [stack.enter_context(open(p, "rb")) for p in mirror or ()]
         if page_size is not None and (type(page_size) is not int or page_size not in VALID_PAGE_SIZES):
             raise ValueError("unsupported DM page size")
         if not 0 <= base <= len(data):
@@ -120,6 +206,10 @@ def scan_file(path: str, cols: List[dict],
         bad_rowid_fixed = 0
         pages_hit = 0
         total, tail = divmod(len(data)-base, ps)
+        if hashes is not None:
+            if len(data)-base > len(hashes)*ps:
+                raise ValueError("manifest does not cover source")
+            total, tail = len(hashes), 0
         begin, stop = pair(pages) if pages is not None else (0, total)
         if pages is not None and not 0 <= begin < stop <= total:
             raise ValueError("page range outside complete pages")
@@ -133,15 +223,26 @@ def scan_file(path: str, cols: List[dict],
         skipped_segs = set()
         protected = ps in (16384, 32768)
         def selected_pages():
+            if not salvage:
+                for number, page in parse_stream(data, ps, protected):
+                    yield number, page, None
+                return
             for number in range(begin, stop):
                 pos = base + number*ps
-                page = parse_page(data[pos:pos+ps], 0, ps, protected, salvage=True,
+                image = data[pos:pos+ps]
+                if hashes is not None:
+                    digest = hashes[number].lower()
+                    image, method, inputs = _verified_page(image, streams, pos, ps, digest, budget)
+                    checks.append(dict(page=number, method=method, inputs=inputs,
+                                       verified=image is not None, expected_sha256=digest))
+                    if image is None:
+                        continue
+                page = parse_page(image, 0, ps, protected, salvage=True,
                                   allow_partial=True)
                 if page is not None:
-                    yield number, page
+                    yield number, page, image
 
-        stream = selected_pages() if salvage else parse_stream(data, ps, protected)
-        for i, pg in stream:
+        for i, pg, image in selected_pages():
             if salvage and i > next_page:
                 unparsed.append([next_page, i])
             next_page = i + 1
@@ -194,7 +295,7 @@ def scan_file(path: str, cols: List[dict],
                         off = base + i*ps + r["offset"]
                         rejected_rows.append(dict(page=i, slot=r["slot"], file_offset=off,
                                                   seg=pg.storage_id, error=str(exc),
-                                                  raw_hex=data[off:off+r["length"]].hex()))
+                                                  raw_hex=image[r["offset"]:r["offset"]+r["length"]].hex()))
                     bad += 1
                     continue
                 if deleted_only and not deleted:
@@ -231,7 +332,7 @@ def scan_file(path: str, cols: List[dict],
                         rows[-1]["cluster_rowid_candidate"] = clu
                     off = base + i*ps + r["offset"]
                     if raw_rows:
-                        rows[-1]["raw_hex"] = data[off:off+r["length"]].hex()
+                        rows[-1]["raw_hex"] = image[r["offset"]:r["offset"]+r["length"]].hex()
                     rows[-1].update(file_id=pg.file_id, page_no=pg.page_no, group_id=pg.group_id,
                                     file_offset=off, length=r["length"],
                                     source=r.get("src", "slot"), candidate=True)
@@ -264,6 +365,9 @@ def scan_file(path: str, cols: List[dict],
                                "row-header (pre-2025-05 + 2025-05 layouts)"
                                % ps)}
         if salvage:
+            if hashes is not None:
+                res.update(page_checks=checks, source_paths=[path, *(mirror or [])],
+                           source_trailing_bytes=(len(data)-base)%ps)
             res.update(damaged_pages=damaged_pages, trailing_bytes=tail,
                        base_offset=base, page_range=[begin, stop], matching_pages=matches,
                        ambiguous_address=bool(target and matches > 1),
@@ -279,6 +383,7 @@ def scan_file(path: str, cols: List[dict],
                            % (oversize, ps // 4))
         return res
     finally:
+        stack.close()
         if hasattr(data, "close"):
             data.close()                 # release the mmap
 

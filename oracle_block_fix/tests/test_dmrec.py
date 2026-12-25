@@ -532,6 +532,68 @@ class DmOfflineCliTest(unittest.TestCase):
         self.assertEqual(row["values"][3],-900)
         self.assertEqual(row["decode_warnings"][0]["column"],2)
 
+    def test_verified_pages_skip_wrong_digest(self):
+        import hashlib, json, tempfile
+        from pathlib import Path
+        good = _mk_page([_mk_row((17,"ok",1.5,"end"))], 1)
+        with tempfile.TemporaryDirectory() as folder:
+            manifest = Path(folder)/"pages.json"
+            manifest.write_text(json.dumps(["0"*64, hashlib.sha256(good).hexdigest()]))
+            Path(self.data_path).write_bytes(b"head"+good+good)
+            rc, out = self._run(["dmrecover", self.data_path,
+                "COLS=id:int4,name:varchar,salary:float8,note:varchar","LAYOUT=dmdul",
+                "--salvage","--page-size","8192","--strict","--base-offset","4",
+                "--page-hashes",str(manifest)])
+            self.assertEqual(rc, 1)
+            report = json.loads(out)
+            self.assertEqual(report["unparsed_ranges"], [[0,1]])
+            item, = report["rows"]
+            self.assertEqual(item["file_offset"], 4+PS+64)
+
+    def test_verified_pages_cli(self):
+        import hashlib, json, tempfile
+        from pathlib import Path
+        row = _mk_row((123, "中文", 8.5, "ok"))
+        good = _mk_page([row], 0)
+        def damage(*positions):
+            data = bytearray(good)
+            for pos, mask in positions:
+                data[pos] ^= mask
+            return bytes(data)
+        for method, images in {
+            "mirror": [good[:70], good],
+            "sectors": [damage((67,1)), damage((PS-10,1))],
+            "runs": [damage((67,1)), damage((71,1))],
+            "bit_vote": [damage((67,m)) for m in (1,2,4)],
+            "rotate": [good[512:]+good[:512]],
+            "swap": [good[-512:]+good[512:-512]+good[:512]],
+            "failed": [damage((67,1))],
+        }.items():
+            with self.subTest(method=method), tempfile.TemporaryDirectory() as folder:
+                manifest = Path(folder)/"hashes.json"
+                manifest.write_text(json.dumps([hashlib.sha256(good).hexdigest()]))
+                files = [Path(folder)/str(i) for i in range(len(images))]
+                args = ["dmrecover", str(files[0]),
+                        "COLS=id:int4,name:varchar,salary:float8,note:varchar",
+                        "LAYOUT=dmdul","CHARSET=utf-8","--salvage","--page-size","8192",
+                        "--strict","--raw-rows","--page-hashes",str(manifest)]
+                for i, path in enumerate(files):
+                    path.write_bytes(images[i])
+                    if i:
+                        args.extend(["--mirror", str(path)])
+                rc, out = self._run(args)
+                self.assertEqual(rc, int(method=="failed"), out)
+                self.assertEqual([p.read_bytes() for p in files], images)
+                report = json.loads(out)
+                self.assertEqual(report["page_checks"][0]["method"], method)
+                if method == "failed":
+                    self.assertEqual(report["rows"], [])
+                    self.assertEqual(report["unparsed_ranges"], [[0,1]])
+                else:
+                    item, = report["rows"]
+                    self.assertEqual(item["raw_hex"], row.hex())
+                    self.assertEqual(item["values"], [123,"中文",8.5,"ok"])
+
     def test_heap_salvage_cli(self):
         import json
         from pathlib import Path
