@@ -25,6 +25,44 @@ def page(*items):
 
 
 class AstoreCLI(unittest.TestCase):
+    def test_inline_arrays(self):
+        uid = "00010203-0405-0607-0809-0a0b0c0d0e0f"
+        for kind, oid, raw, expected in (
+            ("bool", 16, bytes([1,0]), "{t,f}"),
+            ("int2", 21, struct.pack("<hh",-32768,42), "{-32768,42}"),
+            ("int4", 23, struct.pack("<ii",-123456,42), "{-123456,42}"),
+            ("int8", 20, struct.pack("<qq",2**60,-1), "{1152921504606846976,-1}"),
+            ("oid", 26, struct.pack("<II",2**32-1,0), "{4294967295,0}"),
+            ("float4", 700, struct.pack("<ff",-1.25,0.5), "{-1.25,0.5}"),
+            ("float8", 701, struct.pack("<dd",1.000000001,float("inf")), "{1.000000001,Infinity}"),
+            ("uuid", 2950, bytes(range(16))*2, "{"+uid+","+uid+"}"),
+        ):
+            with self.subTest(kind=kind):
+                payload = struct.pack("<iiIii",1,0,oid,2,1) + raw
+                body = bytes([1,2*len(payload)+3]) + payload
+                body += bytes(-len(body)%4) + struct.pack("<i",73)
+                image = page((4096,1,row(body,2,3)))
+                item, = self.run_scan(image,"--cols",f"ok:bool,v:{kind}[],tail:int4")
+                self.assertEqual(item["values"],["t",expected,73])
+
+    def test_array_mismatch_partial(self):
+        payload = struct.pack("<iiIiii",1,0,26,1,1,5)
+        body = struct.pack("<I",4*(4+len(payload))) + payload + struct.pack("<i",73)
+        image = page((4096,1,row(body,2,2)))
+        args = ["--cols","v:int4[],tail:int4"]
+        self.assertEqual(self.run_scan(image,*args,partial=True),[])
+        item, = self.run_scan(image,*args,"--partial-columns",partial=True)
+        self.assertEqual(item["partial_values"],{"tail":73})
+
+    def test_pglz_array(self):
+        # 16 zero int4 elements. Copy 63 zeros from the last literal.
+        raw = struct.pack("<iiIii",1,0,23,16,1) + bytes(1)
+        stream = bytes(1)+raw[:8]+bytes(1)+raw[8:16]+bytes([32])+raw[16:]+bytes([15,1,45])
+        body = struct.pack("<II",((8+len(stream))<<2)|2,84)+stream
+        body += bytes(-len(body)%4)+struct.pack("<i",73)
+        item, = self.run_scan(page((4096,1,row(body,2,2))),"--cols","v:int4[],tail:int4")
+        self.assertEqual(item["values"],["{"+",".join(["0"]*16)+"}",73])
+
     def run_scan(self, data, *args, partial=False):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "901"

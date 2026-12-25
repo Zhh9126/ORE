@@ -3186,6 +3186,9 @@ def cmd_ogrecover(args) -> int:
                      "time", "timetz", "timestamptz", "interval", "macaddr",
                      "cidr", "bit", "varbit", "tid", "point", "line", "lseg",
                      "box", "circle", "path", "polygon"}
+        # Only fixed-width elements verified with the Astore inline reader.
+        supported.update(f"{kind}[]" for kind in (
+            "bool", "int2", "int4", "int8", "oid", "float4", "float8", "uuid")) 
         specs = []
         for part in args.cols.split(","):
             name, _, kind = part.partition(":")
