@@ -201,3 +201,54 @@ class AstoreCLI(unittest.TestCase):
                 self.assertEqual(rows[0]["values"],["A"*100])
             else:
                 self.assertEqual(rows,[])
+
+    def test_temporal_network_bit_cli(self):
+        for kind, align, raw, expected in [
+            ("time",8,struct.pack("<q",86400000000),"24:00:00"),
+            ("timetz",8,struct.pack("<qi",1,-19800),"00:00:00.000001+05:30"),
+            ("timestamptz",8,struct.pack("<q",-1),"1999-12-31 23:59:59.999999+00"),
+            ("interval",8,struct.pack("<qii",-17,2,-1),"-1 mons +2 days -17 microseconds"),
+            ("macaddr",4,bytes.fromhex("0123456789ab"),"01:23:45:67:89:ab"),
+            ("cidr",1,bytes.fromhex("0f0218c0a80100"),"192.168.1.0/24"),
+            ("bit(9)",1,bytes.fromhex("0f090000000180"),"000000011"),
+            ("varbit(10)",1,bytes.fromhex("0d03000000a0"),"101"),
+            ("varbit",4,struct.pack("<IiB",9<<2,3,160),"101"),
+            ("time",8,struct.pack("<q",-1),None),
+            ("timetz",8,struct.pack("<qi",0,57600),None),
+            ("cidr",1,bytes.fromhex("0f0218c0a80101"),None),
+            ("bit(8)",1,bytes.fromhex("0d03000000a0"),None),
+            ("varbit(2)",1,bytes.fromhex("0d03000000a0"),None),
+            ("varbit",1,bytes.fromhex("0d03000000a1"),None),
+        ]:
+            with self.subTest(kind=kind,raw=raw):
+                body = bytes([1])+bytes(align-1)+raw
+                body += bytes(-len(body)%4)+struct.pack("<i",73)
+                mask = 2 if kind.startswith(("bit","varbit","cidr")) else 0
+                data = page((4096,1,row(body,mask,3)))
+                args = ["--cols",f"ok:bool,v:{kind},tail:int4"]
+                if expected is None:
+                    self.assertEqual(self.run_scan(data,*args,partial=True),[])
+                    item, = self.run_scan(data,*args,"--partial-columns",partial=True)
+                    self.assertEqual(item["partial_values"],{"ok":"t","tail":73})
+                    self.assertEqual(item["column_errors"][0]["raw_hex"],raw.hex())
+                else:
+                    item, = self.run_scan(data,*args)
+                    self.assertEqual(item["values"],["t",expected,73])
+
+    def test_mixed_astore_layout(self):
+        # timetz ends at 12. The short CIDR follows without padding,
+        # then the interval starts at the next double-aligned boundary.
+        body = struct.pack("<qi",1000000,3600)+bytes.fromhex("0f02180a000000")
+        body += bytes(5)+struct.pack("<qii",3,-2,1)+bytes.fromhex("0d03000000a0")
+        body += bytes(2)+struct.pack("<i",73)
+        spec = "t:timetz, net:cidr, i:interval, b: bit(3), id:int4"
+        data = page((4096,1,row(body,2,5)))
+        item, = self.run_scan(data,"--cols",spec)
+        self.assertEqual(item["values"],["00:00:01-01:00","10.0.0.0/24",
+                                         "+1 mons -2 days +3 microseconds","101",73])
+        body = bytearray(body)
+        body[18] = 1
+        item, = self.run_scan(page((4096,1,row(body,2,5))),"--cols",spec,
+                              "--partial-columns",partial=True)
+        self.assertEqual(item["partial_values"],dict(t="00:00:01-01:00",
+                         i="+1 mons -2 days +3 microseconds",b="101",id=73))
