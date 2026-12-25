@@ -3184,7 +3184,8 @@ def cmd_ogrecover(args) -> int:
         supported = {"int2", "int4", "int8", "text", "varchar", "bytea",
                      "bool", "uuid", "date", "timestamp", "numeric", "inet",
                      "time", "timetz", "timestamptz", "interval", "macaddr",
-                     "cidr", "bit", "varbit"}
+                     "cidr", "bit", "varbit", "tid", "point", "line", "lseg",
+                     "box", "circle", "path", "polygon"}
         specs = []
         for part in args.cols.split(","):
             name, _, kind = part.partition(":")
