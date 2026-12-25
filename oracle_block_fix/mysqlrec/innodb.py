@@ -682,6 +682,9 @@ class InnodbScanner:
         Each entry has page and sha256. Both pages and lob_pages may name
         copies (up to eight physical slots in the same image with the original
         logical header and digest). Intervals apply to logical leaves only.
+        Both lists allow byte_offsets (absolute byte positions of full copies),
+        spans ([page, offset, length] in output order), and xor_pages (stripe
+        donors). Replica repair tries majority, sectors and disjoint changes.
         verified_lob_pages counts distinct digest matches, not decoded values.
         """
         if lob_dir is not None:
@@ -721,29 +724,34 @@ class InnodbScanner:
                             or not isinstance(entry.get("sha256"), str)
                             or not re.fullmatch("[0-9a-f]{64}", entry["sha256"])):
                         raise ValueError("invalid or conflicting manifest LOB page")
+                    trusted_lobs[entry["page"]] = entry
+            claimed = set(expected) | set(trusted_lobs or {})
+            for group in (expected, trusted_lobs or {}):
+                for entry in group.values():
                     # Physical page numbers in the same read-only image.
                     if "xor_pages" in entry:
                         donors = entry["xor_pages"]
                         if (not isinstance(donors, list) or not 2 <= len(donors) <= 16
                                 or any(type(n) is not int or not 0 <= n < 2**32 for n in donors)
                                 or len(set(donors)) != len(donors)):
-                            raise ValueError("invalid LOB XOR stripe")
+                            raise ValueError("invalid page XOR stripe")
                     if "spans" in entry:
                         spans = entry["spans"]
                         if not isinstance(spans, list) or not 1 <= len(spans) <= 32:
-                            raise ValueError("invalid LOB span list")
+                            raise ValueError("invalid page span list")
                         for span in spans:
                             if (not isinstance(span, list) or len(span) != 3
                                     or any(type(v) is not int for v in span)
                                     or not 0 <= span[0] < 2**32 or span[1] < 0
                                     or span[2] <= 0 or span[1]+span[2] > self.page_size):
-                                raise ValueError("invalid LOB physical span")
+                                raise ValueError("invalid page physical span")
                         if sum(span[2] for span in spans) != self.page_size:
-                            raise ValueError("LOB span coverage mismatch")
-                    trusted_lobs[entry["page"]] = entry
-            claimed = set(expected) | set(trusted_lobs or {})
-            for group in (expected, trusted_lobs or {}):
-                for entry in group.values():
+                            raise ValueError("page span coverage mismatch")
+                    offsets = entry.get("byte_offsets", [])
+                    if (not isinstance(offsets, list) or len(offsets) > 8
+                            or any(type(x) is not int or not 0 <= x < 2**32*self.page_size
+                                   for x in offsets)):
+                        raise ValueError("invalid absolute page byte offsets")
                     copies = entry.get("copies", [])
                     if not isinstance(copies, list) or len(copies) > 8:
                         raise ValueError("invalid page copy list")
@@ -770,28 +778,29 @@ class InnodbScanner:
             stats.update(verified_lob_pages=0, failed_lob_pages=[], lob_fallbacks=0)
         for n in numbers:
             stats["scanned"] += 1
-            pg = bytes(self.page(n))
             source_page = n
+            repair = None
             if expected:
-                digest = expected[n]["sha256"]
-                if len(pg) != self.page_size or hashlib.sha256(pg).hexdigest() != digest:
-                    for alternate in expected[n].get("copies", []):
-                        candidate = bytes(self.page(alternate))
-                        if len(candidate) == self.page_size and hashlib.sha256(candidate).hexdigest() == digest:
-                            pg, source_page = candidate, alternate
-                            stats["leaf_fallbacks"] += 1
-                            break
-                error = None
-                if len(pg) != self.page_size:
-                    error = "missing_or_short_leaf"
-                elif hashlib.sha256(pg).hexdigest() != expected[n]["sha256"]:
-                    error = "leaf_digest_mismatch"
-                elif (pg[24:26] != bytes([69,191]) or pg[64:66] != bytes(2)
-                      or int.from_bytes(pg[66:74], "big") != index_id):
-                    error = "unexpected_leaf_header"
-                if error:
-                    yield dict(page=n, error=error)
+                from mysqlrec.lob import _BoundedScanner, LobError
+                trace = []
+                # Per leaf: original + 8 replicas + 16 offset reads + 32 spans + 16 XOR.
+                reader = _BoundedScanner(self, self.page_size, 73, trace, expected)
+                try:
+                    pg = reader.page(n)
+                except LobError:
+                    reason = ("missing_or_short_leaf" if n >= self.num_pages
+                              else "leaf_digest_mismatch")
+                    yield dict(page=n, error=reason, evidence=trace[0])
                     continue
+                source_page = trace[0]["source_page"]
+                repair = trace[0].get("repair")
+                stats["leaf_fallbacks"] += int(source_page != n)
+                if (pg[24:26] != bytes([69,191]) or pg[64:66] != bytes(2)
+                        or int.from_bytes(pg[66:74], "big") != index_id):
+                    yield dict(page=n, error="unexpected_leaf_header")
+                    continue
+            else:
+                pg = bytes(self.page(n))
             if pg[24:26] != b"\x45\xbf" or int.from_bytes(pg[66:74], "big") != index_id:
                 continue
             if pg[64:66] != bytes(2):
@@ -799,6 +808,8 @@ class InnodbScanner:
             stats["matched"] += 1
             base = dict(page=n, source_page=source_page, index_id=index_id, space_id=space_id,
                         sha256=hashlib.sha256(pg).hexdigest())
+            if repair:
+                base["leaf_repair"] = repair
             if (int.from_bytes(pg[4:8], "big") != n or
                     int.from_bytes(pg[34:38], "big") != space_id):
                 yield dict(base, error="page_identity")
