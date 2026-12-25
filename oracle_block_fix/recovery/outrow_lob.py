@@ -461,7 +461,10 @@ class LobResolver:
         enabled = spec.get("mine_missing", False)
         if type(enabled) is not bool:
             raise ValueError("invalid mining flag")
-        if enabled and set(spec) == {"length", "sha256", "mine_missing"}:
+        repair = spec.get("mine_repair", False)
+        if type(repair) is not bool or (repair and not enabled):
+            raise ValueError("mine_repair requires mine_missing")
+        if enabled and set(spec) - {"mine_repair"} == {"length", "sha256", "mine_missing"}:
             edge = dict(node="whole", length=spec["length"], sha256=spec["sha256"])
             spec = dict(spec, root="root", nodes={"root":dict(children=[edge])})
         nodes = spec["nodes"]
@@ -489,7 +492,7 @@ class LobResolver:
         trials, work = 4096, 64 << 20
         limited = False
 
-        def mine(length, digest):
+        def exact_mine(length, digest):
             nonlocal pool, trials, work, limited
             if not enabled or not valid_digest(digest):
                 return None
@@ -523,6 +526,85 @@ class LobResolver:
                                           tail_ok=all(s["tail_ok"] for s in sources))
             if length >= 7*shortest:
                 limited = True
+            return None
+
+        # Separate locator-wide limits keep the original exact search intact.
+        repair_trials, repair_bytes = 8192, 64 << 20
+
+        def candidates(length):
+            nonlocal limited
+            from itertools import permutations, combinations
+            stored = [p for p in pool if pool[p]["kind"] == "stored"]
+            if len(stored) > 32:
+                limited = True
+                stored = stored[:32]
+            full = [p for p in stored if len(p) == length]
+            for p in stored:
+                count, rem = divmod(length, len(p))
+                if not rem and count > 1:
+                    yield p*count, [p], dict(method="repeat", count=count)
+            for a,b in permutations(stored, 2):
+                overlap = len(a)+len(b)-length
+                if 0 < overlap < min(len(a),len(b)) and a[-overlap:] == b[:overlap]:
+                    yield a+b[overlap:], [a,b], dict(method="overlap", shared=overlap)
+            for a,b,c in combinations(full, 3):
+                x,y,z = (int.from_bytes(p,"little") for p in (a,b,c))
+                voted = (x & y) | (x & z) | (y & z)
+                yield voted.to_bytes(length,"little"), [a,b,c], dict(method="bit_vote")
+            for a,b in combinations(full, 2):
+                runs = []
+                for pos,(x,y) in enumerate(zip(a,b)):
+                    if x != y:
+                        if runs and runs[-1][1] == pos:
+                            runs[-1][1] += 1
+                        else:
+                            runs.append([pos,pos+1])
+                            if len(runs) > 8:
+                                limited = True
+                                break
+                else:
+                    for mask in range(1,(1 << len(runs))-1):
+                        data = bytearray(a)
+                        spans = []
+                        for bit,(lo,hi) in enumerate(runs):
+                            if mask & (1 << bit):
+                                data[lo:hi] = b[lo:hi]
+                                spans.append([lo,hi])
+                        yield bytes(data), [a,b], dict(method="runs", from_second=spans)
+            for p in stored:
+                # No wrapper or checksum here. Require a complete standalone
+                # raw stream and authenticate the decoded bytes below.
+                try:
+                    dec = zlib.decompressobj(-15)
+                    data = dec.decompress(p,length+1)
+                except zlib.error:
+                    data = b""
+                if data and dec.eof and not dec.unused_data and len(data) == length:
+                    yield data, [p], dict(method="deflate")
+                else:
+                    yield None, [], None
+            for p in stored:
+                for start in range(len(p)-length+1):
+                    yield p[start:start+length], [p], dict(method="slice", start=start)
+
+        def mine(length, digest):
+            nonlocal repair_trials, repair_bytes, limited
+            match = exact_mine(length, digest)
+            if match or not repair or not valid_digest(digest) or not pool:
+                return match
+            search = candidates(length)
+            while repair_trials and repair_bytes >= length:
+                attempt = next(search, None)
+                if attempt is None:
+                    return None
+                repair_trials -= 1
+                repair_bytes -= length
+                data, parts, detail = attempt
+                if data is not None and hashlib.sha256(data).hexdigest() == digest:
+                    sources = [pool[p] for p in parts]
+                    return data, dict(mined_sources=sources, repair=detail, sha256=digest,
+                                      tail_ok=all(s["tail_ok"] for s in sources))
+            limited = True
             return None
 
         def visit(key, bound=None):
