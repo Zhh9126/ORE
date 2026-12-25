@@ -236,7 +236,26 @@ def read_lob(scanner, ref: bytes, page_size: int = 16384) -> Optional[bytes]:
 def _zlob_candidates(raw, number):
     """Page-local hypotheses only. Caller must verify a trusted page digest."""
     kind = _page_type(raw)
+    # FIL type is needed to dispatch even when all payload bytes survive.
+    for expected in (PT_ZLOB_FIRST, PT_ZLOB_DATA, PT_ZLOB_FRAG):
+        if kind != expected:
+            yield "page_kind", raw[:24]+struct.pack(">H", expected)+raw[26:]
     if kind == PT_ZLOB_FIRST:
+        # Recount only a fully reciprocal, page-local chain with both
+        # endpoints intact. Never size a walk from the damaged counter.
+        link = struct.unpack_from(">IH", raw, 92)
+        prev = (UINT32_MAX, 0)
+        visited = set()
+        while link[0] == number:
+            pos = link[1]
+            if (pos in visited or pos < 136 or (pos-136)%66 or pos+66 > len(raw)
+                    or struct.unpack_from(">IH", raw, pos) != prev):
+                break
+            visited.add(pos)
+            prev = link
+            link = struct.unpack_from(">IH", raw, pos+6)
+        if visited and link[0] == UINT32_MAX and prev == struct.unpack_from(">IH", raw, 98):
+            yield "index_count", raw[:88]+struct.pack(">I", len(visited))+raw[92:]
         count, = struct.unpack_from(">I", raw, 88)
         if not 1 <= count <= (len(raw)-136)//66:
             return
@@ -264,9 +283,58 @@ def _zlob_candidates(raw, number):
         return
     end = len(raw)-10
     count, = struct.unpack_from(">H", raw, end)
+    # Directory entries grow backwards. A dense prefix with matching
+    # identities supplies a candidate count even when the stored count is zero.
+    slots = 0
+    highest = 64
+    while end-2*(slots+1) >= 64:
+        loc = end-2*(slots+1)
+        pos, = struct.unpack_from(">H", raw, loc)
+        if not 64 <= pos <= loc-8:
+            break
+        extent, identity = struct.unpack_from(">HH", raw, pos+4)
+        if identity != slots or extent <= 8 or max(pos+extent, highest) > loc:
+            break
+        slots += 1
+        highest = max(highest, pos+extent)
+    if slots and slots != count:
+        yield "frag_count", raw[:end]+struct.pack(">H", slots)+raw[end+2:]
     boundary = end-2*count
     if not count or boundary < 64:
         return
+    # Independently recover fragment headers from intact directory slots.
+    ids = bytearray(raw)
+    lengths = bytearray(raw)
+    probes = 0
+    for slot in range(count):
+        pos, = struct.unpack_from(">H", raw, end-2*(slot+1))
+        if not 64 <= pos <= boundary-9:
+            continue
+        extent, identity = struct.unpack_from(">HH", raw, pos+4)
+        if 8 < extent <= boundary-pos:
+            struct.pack_into(">H", ids, pos+6, slot)
+        if identity != slot or probes >= 16:
+            continue
+        probes += 1
+        payload = raw[pos+8:boundary]
+        # A complete stream authenticates its own extent via the Adler
+        # trailer. A continuation has no such independently usable length.
+        try:
+            stream = zlib.decompressobj()
+            plain = stream.decompress(payload, 131073)
+        except zlib.error:
+            plain = None
+        if plain and stream.eof and len(plain) <= 131072:
+            size = 8+len(payload)-len(stream.unused_data)
+            struct.pack_into(">H", lengths, pos+4, size)
+        elif 14 < extent <= boundary-pos:
+            # Standard zlib window, four legal compression-level flags.
+            # The trusted page digest selects the exact original wrapper.
+            for flags in (1, 94, 156, 218):
+                yield "wrapper", raw[:pos+8]+bytes((120, flags))+raw[pos+10:]
+    yield "slot_ids", ids
+    yield "extent", lengths
+
     # A live fragment repeats its slot identity in its eight-byte header.
     # Bound ambiguous header combinations before allocating the product.
     positions = {}
