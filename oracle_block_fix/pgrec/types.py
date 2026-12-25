@@ -73,9 +73,11 @@ TYPE_NAMES = {
     T_BIT: "bit", T_VARBIT: "varbit", T_PG_LSN: "pg_lsn",
 }
 
-# Inline ArrayType with fixed-width elements. The array datum itself uses
+# Inline ArrayType, -1 denotes a variable-width element. The array datum itself uses
 # int alignment unless the element requires double alignment.
 ARRAY_ELEMENTS = {
+    1009:(T_TEXT,-1), 1015:(T_VARCHAR,-1), 1001:(T_BYTEA,-1), 1231:(T_NUMERIC,-1),
+    1041:(T_INET,-1), 651:(T_CIDR,-1), 1561:(T_BIT,-1), 1563:(T_VARBIT,-1),
     1017:(T_POINT,16), 1018:(T_LSEG,32), 1020:(T_BOX,32),
     629:(T_LINE,24), 719:(T_CIRCLE,24), 1010:(T_TID,6), 1187:(T_INTERVAL,16),
     1000:(T_BOOL,1), 1005:(T_INT2,2), 1007:(T_INT4,4), 1016:(T_INT8,8),
@@ -441,6 +443,30 @@ def _geometry(oid, data):
     return pair
 
 
+def _array_var_element(elem, data, pos):
+    """Decode one inline element and advance over its own INTALIGN padding."""
+    if pos >= len(data) or data[pos] == 1 or data[pos] & 3 == 2:
+        raise DecodeError("missing, external or compressed array element")
+    payload, consumed = varlena_read(data, pos)
+    end = pos+consumed
+    next_pos = (end+3) & ~3
+    if next_pos > len(data) or any(data[end:next_pos]):
+        raise DecodeError("invalid array element padding")
+    if elem in (T_TEXT, T_VARCHAR):
+        try:
+            value = payload.decode("utf-8", "strict")
+        except UnicodeDecodeError as exc:
+            raise DecodeError("invalid UTF-8 array element") from exc
+        if "\x00" in value:
+            raise DecodeError("NUL in text array")
+    else:
+        value = decode_by_oid(elem, payload)
+    # Array input must distinguish literal NULL, empty strings and SQL NULL.
+    if elem in (T_TEXT, T_VARCHAR, T_BYTEA) or not value:
+        value = '"' + value.replace('\\', '\\\\').replace('"', '\\"') + '"'
+    return value, next_pos
+
+
 def _array_text(oid, data):
     """Preserve dimensions and SQL NULLs in PostgreSQL array text syntax."""
     elem, width = ARRAY_ELEMENTS[oid]
@@ -468,10 +494,18 @@ def _array_text(oid, data):
     if offset not in (0, aligned) or aligned-4 > len(data):
         raise DecodeError("invalid array bitmap extent")
     pos = aligned-4
+    remaining = 4 << 20  # bound expansion of large numeric weights
     items = []
     for i in range(count):
         if offset and not data[header+i//8] & (1 << (i%8)):
             items.append("NULL")
+            continue
+        if width == -1:
+            value, pos = _array_var_element(elem, data, pos)
+            remaining -= len(value)
+            if remaining < 0:
+                raise DecodeError("array text expansion limit")
+            items.append(value)
             continue
         if pos+width > len(data):
             raise DecodeError("truncated array element")
