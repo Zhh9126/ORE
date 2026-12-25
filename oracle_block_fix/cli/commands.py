@@ -553,6 +553,10 @@ class CliRunner:
                                         "no visibility inference. Issues on stderr, exit 1 on partial recovery.")
         og.add_argument("files", nargs="+", help="explicit heap segment copies")
         og.add_argument("--cols", help="id:int4,name:text (default: raw tuple hex)")
+        og.add_argument("--partial-columns", action="store_true",
+                        help="emit partial_values on column errors (exit 1)")
+        og.add_argument("--encoding", choices=("utf-8", "gbk", "gb18030", "big5"),
+                        default="utf-8", help="strict text/varchar encoding")
         og.add_argument("--dead", action="store_true", help="also recover stored LP_DEAD versions")
         og.add_argument("--page", type=int, help="only this zero-based block in each file")
         og.add_argument("--slot", type=int, help="only this one-based line pointer")
