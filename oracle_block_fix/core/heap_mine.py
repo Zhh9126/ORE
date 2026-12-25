@@ -4,7 +4,9 @@ from contextlib import ExitStack
 import hashlib
 import json
 import os
-from collections import defaultdict
+from collections import Counter, defaultdict
+from itertools import product
+import base64
 
 from core.oracle import OracleBlock
 from core.rowdata import TableDataBlock, decode_column_value
@@ -398,23 +400,168 @@ def _blocks(tokens, retry):
                         yield number
 
 
+class _Sources:
+    def __init__(self, files, size):
+        self.files = files
+        self.fragments = []
+        self.pack = {}
+        self.end = max(os.fstat(f.fileno()).st_size for f in files)
+        self.size = size
+
+    def add_fragment(self, offset, stream):
+        length = os.fstat(stream.fileno()).st_size
+        if not length:
+            return
+        end = offset + length
+        self.fragments.append((offset, end, stream))
+        self.end = max(self.end, end)
+
+    def index_pack(self, stream, hashes):
+        # Retain offsets only for requested digests. Recheck on every read.
+        wanted = {v.lower() for v in hashes.values() if isinstance(v, str)}
+        while wanted:
+            offset = stream.tell()
+            data = stream.read(self.size)
+            if len(data) != self.size:
+                break
+            digest = hashlib.sha256(data).hexdigest()
+            if digest in wanted:
+                self.pack[digest] = (stream, offset)
+                wanted.remove(digest)
+        for number, digest in hashes.items():
+            if (number.isdecimal() and len(number) <= 10 and isinstance(digest, str)
+                    and digest.lower() in self.pack):
+                self.end = max(self.end, (int(number)+1)*self.size)
+
+
+def _assemble(parts, size, expected, attempts):
+    # Split at fragment edges as well as physical sectors. Never invent gap bytes.
+    edges = set(range(0, size, 512))
+    for _, start, data in parts:
+        edges.update((start, start+len(data)))
+    edges = sorted(edges | {size})
+    if len(edges) > 256:
+        attempts.append(dict(reason="fragment_limit"))
+        return
+    choices = []
+    count = 1
+    for left, right in zip(edges, edges[1:]):
+        options = {}
+        for index, start, data in parts:
+            if start <= left and right <= start+len(data):
+                options.setdefault(data[left-start:right-start], index)
+        if not options:
+            attempts.append(dict(reason="uncovered_range", start=left, end=right))
+            return
+        count *= len(options)
+        if count > 4096:
+            # A torn prefix and suffix may disagree in every sector.
+            # Try contiguous splices before giving up on the Cartesian search.
+            budget = 4096
+            for i, a, first in parts:
+                if a:
+                    continue
+                for j, b, last in parts:
+                    if i == j or b+len(last) != size:
+                        continue
+                    for split in edges[1:-1]:
+                        if b <= split <= len(first):
+                            candidate = first[:split] + last[split-b:]
+                            if hashlib.sha256(candidate).hexdigest() == expected:
+                                attempts.append(dict(method="sectors", boundaries=[0, split, size],
+                                                     sources=[i, j]))
+                                return candidate, "sectors"
+                            budget -= 1
+                            if not budget:
+                                attempts.append(dict(reason="combination_limit"))
+                                return
+            attempts.append(dict(reason="combination_limit"))
+            return
+        choices.append(options)
+    for pieces in product(*choices):
+        data = b"".join(pieces)
+        if hashlib.sha256(data).hexdigest() == expected:
+            attempts.append(dict(method="sectors", boundaries=edges,
+                                 sources=[o[p] for o, p in zip(choices, pieces)]))
+            return data, "sectors"
+
+
 def _select_block(readers, number, size, hashes, attempts):
     expected = hashes.get(str(number)) if hashes is not None else None
     if hashes is not None and (not isinstance(expected, str) or len(expected) != 64):
         raise ValueError("missing or invalid trusted block digest")
-    for index, reader in enumerate(readers):
+    expected = expected and expected.lower()
+    base = number * size
+    parts = []
+    for index, reader in enumerate(readers.files):
         try:
-            reader.seek(number * size)
+            reader.seek(base)
             data = reader.read(size)
         except OSError:
             attempts.append(dict(copy=index, reason="read_error"))
             continue
         if len(data) != size:
             attempts.append(dict(copy=index, reason="short block"))
-        elif expected and hashlib.sha256(data).hexdigest() != expected.lower():
+        elif expected and hashlib.sha256(data).hexdigest() != expected:
             attempts.append(dict(copy=index, reason="digest_mismatch"))
         else:
             return data, index
+        if data:
+            parts.append((index, 0, data))
+    if expected in readers.pack:
+        stream, offset = readers.pack[expected]
+        try:
+            stream.seek(offset)
+            data = stream.read(size)
+            if len(data) == size and hashlib.sha256(data).hexdigest() == expected:
+                attempts.append(dict(method="pack", pack_offset=offset))
+                return data, "pack"
+            attempts.append(dict(reason="pack_mismatch"))
+        except OSError:
+            attempts.append(dict(reason="pack_read_error"))
+    full = [data for _, _, data in parts if len(data) == size]
+    if expected and len(full) >= 3:
+        voted = bytearray()
+        for column in zip(*full):
+            value, votes = Counter(column).most_common(1)[0]
+            if votes <= len(full)//2:
+                break
+            voted.append(value)
+        if len(voted) == size and hashlib.sha256(voted).hexdigest() == expected:
+            attempts.append(dict(method="majority", sources=[
+                i for i, _, data in parts if len(data) == size]))
+            return bytes(voted), "majority"
+    for i, (start, end, stream) in enumerate(readers.fragments):
+        left, right = max(start, base), min(end, base+size)
+        if left >= right:
+            continue
+        label = f"fragment:{i}"
+        try:
+            stream.seek(left-start)
+            data = stream.read(right-left)
+        except OSError:
+            attempts.append(dict(copy=label, reason="read_error"))
+            continue
+        if len(data) == size and hashlib.sha256(data).hexdigest() == expected:
+            return data, label
+        if data:
+            parts.append((label, left-base, data))
+    # A contiguous patch can span more sectors than the combination budget.
+    if expected and full and readers.fragments:
+        for label, start, patch in parts:
+            if isinstance(label, str):
+                candidate = full[0][:start] + patch + full[0][start+len(patch):]
+                if hashlib.sha256(candidate).hexdigest() == expected:
+                    original = next(i for i, _, data in parts if len(data) == size)
+                    attempts.append(dict(method="overlay", base_copy=original, fragment=label,
+                                         start=start, end=start+len(patch)))
+                    return candidate, "overlay"
+    if expected and len(parts) >= 2:
+        result = _assemble(parts, size, expected, attempts)
+        if result:
+            return result
+        if attempts[-1]["reason"] not in ("combination_limit", "fragment_limit", "uncovered_range"):
+            attempts.append(dict(reason="digest_mismatch"))
     raise ValueError(attempts[-1]["reason"])
 
 
@@ -430,8 +577,7 @@ class _VerifiedBlocks:
 
     def num_blocks(self):
         # Include truncated tails so a short read cannot disappear from scan evidence.
-        return max((os.fstat(f.fileno()).st_size + self.block_size - 1) // self.block_size
-                   for f in self.readers)
+        return (self.readers.end + self.block_size - 1) // self.block_size
 
     def read_raw(self, number):
         attempts = []
@@ -455,7 +601,13 @@ def main():
     parser.add_argument("blocks", nargs="*", help="block numbers or start:stop")
     parser.add_argument("--retry", help="previous JSONL evidence")
     parser.add_argument("--block-hashes", help="trusted JSON block number to SHA-256 for all primary DBF reads, including chain targets and LOB scan blocks")
-    parser.add_argument("--mirror", action="append", default=[])
+    parser.add_argument("--mirror", action="append", default=[],
+                        help="same snapshot DBF, try byte vote and up to 4096 sector combinations after whole copies fail")
+    parser.add_argument("--fragment", action="append", default=[], metavar="OFFSET=PATH",
+                        help="same snapshot byte range at decimal primary DBF byte offset")
+    parser.add_argument("--block-pack", help="unordered aligned primary blocks matched by trusted digest")
+    parser.add_argument("--emit-block-base64", action="store_true",
+                        help="include verified primary block bytes in each successful JSON record")
     parser.add_argument("--chain-hashes", action="append", default=[], metavar="RFILE=JSON",
                         help="trusted SHA-256 manifest for a mapped DBF")
     parser.add_argument("--chain-mirror", action="append", default=[], metavar="RFILE=DBF",
@@ -490,8 +642,8 @@ def main():
         parser.error("partial blocks require standalone heap mining without trusted full-block hashes")
     if not args.blocks and not args.retry:
         parser.error("specify blocks or --retry")
-    if args.mirror and not args.block_hashes:
-        parser.error("mirrors require --block-hashes")
+    if (args.mirror or args.fragment or args.block_pack or args.emit_block_base64) and not args.block_hashes:
+        parser.error("mirror, fragment, pack and binary export require --block-hashes")
     if args.object_id is not None and (args.object_id <= 0 or args.scan_from is not None):
         parser.error("object filter requires positive ID and directory-only mining")
     hashes = None
@@ -522,6 +674,17 @@ def main():
     with ExitStack() as stack:
         f = stack.enter_context(open(args.file, "rb", buffering=0))
         readers = [f] + [stack.enter_context(open(p, "rb", buffering=0)) for p in args.mirror]
+        readers = _Sources(readers, args.size)
+        original_end = readers.end
+        for spec in args.fragment:
+            offset, _, path = spec.partition("=")
+            if not offset.isdecimal() or len(offset) > 18 or not path:
+                parser.error("expected OFFSET=PATH")
+            readers.add_fragment(int(offset), stack.enter_context(open(path, "rb")))
+        if args.block_pack:
+            readers.index_pack(stack.enter_context(open(args.block_pack, "rb")), hashes)
+        if args.lob and readers.end > original_end + 1000000*args.size:
+            parser.error("fragment or pack extends sequential LOB scan by over 1000000 blocks")
         events = {}
         files = {}
         resolver = None
@@ -563,7 +726,7 @@ def main():
             for ident, digest_map in manifests.items():
                 sources = [files[ident].fh] + [
                     stack.enter_context(open(path, "rb", buffering=0)) for path in copies[ident]]
-                files[ident] = _VerifiedBlocks(sources, digest_map, args.size, source.endian,
+                files[ident] = _VerifiedBlocks(_Sources(sources, args.size), digest_map, args.size, source.endian,
                                                ident, events)
         if args.lob:
             from recovery.outrow_lob import LobResolver
@@ -592,6 +755,8 @@ def main():
                     rows = report["rows"] = [r for r in rows if r["slot"] in args.slot or set(r.get("slot_candidates", ())).intersection(args.slot)]
                     report["missing_slots"] = sorted(set(args.slot)-{r["slot"] for r in rows})
                 report.update(selected_copy=selected, digest_checked=hashes is not None)
+                if args.emit_block_base64:
+                    report["block_base64"] = base64.b64encode(data).decode("ascii")
                 totals["fallback"] += int(selected != 0)
                 totals["rows"] += len(rows)
                 if resolver is not None:
