@@ -656,6 +656,8 @@ class CliRunner:
         dr.add_argument("--logical-page", help="match header FILE_ID:PAGE_NO even if displaced")
         dr.add_argument("--segment", type=int, help="match exact 32-bit storage id")
         dr.add_argument("--deleted-only", action="store_true", help="only deleted candidates")
+        dr.add_argument("--page-hashes", help="trusted JSON array of SHA-256 strings for all physical pages from page 0, requires --page-size")
+        dr.add_argument("--mirror", action="append", help="same-snapshot DBF copy with same base offset, up to two with --page-hashes")
         dr.add_argument("--raw-rows", action="store_true", help="include full physical row hex")
         dr.add_argument("--strict", action="store_true", help="nonzero exit on incomplete salvage")
         dr.add_argument("--page-size", type=int, choices=(4096, 8192, 16384, 32768),
