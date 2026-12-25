@@ -5,8 +5,8 @@ With --recover-dir, optional page_hashes maps a bare name to a list of
 SHA-256 strings for successive 8192-byte uncompressed pages. Page runs
 are zero-based and stop-exclusive. Only a verified chain gets WAL names.
 With page hashes the roots may also contain NAME.partial[.gz|.xz|.bz2]
-or prior NAME.PAGE.part[.gz|.xz|.bz2] outputs. NAME.BYTE.slice is
-an uncompressed range with a decimal byte offset. Multi-member .partial.gz
+or prior NAME.PAGE.part[.gz|.xz|.bz2] outputs. NAME.BYTE.slice[.gz|.bz2|.xz] is
+a range with a decimal byte offset. Multi-member .partial.gz
 requires page hashes or explicit --segment-salvage. source_offset is in decompressed bytes.
 Manifest keys are bare segment names and SHA-256 covers uncompressed bytes.
 A root contributes at most one copy per segment. retry_ranges uses half-open
@@ -130,15 +130,15 @@ def _fragment_inputs(roots, name, count, cache):
             try:
                 with os.scandir(root) as files:
                     for f in files:
-                        m = re.fullmatch(r"([A-F0-9]{24})\.(0|[1-9][0-9]{0,9})\.(slice|part(?:\.(?:gz|bz2|xz))?)", f.name)
+                        m = re.fullmatch(r"([A-F0-9]{24})\.(0|[1-9][0-9]{0,9})\.((?:slice|part)(?:\.(?:gz|bz2|xz))?)", f.name)
                         if m and f.is_file(follow_symlinks=False):
-                            offset = int(m[2]) * (1 if m[3] == "slice" else BLOCKSZ)
+                            offset = int(m[2]) * (1 if m[3].startswith("slice") else BLOCKSZ)
                             if offset < count*BLOCKSZ:
                                 found.setdefault(m[1], []).append((offset, f.path))
             except OSError:
                 pass
         for offset, path in sorted(cache[root].get(name, [])):
-            if path.endswith(".slice"):
+            if ".slice" in Path(path).suffixes:
                 yield dict(path=path, status="candidate", format="slice", byte_offset=offset)
             else:
                 yield dict(path=path, status="candidate", format="part", start_page=offset//BLOCKSZ)
@@ -155,8 +155,7 @@ def _repair_pages(entry, out, sources, offsets, hashes):
         inputs = []
         for attempt in entry["attempts"]:
             path = Path(attempt["path"])
-            if (attempt["status"] in ("missing", "changed", "not_regular")
-                    or path.suffix in (".gz", ".bz2", ".xz")):
+            if attempt["status"] in ("missing", "changed", "not_regular"):
                 continue
             try:
                 meta = path.lstat()
@@ -168,7 +167,37 @@ def _repair_pages(entry, out, sources, offsets, hashes):
             except OSError:
                 continue
             base = attempt.get("byte_offset", attempt.get("start_page", 0)*BLOCKSZ)
-            inputs.append((base, meta.st_size, stream, str(path)))
+            length = meta.st_size
+            if path.suffix in (".gz", ".bz2", ".xz"):
+                # Keep random access off heap. Never spool beyond the segment.
+                scratch = stack.enter_context(tempfile.TemporaryFile(dir=Path(out.name).parent))
+                remaining = len(sources)*BLOCKSZ - base
+                if remaining <= 0:
+                    continue
+                chunks = _salvage_chunks(stream, path)
+                length = 0
+                while remaining > 0:
+                    try:
+                        chunk = next(chunks, b"")
+                    except (WalError, OSError):
+                        # Only a page digest can admit any decoded prefix.
+                        attempt["incomplete_stream"] = True
+                        break
+                    if not chunk:
+                        break
+                    chunk = chunk[:remaining]
+                    lo = (base+length)//BLOCKSZ
+                    hi = (base+length+len(chunk)-1)//BLOCKSZ
+                    if sources[lo] is None or sources[hi] is None:
+                        scratch.seek(length)
+                        scratch.write(chunk)
+                    length += len(chunk)
+                    remaining -= len(chunk)
+                chunks.close()
+                if not length:
+                    continue
+                stream = scratch
+            inputs.append((base, length, stream, str(path)))
             if len(inputs) == 32:
                 break
         for index, source in enumerate(sources):
@@ -187,7 +216,7 @@ def _repair_pages(entry, out, sources, offsets, hashes):
                     continue
                 if len(data) == hi-lo:
                     parts.append((lo-start, hi-start, data, path))
-            if not parts or (len(parts) == 1 and not parts[0][3].endswith(".slice")):
+            if not parts:
                 continue
             # Split at every slice boundary and at physical sector boundaries.
             cuts = sorted(set(range(0, BLOCKSZ+1, 512)) |
@@ -224,6 +253,49 @@ def _repair_pages(entry, out, sources, offsets, hashes):
                         if hashlib.sha256(candidate).hexdigest() == digest:
                             page, method = candidate, "sectors" if ambiguous else "slices"
                             break
+                # Only after ordinary sector assembly fails. Each additional
+                # digest trial consumes the same per-segment search budget.
+                if page is None and budget and len(full) == 3:
+                    budget -= 1
+                    a, b, c = (int.from_bytes(x, "little") for x in full)
+                    candidate = ((a & b) | (b & c) | (a & c)).to_bytes(BLOCKSZ, "little")
+                    if hashlib.sha256(candidate).hexdigest() == digest:
+                        page, method = candidate, "bit_majority"
+                if page is None and budget and len(full) == 2:
+                    left, right = full
+                    runs = []
+                    for pos, (a, b) in enumerate(zip(left, right)):
+                        if a != b:
+                            if runs and runs[-1][1] == pos:
+                                runs[-1][1] += 1
+                            else:
+                                runs.append([pos, pos+1])
+                                if len(runs) > 8:
+                                    break
+                    else:
+                        for mask in range(1, (1 << len(runs))-1):
+                            if not budget:
+                                break
+                            budget -= 1
+                            patch = bytearray(left)
+                            for bit, (lo, hi) in enumerate(runs):
+                                if mask & (1 << bit):
+                                    patch[lo:hi] = right[lo:hi]
+                            if hashlib.sha256(patch).hexdigest() == digest:
+                                page, method = patch, "runs"
+                                break
+                if page is None and len(full) == 1:
+                    raw = full[0]
+                    for shift in range(512, BLOCKSZ, 512):
+                        if not budget:
+                            break
+                        budget -= 1
+                        candidate = raw[shift:] + raw[:shift]
+                        if hashlib.sha256(candidate).hexdigest() == digest:
+                            page, method = candidate, "sector_rotation"
+                            break
+                if page is None and not budget:
+                    entry["search_exhausted"] = True
                 if page is not None:
                     out.seek(start)
                     out.write(page)

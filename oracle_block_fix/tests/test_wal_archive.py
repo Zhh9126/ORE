@@ -220,11 +220,28 @@ class ArchiveTests(unittest.TestCase):
                 *map(str,roots),"--recover-dir",str(dest)],
                 cwd=Path(__file__).resolve().parents[1], capture_output=True)
             return result.returncode,json.loads(result.stdout)
-        for mode in ("partial","resume","shuffle","drift","island","compressed_part","members","slices","sector","vote","gap"):
+        for mode in ("partial","resume","shuffle","drift","island","compressed_part","members","slices","sector","vote","gap","packed","mixed","runs","bits","rotate"):
             with self.subTest(mode=mode), tempfile.TemporaryDirectory() as d:
                 root = Path(d)
                 out = root/"out"
-                if mode == "compressed_part":
+                if mode == "packed":
+                    import bz2, lzma
+                    (root/(first+".0.slice.gz")).write_bytes(gzip.compress(raw[:300]))
+                    (root/(first+".300.slice.bz2")).write_bytes(bz2.compress(raw[300:798]))
+                    (root/(first+".798.slice.xz")).write_bytes(lzma.compress(raw[798:]))
+                elif mode == "rotate":
+                    (root/first).write_bytes(raw[512:block]+raw[:512]+raw[block:])
+                elif mode in ("mixed","runs","bits"):
+                    positions = {"mixed":[55,1200], "runs":[55,105], "bits":[55]*3}[mode]
+                    for i, pos in enumerate(positions):
+                        copy = bytearray(raw)
+                        copy[pos] ^= 1 << i
+                        filename = [first, first+".partial", first+".0.part"][i]
+                        if mode == "mixed" and i:
+                            filename += ".gz"
+                            copy = gzip.compress(copy)
+                        (root/filename).write_bytes(copy)
+                elif mode == "compressed_part":
                     (root/(first+".0.part.gz")).write_bytes(gzip.compress(raw))
                 elif mode == "members":
                     (root/(first+".partial.gz")).write_bytes(
@@ -257,8 +274,10 @@ class ArchiveTests(unittest.TestCase):
                 rc, report = run(out,root,self.secondary,*([root/"prior"] if mode=="resume" else []))
                 for p, image in before.items():
                     self.assertEqual(p.read_bytes(),image)
-                if mode in ("vote", "sector", "slices"):
-                    expected = {"vote":"majority", "sector":"sectors", "slices":"slices"}[mode]
+                if mode in ("vote", "sector", "slices", "packed", "mixed", "bits", "runs", "rotate"):
+                    expected = {"vote":"majority", "sector":"sectors", "slices":"slices",
+                                "packed":"slices", "mixed":"sectors", "bits":"bit_majority",
+                                "runs":"runs", "rotate":"sector_rotation"}[mode]
                     self.assertEqual(report["segments"][0]["page_runs"][0]["source"],
                                      "reconstructed:"+expected)
                 if mode == "gap":
