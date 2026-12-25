@@ -181,7 +181,7 @@ def scan_file(path: str, cols: List[dict],
                     else:
                         # Same CHARSET= as the "real" branch: the legacy
                         # dmdul layout must not silently fall back to utf-8.
-                        decoded = decode_row(r["body"], spec, charset)
+                        decoded = decode_row(r["body"], spec, charset, salvage=salvage)
                         trx_id = decoded.get("trx", {}).get("trx_id", "") \
                             if isinstance(decoded.get("trx"), dict) else ""
                         deleted = r["deleted"]
