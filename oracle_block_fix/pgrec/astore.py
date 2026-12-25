@@ -2,7 +2,7 @@
 import struct
 
 from pgrec.pages import (BLOCKSZ, HEAP_HASEXTERNAL, HEAP_HASNULL,
-                         HEAP_XMAX_IS_MULTI, HeapTuple, LP_DEAD, LP_NORMAL)
+                         HEAP_XMAX_IS_MULTI, HeapTuple, LP_DEAD, LP_NORMAL, LP_REDIRECT)
 from pgrec.recover import RowDecoder
 from pgrec.types import DecodeError
 
@@ -30,18 +30,25 @@ def _page(buf, loc, decoder, dead, slot, partial, encoding):
         return
     base, multi = struct.unpack_from("<QQ", buf, 24)
     ranges = {}
+    requested = slot
+    redirect = None
     for i, (word,) in enumerate(struct.iter_unpack("<I", buf[HEADER:lower]), 1):
         start, flag, size = word & 32767, (word >> 15) & 3, word >> 17
+        if flag == LP_REDIRECT and i == requested and not size:
+            redirect = start
         if flag not in (LP_NORMAL, LP_DEAD) or (flag == LP_DEAD and not size):
             continue
         end = start + size
-        if start < upper or start % 8 or end > len(buf) or size < 24:
+        torn = partial and decoder and start+24 <= len(buf) < end <= BLOCKSZ
+        if start < upper or start % 8 or (end > len(buf) and not torn) or size < 24:
             yield dict(loc, slot=i, error="invalid tuple extent")
             continue
         ranges.setdefault((start, end), []).append((i, flag))
 
     # Check all pointers even for targeted recovery. An alias must not
     # conceal a conflict with an unselected slot.
+    if redirect is not None:
+        slot = redirect
     ordered = sorted(ranges)
     occupied = 0
     found = False
@@ -54,6 +61,10 @@ def _page(buf, loc, decoder, dead, slot, partial, encoding):
             continue
         found = True
         where = dict(loc, slots=slots, offset=start)
+        if redirect is not None:
+            where["redirect_from"] = requested
+        if end > len(buf):
+            where["missing_tuple_bytes"] = end-len(buf)
         if overlap:
             yield dict(where, error="overlapping tuples")
             continue
@@ -75,16 +86,26 @@ def _page(buf, loc, decoder, dead, slot, partial, encoding):
             row.update(xmin=_full(base, t.xmin),
                        xmax=_full(multi if is_multi else base, t.xmax))
             if decoder:
-                if t.natts != len(decoder.cols) or t.infomask & HEAP_HASEXTERNAL:
+                if t.natts > len(decoder.cols) or (not partial and (
+                        t.natts != len(decoder.cols) or t.infomask & HEAP_HASEXTERNAL)):
                     raise ValueError("schema mismatch or external value")
                 errors = [] if partial else None
                 values = decoder.decode(t, strict_inline=True, encoding=encoding, column_errors=errors)
-                if errors:
+                absent = [c.name for c in decoder.cols[t.natts:]]
+                if not errors and t.infomask & HEAP_HASEXTERNAL:
+                    raise ValueError("external flag without pointer")
+                if errors or absent or end > len(buf):
+                    # The generic decoder pads old rows with NULL. Do not
+                    # confuse those synthetic placeholders with stored NULLs.
+                    values = values[:t.natts]
                     failed = {e["index"] for e in errors}
                     row["partial_values"] = {decoder.cols[i].name: value
                                              for i, value in enumerate(values) if i not in failed}
                     row["column_errors"] = errors
-                    row["unread_columns"] = [c.name for c in decoder.cols[errors[-1]["index"]+1:]] if not errors[-1]["bounded"] else []
+                    row["unread_columns"] = [c.name for i,c in enumerate(decoder.cols)
+                                             if i >= len(values) and i not in failed]
+                    if absent:
+                        row["not_stored"] = absent
                     yield dict(where, error="partial tuple", column_errors=errors)
                 else:
                     row["values"] = values
@@ -93,7 +114,7 @@ def _page(buf, loc, decoder, dead, slot, partial, encoding):
             continue
         yield row
     if slot is not None and not found:
-        yield dict(loc, error="no eligible slot", slot=slot)
+        yield dict(loc, error="no eligible slot", slot=requested)
 
 
 def scan(path, columns=None, dead=False, page=None, slot=None, *,
@@ -108,6 +129,9 @@ def scan(path, columns=None, dead=False, page=None, slot=None, *,
                 if not buf:
                     if page is not None or not number:
                         yield dict(file=path, page=number, error="page missing")
+                    return
+                if page is not None and len(buf) == BLOCKSZ and not any(buf):
+                    yield dict(file=path, page=number, error="empty target page")
                     return
                 yield from _page(buf, dict(file=path, page=number), decoder, dead, slot, partial, encoding)
                 if page is not None:
