@@ -175,6 +175,17 @@ class DamageTest(unittest.TestCase):
             self.assertEqual([r["slot"] for r in pg.rows], [0, 1])
             self.assertEqual(pg.rows[0]["src"], "adjacent_slots")
 
+    def test_chain_requires_intact_end_and_count(self):
+        row = _mk_row((11, "a", 2.0, "x"))
+        page = bytearray(_mk_page([row, row]))
+        cut = 64 + 2*len(row)
+        self.assertIsNone(parse_page(page[:cut-1], 0, PS, salvage=True, allow_partial=True))
+        struct.pack_into("<H", page, 0x24, 65535)
+        self.assertIsNone(parse_page(page, 0, PS))
+        self.assertEqual(len(parse_page(page, 0, PS, salvage=True).rows), 2)
+        struct.pack_into("<H", page, 0x2c, 3)
+        self.assertIsNone(parse_page(page, 0, PS, salvage=True))
+
     def test_isolated_slot(self):
         self.assertFalse(parse_page(self.broken(count=1), 0, PS, salvage=True).rows)
 
@@ -520,6 +531,46 @@ class DmOfflineCliTest(unittest.TestCase):
         self.assertEqual(row["values"][2],{"error":"unknown_boundary"})
         self.assertEqual(row["values"][3],-900)
         self.assertEqual(row["decode_warnings"][0]["column"],2)
+
+    def test_heap_salvage_cli(self):
+        import json
+        from pathlib import Path
+        rows = [_mk_row((i, "张三", 2.5, "end"), i == 1) for i in range(4)]
+        width = len(rows[0])
+        for mode in ("count", "short", "water", "little", "last", "gap", "missing"):
+            with self.subTest(mode=mode):
+                page = bytearray(_mk_page(rows))
+                expected = [0, 1, 2, 3]
+                if mode == "count":
+                    struct.pack_into("<H", page, 0x24, 0)
+                elif mode == "short":
+                    del page[64+4*width:]
+                elif mode == "water":
+                    struct.pack_into("<H", page, 0x26, 64+width)
+                elif mode in ("little", "last"):
+                    pos = 64 + width * (1 if mode == "little" else 3)
+                    page[pos:pos+2] = page[pos:pos+2][::-1]
+                elif mode == "gap":
+                    # Missing second slot and broken third row split the chain.
+                    struct.pack_into("<H", page, PS-14, 0)
+                    struct.pack_into(">H", page, 64+2*width, 0)
+                    expected = [0, 1, 3]
+                else:
+                    struct.pack_into("<H", page, 0x2c, 5)
+                Path(self.data_path).write_bytes(page)
+                rc, out = self._run(["dmrecover", self.data_path,
+                    "COLS=id:int4,name:varchar,salary:float8,note:varchar",
+                    "LAYOUT=dmdul", "CHARSET=utf-8", "--salvage", "--page-size",
+                    "8192", "--raw-rows", "--strict"])
+                result = json.loads(out)
+                self.assertEqual([r["values"][0] for r in result["rows"]], expected)
+                self.assertEqual(result["deleted"], 1)
+                self.assertEqual(rc, 1)
+                self.assertTrue(result["damaged_pages"])
+                for r in result["rows"]:
+                    start = r["file_offset"]
+                    self.assertEqual(r["raw_hex"], page[start:start+width].hex())
+                self.assertEqual(Path(self.data_path).read_bytes(), page)
 
     def test_target_salvage(self):
         import json
