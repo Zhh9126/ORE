@@ -3080,8 +3080,12 @@ def _pg_columns_from_spec(spec: str, kes: bool = False):
             ctype = base
             if ctype in ("varchar", "bpchar", "char"):
                 typmod = int(args[0]) + 4
+            elif ctype in ("bit", "varbit"):
+                if len(args) != 1 or not args[0].isdigit() or not 1 <= int(args[0]) <= 83886080:
+                    raise C.ArgError("invalid bit width")
+                typmod = int(args[0])
             elif ctype == "numeric":
-                p, s = int(args[0]), int(args[1])
+                p, s = int(args[0]), int(args[1]) if len(args) > 1 else 0
                 typmod = ((p << 16) | s) + 4
         tname = ctype.strip()
         if kes and tname == "date":
@@ -3095,10 +3099,11 @@ def _pg_columns_from_spec(spec: str, kes: bool = False):
             typlen = {"int2": 2, "int4": 4, "int8": 8, "float4": 4, "float8": 8,
                       "bool": 1, "date": 4, "time": 8, "timetz": 12, "timestamp": 8,
                       "timestamptz": 8, "char": 1, "name": 64, "uuid": 16,
+                      "xid": 4, "cid": 4, "pg_lsn": 8, "macaddr8": 8,
                       "oid": 4, "tid": 6, "interval": 16, "macaddr": 6}.get(tname, -1)
             align = {"bool": "c", "char": "c", "uuid": "c", "name": "c",
                      "int2": "s", "int8": "d", "float8": "d", "time": "d",
-                     "tid": "s", "interval": "d", "timetz": "d", "timestamp": "d", "timestamptz": "d"}.get(tname, "i")
+                     "pg_lsn": "d", "tid": "s", "interval": "d", "timetz": "d", "timestamp": "d", "timestamptz": "d"}.get(tname, "i")
         cols.append(Column(cname.strip(), oid, typlen, len(cols) + 1,
                            typmod, align))
     return cols

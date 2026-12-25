@@ -37,6 +37,13 @@ T_JSONB = 3802
 T_CHAR = 18
 T_NAME = 19
 T_INET = 869
+T_XID = 28
+T_CID = 29
+T_CIDR = 650
+T_MACADDR8 = 774
+T_BIT = 1560
+T_VARBIT = 1562
+T_PG_LSN = 3220
 T_TID = 27
 T_INTERVAL = 1186
 T_MACADDR = 829
@@ -55,6 +62,8 @@ TYPE_NAMES = {
     T_TIMETZ: "timetz", T_NUMERIC: "numeric", T_UUID: "uuid",
     T_JSONB: "jsonb", T_INET: "inet", T_MACADDR: "macaddr",
     T_INT16: "int16",
+    T_XID: "xid", T_CID: "cid", T_CIDR: "cidr", T_MACADDR8: "macaddr8",
+    T_BIT: "bit", T_VARBIT: "varbit", T_PG_LSN: "pg_lsn",
 }
 
 # ---------------------------------------------------------------------------
@@ -134,6 +143,8 @@ def varlena_read(buf: bytes, off: int) -> Tuple[bytes, int]:
                 raise DecodeError("toast pointer past end")
             return buf[off + 4:off + 18], 18          # raw 14B pointer payload
         total = (first >> 1) & 0x7F                   # includes the header
+        if off + total > len(buf):
+            raise DecodeError("truncated short varlena")
         payload = buf[off + 1:off + total]
         return payload, total
     # 4-byte header (plain: total<<2 | 0; compressed 4B-C: total<<2 | 0x02)
@@ -228,66 +239,43 @@ def decompress_datum(payload: bytes, compressed_id: int = 0) -> bytes:
 # numeric
 # ---------------------------------------------------------------------------
 def decode_numeric(d: bytes) -> str:
-    """NumericData per pg src/backend/utils/adt/numeric.c.
-
-    Short header (bit15 set): bit14=sign, bits13-7=dscale, bit6=weight sign,
-    bits5-0=weight; digits follow immediately.  Long header: n_header, then
-    ndigits/weight int16, sign/dscale uint16, then base-10000 digits."""
-    if len(d) < 2:
-        return ""
-    n_header = struct.unpack_from("<H", d, 0)[0]
-    if n_header == 0xC000:
-        return "NaN"
-    if n_header == 0xD000:
-        return "Infinity"
-    if n_header == 0xF000:
-        return "-Infinity"
-    if n_header & 0x8000:                             # short header
-        sign = -1 if (n_header & 0x2000) else 1
-        dscale = (n_header & 0x1F80) >> 7
-        weight = n_header & 0x003F
-        if n_header & 0x0040:
-            weight -= 64
-        digits_off = 2
-        ndigits = (len(d) - 2) // 2
+    """Decode packed NumericData without converting the result to a Python int."""
+    if len(d) < 2 or len(d) % 2:
+        raise DecodeError("truncated numeric")
+    header, = struct.unpack_from("<H", d)
+    if header & 0xc000 == 0xc000:
+        special = {0xc000: "NaN", 0xd000: "Infinity", 0xf000: "-Infinity"}
+        if header not in special or len(d) not in (2, 4):
+            raise DecodeError("invalid numeric special")
+        return special[header]
+    if header & 0x8000:
+        negative = header & 0x2000
+        scale = (header >> 7) & 63
+        weight = (header & 63) - (header & 64)
+        offset = 2
     else:
-        ndigits, weight = struct.unpack_from("<h h", d, 2)
-        sign_field, dscale = struct.unpack_from("<H H", d, 6)
-        if sign_field == 0xC000:
-            return "NaN"
-        if sign_field == 0xD000:
-            return "Infinity"
-        if sign_field == 0xF000:
-            return "-Infinity"
-        sign = -1 if (sign_field & 0x4000) else 1
-        digits_off = 10
-    digits = [struct.unpack_from("<H", d, digits_off + i * 2)[0]
-              for i in range(ndigits)]
-    # assemble decimal string
-    int_groups = []
-    if weight >= 0:
-        for i in range(weight + 1):
-            int_groups.append(digits[i] if i < ndigits else 0)
-        int_part = int("".join("%04d" % g for g in int_groups) or "0")
-    else:
-        int_part = 0
-    frac = ""
-    # A negative weight means the first digit starts at 10000**weight, so
-    # (-weight - 1) all-zero base-10000 groups must precede it.  Real PG16.2
-    # bytes for -0.000001 are 7e a3 64 00 (weight=-2, digit=100): without
-    # this padding the value came out as -0.010000.
-    if weight < 0:
-        frac += "0000" * (-weight - 1)
-    for i in range(max(weight + 1, 0), ndigits):
-        frac += "%04d" % digits[i]
-    frac = frac[:dscale].ljust(dscale, "0") if dscale > 0 else ""
-    s = str(int_part)
-    res = s + ("." + frac if dscale > 0 else "")
-    if int_part == 0 and dscale > 0:
-        res = "0." + frac
-    if sign < 0 and res.strip("0.") != "":
-        res = "-" + res
-    return res
+        # NumericLong stores sign/scale then a signed weight. The enclosing
+        # datum length determines the number of base-10000 digits.
+        if len(d) < 4:
+            raise DecodeError("short numeric weight")
+        negative = header & 0x4000
+        scale = header & 0x3fff
+        weight, = struct.unpack_from("<h", d, 2)
+        offset = 4
+    groups = []
+    for (digit,) in struct.iter_unpack("<H", d[offset:]):
+        if digit >= 10000:
+            raise DecodeError("invalid numeric digit")
+        groups.append(f"{digit:04d}")
+    split = weight + 1
+    integer = "".join(groups[:max(split, 0)]).ljust(max(split, 0)*4, "0")
+    fraction = "0000"*max(-split, 0) + "".join(groups[max(split, 0):])
+    if fraction[scale:].strip("0"):
+        raise DecodeError("numeric digits beyond scale")
+    result = integer.lstrip("0") or "0"
+    if scale:
+        result += "." + fraction[:scale].ljust(scale, "0")
+    return "-" + result if negative and result.strip("0.") else result
 
 
 # ---------------------------------------------------------------------------
@@ -388,7 +376,10 @@ def decode_by_oid(oid: int, data: bytes, typmod: int = 0) -> Any:
         # Independent signed components preserve calendar months and days.
         us, days, months = struct.unpack("<qii", data)
         return "%+d mons %+d days %+d microseconds" % (months, days, us)
-    if oid == T_OID:
+    if oid == T_PG_LSN:
+        low, high = struct.unpack("<II", data)
+        return f"{high:X}/{low:X}"
+    if oid in (T_OID, T_XID, T_CID):
         return struct.unpack("<I", data[:4])[0]
     if oid == T_INT2:
         return struct.unpack("<h", data[:2])[0]
@@ -426,39 +417,36 @@ def decode_by_oid(oid: int, data: bytes, typmod: int = 0) -> Any:
         return str(_uuid.UUID(bytes=data[:16]))
     if oid == T_BYTEA:
         return "\\x" + data.hex()
-    if oid == T_INET:
-        return decode_inet(data)
-    if oid == T_MACADDR:
-        return ":".join("%02x" % b for b in data[:6])
-    return "\\x" + data.hex()
+    if oid in (T_INET, T_CIDR):
+        return decode_inet(data, network=oid == T_CIDR)
+    if oid in (T_MACADDR, T_MACADDR8):
+        if len(data) != (6 if oid == T_MACADDR else 8):
+            raise DecodeError("invalid MAC width")
+        return data.hex(":")
+    if oid in (T_BIT, T_VARBIT):
+        if len(data) < 4:
+            raise DecodeError("missing bit length")
+        count, = struct.unpack_from("<i", data)
+        if count < 0 or (count+7)//8 != len(data)-4:
+            raise DecodeError("invalid bit length")
+        if typmod > 0 and (count > typmod or (oid == T_BIT and count != typmod)):
+            raise DecodeError("bit width disagrees with layout")
+        if count % 8 and data[-1] & ((1 << (-count % 8))-1):
+            raise DecodeError("nonzero bit padding")
+        return "".join(f"{b:08b}" for b in data[4:])[:count]
+    return r"\x" + data.hex()
 
 
-def decode_inet(data: bytes) -> str:
-    """PG inet datum: ``[family][bits][4 or 16 address bytes]``.
-
-    Real PG16.2 heap bytes, byte-verified against SQL truth on ora133::
-
-        02 18 c0 a8 01 0a          -> 192.168.1.10/24
-        03 40 20 01 0d b8 ... 01  -> 2001:db8::1/64
-        02 20 7f 00 00 01          -> 127.0.0.1   (default /32 omitted)
-
-    The old branch required ``len(data) == 7`` and then indexed ``data[7]``,
-    which can never match a real IPv4 (6-byte) or IPv6 (18-byte) datum.
-    """
-    if len(data) < 2:
-        return "\\x" + data.hex()
-    family, bits = data[0], data[1]
-    addr = data[2:]
-    try:
-        if family == 2 and len(addr) >= 4:
-            ip = ".".join(str(b) for b in addr[:4])
-            return ip if bits == 32 else "%s/%d" % (ip, bits)
-        if family == 3 and len(addr) >= 16:
-            ip = str(ipaddress.IPv6Address(addr[:16]))
-            return ip if bits == 128 else "%s/%d" % (ip, bits)
-    except ValueError:
-        pass
-    return "\\x" + data.hex()
+def decode_inet(data: bytes, *, network=False) -> str:
+    """Family byte, prefix length, then a packed address in network order."""
+    if len(data) < 2 or {2: 6, 3: 18}.get(data[0]) != len(data):
+        raise DecodeError("invalid network family or width")
+    ip = ipaddress.ip_address(data[2:])
+    bits = data[1]
+    width = (len(data)-2)*8
+    if bits > width or (network and int(ip) & ((1 << (width-bits))-1)):
+        raise DecodeError("invalid network prefix or host bits")
+    return f"{ip}/{bits}" if network or bits != width else str(ip)
 
 
 def _text(d: bytes) -> str:
