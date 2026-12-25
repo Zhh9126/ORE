@@ -429,3 +429,46 @@ class HeapTest(unittest.TestCase):
             self.assertEqual(layout("decimal:%d:0"%precision)[0][1],width)
         for scale,width in enumerate((3,3,3,4,4,5,5,5)):
             self.assertEqual(layout("time:%d"%scale)[0][1],width)
+
+    def test_structural_repair_cli(self):
+        import hashlib
+        good = fixture()
+        for mode, losses in {
+            "identity": [(32,6)],
+            "slot_count": [(22,2)],
+            "directory": [(PAGE-4,4)],
+            "mispointed": [],
+            "row_layout": [(102,2),(110,2),(152,2)],
+            "null_bitmap": [(112,1)],
+            "variable_end": [(115,2)],
+        }.items():
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                src, manifest = root/"a.mdf", root/"hashes"
+                damaged = bytearray(good)
+                for start, length in losses:
+                    damaged[start:start+length] = bytes(length)
+                if mode == "mispointed":
+                    struct.pack_into("<H",damaged,PAGE-2,107)
+                image = bytes(PAGE)+damaged
+                src.write_bytes(image)
+                for valid in (True, False):
+                    digest = hashlib.sha256(good).hexdigest() if valid else "0"*64
+                    manifest.write_text(json.dumps(dict(file_id=3,pages={"1":digest})))
+                    dest = root/str(valid)
+                    result = subprocess.run([sys.executable,"-m","mssql_heap",str(src),"1",
+                        "--file-id","3","--layout","i32,nvarchar,var,raw:2,var",
+                        "--hashes",str(manifest),"--export-pages",str(dest),"--strict"],
+                        cwd=Path(__file__).resolve().parents[1],capture_output=True)
+                    self.assertEqual(src.read_bytes(),image)
+                    self.assertEqual(result.returncode,int(not valid),result.stdout)
+                    report = json.loads(result.stdout)
+                    if not valid:
+                        self.assertNotIn("rows",report)
+                        self.assertFalse(list(dest.iterdir()))
+                        continue
+                    self.assertEqual(report["repair"]["method"],"directory" if mode=="mispointed" else mode)
+                    self.assertEqual((dest/"3-1.page").read_bytes(),good)
+                    self.assertEqual([r["offset"] for r in report["rows"]],[150,100])
+                    self.assertEqual(report["rows"][1]["values"][1],"数据库")
+                    self.assertIsNone(report["rows"][1]["values"][-1])
