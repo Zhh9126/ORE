@@ -26,6 +26,7 @@ after the columns as the tail and only checks that it has a plausible size.
 from __future__ import annotations
 
 import struct
+import math
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 META_INLINE = 0
@@ -154,7 +155,9 @@ def _fixed_read(kind: str, buf: bytes, off: int) -> "tuple[Any, int]":
         return struct.unpack_from("<i", buf, off)[0], 4
     if kind == "int8" or kind == "bigint":
         return struct.unpack_from("<q", buf, off)[0], 8
-    if kind == "int2":
+    if kind == "int1":
+        return struct.unpack_from("<b", buf, off)[0], 1
+    if kind in ("int2", "short"):
         return struct.unpack_from("<h", buf, off)[0], 2
     if kind in ("float4", "float"):
         return struct.unpack_from("<f", buf, off)[0], 4
@@ -256,7 +259,10 @@ def _decode_columns(body: bytes, cols: List[dict], charset: str,
                 return None, 0, viol + 1
             vals.append(struct.unpack_from("<q", body, off)[0])
             off += 8
-        elif kind == "int2":
+        elif kind == "int1":
+            vals.append(struct.unpack_from("<b", body, off)[0])
+            off += 1
+        elif kind in ("int2", "short"):
             if off + 2 > n:
                 return None, 0, viol + 1
             vals.append(struct.unpack_from("<h", body, off)[0])
@@ -264,12 +270,18 @@ def _decode_columns(body: bytes, cols: List[dict], charset: str,
         elif kind in ("float4", "float"):
             if off + 4 > n:
                 return None, 0, viol + 1
-            vals.append(struct.unpack_from("<f", body, off)[0])
+            value = struct.unpack_from("<f", body, off)[0]
+            if not math.isfinite(value):
+                value = _warning_value(warnings, ci, "nonfinite_float", body[off:off+4])
+            vals.append(value)
             off += 4
         elif kind in ("float8", "double"):
             if off + 8 > n:
                 return None, 0, viol + 1
-            vals.append(struct.unpack_from("<d", body, off)[0])
+            value = struct.unpack_from("<d", body, off)[0]
+            if not math.isfinite(value):
+                value = _warning_value(warnings, ci, "nonfinite_float", body[off:off+8])
+            vals.append(value)
             off += 8
         elif kind == "byte":
             vals.append(body[off])
@@ -493,13 +505,15 @@ def decode_row_real(body: bytes, cols: List[dict],
 
 
 def decode_row(body: bytes, cols: List[dict],
-               charset: str = "utf-8") -> dict:
+               charset: str = "utf-8", *, salvage=False) -> dict:
     """Decode one row body against a column spec (legacy dmdul interface).
 
     Each column spec: {"name": str, "type": "int|int2|int8|bigint|float4|"
     "float|float8|double|byte|char|varchar|text|raw"}.  ``char`` columns
     carry ``size`` (storage bytes, blank-padded); everything else fixed is
-    machine-width.  The first n_fixed columns are the fixed block (storage
+    machine-width. Explicit physical types include signed int1/short,
+    binary(N), varbinary, decimal and varchar:gbk/utf-8/gb18030.
+    The first n_fixed columns are the fixed block (storage
     order), the rest the variable block.
 
     ``charset`` used to be hard-coded to utf-8 here while ``decode_row_v2``
@@ -519,7 +533,8 @@ def decode_row(body: bytes, cols: List[dict],
     candidates = []
     for reserved in modes:
         try:
-            result = _legacy_values(value_area, cols, meta, charset, reserved)
+            result = _legacy_values(value_area, cols, meta, charset, reserved,
+                                    salvage=salvage and len(modes) == 1)
         except DmRowError:
             if len(modes) == 1:
                 raise
@@ -534,13 +549,41 @@ def decode_row(body: bytes, cols: List[dict],
                 warnings=warnings)
 
 
-def _legacy_values(area, cols, meta, charset, reserved):
-    widths = [fixed_size(col) if state != META_LOB and
-              (reserved or state != META_NULL) else 0 for col,state in zip(cols,meta)]
+def _warning_value(warnings, index, reason, payload):
+    if warnings is not None:
+        warnings.append(dict(column=index+1, error=reason, hex=payload.hex()))
+    return {"hex": payload.hex(), "error": reason}
+
+
+def _legacy_decimal(payload, index, warnings):
+    # Validate the calibrated pair encoding before formatting. An unknown
+    # exponent or damaged pair must not become a plausible numeric string.
+    if not payload or not any(payload) or payload == bytes([128]):
+        return "0"
+    marker, pairs = payload[0], payload[1:]
+    if marker < 0x40 and pairs.endswith(b"\x66"):
+        pairs = pairs[:-1]
+    if pairs and ((marker >= 0xc0 and all(1 <= b <= 100 for b in pairs))
+                  or (marker < 0x40 and all(2 <= b <= 101 for b in pairs))):
+        return _dm_number(payload)
+    return _warning_value(warnings, index, "invalid_decimal", payload)
+
+
+def _legacy_values(area, cols, meta, charset, reserved, *, salvage=False):
+    widths = []
+    for col, state in zip(cols, meta):
+        if col["type"] == "binary":
+            width = int(col.get("size") or 0)
+            if width <= 0:
+                raise DmRowError("binary requires positive byte width")
+        else:
+            width = fixed_size(col)
+        widths.append(0 if state == META_LOB or (not reserved and state == META_NULL) else width)
     if any(w < 0 for w in widths) or sum(widths) > len(area):
         raise DmRowError("fixed columns past end")
     fixed, variable = 0, sum(widths)
     values, warnings = [], []
+    lost_boundary = False
     for i, (col, state, width) in enumerate(zip(cols, meta, widths)):
         kind = col["type"]
         if state == META_NULL and not reserved:
@@ -550,7 +593,20 @@ def _legacy_values(area, cols, meta, charset, reserved):
             payload = area[fixed:fixed+width]
             fixed += width
         else:
-            payload, used = read_varlen(area, variable)
+            if lost_boundary:
+                values.append({"error": "unknown_boundary"})
+                continue
+            try:
+                payload, used = read_varlen(area, variable)
+            except DmRowError:
+                # Never guess the start of a subsequent variable column.
+                # Fixed columns have an independent cursor and remain usable.
+                if not salvage:
+                    raise
+                values.append(_warning_value(warnings, i, "broken_varlen", area[variable:]))
+                variable = len(area)
+                lost_boundary = True
+                continue
             variable += used
         if state == META_NULL:
             if not width and payload:
@@ -558,19 +614,31 @@ def _legacy_values(area, cols, meta, charset, reserved):
             value = None
         elif state == META_LOB:
             value = {"_lob": payload.hex()}
-        elif kind in ("char","varchar","text"):
+            warnings.append(dict(column=i+1, error="unresolved_lob", hex=payload.hex()))
+        elif kind in ("numeric","decimal","number","dec"):
+            value = _legacy_decimal(payload, i, warnings)
+        elif kind in ("char","varchar","text") or kind.startswith(("varchar:", "text:")):
+            codec = charset
+            if ":" in kind:
+                codec = kind.split(":", 1)[1].lower()
+                if codec not in ("utf-8", "utf8", "gbk", "gb18030", "big5", "utf-16-le"):
+                    raise DmRowError("unsupported column encoding")
             try:
-                value = payload.decode(charset)
+                value = payload.decode(codec)
             except UnicodeDecodeError:
                 warnings.append(dict(column=i+1, error="invalid_text", hex=payload.hex()))
-                value = payload.decode(charset, "replace")
-        elif kind == "raw":
+                value = payload.decode(codec, "replace")
+        elif kind in ("raw", "binary", "varbinary"):
             value = payload
         elif width:
             value, _ = _fixed_read(kind, payload, 0)
+            if isinstance(value, float) and not math.isfinite(value):
+                value = _warning_value(warnings, i, "nonfinite_float", payload)
         else:
             raise DmRowError("unknown type: %s" % kind)
         values.append(value)
+    if lost_boundary and all(isinstance(value, dict) for value in values):
+        raise DmRowError("no independently decoded column")
     if variable != len(area):
         raise DmRowError("unconsumed row payload")
     return values, warnings
