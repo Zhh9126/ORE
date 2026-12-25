@@ -698,6 +698,13 @@ class FragmentTest(unittest.TestCase):
             "runs": ([b"AxCDE",b"ABCyE"],b"ABCDE"),
             "bit_vote": ([b"@BC",b"CBC",b"EBC"],b"ABC"),
             "deflate": ([packed[2:-4]],value),
+            "split_deflate": ([packed[8:-4], packed[2:8]], value),
+            "raw_members": ([packed[2:-4]*2], value*2),
+            "lost_adler": ([packed[:-4]], value),
+            "sector_rotate": ([b"B"*512+b"A"*512], b"A"*512+b"B"*512),
+            "remove_insert": ([b"abcBADdef"], b"abcdef"),
+            "zero_gap": ([b"def",b"abc"], b"abc"+bytes(11)+b"def"),
+            "torn_join": ([b"abcxxx",b"yyydef"], b"abcdef"),
         }
         for mode in ("unordered","mixed","dedup","missing","stale","member","partial","wrong",
                      *repairs,"bad_repair","nested_repair","bad_whole","repair_off"):
@@ -707,7 +714,7 @@ class FragmentTest(unittest.TestCase):
                 spec = dict(mine_missing=True)
                 if mode in repairs or mode in ("bad_repair","nested_repair","bad_whole","repair_off"):
                     spec.update(mine_repair=mode!="repair_off")
-                    chunks, expected = repairs.get(mode,repairs["runs"])
+                    chunks, expected = repairs.get(mode,repairs["torn_join"])
                     if mode in ("nested_repair","bad_whole"):
                         edge = dict(node="lost",length=len(expected),sha256=digest(expected))
                         spec.update(root="root",nodes=dict(root=dict(children=["branch"]),
@@ -762,7 +769,7 @@ class FragmentTest(unittest.TestCase):
                     self.assertTrue(lob["trace"][-1]["mined_sources"])
                     if mode in repairs or mode == "nested_repair":
                         self.assertEqual(lob["trace"][-1]["repair"]["method"],
-                                         "runs" if mode == "nested_repair" else mode)
+                                         "torn_join" if mode == "nested_repair" else mode)
 
     def test_pair_cli(self):
         import json, tempfile, subprocess, sys, zlib, hashlib

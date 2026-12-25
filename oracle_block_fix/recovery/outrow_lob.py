@@ -587,6 +587,50 @@ class LobResolver:
                 for start in range(len(p)-length+1):
                     yield p[start:start+length], [p], dict(method="slice", start=start)
 
+            # Keep the existing candidates first. Charge failed inflations
+            # against the same locator-wide budget as successful attempts.
+            def raw_stream(blob, members):
+                output = bytearray()
+                try:
+                    for _ in range(members):
+                        dec = zlib.decompressobj(-15)
+                        part = dec.decompress(blob, length-len(output)+1)
+                        if not part or not dec.eof or len(output)+len(part) > length:
+                            return None
+                        output.extend(part)
+                        blob = dec.unused_data
+                except zlib.error:
+                    return None
+                if not blob and len(output) == length:
+                    return bytes(output)
+                return None
+
+            for p in stored:
+                if (len(p) > 2 and p[0] & 15 == 8 and p[0] >> 4 <= 7
+                        and not p[1] & 32 and int.from_bytes(p[:2], "big") % 31 == 0):
+                    yield raw_stream(p[2:], 1), [p], dict(method="lost_adler")
+                yield raw_stream(p, 2), [p], dict(method="raw_members", count=2)
+            for p in full:
+                for cut in range(512, length, 512):
+                    yield p[cut:]+p[:cut], [p], dict(method="sector_rotate", cut=cut)
+            for a, b in permutations(stored, 2):
+                gap = length-len(a)-len(b)
+                if 0 < gap <= 8192:
+                    yield a+bytes(gap)+b, [a,b], dict(method="zero_gap", size=gap)
+                yield raw_stream(a+b, 1), [a,b], dict(method="split_deflate")
+            # A single inserted span can shift all subsequent bytes.
+            for p in stored:
+                excess = len(p)-length
+                if excess > 0:
+                    for cut in range(1, length):
+                        yield (p[:cut]+p[cut+excess:], [p],
+                               dict(method="remove_insert", start=cut, size=excess))
+            # Complementary tears may meet inside one continuous mismatch
+            # run, where the whole-run selector above has no split point.
+            for a, b in permutations(full, 2):
+                for cut in range(1, length):
+                    yield a[:cut]+b[cut:], [a,b], dict(method="torn_join", cut=cut)
+
         def mine(length, digest):
             nonlocal repair_trials, repair_bytes, limited
             match = exact_mine(length, digest)
