@@ -92,3 +92,49 @@ class AstoreCLI(unittest.TestCase):
             seg.write_bytes(page((4096, 1, row(b"x"))))
             r, = self.run_scan(bytes(8192), str(seg)+".missing", str(seg), partial=True)
             self.assertEqual(r["file"], str(seg))
+
+    def test_more_inline_types(self):
+        for kind, raw, expected in [
+                ("bool", b"\x01", "t"),
+                ("uuid", bytes(range(16)), "00010203-0405-0607-0809-0a0b0c0d0e0f"),
+                ("date", struct.pack("<i", -1), "1999-12-31"),
+                ("timestamp", struct.pack("<q", 123), "2000-01-01 00:00:00.000123"),
+                ("numeric", b"\x0f"+struct.pack("<HHH",0x8100,12,3000), "12.30"),
+                ("inet", bytes.fromhex("0f0218c0a8010a"), "192.168.1.10/24")]:
+            with self.subTest(kind=kind):
+                body = raw + bytes(-len(raw)%4) + struct.pack("<i", 73)
+                data = page((4096,1,row(body, 2 if kind in ("numeric","inet") else 0, 2)))
+                result, = self.run_scan(data, "--cols", f"v:{kind},tail:int4")
+                self.assertEqual(result["values"], [expected,73])
+
+    def test_partial_columns(self):
+        for kind, damaged, bounded in [
+                ("text", b"\x05\xff", True),
+                ("bool", b"\x02", True),
+                ("numeric", b"\x0b"+struct.pack("<HH",0x8000,10001), True),
+                ("text", b"\x7fX", False)]:
+            with self.subTest(kind=kind):
+                body = struct.pack("<i",42)+damaged+bytes(-len(damaged)%4)+struct.pack("<i",73)
+                data = page((4096,1,row(body, 2, 3)))
+                spec = f"id:int4,v:{kind},tail:int4"
+                self.assertEqual(self.run_scan(data,"--cols",spec,partial=True),[])
+                result, = self.run_scan(data,"--cols",spec,"--partial-columns",partial=True)
+                self.assertNotIn("values",result)
+                self.assertEqual(result["partial_values"], {"id":42,"tail":73} if bounded else {"id":42})
+                self.assertEqual(result["column_errors"][0]["column"],"v")
+
+    def test_gbk(self):
+        body = b"\x0b"+"金库".encode("gbk")
+        data = page((4096,1,row(body,2)))
+        result, = self.run_scan(data,"--cols","label:text","--encoding","gbk")
+        self.assertEqual(result["values"],["金库"])
+
+    def test_partial_null_and_stop(self):
+        raw = bytearray(row(b"\x02\x7fZ",3,4))
+        raw[23] = 13
+        result, = self.run_scan(page((4096,1,raw)), "--cols",
+                                "broken:bool,n:int4,t:text,tail:int4",
+                                "--partial-columns",partial=True)
+        self.assertEqual(result["partial_values"], {"n":None})
+        self.assertEqual(result["unread_columns"], ["tail"])
+        self.assertEqual([e["bounded"] for e in result["column_errors"]],[True,False])
