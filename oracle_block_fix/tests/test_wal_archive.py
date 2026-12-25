@@ -359,6 +359,77 @@ class ArchiveTests(unittest.TestCase):
                     self.assertEqual((out/first).read_bytes(),raw)
                     self.assertEqual((out/second).read_bytes(),tail)
 
+    def test_structural_segment_cli(self):
+        import json, subprocess, sys, struct
+        from pgrec.wal_integrity import crc32c
+        first, second = self.hashes
+        block = 8192
+        raw = bytearray((self.secondary/first).read_bytes())
+        tail = (self.secondary/second).read_bytes()
+        # Insert a record crossing two short pages; retain the fixture's
+        # independent cross-segment record and update the predecessor.
+        start = block+24
+        record = bytearray(struct.pack("<IIQBBHI",block,7,0,0,1,0,0)+b"A"*(block-24))
+        struct.pack_into("<I",record,20,crc32c(record[24:],record[:20]))
+        raw[start:2*block] = record[:-24]
+        struct.pack_into("<H",raw,2*block+2,1)
+        struct.pack_into("<I",raw,2*block+16,24)
+        raw[2*block+24:2*block+48] = record[-24:]
+        last = SIZE-block+24
+        struct.pack_into("<Q",raw,last+8,start)
+        struct.pack_into("<I",raw,last+20,crc32c(raw[last+24:-16],raw[last:last+20]))
+        spec = dict(start=0,stop=2*SIZE,timeline=1,system_id=42,segment_size=SIZE,
+                    hashes={first:hashlib.sha256(raw).hexdigest(),second:self.hashes[second]})
+        for mode in ("long_header","page_identity","reorder","continuation","prev","crc","payload","combined","bad_manifest"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                damaged = raw.copy()
+                if mode in ("combined","bad_manifest"):
+                    damaged[:40] = bytes(40)
+                    damaged[2*block+16] = 0
+                    damaged[last+8:last+16] = bytes(8)
+                    damaged[start+20:start+24] = bytes(4)
+                elif mode == "long_header":
+                    damaged[:40] = bytes(40)
+                elif mode == "page_identity":
+                    damaged[block:block+16] = bytes(16)
+                elif mode == "reorder":
+                    damaged[block:4*block] = raw[2*block:4*block]+raw[block:2*block]
+                elif mode == "continuation":
+                    damaged[2*block+2] = 0
+                    damaged[2*block+16] = 0
+                elif mode == "prev":
+                    damaged[last+8:last+16] = bytes(8)
+                elif mode == "crc":
+                    damaged[start+20:start+24] = bytes(4)
+                else:
+                    damaged[start+88] ^= 1
+                import gzip
+                source = root/(first+".gz" if mode == "combined" else first)
+                original = gzip.compress(damaged) if mode == "combined" else damaged
+                source.write_bytes(original)
+                (root/second).write_bytes(tail)
+                (root/"spec").write_text(json.dumps(dict(spec,system_id=43 if mode=="bad_manifest" else 42)))
+                out = root/"out"
+                result = subprocess.run([sys.executable,"-m","pgrec.wal_archive",
+                    str(root/"spec"),str(root),"--recover-dir",str(out),"--segment-salvage"],
+                    capture_output=True,cwd=Path(__file__).resolve().parents[1])
+                self.assertEqual(source.read_bytes(),original)
+                rejected = mode in ("payload","bad_manifest")
+                self.assertEqual(result.returncode,int(rejected),result.stderr)
+                if rejected:
+                    self.assertFalse((out/first).exists())
+                    continue
+                report = json.loads(result.stdout)
+                self.assertEqual(report["records"],3)
+                repairs = report["segments"][0]["salvage"]["repairs"]
+                if mode == "combined":
+                    self.assertEqual(set(repairs),{"long_header","continuation","prev","crc"})
+                else:
+                    self.assertIn(mode,repairs)
+                self.assertEqual((out/first).read_bytes(),raw)
+                self.assertEqual((out/second).read_bytes(),tail)
+
     def test_recover_cli(self):
         import json, lzma, subprocess, sys, gzip
         first, second = self.hashes
