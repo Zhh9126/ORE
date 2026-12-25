@@ -631,6 +631,54 @@ class LobResolver:
                 for cut in range(1, length):
                     yield a[:cut]+b[cut:], [a,b], dict(method="torn_join", cut=cut)
 
+            # Try inexpensive layout corrections before per-byte searches.
+            # Keep the previous search order and shared limits. The caller
+            # authenticates every result, including streams missing checksums.
+            for p in stored:
+                if p.startswith(b"\x1f\x8b\x08\x00") and len(p) > 10:
+                    yield raw_stream(p[10:], 1), [p], dict(method="gzip_no_footer")
+                if len(p) > 4:
+                    plain = raw_stream(p[:-4], 1)
+                    if plain is not None and zlib.adler32(plain) != int.from_bytes(p[-4:], "big"):
+                        plain = None
+                    yield plain, [p], dict(method="zlib_no_header")
+            for p in full:
+                end = length & ~1
+                swapped = bytearray(p)
+                swapped[:end:2], swapped[1:end:2] = p[1:end:2], p[:end:2]
+                yield bytes(swapped), [p], dict(method="word_swap", width=2)
+
+                # Complete sectors only. Retain an unaligned final suffix.
+                count = length // 512
+                sectors = [p[i*512:(i+1)*512] for i in range(count)]
+                suffix = p[count*512:]
+                if count >= 3:
+                    mid = (count+1)//2
+                    merged = b"".join(sectors[i//2 + (i%2)*mid] for i in range(count))
+                    yield merged+suffix, [p], dict(method="stripe_merge", width=512, lanes=2)
+                for i,j in combinations(range(count), 2):
+                    if sectors[i] == sectors[j]:
+                        continue
+                    parts = sectors.copy()
+                    parts[i], parts[j] = parts[j], parts[i]
+                    yield b"".join(parts)+suffix, [p], dict(method="sector_swap", sectors=[i,j])
+
+            for p in stored:
+                gap = length-len(p)
+                if 0 < gap <= 8192:
+                    for cut in range(len(p)+1):
+                        if cut and p[cut-1] == 0:  # same output as preceding cut
+                            continue
+                        yield p[:cut]+bytes(gap)+p[cut:], [p], dict(
+                            method="zero_hole", start=cut, size=gap)
+            for p in full:
+                changed = bytearray(p)
+                for pos in range(length):
+                    for bit in range(8):
+                        changed[pos] = p[pos] ^ (1 << bit)
+                        yield bytes(changed), [p], dict(method="single_bit", offset=pos, bit=bit)
+                    changed[pos] = p[pos]
+
         def mine(length, digest):
             nonlocal repair_trials, repair_bytes, limited
             match = exact_mine(length, digest)
