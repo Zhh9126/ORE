@@ -473,6 +473,59 @@ class DmOfflineCliTest(unittest.TestCase):
         self.assertNotEqual(0, code)
         self.assertIn("DICT=<SYSTEM.DBF>", out)
 
+    def test_target_salvage(self):
+        import json
+        from pathlib import Path
+        first = _mk_row((11,"a",1.0,"x"))
+        second = _mk_row((22,"b",2.0,"y"), deleted=True)
+        page = bytearray(_mk_page([second], 91))
+        struct.pack_into("<I",page,0x3a,70001)
+        image = _mk_page([first],7)+page
+        for flag, extra, expected in [
+                ("--base-offset",["5"],[11,22]),
+                ("--pages",["1:2"],[22]),
+                ("--segment",["70001"],[22]),
+                ("--logical-page",["2:91"],[22]),
+                ("--deleted-only",[],[22]),
+                ("--raw-rows",[],[11,22]),
+                ("--strict",[],[11,22])]:
+            with self.subTest(flag=flag):
+                data = (b"start" if flag == "--base-offset" else b"")+image
+                if flag == "--strict":
+                    data += bytes(PS)
+                Path(self.data_path).write_bytes(data)
+                rc,out = self._run(["dmrecover",self.data_path,
+                    "COLS=id:int4,name:varchar,salary:float8,note:varchar",
+                    "LAYOUT=dmdul","--salvage","--page-size","8192",flag,*extra])
+                self.assertEqual(rc,int(flag=="--strict"),out)
+                report = json.loads(out)
+                self.assertEqual([r["values"][0] for r in report["rows"]],expected)
+                last = report["rows"][-1]
+                self.assertEqual(last["page_no"],91)
+                off = last["file_offset"]
+                self.assertEqual(data[off:off+last["length"]],second)
+                if flag == "--raw-rows":
+                    self.assertEqual(last["raw_hex"],second.hex())
+                if flag == "--pages":
+                    self.assertEqual(report["unparsed_ranges"],[])
+                self.assertEqual(Path(self.data_path).read_bytes(),data)
+
+    def test_ambiguous_logical_page(self):
+        import json
+        from pathlib import Path
+        data = b"".join(_mk_page([_user_row(n,b"a")],91) for n in (1,2))
+        Path(self.data_path).write_bytes(data)
+        args = ["dmrecover",self.data_path,"COLS=id:int4,name:varchar",
+                "LAYOUT=dmdul","--salvage","--page-size","8192","--strict",
+                "--logical-page","2:91"]
+        rc,out = self._run(args)
+        self.assertEqual(rc,1,out)
+        report = json.loads(out)
+        self.assertTrue(report["ambiguous_address"])
+        self.assertEqual([r["page"] for r in report["rows"]],[0,1])
+        self.assertNotEqual(self._run(args+["--pages","1:3"])[0],0)
+        self.assertNotEqual(self._run(args+["--base-offset","-1"])[0],0)
+
     def test_cli_row_evidence(self):
         import json
         from pathlib import Path
