@@ -23,6 +23,26 @@ from pgrec.pages import (BLOCKSZ, HEAP_HASEXTERNAL, PAGE_HEADER_SZ,
 TOAST_MAX_CHUNK_DATA = 1996          # (8192 - 176) / 4 rounded per src
 
 
+def _unpointed(page, pointed, candidates):
+    """Never decode payload inside a slotted tuple as another row."""
+    from bisect import bisect_right
+    starts, ends = [], []
+    for start, stop in sorted((r["offset"], r["offset"]+r["len"]) for r in pointed):
+        starts.append(start)
+        ends.append(max(stop, ends[-1] if ends else 0))
+    for item in candidates:
+        pos = item["offset"]
+        i = bisect_right(starts, pos)
+        if i and pos < ends[i-1]:
+            continue
+        if i < len(starts) and pos+len(item["tuple"].raw) > starts[i]:
+            stop = starts[i]
+            if stop-pos < 24:
+                continue
+            item = dict(item, len=stop-pos, tuple=HeapTuple(page.data[pos:stop], pos))
+        yield item
+
+
 class RowDecoder:
     """Decode one tuple body against a column list."""
 
@@ -358,7 +378,8 @@ def decode_file(path: str, columns: List, include_deleted: bool = True,
             stats["pages"] += 1
             n_before = len(rows)
             pointed = set()
-            for item in pg.tuples(include_deleted=True):
+            allocated = pg.tuples(include_deleted=True)
+            for item in allocated:
                 pointed.add(item["offset"])
                 tup = item["tuple"]
                 dead = tup.deleted
@@ -388,7 +409,7 @@ def decode_file(path: str, columns: List, include_deleted: bool = True,
                 # so a damaged line-pointer array never produces duplicates.
                 page_values = {tuple(str(v) for v in r["values"])
                                for r in rows[n_before:]}
-                for item in residues:
+                for item in _unpointed(pg, allocated, residues):
                     tup = item["tuple"]
                     if tup.deleted and not include_deleted:
                         continue
@@ -544,7 +565,8 @@ def stream_export(path: str, columns: List, out_path: str, fmt: str = "csv",
                     continue
                 stats["pages"] += 1
                 n_before = stats["written"]
-                for item in pg.tuples(include_deleted=True):
+                allocated = pg.tuples(include_deleted=True)
+                for item in allocated:
                     tup = item["tuple"]
                     try:
                         vals = dec.decode(tup)
@@ -558,9 +580,9 @@ def stream_export(path: str, columns: List, out_path: str, fmt: str = "csv",
                                   "deleted" if dead else "live", vals)
                     stats["written"] += 1
                 if include_residual:
-                    for item in pg.brute_scan():
+                    for item in _unpointed(pg, allocated, pg.brute_scan()):
                         tup = item["tuple"]
-                        if not tup.deleted:
+                        if not include_deleted or not tup.deleted:
                             continue
                         try:
                             vals = dec.decode(tup)
@@ -571,8 +593,10 @@ def stream_export(path: str, columns: List, out_path: str, fmt: str = "csv",
                                       "residual", vals)
                         stats["written"] += 1
                 if stats["written"] == n_before and any(blk):
-                    for item in _carve_page(blk, columns):
+                    for item in _unpointed(pg, allocated, _carve_page(blk, columns)):
                         tup = item["tuple"]
+                        if tup.deleted and not include_deleted:
+                            continue
                         try:
                             vals = dec.decode(tup)
                         except Exception:
