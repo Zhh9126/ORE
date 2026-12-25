@@ -3180,13 +3180,24 @@ def cmd_ogrecover(args) -> int:
         raise C.ArgError("page starts at 0, slot starts at 1")
     columns = None
     if args.cols is not None:
+        import re
         supported = {"int2", "int4", "int8", "text", "varchar", "bytea",
-                     "bool", "uuid", "date", "timestamp", "numeric", "inet"}
+                     "bool", "uuid", "date", "timestamp", "numeric", "inet",
+                     "time", "timetz", "timestamptz", "interval", "macaddr",
+                     "cidr", "bit", "varbit"}
+        specs = []
         for part in args.cols.split(","):
             name, _, kind = part.partition(":")
-            if not name.strip() or kind.strip() not in supported:
-                raise C.ArgError("expected name:type with " + ", ".join(sorted(supported)))
-        columns = _pg_columns_from_spec(args.cols)
+            name, kind = name.strip(), kind.strip()
+            # Only these two types accept a physical bit count. Let the
+            # shared parser bound it and pass the typmod to RowDecoder.
+            sized = re.fullmatch(r"(?:bit|varbit)\([1-9][0-9]{0,7}\)", kind)
+            if (not name or "(" in name or ")" in name or
+                    (kind not in supported and not sized)):
+                raise C.ArgError("expected name:type with " + ", ".join(sorted(supported))
+                                 + " (optional width for bit(N), varbit(N))")
+            specs.append(name + ":" + kind)
+        columns = _pg_columns_from_spec(",".join(specs))
         if len({c.name for c in columns}) != len(columns):
             raise C.ArgError("duplicate column name")
     elif args.partial_columns or args.encoding != "utf-8":
