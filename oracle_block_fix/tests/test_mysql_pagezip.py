@@ -862,7 +862,15 @@ class ClusteredTest(unittest.TestCase):
         leaf = bytearray(self.frame(slots=(127,), records=1, heap_top=166,
             descriptor=bytes([9,27,127,1]), stream=bytes([22,192])+b"key1AB"))
         leaf[-35:-15] = ref
-        native = ("directory", "links", "fil_page", "adler", "bit_vote", "rotate")
+        corrupt = {
+            "index_count": (5, 88, bytes(4)),
+            "frag_count": (6, 1014, bytes(2)),
+            "slot_ids": (6, 286, b"\xff\xff"),
+            "extent": (6, 284, bytes(2)),
+            "wrapper": (6, 288, bytes(2)),
+            "page_kind": (6, 24, bytes(2)),
+        }
+        native = ("directory", "links", "fil_page", "adler", "bit_vote", "rotate", *corrupt)
         for mode in ("vote", "sectors", "xor", "spans", "runs", "byte_offsets", *native):
             with self.subTest(mode=mode), tempfile.TemporaryDirectory() as folder:
                 image = bytearray(bytes(5120)+root+damage(frag,290)+damage(leaf,100))
@@ -871,7 +879,11 @@ class ClusteredTest(unittest.TestCase):
                 if mode in native:
                     image[7168:] = leaf
                     image[6144:7168] = frag
-                    if mode == "directory":
+                    if mode in corrupt:
+                        number, offset, replacement = corrupt[mode]
+                        start = number*1024 + offset
+                        image[start:start+len(replacement)] = replacement
+                    elif mode == "directory":
                         image[6144+1008:6144+1014] = bytes(6)
                     elif mode == "links":
                         image[5120+142:5120+148] = bytes(6)
@@ -918,7 +930,7 @@ class ClusteredTest(unittest.TestCase):
                     dest = Path(folder)/str(valid)
                     if not valid:
                         if mode in native:
-                            manifest["lob_pages"][int(mode != "links")]["sha256"] = "0"*64
+                            manifest["lob_pages"][int(mode not in ("links", "index_count"))]["sha256"] = "0"*64
                         else:
                             entry["sha256"] = "0"*64
                     mf.write_text(json.dumps(manifest))
@@ -938,7 +950,7 @@ class ClusteredTest(unittest.TestCase):
                     row, stats = map(json.loads,buf.getvalue().splitlines())
                     if mode in native:
                         pages = row["lobs"][0]["pages"]
-                        self.assertEqual(pages[int(mode != "links")]["repair"]["method"],mode)
+                        self.assertEqual(pages[int(mode not in ("links", "index_count"))]["repair"]["method"],mode)
                         self.assertEqual(stats["lob_fallbacks"],1)
                         self.assertEqual(next(dest.glob("*.bin")).read_bytes(),b"ABonemiddleend")
                         continue
