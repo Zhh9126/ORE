@@ -637,7 +637,8 @@ def main():
                         "physical pieces without nodes, or to fill digest-bound index gaps "
                         "(up to six pieces, 4096 combinations per locator). Add mine_repair=true "
                         "for stored payload repeats, overlaps, bit voting, disjoint tears, "
-                        "raw DEFLATE and slices (32 payloads, 8192 trials, 64 MiB per locator)")
+                        "raw DEFLATE, slices, lost gzip footer or zlib header, "
+                        "sector and word swaps, two-lane stripes, zero holes and single-bit repair (32 payloads, 8192 trials, 64 MiB per locator)")
     parser.add_argument("--strict", action="store_true",
                         help="exit 2 for incomplete evidence, retaining candidate output")
     args = parser.parse_args()

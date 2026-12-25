@@ -691,7 +691,16 @@ class FragmentTest(unittest.TestCase):
         block[8006:8006+len(data)] = data
         value = b"oracle"*100
         packed = zlib.compress(value)
+        sectors = [bytes([i])*512 for i in range(1,7)]
+        ordered = b"".join(sectors)
         repairs = {
+            "sector_swap": ([b"".join(sectors[i] for i in (0,4,2,3,1,5))], ordered),
+            "stripe_merge": ([b"".join(sectors[::2]+sectors[1::2])], ordered),
+            "word_swap": ([b"badcfe!"], b"abcdef!"),
+            "zero_hole": ([b"leftRIGHT"], b"left"+bytes(512)+b"RIGHT"),
+            "single_bit": ([b"oracLe"], b"oracle"),
+            "gzip_no_footer": ([gzip.compress(value,mtime=0)[:-8]],value),
+            "zlib_no_header": ([packed[2:]],value),
             "repeat": ([b"ab"], b"ab"*17),
             "overlap": ([b"cdef", b"abcd"], b"abcdef"),
             "slice": ([b"X"+packed+b"Y"], packed[2:-4]),
