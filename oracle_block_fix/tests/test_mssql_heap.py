@@ -227,6 +227,81 @@ class HeapTest(unittest.TestCase):
             self.assertEqual(len(report["rows"]), 2)
             self.assertEqual(path.read_bytes(), original)
 
+    def test_version_and_complex_bounds(self):
+        row = bytearray(record())
+        row[0] |= 64
+        with self.assertRaisesRegex(ValueError,"short_version_tag"):
+            decode(row+bytes(13), FIELDS)
+        row[0] |= 12
+        with self.assertRaisesRegex(ValueError,"unsupported_record"):
+            decode(row+bytes(14), FIELDS)
+        self.assertEqual(decode(row+bytes(14), FIELDS, ghosts=True)[1],len(row)+14)
+        row = bytearray(record())
+        struct.pack_into("<H",row,15,0xffff)
+        with self.assertRaisesRegex(ValueError,"bad_variable_range"):
+            decode(row,FIELDS,opaque_complex=True)
+        with self.assertRaisesRegex(ValueError,"layout_mismatch"):
+            decode(record(),layout("i64,nvarchar,var,raw:2,var,u8"),allow_short_layout=True)
+
+    def test_record_modes_cli(self):
+        def run(row, spec, *options):
+            data = fixture()
+            for off in (100,150):
+                data[off:off+len(row)] = row
+            with tempfile.TemporaryDirectory() as d:
+                src = Path(d)/"copy.mdf"
+                image = bytes(PAGE)+data
+                src.write_bytes(image)
+                proc = subprocess.run([sys.executable,"-m","mssql_heap",str(src),"1",
+                    "--file-id","3","--layout",spec,"--summary",*options],
+                    cwd=Path(__file__).resolve().parents[1],capture_output=True)
+                self.assertEqual(src.read_bytes(),image)
+                self.assertTrue(proc.stdout,proc.stderr)
+                report, stats = map(json.loads,proc.stdout.splitlines())
+                return proc.returncode, report, stats["summary"]
+
+        spec = "i32,nvarchar,var,raw:2,var"
+        for mode in ("bits","ghost","version","complex","short","codepage"):
+            with self.subTest(mode=mode):
+                row = bytearray(record())
+                if mode == "bits":
+                    packed = struct.pack("<BBHBBBHH",16,0,7,5,1,42,10,2)
+                    rc,r,_ = run(packed, "bit,"*9+"u8")
+                    self.assertEqual(rc,0)
+                    self.assertEqual(r["rows"][0]["values"],
+                        [True,None,True,False,False,False,False,False,True,42])
+                elif mode == "ghost":
+                    row[0] |= 12
+                    self.assertEqual(run(row,spec)[0],1)
+                    rc,r,s = run(row,spec,"--ghosts")
+                    self.assertEqual(s["ghosts"],2)
+                    self.assertTrue(r["rows"][0]["ghost"])
+                    self.assertEqual(r["rows"][0]["values"][1],"数据库")
+                elif mode == "version":
+                    row[0] |= 64
+                    row.extend(bytes(range(14)))
+                    rc,r,_ = run(row,spec)
+                    self.assertEqual(rc,0)
+                    self.assertEqual(r["rows"][0]["version_tag"],bytes(range(14)).hex())
+                    self.assertEqual(r["rows"][0]["raw"],row.hex())
+                elif mode == "complex":
+                    row[16] |= 128
+                    rc,r,_ = run(row,spec,"--opaque-complex","--strict")
+                    self.assertEqual(rc,1)
+                    values = r["rows"][0]["values"]
+                    self.assertEqual(values[1]["hex"],row[19:].hex())
+                    self.assertEqual(values[2],"")
+                    self.assertTrue(r["incomplete"])
+                elif mode == "short":
+                    rc,r,_ = run(row,spec+",nvarchar","--allow-short-layout")
+                    self.assertEqual(r["rows"][0]["values"][1],"数据库")
+                    self.assertEqual(r["rows"][0]["values"][5]["warning"],"not_stored")
+                else:
+                    payload = "Привет".encode("cp1251")
+                    row[19:] = payload
+                    rc,r,_ = run(row,spec.replace("nvarchar","varchar:cp1251"))
+                    self.assertEqual(r["rows"][0]["values"][1],"Привет")
+
     def test_legacy_heap_cli(self):
         from datetime import date
         day = (date(2024,2,29).toordinal()-1).to_bytes(3,"little")
