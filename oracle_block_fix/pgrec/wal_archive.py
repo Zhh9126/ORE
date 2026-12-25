@@ -465,7 +465,117 @@ def _segment_index(roots, images, size, hashes, timeline, first, limit):
     return index
 
 
-def _salvage_segment(entry, target, size, digest, index, fragments):
+def _repair_structure(target, size, digest, base, timeline, system_id):
+    """Repair a complete scratch segment only. No trusted page hashes needed."""
+    import struct
+    from .wal_integrity import crc32c
+
+    if size > 64 << 20:
+        return None
+    with target.open("rb") as src:
+        data = bytearray(size)
+        if src.readinto(data) != size:
+            return None
+    changes = Counter()
+    pages = range(0, size, BLOCKSZ)
+    magic_counts = Counter(struct.unpack_from("<H",data,p)[0] for p in pages)
+    known = [(n,m) for m,n in magic_counts.items() if m in XLOG_PAGE_MAGIC_V]
+    if not known:
+        return None
+    magic = max(known)[1]
+
+    # Reorder only a complete bijection. Never overwrite duplicate addresses.
+    addresses = [struct.unpack_from("<Q",data,p+8)[0]-base for p in pages]
+    if set(addresses) == set(pages):
+        for i,p in enumerate(pages):
+            while addresses[i] != p:
+                q = addresses[i]
+                j = q//BLOCKSZ
+                data[p:p+BLOCKSZ], data[q:q+BLOCKSZ] = data[q:q+BLOCKSZ], data[p:p+BLOCKSZ]
+                addresses[i], addresses[j] = addresses[j], addresses[i]
+                changes["reorder"] += 1
+
+    def patch(kind, pos, fmt, *values):
+        packed = struct.pack("<"+fmt, *values)
+        if data[pos:pos+len(packed)] != packed:
+            data[pos:pos+len(packed)] = packed
+            changes[kind] += 1
+
+    def verified():
+        if changes and hashlib.sha256(data).hexdigest() == digest:
+            target.write_bytes(data)
+            return dict(changes)
+
+    for p in pages:
+        if p and not any(data[p:p+BLOCKSZ]):
+            continue
+        flags = struct.unpack_from("<H",data,p+2)[0]
+        flags = flags & ~2 if p else flags | 2
+        patch("page_identity" if p else "long_header",p,"HHIQ",magic,flags,timeline,base+p)
+        if not p:
+            patch("long_header",24,"QII",system_id,size,BLOCKSZ)
+    result = verified()
+    if result:
+        return result
+
+    # Keep physical spans so a record header split across pages can be
+    # patched without touching the continuation header in between.
+    previous = None
+    p, pos = 0, 40
+    if data[2] & 1:
+        # The preceding segment owns this record. Skip its local suffix.
+        remaining = struct.unpack_from("<I",data,16)[0]
+        while remaining > BLOCKSZ-pos:
+            remaining -= BLOCKSZ-pos
+            p, pos = p+BLOCKSZ, 24
+            if p >= size:
+                return None
+        pos += (remaining+7) & ~7
+    while p < size:
+        if pos+4 > BLOCKSZ:
+            p, pos = p+BLOCKSZ, 24
+            continue
+        length = struct.unpack_from("<I",data,p+pos)[0]
+        if not length:
+            p, pos = p+BLOCKSZ, 24
+            continue
+        if not 24 <= length <= 16 << 20:
+            break
+        start = p+pos
+        record = bytearray()
+        spans = []
+        while len(record) < length:
+            take = min(BLOCKSZ-pos, length-len(record))
+            spans.append((p+pos,len(record),take))
+            record.extend(data[p+pos:p+pos+take])
+            pos += take
+            if len(record) == length:
+                break
+            p, pos = p+BLOCKSZ, 24
+            if p >= size:
+                break
+            patch("continuation",p+2,"H",struct.unpack_from("<H",data,p+2)[0] | 1)
+            patch("continuation",p+16,"I",length-len(record))
+        if previous is not None and len(record) >= 16:
+            if struct.unpack_from("<Q",record,8)[0] != previous:
+                struct.pack_into("<Q",record,8,previous)
+                changes["prev"] += 1
+        if len(record) == length:
+            crc = crc32c(record[24:],record[:20])
+            if struct.unpack_from("<I",record,20)[0] != crc:
+                struct.pack_into("<I",record,20,crc)
+                changes["crc"] += 1
+        for dst, off, count in spans:
+            if off >= 24:
+                break
+            n = min(count,24-off)
+            data[dst:dst+n] = record[off:off+n]
+        previous = base+start
+        pos = (pos+7) & ~7
+    return verified()
+
+
+def _salvage_segment(entry, target, size, digest, index, fragments, base, timeline, system_id):
     """Only a whole digest match may leave scratch. Never infer zero-filled gaps."""
     for path, offset, method in index.get(digest, ()):
         try:
@@ -533,6 +643,10 @@ def _salvage_segment(entry, target, size, digest, index, fragments):
         entry["salvage"] = dict(method="ranges", writes=runs)
         return target
     else:
+        repairs = _repair_structure(target, size, digest, base, timeline, system_id)
+        if repairs:
+            entry["salvage"] = dict(method="structure", writes=runs, repairs=repairs)
+            return target
         entry["salvage_error"] = "segment_digest_mismatch"
     target.unlink()
     return None
@@ -605,7 +719,7 @@ def inspect_archive(roots, *, start, stop, timeline, segment_size, system_id, ha
             if salvage_index is None:
                 salvage_index = _segment_index(roots, _images, size, hashes, timeline, first, limit)
             target = _salvage_segment(entry, _stage/name, size, digest.lower(), salvage_index,
-                                      _fragment_inputs(roots, name, size//BLOCKSZ, fragment_cache))
+                                      _fragment_inputs(roots, name, size//BLOCKSZ, fragment_cache), pos, timeline, system_id)
             if target:
                 entry.update(selected=str(target), format="rebuilt")
                 paths.append(str(target))
@@ -688,7 +802,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--recover-dir", type=Path, help="new directory for verified WAL or authenticated page runs")
     parser.add_argument("--segment-salvage", action="store_true",
-                        help="recover renamed raw WAL and assemble fragments with segment SHA-256 when page hashes are absent")
+                        help="recover renamed WAL, fragments and damaged headers/records (structural repair up to 64 MiB) with segment SHA-256 when page hashes are absent")
     parser.add_argument("--wal-image", type=Path, action="append", default=[],
                         help="scan raw image for embedded WAL segments, implies --segment-salvage")
     parser.add_argument("manifest", type=Path)
