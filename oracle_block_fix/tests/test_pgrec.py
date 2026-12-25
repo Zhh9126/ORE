@@ -513,6 +513,18 @@ class StreamStopTest(unittest.TestCase):
         matrix = struct.pack("<iiI4i",2,40,23,2,2,0,1)
         matrix += bytes([13])+bytes(7)+struct.pack("<3i",1,3,4)
         for kind, data, want in [
+            ("point[]", array(600, struct.pack("<4d",1,2,3,4)), '{"(1,2)","(3,4)"}'),
+            ("line[]", array(628, struct.pack("<3d",1,-1,0),1), '{"{1,-1,0}"}'),
+            ("lseg[]", array(601, struct.pack("<4d",1,2,3,4),1), '{"[(1,2),(3,4)]"}'),
+            ("box[]", array(603, struct.pack("<8d",3,4,1,2,5,6,2,3)),
+             '{"(3,4),(1,2)";"(5,6),(2,3)"}'),
+            ("circle[]", array(718, struct.pack("<3d",1,2,0.5),1), '{"<(1,2),0.5>"}'),
+            ("tid[]", array(27, struct.pack("<3H",1,2,3),1), '{"(65538,3)"}'),
+            ("interval[]", array(1186, struct.pack("<qii",-7,2,1),1),
+             '{"+1 mons +2 days -7 microseconds"}'),
+            ("point[]", array(600, struct.pack("<16d",*range(16)),8),
+             '{'+','.join('"(%d,%d)"'%(i,i+1) for i in range(0,16,2))+'}'),
+            ("circle[]", array(718, struct.pack("<3d",1,2,-1),1), None),
             ("bool[]",array(16,bytes([1,0])), "{t,f}"),
             ("int2[]",array(21,struct.pack("<hh",-32768,12)), "{-32768,12}"),
             ("int4[]",array(23,struct.pack("<ii",-1,2),lower=-2), "[-2:-1]={-1,2}"),
@@ -530,6 +542,18 @@ class StreamStopTest(unittest.TestCase):
             ("int4[]",array(21,bytes(8)), None),
             ("int4[]",array(23,bytes(7)), None),
             ("int4[]",array(23,bytes(9)), None),
+            ("point[]", array(600, struct.pack("<4d",1,2,3,4)), '{"(1,2)","(3,4)"}'),
+            ("line[]", array(628, struct.pack("<3d",1,-1,0),1), '{"{1,-1,0}"}'),
+            ("lseg[]", array(601, struct.pack("<4d",1,2,3,4),1), '{"[(1,2),(3,4)]"}'),
+            ("box[]", array(603, struct.pack("<8d",3,4,1,2,5,6,2,3)),
+             '{"(3,4),(1,2)";"(5,6),(2,3)"}'),
+            ("circle[]", array(718, struct.pack("<3d",1,2,0.5),1), '{"<(1,2),0.5>"}'),
+            ("tid[]", array(27, struct.pack("<3H",1,2,3),1), '{"(65538,3)"}'),
+            ("interval[]", array(1186, struct.pack("<qii",-7,2,1),1),
+             '{"+1 mons +2 days -7 microseconds"}'),
+            ("point[]", array(600, struct.pack("<16d",*range(16)),8),
+             '{'+','.join('"(%d,%d)"'%(i,i+1) for i in range(0,16,2))+'}'),
+            ("circle[]", array(718, struct.pack("<3d",1,2,-1),1), None),
             ("bool[]",array(16,bytes([2,0])), None),
             ("int4[]",array(23,b"",2**31-1), None),
             ("point", struct.pack("<dd",1.25,-2), "(1.25,-2)"),
@@ -580,7 +604,7 @@ class StreamStopTest(unittest.TestCase):
                 align = 1 if kind.startswith(("bit","varbit","cidr","inet","numeric")) else (
                     8 if kind in ("point","line","lseg","box","circle","pg_lsn") else 4)
                 if kind.endswith("[]"):
-                    align = 1 if data[0] & 1 else (8 if kind in ("int8[]","float8[]") else 4)
+                    align = 1 if data[0] & 1 else (8 if kind in ("int8[]","float8[]","point[]","line[]","lseg[]","box[]","circle[]","interval[]") else 4)
                 if kind in ("path","polygon"):
                     align = 1 if data[0] & 1 else 8
                 body = bytes([1])+bytes(align-1)+data
