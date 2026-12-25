@@ -113,7 +113,7 @@ class HeapTest(unittest.TestCase):
         import hashlib
         good = fixture()
         digest = hashlib.sha256(good).hexdigest()
-        for mode in ("missing", "sectors", "vote", "slices", "carve", "gap", "wrong", "identity"):
+        for mode in ("unaligned", "rotate", "swap", "runs", "bit_vote", "missing", "sectors", "vote", "slices", "carve", "gap", "wrong", "identity"):
             with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
                 src, mirror, extra, manifest = [root/n for n in ("a","b","c","hashes")]
@@ -129,6 +129,14 @@ class HeapTest(unittest.TestCase):
                 elif mode == "missing":
                     mirror.write_bytes(bytes(PAGE)+good)
                     args += ["--mirror",str(extra),"--mirror",str(mirror)]
+                elif mode == "unaligned":
+                    src.write_bytes(bytes(PAGE*2))
+                    extra.write_bytes(bytes(65535)+good)
+                    args += ["--carve",str(extra)]
+                elif mode == "rotate":
+                    src.write_bytes(bytes(PAGE)+good[512:]+good[:512])
+                elif mode == "swap":
+                    src.write_bytes(bytes(PAGE)+good[-512:]+good[512:-512]+good[:512])
                 elif mode == "carve":
                     src.write_bytes(bytes(PAGE*2))
                     extra.write_bytes(bytes(PAGE*3)+good)
@@ -142,10 +150,10 @@ class HeapTest(unittest.TestCase):
                              "--slice",str(PAGE+start),str(extra)]
                 else:
                     positions = {"sectors":[119,8190], "vote":[119,120,121],
-                                 "wrong":[119,119]}[mode]
+                                 "runs":[110,160], "bit_vote":[119]*3, "wrong":[119,119]}[mode]
                     for path,pos in zip((src,mirror,extra),positions):
                         page = bytearray(good)
-                        page[pos] ^= 1
+                        page[pos] ^= (1 << (src,mirror,extra).index(path)) if mode == "bit_vote" else 1
                         path.write_bytes(bytes(PAGE)+page)
                         if path != src:
                             args += ["--mirror",str(path)]
@@ -164,6 +172,17 @@ class HeapTest(unittest.TestCase):
                 self.assertEqual(page["page_sha256"],digest)
                 dest = export/"3-1.page"
                 self.assertEqual(dest.read_bytes(),good)
+                if mode in ("runs", "bit_vote", "rotate", "swap", "unaligned"):
+                    self.assertEqual(len(page["rows"]),2)
+                    manifest.write_text(json.dumps(dict(file_id=3,pages={"1":"0"*64})))
+                    rejected = root/"rejected"
+                    cmd = list(result.args)
+                    cmd[cmd.index(str(export))] = str(rejected)
+                    bad = subprocess.run(cmd, cwd=Path(__file__).resolve().parents[1],
+                                         capture_output=True)
+                    self.assertEqual(bad.returncode,1)
+                    self.assertNotIn("rows",json.loads(bad.stdout.splitlines()[0]))
+                    self.assertEqual(list(rejected.iterdir()),[])
                 if mode == "sectors":
                     dest.write_bytes(b"existing")
                     again = subprocess.run(result.args,cwd=Path(__file__).resolve().parents[1],
@@ -172,7 +191,9 @@ class HeapTest(unittest.TestCase):
                     self.assertEqual(dest.read_bytes(), b"existing")
                 self.assertEqual(page["rows"][0]["values"][1],"数据库")
                 self.assertEqual(stats["summary"]["fallback"],1)
-                if mode == "missing":
+                if mode == "unaligned":
+                    self.assertEqual(page["repair"]["source_offset"],65535)
+                elif mode == "missing":
                     self.assertEqual(page["selected_copy"],2)
                 else:
                     self.assertEqual(page["repair"]["method"],mode)

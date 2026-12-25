@@ -366,6 +366,13 @@ def _repair(parts, digest):
         if len(vote) == PAGE and hashlib.sha256(vote).hexdigest() == digest:
             return vote, dict(method="vote", inputs=[idx for idx, _ in full])
 
+    if len(full) == 3:
+        # Different bits of the same byte may be damaged in each replica.
+        a, b, c = (int.from_bytes(data, "little") for _, data in full)
+        voted = ((a & b) | (a & c) | (b & c)).to_bytes(PAGE, "little")
+        if hashlib.sha256(voted).hexdigest() == digest:
+            return voted, dict(method="bit_vote", inputs=[idx for idx, _ in full])
+
     cuts = set(range(0, PAGE+1, 512))
     for _, start, data in parts:
         cuts.update((start, start+len(data)))
@@ -392,22 +399,71 @@ def _repair(parts, digest):
                     spans.append(dict(copy=idx, start=lo, stop=hi))
             return candidate, dict(method="sectors" if len(full) == len(parts) else "slices",
                                    spans=spans, trials=trial)
+    if len(full) == 2:
+        # Two torn copies may both be wrong within one 512-byte sector.
+        # Only splice at equal-byte boundaries. At most 254 new candidates.
+        (first, left), (second, right) = full
+        runs = []
+        for pos, (a, b) in enumerate(zip(left, right)):
+            if a != b:
+                if runs and runs[-1][1] == pos:
+                    runs[-1][1] += 1
+                else:
+                    runs.append([pos, pos+1])
+                    if len(runs) > 8:
+                        break
+        else:
+            for mask in range(1, (1 << len(runs))-1):
+                candidate = bytearray(left)
+                patches = []
+                for bit, (lo, hi) in enumerate(runs):
+                    if mask & (1 << bit):
+                        candidate[lo:hi] = right[lo:hi]
+                        patches.append([lo, hi])
+                if hashlib.sha256(candidate).hexdigest() == digest:
+                    return candidate, dict(method="runs", inputs=[first, second],
+                                           ranges_from_second=patches)
+    if len(full) == 1:
+        idx, raw = full[0]
+        sectors = [raw[i:i+512] for i in range(0, PAGE, 512)]
+        for shift in range(1, len(sectors)):
+            candidate = raw[shift*512:] + raw[:shift*512]
+            if hashlib.sha256(candidate).hexdigest() == digest:
+                return candidate, dict(method="rotate", inputs=[idx], left_sectors=shift)
+        for a in range(len(sectors)):
+            for b in range(a+1, len(sectors)):
+                if sectors[a] == sectors[b]:
+                    continue
+                sectors[a], sectors[b] = sectors[b], sectors[a]
+                candidate = b"".join(sectors)
+                if hashlib.sha256(candidate).hexdigest() == digest:
+                    return candidate, dict(method="swap", inputs=[idx], sectors=[a,b])
+                sectors[a], sectors[b] = sectors[b], sectors[a]
     raise ValueError("digest_mismatch")
 
 
 def _index_carve(stream, file_id, hashes):
-    """Index aligned displaced pages once. Recheck the digest on every use."""
+    """Scan even across buffer boundaries. A signature alone never admits a page."""
     found = {}
+    carry = b""
     while True:
-        offset = stream.tell()
-        data = stream.read(PAGE)
-        if len(data) != PAGE:
+        origin = stream.tell() - len(carry)
+        chunk = stream.read(65536)
+        if not chunk:
             return found
-        number, fid = struct.unpack_from("<IH", data, 32)
-        digest = hashes.get(str(number))
-        if (fid == file_id and isinstance(digest, str) and number not in found
-                and hashlib.sha256(data).hexdigest() == digest.lower()):
-            found[number] = offset
+        data = carry + chunk
+        pos = data.find(b"\x01\x01")
+        while 0 <= pos <= len(data)-PAGE:
+            number, fid = struct.unpack_from("<IH", data, pos+32)
+            if fid == file_id and number not in found:
+                digest = hashes.get(str(number))
+                if (isinstance(digest, str) and
+                        hashlib.sha256(data[pos:pos+PAGE]).hexdigest() == digest.lower()):
+                    found[number] = origin + pos
+                    if len(found) == len(hashes):
+                        return found
+            pos = data.find(b"\x01\x01", pos+1)
+        carry = data[-(PAGE-1):]
 
 
 def _sources(stack, args, hashes):
@@ -458,7 +514,7 @@ def _read_page(sources, page, digest, attempts):
                              source_offset=offset, page_offset=start, length=len(data)))
         if data and digest is not None and locations is None:
             parts.append((index, start, data))
-    if len(parts) < 2:
+    if not parts or (len(parts) == 1 and len(parts[0][2]) != PAGE):
         raise ValueError(attempts[-1]["error"])
     data, detail = _repair(parts, digest)
     return data, None, detail
@@ -480,7 +536,7 @@ def main():
     parser.add_argument("--slice", nargs=2, action="append", default=[], metavar=("OFFSET","PATH"),
                         help="raw fragment at decimal byte offset in the original file")
     parser.add_argument("--carve", action="append", default=[],
-                        help="scan aligned pages in a displaced page image by identity and hash")
+                        help="scan aligned and unaligned heap pages in a displaced page image by identity and hash")
     parser.add_argument("--export-pages", type=Path,
                         help="new directory for hash-verified, identity-checked physical pages")
     parser.add_argument("--hashes",help="trusted JSON with file_id and pages mapping decimal page to SHA-256")
