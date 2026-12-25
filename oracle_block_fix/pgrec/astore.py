@@ -16,7 +16,7 @@ def _full(base, short):
     return value
 
 
-def _page(buf, loc, decoder, dead, slot):
+def _page(buf, loc, decoder, dead, slot, partial, encoding):
     if len(buf) < BLOCKSZ:
         yield dict(loc, error="short page", available=len(buf))
     if not any(buf) and slot is None:
@@ -77,8 +77,18 @@ def _page(buf, loc, decoder, dead, slot):
             if decoder:
                 if t.natts != len(decoder.cols) or t.infomask & HEAP_HASEXTERNAL:
                     raise ValueError("schema mismatch or external value")
-                row["values"] = decoder.decode(t, strict_inline=True)
-        except (DecodeError, ValueError, struct.error) as exc:
+                errors = [] if partial else None
+                values = decoder.decode(t, strict_inline=True, encoding=encoding, column_errors=errors)
+                if errors:
+                    failed = {e["index"] for e in errors}
+                    row["partial_values"] = {decoder.cols[i].name: value
+                                             for i, value in enumerate(values) if i not in failed}
+                    row["column_errors"] = errors
+                    row["unread_columns"] = [c.name for c in decoder.cols[errors[-1]["index"]+1:]] if not errors[-1]["bounded"] else []
+                    yield dict(where, error="partial tuple", column_errors=errors)
+                else:
+                    row["values"] = values
+        except (DecodeError, ValueError, OverflowError, struct.error) as exc:
             yield dict(where, error=str(exc), raw_hex=raw.hex())
             continue
         yield row
@@ -86,7 +96,8 @@ def _page(buf, loc, decoder, dead, slot):
         yield dict(loc, error="no eligible slot", slot=slot)
 
 
-def scan(path, columns=None, dead=False, page=None, slot=None):
+def scan(path, columns=None, dead=False, page=None, slot=None, *,
+         partial=False, encoding="utf-8"):
     decoder = RowDecoder(columns) if columns else None
     number = page or 0
     try:
@@ -98,7 +109,7 @@ def scan(path, columns=None, dead=False, page=None, slot=None):
                     if page is not None or not number:
                         yield dict(file=path, page=number, error="page missing")
                     return
-                yield from _page(buf, dict(file=path, page=number), decoder, dead, slot)
+                yield from _page(buf, dict(file=path, page=number), decoder, dead, slot, partial, encoding)
                 if page is not None:
                     return
                 number += 1

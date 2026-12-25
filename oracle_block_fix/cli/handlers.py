@@ -3180,15 +3180,21 @@ def cmd_ogrecover(args) -> int:
         raise C.ArgError("page starts at 0, slot starts at 1")
     columns = None
     if args.cols is not None:
-        supported = {"int2", "int4", "int8", "text", "varchar", "bytea"}
+        supported = {"int2", "int4", "int8", "text", "varchar", "bytea",
+                     "bool", "uuid", "date", "timestamp", "numeric", "inet"}
         for part in args.cols.split(","):
             name, _, kind = part.partition(":")
             if not name.strip() or kind.strip() not in supported:
                 raise C.ArgError("expected name:type with " + ", ".join(sorted(supported)))
         columns = _pg_columns_from_spec(args.cols)
+        if len({c.name for c in columns}) != len(columns):
+            raise C.ArgError("duplicate column name")
+    elif args.partial_columns or args.encoding != "utf-8":
+        raise C.ArgError("column options require --cols")
     code = C.EXIT_OK
     for path in args.files:
-        for event in scan(path, columns, args.dead, args.page, args.slot):
+        for event in scan(path, columns, args.dead, args.page, args.slot,
+                          partial=args.partial_columns, encoding=args.encoding):
             issue = "error" in event
             if issue:
                 code = C.EXIT_IO
