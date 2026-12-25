@@ -656,6 +656,28 @@ class ClusteredTest(unittest.TestCase):
             with self.subTest(damaged=kind):
                 self.zip_scalar_cli(kind, raw, True)
 
+    def test_sql_widths_and_legacy_values(self):
+        for kind, raw, expected in [
+            ("bigint unsigned", b"\xff"*8, 2**64-1),
+            ("mediumint(8) unsigned zerofill", b"\xff"*3, 16777215),
+            ("tinyint(1) zerofill", b"\xfe", 254),
+            ("smallint(5)", bytes.fromhex("7fff"), -1),
+            ("int(11)", bytes.fromhex("80000011"), 17),
+            ("integer(2)", bytes.fromhex("8000000a"), 10),
+            ("int(2)", bytes.fromhex("800a"), 10),
+            ("float(24)", struct.pack("<f", 1.25), 1.25),
+            ("datetime_old", (2**63).to_bytes(8,"big"), "0000-00-00 00:00:00"),
+            ("float(53)", struct.pack("<d", 1.25), 1.25),
+            ("time_old", (2**23-123456).to_bytes(3,"big"), "-12:34:56"),
+            ("datetime_old", (2**63+20240229123456).to_bytes(8,"big"), "2024-02-29 12:34:56"),
+        ]:
+            with self.subTest(kind=kind):
+                self.assertEqual(self.zip_scalar_cli(kind, raw), expected)
+
+    def test_legacy_invalid_neighbors(self):
+        self.zip_scalar_cli("time_old", (2**23+126099).to_bytes(3,"big"), True)
+        self.zip_scalar_cli("datetime_old", (2**63+20241301000000).to_bytes(8,"big"), True)
+
     def test_scalar_cli(self):
         dt = (1<<39) + ((2024*13+2)<<22) + (29<<17) + (12<<12)
         for kind, raw, expected in [
