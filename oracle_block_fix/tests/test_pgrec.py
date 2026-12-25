@@ -507,7 +507,31 @@ class StreamStopTest(unittest.TestCase):
         from pathlib import Path
         from cli.commands import CliRunner
         var = _mk_varlena
+        def array(oid, raw, count=2, lower=1):
+            return var(struct.pack("<iiIii",1,0,oid,count,lower)+raw)
+
+        matrix = struct.pack("<iiI4i",2,40,23,2,2,0,1)
+        matrix += bytes([13])+bytes(7)+struct.pack("<3i",1,3,4)
         for kind, data, want in [
+            ("bool[]",array(16,bytes([1,0])), "{t,f}"),
+            ("int2[]",array(21,struct.pack("<hh",-32768,12)), "{-32768,12}"),
+            ("int4[]",array(23,struct.pack("<ii",-1,2),lower=-2), "[-2:-1]={-1,2}"),
+            ("int8[]",array(20,struct.pack("<qq",-2**63,7)), "{-9223372036854775808,7}"),
+            ("oid[]",array(26,struct.pack("<II",2**32-1,2)), "{4294967295,2}"),
+            ("uuid[]",array(2950,bytes(range(16)),1), "{00010203-0405-0607-0809-0a0b0c0d0e0f}"),
+            ("float4[]",array(700,struct.pack("<ff",1.25,-2.5)), "{1.25,-2.5}"),
+            ("float8[]",array(701,struct.pack("<dd",1.125,-2.5)), "{1.125,-2.5}"),
+            ("int8[]",array(20,struct.pack("<16q",*range(16)),16),
+             "{"+",".join(map(str,range(16)))+"}"),
+            ("int4[]",var(matrix[:4]+struct.pack("<i",32)+matrix[8:]), None),
+            ("int4[]",bytes([1,18])+bytes(16), None),
+            ("int4[]",var(matrix), "[0:1][1:2]={{1,NULL},{3,4}}"),
+            ("int4[]",var(struct.pack("<iiI",0,0,23)), "{}"),
+            ("int4[]",array(21,bytes(8)), None),
+            ("int4[]",array(23,bytes(7)), None),
+            ("int4[]",array(23,bytes(9)), None),
+            ("bool[]",array(16,bytes([2,0])), None),
+            ("int4[]",array(23,b"",2**31-1), None),
             ("point", struct.pack("<dd",1.25,-2), "(1.25,-2)"),
             ("line", struct.pack("<ddd",1,-1,0), "{1,-1,0}"),
             ("lseg", struct.pack("<4d",1,2,3,4), "[(1,2),(3,4)]"),
@@ -555,6 +579,8 @@ class StreamStopTest(unittest.TestCase):
                 # Force alignment after a one-byte field, and check the next column.
                 align = 1 if kind.startswith(("bit","varbit","cidr","inet","numeric")) else (
                     8 if kind in ("point","line","lseg","box","circle","pg_lsn") else 4)
+                if kind.endswith("[]"):
+                    align = 1 if data[0] & 1 else (8 if kind in ("int8[]","float8[]") else 4)
                 if kind in ("path","polygon"):
                     align = 1 if data[0] & 1 else 8
                 body = bytes([1])+bytes(align-1)+data
