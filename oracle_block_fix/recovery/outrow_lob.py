@@ -426,8 +426,44 @@ class LobResolver:
                 remaining -= len(plain)
                 pos = end
 
-    def _mapped_secure(self, spec):
+    def _mine_pool(self, lob_id):
+        """Build content candidates for one locator. No ordering by block number."""
+        evidence = self._secure_fragments(dict(lob_id=lob_id))
+        pool = {}
+        tails = {}
+        def add(encoded, kind, addresses, offset=None):
+            data = bytes.fromhex(encoded)
+            if data and data not in pool:
+                pool[data] = dict(kind=kind, rdbas=addresses, offset_in_block=offset,
+                                  length=len(data), tail_ok=all(tails[a] for a in addresses))
+
+        for part in evidence["pieces"]:
+            if "stored_hex" not in part:
+                continue
+            addr = part["rdba"]
+            tails[addr] = part["tail_ok"]
+            add(part["stored_hex"], "stored", [addr], 128)
+            if "inflated_hex" in part:
+                add(part["inflated_hex"], "inflated", [addr], 128)
+            for member in part.get("members", []):
+                add(member["hex"], "member", [addr], member["offset_in_block"])
+        for stream in evidence.get("stream_candidates", []):
+            add(stream["hex"], "stream", stream["rdbas"])
+        for replica in evidence.get("replica_candidates", []):
+            add(replica["hex"], "replica", replica["paths"][0])
+        return pool, any(evidence.get(k) for k in
+                         ("scan_limited","member_scan_limited","pair_scan_limited"))
+
+    def _mapped_secure(self, spec, lob_id=None):
         """Follow an independently supplied index, never infer ordering from RDBA."""
+        if not isinstance(spec, dict):
+            raise ValueError("invalid mapping")
+        enabled = spec.get("mine_missing", False)
+        if type(enabled) is not bool:
+            raise ValueError("invalid mining flag")
+        if enabled and set(spec) == {"length", "sha256", "mine_missing"}:
+            edge = dict(node="whole", length=spec["length"], sha256=spec["sha256"])
+            spec = dict(spec, root="root", nodes={"root":dict(children=[edge])})
         nodes = spec["nodes"]
         size = spec["length"]
         if type(size) is not int or not 0 < size <= 16*1024*1024 or not isinstance(nodes, dict):
@@ -447,6 +483,47 @@ class LobResolver:
         for name, leaf in nodes.items():
             if isinstance(leaf, dict) and "children" not in leaf and valid_digest(leaf.get("sha256")):
                 by_hash.setdefault(leaf["sha256"], []).append(name)
+
+        pool = None
+        missing_claims = {}
+        trials, work = 4096, 64 << 20
+        limited = False
+
+        def mine(length, digest):
+            nonlocal pool, trials, work, limited
+            if not enabled or not valid_digest(digest):
+                return None
+            if pool is None:
+                pool, limited = self._mine_pool(lob_id)
+            from itertools import product
+            options = [p for p in pool if len(p) <= length]
+            if not options:
+                return None
+            shortest, longest = min(map(len, options)), max(map(len, options))
+            # Reuse is allowed for deduplicated LOBs. Only the trusted logical
+            # digest can authorize it; source paths are witnesses, not an index.
+            for depth in range(1, 7):
+                if not shortest*depth <= length <= longest*depth:
+                    continue
+                for parts in product(options, repeat=depth):
+                    if not trials:
+                        limited = True
+                        return None
+                    trials -= 1
+                    if sum(map(len, parts)) != length:
+                        continue
+                    if work < length:
+                        limited = True
+                        return None
+                    work -= length
+                    data = b"".join(parts)
+                    if hashlib.sha256(data).hexdigest() == digest:
+                        sources = [pool[p] for p in parts]
+                        return data, dict(mined_sources=sources, sha256=digest,
+                                          tail_ok=all(s["tail_ok"] for s in sources))
+            if length >= 7*shortest:
+                limited = True
+            return None
 
         def visit(key, bound=None):
             nonlocal visits
@@ -515,9 +592,21 @@ class LobResolver:
                         visits += 1
                         if visits > 4096:
                             raise ValueError("index traversal limit")
-                        trace.append(dict(node=target, parent=key, offset=begin,
-                                          length=span, gap="missing_index_subtree"))
-                        output.extend(bytes(span))
+                        if enabled:
+                            claim = (span, child.get("sha256"))
+                            if missing_claims.setdefault(target, claim) != claim:
+                                raise ValueError("conflicting missing node references")
+                        match = cache.get(target)
+                        match = match or mine(span, child.get("sha256"))
+                        if match:
+                            cache[target] = match
+                            output.extend(match[0])
+                            trace.append(dict(node=target, parent=key, offset=begin,
+                                              length=span, **match[1]))
+                        else:
+                            trace.append(dict(node=target, parent=key, offset=begin,
+                                              length=span, gap="missing_index_subtree"))
+                            output.extend(bytes(span))
                     else:
                         visit(target, span)
                         if target != child["node"]:
@@ -566,7 +655,12 @@ class LobResolver:
                 else:
                     if not declared:
                         raise ValueError(failures[0])
-                    cache[key] = None, dict(gap=failures[0], failures=failures)
+                    match = mine(declared, node["sha256"])
+                    if match:
+                        match[1]["failures"] = failures
+                        cache[key] = match
+                    else:
+                        cache[key] = None, dict(gap=failures[0], failures=failures)
             payload, detail = cache[key]
             if payload is None and not declared:
                 raise ValueError("unknown missing chunk size")
@@ -701,7 +795,7 @@ class LobResolver:
         if len(output) == size and any("gap" in part for part in trace):
             chunks = {key: data.hex() for key, (data, _) in cache.items() if data is not None}
             return dict(status="partial" if chunks else "unresolved", ordered=True,
-                        length=size, pieces=trace, chunks=chunks,
+                        length=size, pieces=trace, chunks=chunks, mining_limited=limited,
                         recovered_bytes=sum(p["length"] for p in trace if "gap" not in p))
         if len(output) != size or hashlib.sha256(output).hexdigest() != spec["sha256"]:
             raise ValueError("whole LOB mismatch")
@@ -719,7 +813,11 @@ class LobResolver:
                 secure["locator_sha256"] = key
                 if key in self.secure_maps:
                     try:
-                        secure.update(self._mapped_secure(self.secure_maps[key]))
+                        mapped = self._mapped_secure(self.secure_maps[key], secure["lob_id"])
+                        if mapped["status"] == "unresolved" and self.secure_maps[key].get("mine_missing"):
+                            self._secure_fragments(secure)
+                            mapped["physical_pieces"] = secure.pop("pieces", [])
+                        secure.update(mapped)
                         secure.pop("error", None)
                     except (ValueError, KeyError, TypeError, OSError, ObfIOError, zlib.error) as exc:
                         # Preserve physical evidence separately from the failed logical order.

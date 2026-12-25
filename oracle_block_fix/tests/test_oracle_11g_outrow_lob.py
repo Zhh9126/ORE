@@ -658,6 +658,86 @@ class FragmentTest(unittest.TestCase):
         lob,_ = scan(packed[:10],packed[10:])
         self.assertEqual(lob["stream_candidates"][0]["length"],len(big))
 
+    def test_mine_cross_file(self):
+        import hashlib
+        digest = lambda b: hashlib.sha256(b).hexdigest()
+        head = self.secure_page(b"first")
+        for off in (4,72):
+            struct.pack_into("<I",head,off,0xc00002)
+        spec = dict(length=9,sha256=digest(b"firstlast"),mine_missing=True)
+        resolver = LobResolver(_FakeIO([head]), forensic=True,
+            files={2:_FakeIO([self.secure_page(b"last")])},
+            secure_maps={digest(self.locator):spec})
+        result = resolver.fragments(self.locator)
+        self.assertEqual(result["hex"],b"firstlast".hex())
+        self.assertEqual([p["rdbas"] for p in result["trace"][0]["mined_sources"]],
+                         [[0xc00002],[0x800002]])
+        spec.update(root="r",nodes={"r":dict(children=[
+            dict(node="x",length=5,sha256=digest(b"first")),
+            dict(node="x",length=4,sha256=digest(b"last"))])})
+        self.assertNotIn("hex",resolver.fragments(self.locator))
+        spec.update(nodes={"r":dict(children=[dict(node="x",length=9,
+                                                    sha256=digest(b"firstlast"))])})
+        spec["sha256"] = "0"*64
+        self.assertNotIn("hex",resolver.fragments(self.locator))
+
+    def test_mine_missing_cli(self):
+        import hashlib, json, tempfile, subprocess, sys, zlib, gzip
+        from pathlib import Path
+        from test_heap_mine import page
+        digest = lambda b: hashlib.sha256(b).hexdigest()
+        block = page()
+        data = bytes([44,0,2,len(self.locator)])+self.locator+bytes([255])
+        block[8006:8006+len(data)] = data
+        value = b"oracle"*100
+        packed = zlib.compress(value)
+        for mode in ("unordered","mixed","dedup","missing","stale","member","partial","wrong"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as d:
+                chunks = [b"end",b"start"]
+                expected = b"startend"
+                spec = dict(mine_missing=True)
+                if mode == "mixed":
+                    chunks = [packed[7:],b"start",packed[:7]]
+                    expected = b"start"+value
+                elif mode == "dedup":
+                    chunks = [gzip.compress(value)]
+                    expected = value*3
+                elif mode == "member":
+                    chunks = [b"damage"+packed+b"other"]
+                    expected = value
+                elif mode in ("missing","stale","partial"):
+                    edge = dict(node="lost", length=3, sha256=digest(b"end"))
+                    nodes = dict(root=dict(children=[dict(node="head",length=5,
+                        sha256=digest(b"start")), "branch"]), branch=dict(children=[edge]))
+                    if mode == "stale":
+                        nodes["lost"] = dict(codec="raw",sha256=digest(b"end"),length=3,
+                            blocks=[dict(rdba=0x800002,block_sha256="0"*64)])
+                    if mode == "partial":
+                        chunks[0] = b"not end"
+                    spec.update(nodes=nodes, root="root")
+                spec.update(length=len(expected),sha256=digest(expected) if mode!="wrong" else "0"*64)
+                db,mapping = Path(d)/"test.dbf",Path(d)/"map.json"
+                image = bytes(block)+bytes(8192)+b"".join(self.secure_page(c,i+2)
+                                                          for i,c in enumerate(chunks))
+                db.write_bytes(image)
+                mapping.write_text(json.dumps({digest(self.locator):spec}))
+                run = subprocess.run([sys.executable,"-m","core.heap_mine",str(db),"0",
+                    "--columns","2","--lob","--secure-map",str(mapping),"--summary"],
+                    capture_output=True,cwd=Path(__file__).resolve().parents[1])
+                self.assertEqual(run.returncode,0,run.stderr)
+                lob = json.loads(run.stdout.splitlines()[0])["rows"][1]["lobs"]["1"]
+                self.assertEqual(db.read_bytes(),image)
+                if mode == "wrong":
+                    self.assertEqual(len(lob["physical_pieces"]),2)
+                    self.assertNotIn("hex",lob)
+                elif mode == "partial":
+                    self.assertEqual(lob["chunks"],{"head":b"start".hex()})
+                    self.assertNotIn("hex",lob)
+                else:
+                    self.assertEqual(lob["status"],"mapped_verified",lob)
+                    self.assertEqual(lob["hex"],expected.hex())
+                    self.assertTrue(lob["trace"][-1]["mined_sources"])
+
     def test_pair_cli(self):
         import json, tempfile, subprocess, sys, zlib, hashlib
         from pathlib import Path

@@ -632,7 +632,10 @@ def main():
     parser.add_argument("--chains", action="store_true", help="follow heap row pieces")
     parser.add_argument("--chain-file", action="append", default=[], metavar="RFILE=DBF",
                         help="trusted same-snapshot smallfile mapping, repeatable")
-    parser.add_argument("--secure-map", help="trusted SecureFile fragment map JSON")
+    parser.add_argument("--secure-map", help="trusted SecureFile map JSON keyed by locator SHA-256. "
+                        "Set mine_missing=true with length and sha256 to search matching "
+                        "physical pieces without nodes, or to fill digest-bound index gaps "
+                        "(up to six pieces, 4096 combinations per locator)")
     parser.add_argument("--strict", action="store_true",
                         help="exit 2 for incomplete evidence, retaining candidate output")
     args = parser.parse_args()
