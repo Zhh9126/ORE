@@ -299,6 +299,23 @@ class _BoundedScanner:
                 images[source] = self._read(source)
             return images[source]
 
+        # A carved copy can straddle two physical slots, including a short
+        # final slot. Require every requested byte, never pad a truncated tail.
+        for offset in entry.get("byte_offsets", []):
+            n, start = divmod(offset, self.page_size)
+            try:
+                raw = self._read(n)[start:]
+                if start:
+                    raw += self._read(n+1, minimum=start)[:start]
+            except LobError as exc:
+                if self.read_count > self.max_pages:
+                    raise
+                evidence.setdefault("offset_errors", []).append(
+                    dict(offset=offset, error=str(exc)))
+                continue
+            if accept(raw, "byte_offsets", [offset]):
+                return raw
+
         # Snapshot replicas only. Parity and slice donors are not replicas.
         replicas = list(images)
         if len(replicas) >= 3:
@@ -326,6 +343,30 @@ class _BoundedScanner:
                     raw = b"".join(data for data, _ in selection)
                     if accept(raw, "sectors", [source for _, source in selection]):
                         return raw
+        # Complementary tears inside a single sector. Switch only at
+        # equal-byte boundaries and cap the search at 2**8 candidates.
+        if len(replicas) == 2:
+            left, right = images.values()
+            runs = []
+            for pos, (a, b) in enumerate(zip(left, right)):
+                if a != b:
+                    if runs and runs[-1][1] == pos:
+                        runs[-1][1] += 1
+                    else:
+                        runs.append([pos, pos+1])
+                        if len(runs) > 8:
+                            break
+            else:
+                for mask in range(1, (1 << len(runs))-1):
+                    candidate = bytearray(left)
+                    patches = []
+                    for bit, (start, end) in enumerate(runs):
+                        if mask & (1 << bit):
+                            candidate[start:end] = right[start:end]
+                            patches.append([start, end])
+                    if accept(candidate, "runs", replicas):
+                        evidence["repair"]["patches_from_second"] = patches
+                        return bytes(candidate)
         for method, key in (("spans", "spans"), ("xor", "xor_pages")):
             if key not in entry:
                 continue
@@ -347,7 +388,7 @@ class _BoundedScanner:
                 return raw
         return None
 
-    def _read(self, page_no):
+    def _read(self, page_no, minimum=None):
         self.read_count += 1
         if self.read_count > self.max_pages:
             raise LobError("LOB page read budget exceeded")
@@ -357,7 +398,8 @@ class _BoundedScanner:
             raise LobError("LOB page read failed: %s" % exc) from exc
         if not isinstance(raw, (bytes, bytearray, memoryview)):
             raise LobError("LOB page reader returned non-bytes data")
-        if len(raw) != self.page_size:
+        required = self.page_size if minimum is None else minimum
+        if not required <= len(raw) <= self.page_size:
             raise LobError("short or oversized LOB page: expected %d, got %d" %
                            (self.page_size, len(raw)))
         return bytes(raw)
