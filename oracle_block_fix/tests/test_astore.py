@@ -181,6 +181,19 @@ class AstoreCLI(unittest.TestCase):
         self.assertEqual(len(self.run_scan(data)),1)
         self.assertEqual(self.run_scan(page((1,2,b"")),"--slot","1",partial=True),[])
 
+    def test_redirect_chain(self):
+        data = page((3,2,b""), (4096,1,row(struct.pack("<i",73))), (2,2,b""))
+        r, = self.run_scan(data, "--slot", "1", "--cols", "a:int4")
+        self.assertEqual((r["slots"], r["redirect_chain"], r["values"]), ([2],[1,3,2],[73]))
+        cycle = page((2,2,b""), (1,2,b""))
+        self.assertEqual(self.run_scan(cycle, "--slot", "1", partial=True), [])
+
+    def test_blank_segment(self):
+        self.assertEqual(self.run_scan(bytes(16384), partial=True), [])
+        data = bytes(8192) + page((4096,1,row(b"x")))
+        r, = self.run_scan(data)
+        self.assertEqual(r["page"], 1)
+
     def test_zero_target(self):
         self.assertEqual(self.run_scan(bytes(8192),"--page","0",partial=True),[])
 
@@ -234,6 +247,41 @@ class AstoreCLI(unittest.TestCase):
                 else:
                     item, = self.run_scan(data,*args)
                     self.assertEqual(item["values"],["t",expected,73])
+
+    def test_geometry_and_tid_cli(self):
+        def short(payload):
+            return bytes([(len(payload)+1)*2+1])+payload
+
+        points = struct.pack("<4d", 1, -2, 3, 4)
+        for kind, align, raw, expected in [
+            ("point", 8, points[:16], "(1,-2)"),
+            ("line", 8, struct.pack("<3d", 1, -1, 0), "{1,-1,0}"),
+            ("lseg", 8, points, "[(1,-2),(3,4)]"),
+            ("box", 8, points[16:]+points[:16], "(3,4),(1,-2)"),
+            ("circle", 8, struct.pack("<3d", 1, -2, 0.25), "<(1,-2),0.25>"),
+            ("tid", 2, struct.pack("<3H", 2, 5, 7), "(131077,7)"),
+            ("path", 1, short(struct.pack("<iii", 2, 0, 0)+points), "[(1,-2),(3,4)]"),
+            ("path", 8, struct.pack("<Iiii", 48<<2, 2, 1, 0)+points, "((1,-2),(3,4))"),
+            ("polygon", 1, short(struct.pack("<i10d", 3, 3, 4, 1, -2, 1, -2, 3, 4, 1, 4)),
+             "((1,-2),(3,4),(1,4))"),
+            ("circle", 8, struct.pack("<3d", 1, -2, -1), None),
+            ("path", 1, short(struct.pack("<iii", 3, 0, 0)+points), None),
+            ("polygon", 1, short(struct.pack("<i10d", 3, 9, 4, 1, -2, 1, -2, 3, 4, 1, 4)), None),
+        ]:
+            with self.subTest(kind=kind, raw=raw):
+                body = bytes([1])+bytes(align-1)+raw
+                body += bytes(-len(body)%4)+struct.pack("<i", 73)
+                mask = 2 if kind in ("path", "polygon") else 0
+                data = page((4096, 1, row(body, mask, 3)))
+                args = ["--cols", f"ok:bool,v:{kind},tail:int4"]
+                if expected is None:
+                    self.assertEqual(self.run_scan(data, *args, partial=True), [])
+                    item, = self.run_scan(data, *args, "--partial-columns", partial=True)
+                    self.assertEqual(item["partial_values"], {"ok":"t", "tail":73})
+                    self.assertEqual(item["column_errors"][0]["raw_hex"], raw.hex())
+                else:
+                    item, = self.run_scan(data, *args)
+                    self.assertEqual(item["values"], ["t", expected, 73])
 
     def test_mixed_astore_layout(self):
         # timetz ends at 12. The short CIDR follows without padding,
