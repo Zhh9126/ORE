@@ -485,7 +485,112 @@ def _sources(stack, args, hashes):
             yield stream, base, locations
 
 
-def _read_page(sources, page, digest, attempts):
+def _structural_candidates(raw, number, file_id, fields):
+    """Yield in-memory alternatives only for authentication by full-page hash."""
+    from itertools import islice, permutations
+
+    def patch(pos, fmt, *args):
+        data = bytearray(raw)
+        struct.pack_into("<"+fmt, data, pos, *args)
+        return data
+
+    if struct.unpack_from("<IH", raw, 32) != (number, file_id):
+        yield "identity", patch(32,"IH",number,file_id)
+    fixed = 4 + sum(width for _,width in fields)
+    variables = [i for i,(kind,width) in enumerate(fields) if _variable(kind,width)]
+    bitmap = fixed+2
+    cursor = bitmap+(len(fields)+7)//8
+    count = u16(raw,22)
+    max_slots = (PAGE-HEADER)//9
+    # An intact directory can outlive the count field. Only use entries
+    # pointing to recognizable uncompressed rows with the supplied layout.
+    def plausible(pos, limit):
+        return (HEADER <= pos and pos+cursor <= limit and
+                raw[pos] & ~0x40 in (0x10,0x30,0x1c,0x3c) and not raw[pos+1]
+                and u16(raw,pos+2) == fixed and u16(raw,pos+fixed) == len(fields))
+
+    offsets = set()
+    for i in range(1,max_slots+1):
+        pos = u16(raw,PAGE-2*i)
+        if not plausible(pos,PAGE-2*i) or pos in offsets:
+            break
+        offsets.add(pos)
+    if offsets and len(offsets) != count:
+        yield "slot_count", patch(22,"H",len(offsets))
+    if not 1 <= count <= max_slots:
+        return
+    boundary = PAGE-2*count
+    slots = [u16(raw,PAGE-2*i-2) for i in range(count)]
+    counts = Counter(slots)
+    lost = [i for i,pos in enumerate(slots)
+            if counts[pos] != 1 or not HEADER <= pos <= boundary-cursor]
+    # A bad slot can still point inside the data area. Try relocating it
+    # separately from a damaged row header at the original location.
+    suspect = [i for i,pos in enumerate(slots) if not plausible(pos,boundary)]
+    if not lost and 1 <= len(suspect) <= 6:
+        lost = suspect
+    if lost:
+        if len(lost) > 6:
+            return
+        kept = {pos for i,pos in enumerate(slots) if i not in lost}
+        found = []
+        for pos in range(HEADER,boundary-cursor+1):
+            if pos in kept or not plausible(pos,boundary):
+                continue
+            try:
+                decode(raw[pos:boundary],fields,ghosts=True,opaque_complex=True)
+            except ValueError:
+                continue
+            found.append(pos)
+        # Physical row order need not agree with slot order.
+        for choice in islice(permutations(found,len(lost)),720):
+            data = bytearray(raw)
+            for index,pos in zip(lost,choice):
+                struct.pack_into("<H",data,PAGE-2*index-2,pos)
+            yield "directory", data
+        if any(not HEADER <= pos <= boundary-cursor for pos in slots):
+            return
+
+    ordered = sorted(slots)
+    layout_page = bytearray(raw)
+    null_page = bytearray(raw)
+    intervals = []
+    for pos,limit in zip(ordered,ordered[1:]+[boundary]):
+        if pos+cursor > limit:
+            continue
+        struct.pack_into("<H",layout_page,pos+2,fixed)
+        struct.pack_into("<H",layout_page,pos+fixed,len(fields))
+        if not plausible(pos,limit):
+            continue
+        n = 0
+        if raw[pos] & 0x20:
+            if pos+cursor+2 > limit:
+                continue
+            n = u16(raw,pos+cursor)
+            start = cursor+2+2*n
+            stop = limit-pos-(14 if raw[pos] & 0x40 else 0)
+            if n > len(variables) or start > stop:
+                continue
+            ends = [u16(raw,pos+cursor+2+2*j) & 0x7fff for j in range(n)]
+            for j,end in enumerate(ends):
+                lo = ends[j-1] if j else start
+                hi = ends[j+1] if j+1<n else stop
+                if start <= lo <= hi <= stop and not lo <= end <= hi:
+                    intervals.append((pos+cursor+2+2*j,lo,hi))
+        # Omitted variable suffix columns must be NULL. Never infer NULL
+        # solely from an empty value with a stored end offset.
+        for index in variables[n:]:
+            null_page[pos+bitmap+index//8] |= 1 << (index%8)
+    if layout_page != raw:
+        yield "row_layout", layout_page
+    if null_page != raw:
+        yield "null_bitmap", null_page
+    for address,lo,hi in sorted(intervals,key=lambda x:x[2]-x[1]):
+        for end in range(lo,hi+1):
+            yield "variable_end", patch(address,"H",end)
+
+
+def _read_page(sources, page, digest, attempts, file_id, fields):
     parts = []
     for index, (stream, base, locations) in enumerate(sources):
         if stream is None:
@@ -516,7 +621,20 @@ def _read_page(sources, page, digest, attempts):
             parts.append((index, start, data))
     if not parts or (len(parts) == 1 and len(parts[0][2]) != PAGE):
         raise ValueError(attempts[-1]["error"])
-    data, detail = _repair(parts, digest)
+    try:
+        data, detail = _repair(parts, digest)
+    except ValueError:
+        trials = 0
+        for idx, start, raw in parts:
+            if start or len(raw) != PAGE:
+                continue
+            for method, candidate in _structural_candidates(raw,page,file_id,fields):
+                trials += 1
+                if trials > 1024:
+                    raise ValueError("structural_search_limit")
+                if hashlib.sha256(candidate).hexdigest() == digest:
+                    return candidate, None, dict(method=method, inputs=[idx], trials=trials)
+        raise
     return data, None, detail
 
 
@@ -539,7 +657,7 @@ def main():
                         help="scan aligned and unaligned heap pages in a displaced page image by identity and hash")
     parser.add_argument("--export-pages", type=Path,
                         help="new directory for hash-verified, identity-checked physical pages")
-    parser.add_argument("--hashes",help="trusted JSON with file_id and pages mapping decimal page to SHA-256")
+    parser.add_argument("--hashes",help="trusted JSON with file_id and pages mapping decimal page to SHA-256; enables bounded heap structure repair")
     args = parser.parse_args()
     if not 1 <= args.file_id <= 32767 or not (args.pages or args.retry):
         parser.error("expected valid file id and pages or --retry")
@@ -570,7 +688,7 @@ def main():
                         if not isinstance(digest,str) or not re.fullmatch("[0-9a-fA-F]{64}",digest):
                             raise ValueError("missing_or_invalid_digest")
                     data, index, detail = _read_page(
-                        sources, page, digest.lower() if hashes is not None else None, attempts)
+                        sources, page, digest.lower() if hashes is not None else None, attempts, args.file_id, fields)
                     report = inspect_page(data,page,args.file_id,fields, ghosts=args.ghosts,
                                           opaque_complex=args.opaque_complex,
                                           allow_short_layout=args.allow_short_layout)
