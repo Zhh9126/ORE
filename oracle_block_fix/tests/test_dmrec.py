@@ -473,6 +473,54 @@ class DmOfflineCliTest(unittest.TestCase):
         self.assertNotEqual(0, code)
         self.assertIn("DICT=<SYSTEM.DBF>", out)
 
+    def test_typed_salvage_cli(self):
+        import json
+        from pathlib import Path
+
+        def run(spec, payload, meta=0):
+            body = bytes([meta])+payload+_trx_tail()
+            image = _mk_page([struct.pack(">H", len(body)+2)+body])
+            Path(self.data_path).write_bytes(image)
+            rc,out = self._run(["dmrecover",self.data_path,"COLS="+spec,
+                "LAYOUT=dmdul","CHARSET=utf-8","--salvage","--strict","--page-size","8192"])
+            self.assertEqual(Path(self.data_path).read_bytes(),image)
+            report = json.loads(out, parse_constant=lambda token: self.fail(token))
+            self.assertEqual(len(report["rows"]),1,report)
+            return rc,report["rows"][0]
+
+        for spec,payload,expected in [
+            ("a:int1,b:short,c:byte",struct.pack("<bhB",-128,-300,255),[-128,-300,255]),
+            ("a:decimal,b:numeric",bytes.fromhex("84c202182e833e6466"),["123.45","-1"]),
+            ("a:binary(3),b:varbinary",b"\0\xffA\x82\x80\0",[{"hex":"00ff41"},{"hex":"8000"}]),
+            ("a:varchar:gbk,b:varchar",b"\x82"+"中".encode("gbk")+b"\x83"+"文".encode(),["中","文"]),
+        ]:
+            with self.subTest(spec=spec):
+                rc,row = run(spec,payload)
+                self.assertEqual(rc,0,row)
+                self.assertEqual(row["values"],expected)
+
+        for kind,payload,error,meta in [
+            ("float8",struct.pack("<d",float("inf")),"nonfinite_float",0),
+            ("decimal",bytes.fromhex("82c1ff"),"invalid_decimal",0),
+            ("varchar",b"\x82ab","unresolved_lob",1),
+            ("varchar",b"\x89ab","broken_varlen",0),
+        ]:
+            with self.subTest(error=error):
+                # Fixed fields are stored before variable payloads.
+                data = payload+b"*" if kind=="float8" else b"*"+payload
+                rc,row = run("v:"+kind+",id:byte",data,meta)
+                self.assertEqual(rc,1,row)
+                self.assertEqual(row["values"][1],42)
+                self.assertEqual(row["decode_warnings"][0]["error"],error)
+
+        rc,row = run("a:varchar,b:varchar,c:varchar,d:int4",
+                     struct.pack("<i", -900)+b"\x81X\x90bad")
+        self.assertEqual(rc,1)
+        self.assertEqual(row["values"][0],"X")
+        self.assertEqual(row["values"][2],{"error":"unknown_boundary"})
+        self.assertEqual(row["values"][3],-900)
+        self.assertEqual(row["decode_warnings"][0]["column"],2)
+
     def test_target_salvage(self):
         import json
         from pathlib import Path
