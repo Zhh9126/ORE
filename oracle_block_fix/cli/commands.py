@@ -579,6 +579,8 @@ class CliRunner:
         pr.add_argument("--db", default="")
         pr.add_argument("--table", default="")
         pr.add_argument("--cols", default="", help="COLS=id:int4,name:varchar(50)")
+        pr.add_argument("--toast-file", default="", help="same-snapshot TOAST heap file")
+        pr.add_argument("--toast-oid", type=int, help="relation OID of --toast-file, not its relfilenode")
         pr.add_argument("--format", default="csv", help="csv|sql|json")
         pr.add_argument("--out", default="pgrecovered")
         pr.add_argument("--stream", default="",
