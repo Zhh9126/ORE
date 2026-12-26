@@ -87,5 +87,48 @@ class RecoveryScenarioPlannerTests(unittest.TestCase):
                 self.assertTrue(result["candidates"], (engine, scenario))
 
 
+class RecoveryPlannerEntryPointTests(unittest.TestCase):
+    def test_web_api_returns_plan_without_starting_recovery(self):
+        from web.api import ApiHandler
+        response = ApiHandler().handle("/api/recovery/plan", {
+            "engine": ["mysql"], "scenario": ["delete"], "binlog": ["true"],
+        })
+        self.assertTrue(response["ok"], response)
+        self.assertEqual(response["data"]["recommended_strategy"],
+                         "mysql_binlog_flashback")
+        self.assertFalse(response["data"]["execution_started"])
+        self.assertFalse(response["data"]["source_mutation"])
+
+    def test_web_api_rejects_non_boolean_evidence(self):
+        from web.api import ApiHandler
+        response = ApiHandler().handle("/api/recovery/plan", {
+            "engine": ["mysql"], "scenario": ["delete"], "binlog": ["yes"],
+        })
+        self.assertFalse(response["ok"])
+        self.assertIn("true or false", response["message"])
+
+    def test_cli_recovery_plan_command_is_registered_and_runnable(self):
+        import contextlib
+        import io
+        import json
+        from cli.commands import CliRunner
+        from core import constants as C
+
+        output = io.StringIO()
+        runner = CliRunner(argv=["recovery-plan", "mysql", "delete", "binlog=true"])
+        with contextlib.redirect_stdout(output):
+            code = runner.run()
+        self.assertEqual(code, C.EXIT_OK)
+        result = json.loads(output.getvalue())
+        self.assertEqual(result["recommended_strategy"], "mysql_binlog_flashback")
+        self.assertFalse(result["execution_started"])
+
+    def test_cli_rejects_invalid_evidence_boolean(self):
+        from cli.commands import CliRunner
+        from core import constants as C
+        runner = CliRunner(argv=["recovery-plan", "mysql", "delete", "binlog=yes"])
+        self.assertEqual(runner.run(), C.EXIT_ARG)
+
+
 if __name__ == "__main__":
     unittest.main()

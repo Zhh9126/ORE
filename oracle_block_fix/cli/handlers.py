@@ -120,6 +120,28 @@ def cmd_capabilities(args) -> int:
     return C.EXIT_OK
 
 
+def cmd_recovery_plan(args) -> int:
+    """Print an evidence-gated recovery plan; never executes a recovery path."""
+    import json
+
+    from recovery.scenario_planner import EVIDENCE_KEYS, plan_recovery
+
+    allowed = {key.upper() for key in EVIDENCE_KEYS}
+    raw = parse_kwargs(getattr(args, "evidence", []), allowed)
+    evidence = {}
+    for key, value in raw.items():
+        normalized = str(value).strip().lower()
+        if normalized not in ("true", "false"):
+            raise C.ArgError("Error: %s must be true or false" % key.lower())
+        evidence[key.lower()] = normalized == "true"
+    try:
+        result = plan_recovery(args.engine, args.scenario, evidence)
+    except (TypeError, ValueError) as exc:
+        raise C.ArgError("Error: %s" % exc)
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+    return C.EXIT_OK
+
+
 def cmd_recoveries(args) -> int:
     """Detailed recovery ledger - CLI mirror of ``POST /api/recoveries``.
 

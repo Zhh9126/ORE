@@ -25,6 +25,7 @@ class CliRunner:
         # info
         "version": H.cmd_version,
         "capabilities": H.cmd_capabilities,
+        "recovery-plan": H.cmd_recovery_plan,
         "mcp": H.cmd_mcp,
         "recoveries": H.cmd_recoveries,
         "info": H.cmd_info,
@@ -223,6 +224,12 @@ class CliRunner:
         sub.add_parser("version", help="show version")
         sub.add_parser("capabilities",
                        help="standardized capability matrix (self-check)")
+        rp = sub.add_parser("recovery-plan",
+                             help="evidence-gated database incident recovery plan")
+        rp.add_argument("engine", help="oracle|mysql|postgresql|dameng|kingbase|opengauss")
+        rp.add_argument("scenario", help="delete|update|drop_table|truncate_table|drop_database|data_corruption|datafile_loss")
+        rp.add_argument("evidence", nargs="*", metavar="KEY=BOOL",
+                        help="online/undo/binlog/wal/redo/backup/snapshot/datafile/dictionary/catalog/recyclebin=true|false")
         sp = sub.add_parser("mcp",
                             help="start the MCP server (every capability as one "
                                  "MCP tool; stdio by default)")
