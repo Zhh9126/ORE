@@ -550,6 +550,79 @@ class DmOfflineCliTest(unittest.TestCase):
             item, = report["rows"]
             self.assertEqual(item["file_offset"], 4+PS+64)
 
+    def test_mapped_donors_cli(self):
+        import hashlib, json, tempfile
+        from pathlib import Path
+        row = _mk_row((123, "中文", 8.5, "ok"))
+        good = _mk_page([row], 0)
+        mask = bytes([73])*PS
+        parity = bytes(a^b for a,b in zip(good,mask))
+        sectors = [good[i:i+512] for i in range(0,PS,512)]
+        for mode, primary, donors, parts in [
+            ("concat", good[:70], [b"xx"+good[120:],good[70:120]],
+             [[0,0,70],[2,0,50],[1,2,PS-120]]),
+            ("xor", b"", [mask,b"xxx"+parity], [[1,0,PS],[2,3,PS]]),
+            ("stripe", b"", [b"".join(sectors[::2]),b"".join(sectors[1::2])],
+             [[1,0,PS//2],[2,0,PS//2]]),
+            ("sparse", b"", [good[:150]+good[-16:]], [[1,0,150,0],[1,150,16,PS-16]]),
+            ("patch", good[:65]+b"X"*5+good[70:], [b"xx"+good[65:70]], [[1,2,5,65]]),
+            ("prefix", good[:76], [bytes(76)+good[76:]], None),
+        ]:
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                hashes, mapping = root/"hashes", root/"map"
+                hashes.write_text(json.dumps([hashlib.sha256(good).hexdigest()]))
+                args = ["dmrecover", str(root/"0"),
+                        "COLS=id:int4,name:varchar,salary:float8,note:varchar",
+                        "LAYOUT=dmdul","CHARSET=utf-8","--salvage","--page-size","8192",
+                        "--strict","--raw-rows","--page-hashes",str(hashes)]
+                for i, data in enumerate([primary]+donors):
+                    (root/str(i)).write_bytes(data)
+                    if i:
+                        args.extend(["--mirror",str(root/str(i))])
+                if parts:
+                    mapping.write_text(json.dumps({"0":dict(mode=mode,parts=parts)}))
+                    args.extend(["--page-map",str(mapping)])
+                rc, output = self._run(args)
+                self.assertEqual(rc,0,output)
+                report = json.loads(output)
+                self.assertEqual(report["page_checks"][0]["method"], mode)
+                item, = report["rows"]
+                self.assertEqual(item["raw_hex"], row.hex())
+                self.assertEqual(item["values"], [123,"中文",8.5,"ok"])
+                hashes.write_text(json.dumps(["0"*64]))
+                rc, output = self._run(args)
+                self.assertEqual(rc,1)
+                self.assertEqual(json.loads(output)["rows"],[])
+                for i, data in enumerate([primary]+donors):
+                    self.assertEqual((root/str(i)).read_bytes(),data)
+
+    def test_mapped_range_validation(self):
+        import hashlib, json, tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            hashes, mapping, src = root/"hashes", root/"map", root/"empty"
+            src.write_bytes(b"")
+            hashes.write_text(json.dumps([hashlib.sha256(bytes(PS)).hexdigest()]))
+            def run(mode, parts):
+                mapping.write_text(json.dumps({"0":dict(mode=mode,parts=parts)}))
+                return scan_file(str(src), COLS, salvage=True, page_size=PS,
+                                 page_hashes=str(hashes), page_map=str(mapping))
+            for mode, parts in [
+                ("concat", [[1,0,PS]]),
+                ("patch", [[0,0,10,0],[0,10,2,9]]),
+                ("sparse", [[0,0,10,PS-1]]),
+                ("stripe", [[0,0,512],[0,512,PS-512]]),
+                ("xor", [[0,0,PS-1],[0,0,PS]]),
+            ]:
+                with self.subTest(mode=mode), self.assertRaises(ValueError):
+                    run(mode, parts)
+            # A missing mapped byte must not become an implicit zero.
+            report = run("sparse", [[0,0,1,0]])
+            self.assertFalse(report["page_checks"][0]["verified"])
+            self.assertEqual(report["unparsed_ranges"], [[0,1]])
+
     def test_verified_pages_cli(self):
         import hashlib, json, tempfile
         from pathlib import Path
