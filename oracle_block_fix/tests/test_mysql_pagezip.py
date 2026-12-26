@@ -124,6 +124,9 @@ class ClusteredTest(unittest.TestCase):
         self.assertEqual(a["raw"], b"key1" + (101).to_bytes(6, "big") + bytes([1])*7 + b"AA")
         self.assertEqual(b["trx_id"], 102)
         self.assertEqual(b["roll_ptr"], bytes([2])*7)
+        import hashlib
+        self.assertEqual(a["sha256"], hashlib.sha256(a["raw"]).hexdigest())
+        self.assertEqual(b["sha256"], hashlib.sha256(b["raw"]).hexdigest())
         self.assertTrue(b["deleted"])
         self.assertEqual(struct.unpack_from(">h", result["page"], 147)[0], -24)
 
