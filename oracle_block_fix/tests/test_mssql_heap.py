@@ -654,3 +654,50 @@ class HeapTest(unittest.TestCase):
                     self.assertEqual([r["offset"] for r in report["rows"]],[150,100])
                     self.assertEqual(report["rows"][1]["values"][1],"数据库")
                     self.assertIsNone(report["rows"][1]["values"][-1])
+
+    def test_verified_plausible_metadata_cli(self):
+        import hashlib
+
+        good = fixture()
+        different = record("恢复行")
+        good[150:150+len(different)] = different
+        struct.pack_into("<HH", good, 28,
+                         PAGE-96-4-len(record())-len(different), 150+len(different))
+        cases = (
+            ("free_data", 30, struct.pack("<H", 200)),
+            ("free_count", 28, struct.pack("<H", 7000)),
+            ("free_space", 28, bytes(4)),
+            ("slot_transposition", PAGE-4, struct.pack("<HH", 150, 100)),
+            ("row_status_flag", 100, bytes([good[100] ^ 0x40])),
+            ("variable_storage_flag", 116, bytes([good[116] ^ 0x80])),
+            ("row_null_flag", 112, bytes([good[112] ^ 0x01])),
+        )
+        for method, offset, replacement in cases:
+            with self.subTest(method=method), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                src, manifest = root/"copy.mdf", root/"hashes.json"
+                damaged = bytearray(good)
+                damaged[offset:offset+len(replacement)] = replacement
+                image = bytes(PAGE)+damaged
+                src.write_bytes(image)
+                for verify in (True, False):
+                    digest = hashlib.sha256(good).hexdigest() if verify else "0"*64
+                    manifest.write_text(json.dumps(dict(file_id=3, pages={"1": digest})))
+                    dest = root/str(verify)
+                    run = subprocess.run([sys.executable, "-m", "mssql_heap", str(src), "1",
+                        "--file-id", "3", "--layout", "i32,nvarchar,var,raw:2,var",
+                        "--hashes", str(manifest), "--export-pages", str(dest), "--strict"],
+                        cwd=Path(__file__).resolve().parents[1], capture_output=True)
+                    self.assertEqual(src.read_bytes(), image)
+                    self.assertEqual(run.returncode, int(not verify), (run.stderr, run.stdout))
+                    report = json.loads(run.stdout)
+                    if verify:
+                        self.assertEqual(report["repair"]["method"], method)
+                        self.assertEqual((dest/"3-1.page").read_bytes(), good)
+                        self.assertEqual(report["page_sha256"], digest)
+                        self.assertEqual([r["values"] for r in report["rows"]],
+                            [[-77, "恢复行", "", "4142", None], [-77, "数据库", "", "4142", None]])
+                        self.assertFalse(any("version_tag" in row for row in report["rows"]))
+                    else:
+                        self.assertNotIn("rows", report)
+                        self.assertFalse(list(dest.iterdir()))
