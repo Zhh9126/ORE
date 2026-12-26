@@ -565,8 +565,10 @@ def reconstruct_secondary_leaf_page(raw: bytes, frame: dict, *, index_is_cluster
             end = offset + length
         if end < offset:
             raise PageZipError("Page-Zip record body has negative length")
+        record_raw = bytes(page[offset:end])
         records.append({"offset": offset, "deleted": slot["deleted"],
-                        "owned": slot["owned"], "raw": bytes(page[offset:end])})
+                        "owned": slot["owned"], "raw": record_raw,
+                        "sha256": hashlib.sha256(record_raw).hexdigest()})
         if index_is_clustered:
             records[-1]["external"] = [
                 dict(field_group=j, prefix=bytes(page[start:ptr]), ref=bytes(page[ptr:ptr+20]))
