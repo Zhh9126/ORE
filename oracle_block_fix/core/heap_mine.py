@@ -48,7 +48,7 @@ def _columns(data, off, pos, end, order, count):
                 raw=values, unknown_columns=count-len(values))
 
 
-def _chain(source, data, block, slot, off, end, order, count, files):
+def _chain(source, data, block, slot, off, end, order, count, files, short_rows=False):
     """Walk smallfile heap pieces. Only emit a supported physical prefix."""
     from core.constants import ObfIOError
 
@@ -60,6 +60,7 @@ def _chain(source, data, block, slot, off, end, order, count, files):
     file_id = block.rdba >> 22
     pieces, values, seen = [], [], set()
     split = False
+    stored_columns = None
     reason = "hop_limit"
     for hop in range(64):
         key = (block.rdba, slot)
@@ -69,6 +70,11 @@ def _chain(source, data, block, slot, off, end, order, count, files):
         seen.add(key)
         if off + 3 > end:
             reason = "short_header"
+            break
+        header = OracleBlock(data, len(data), endian)
+        checksum = header.check_checksum() if header.flg & 4 else None
+        if hop and checksum is False:
+            reason = "dependent_checksum"
             break
         flags, cc = data[off], data[off+2]
         last = bool(flags & 4)
@@ -108,10 +114,9 @@ def _chain(source, data, block, slot, off, end, order, count, files):
                 reason = "null_continuation"
                 break
             raw[0] = pending + raw[0]
-        header = OracleBlock(data, len(data), endian)
         pieces.append(dict(file_id=block.rdba >> 22, block_no=block.rdba & 0x3fffff,
                            tail_ok=header.check_tailchk(),
-                           checksum_ok=header.check_checksum() if header.flg & 4 else None,
+                           checksum_ok=checksum,
                            rdba=block.rdba, slot=slot, offset=off, end=part["end"],
                            sha256=hashlib.sha256(data).hexdigest()))
         split = bool(flags & 1) and not part["unknown_columns"]
@@ -119,6 +124,7 @@ def _chain(source, data, block, slot, off, end, order, count, files):
             pending = raw.pop()
             if pending is None:
                 split = False
+                values.extend(raw)
                 reason = "null_fragment"
                 break
         values.extend(raw)
@@ -126,7 +132,13 @@ def _chain(source, data, block, slot, off, end, order, count, files):
             reason = "damaged_columns"
             break
         if last:
-            reason = "assembled" if len(values) == count else "column_count"
+            if len(values) == count:
+                reason = "assembled"
+            elif short_rows:
+                stored_columns = len(values)
+                reason = "assembled"
+            else:
+                reason = "column_count"
             break
         pieces[-1].update(next_rdba=addr, next_slot=target)
         target_file = addr >> 22
@@ -163,6 +175,8 @@ def _chain(source, data, block, slot, off, end, order, count, files):
                unknown_columns=count-len(values), chain=pieces, chain_status=reason, migrated=migrated)
     if split:
         row["partial_column_hex"] = pending
+    if stored_columns is not None:
+        row["stored_columns"] = stored_columns
     return row
 
 
@@ -307,7 +321,7 @@ def mine(data, *, columns, order="little", scan_from=None, deleted=False, types=
         if (chain_io is not None and len(slots[off]) == 1 and data[off] in (0x20, 0x28, 0x29)
                 and block.sid and block.rdba & 0x3fffff == block_no):
             row = _chain(chain_io, data, block, slots[off][0], off, end, order, columns,
-                         chain_files or {})
+                         chain_files or {}, short_rows)
         if row is not None and len(slots[off]) > 1 and aliases:
             result["rejected_slots"].extend(slots[off])
             row["slot_candidates"] = slots[off]
@@ -412,7 +426,7 @@ class _Sources:
         self.pack = {}
         self.image = {}
         self.image_limited = False
-        self.end = max(os.fstat(f.fileno()).st_size for f in files)
+        self.end = max((os.fstat(f.fileno()).st_size for f in files if f is not None), default=0)
         self.size = size
 
     def add_fragment(self, offset, stream):
@@ -607,6 +621,9 @@ def _select_block(readers, number, size, hashes, attempts):
     base = number * size
     parts = []
     for index, reader in enumerate(readers.files):
+        if reader is None:
+            attempts.append(dict(copy=index, reason="source_unavailable"))
+            continue
         try:
             reader.seek(base)
             data = reader.read(size)
@@ -787,6 +804,8 @@ def main():
                         help="same-snapshot byte range for a mapped DBF, requires --chain-hashes")
     parser.add_argument("--chain-block-pack", action="append", default=[], metavar="RFILE=PATH",
                         help="unordered aligned blocks for a mapped DBF, requires --chain-hashes")
+    parser.add_argument("--chain-block-image", action="append", default=[], metavar="RFILE=PATH",
+                        help="carve an unaligned mapped DBF image, requires --chain-hashes")
     parser.add_argument("--object-id", type=int)
     parser.add_argument("--slot", type=int, action="append")
     parser.add_argument("--summary", action="store_true")
@@ -852,14 +871,19 @@ def main():
         if not isinstance(maps, dict):
             parser.error("expected locator SHA-256 map")
     if (args.chain_file or args.chain_hashes or args.chain_mirror or args.chain_fragment
-            or args.chain_block_pack) and not (args.chains or args.lob):
+            or args.chain_block_pack or args.chain_block_image) and not (args.chains or args.lob):
         parser.error("--chain-file requires --chains or --lob")
     types = list(map(int, args.types.split(","))) if args.types else None
     if args.lob:
         totals.update(lob_status={}, lob_gaps=0)
     failed = False
     with ExitStack() as stack:
-        f = stack.enter_context(open(args.file, "rb", buffering=0))
+        try:
+            f = stack.enter_context(open(args.file, "rb", buffering=0))
+        except FileNotFoundError as exc:
+            if hashes is None or not (args.mirror or args.fragment or args.block_pack or args.block_image):
+                parser.error(str(exc))
+            f = None
         readers = [f] + [stack.enter_context(open(p, "rb", buffering=0)) for p in args.mirror]
         readers = _Sources(readers, args.size, args.order)
         original_end = readers.end
@@ -896,9 +920,11 @@ def main():
             manifests = {}
             copies = defaultdict(list)
             packs = defaultdict(list)
+            images = defaultdict(list)
             fragments = defaultdict(list)
             for option, specs in (("hash", args.chain_hashes), ("copy", args.chain_mirror),
-                                  ("pack", args.chain_block_pack), ("fragment", args.chain_fragment)):
+                                  ("pack", args.chain_block_pack), ("fragment", args.chain_fragment),
+                                  ("image", args.chain_block_image)):
                 for spec in specs:
                     ident, _, path = spec.partition("=")
                     if option == "fragment":
@@ -912,6 +938,8 @@ def main():
                         copies[ident].append(path)
                     elif option == "pack":
                         packs[ident].append(path)
+                    elif option == "image":
+                        images[ident].append(path)
                     elif option == "fragment":
                         fragments[ident].append((int(offset), path))
                     else:
@@ -921,8 +949,8 @@ def main():
                             manifests[ident] = json.load(stream)
                         if not isinstance(manifests[ident], dict):
                             parser.error("invalid mapped file manifest")
-            if (copies.keys() | packs.keys() | fragments.keys()) - manifests.keys():
-                parser.error("mapped copies, fragments and packs require matching --chain-hashes")
+            if (copies.keys() | packs.keys() | fragments.keys() | images.keys()) - manifests.keys():
+                parser.error("mapped copies, fragments, packs and images require matching --chain-hashes")
             for ident, digest_map in manifests.items():
                 sources = [files[ident].fh] + [
                     stack.enter_context(open(path, "rb", buffering=0)) for path in copies[ident]]
@@ -932,6 +960,8 @@ def main():
                     mapped.add_fragment(offset, stack.enter_context(open(path, "rb")))
                 for path in packs[ident]:
                     mapped.index_pack(stack.enter_context(open(path, "rb")), digest_map)
+                for path in images[ident]:
+                    mapped.index_image(stack.enter_context(open(path, "rb")), digest_map)
                 if args.lob and mapped.end > original_end + 1000000*args.size:
                     parser.error("mapped fragments or packs extend LOB scan by over 1000000 blocks")
                 files[ident] = _VerifiedBlocks(mapped, digest_map, args.size, source.endian, ident, events)
