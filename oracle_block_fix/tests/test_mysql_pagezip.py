@@ -173,6 +173,17 @@ class ClusteredTest(unittest.TestCase):
         self.assertEqual(b["raw"][:4], b"new2")
         self.assertEqual(b["trx_id"], 102)
 
+    def test_rejects_nonzero_bytes_after_modification_log_terminator(self):
+        from mysqlrec.innodb import InnoDBError
+        log = b"\\x02new1XX\\0\\x01"
+        with self.assertRaisesRegex(InnoDBError, "non-zero bytes follow modification-log terminator"):
+            self.read(self.frame(modification_log=log))
+
+    def test_allows_zero_padding_after_modification_log_terminator(self):
+        result = self.read(self.frame(modification_log=b"\\x02new1XX\\0\\0\\0"))
+        self.assertEqual(result["updated_heap_numbers"], [2])
+        self.assertEqual(result["records"][0]["raw"][:4], b"new1")
+
     def test_reject_clear_or_unknown(self):
         from mysqlrec.innodb import InnoDBError
         for tag in (3, 6):
