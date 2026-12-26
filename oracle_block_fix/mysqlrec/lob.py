@@ -388,6 +388,50 @@ def _zlob_candidates(raw, number):
     yield "adler", fixed
 
 
+def _physical_candidates(images, number):
+    """Yield complete page hypotheses, with offsets in the repaired image."""
+    from itertools import permutations
+    for source, data in images.items():
+        size = len(data)
+        fixed = bytearray(size)
+        fixed[::2], fixed[1::2] = data[1::2], data[::2]
+        yield bytes(fixed), "word_swap", [source], {}
+        fixed[::2], fixed[1::2] = data[:size//2], data[size//2:]
+        yield bytes(fixed), "byte_lanes", [source], {}
+
+        # Locate a wrapped FIL_PAGE_OFFSET even if the field crosses EOF.
+        key = struct.pack(">I", number)
+        wrapped = data+data[:26]
+        pos = wrapped.find(key)
+        while 0 <= pos < size:
+            shift = (pos-4) % size
+            if shift % 512 and _page_type(wrapped[shift:shift+26]) in (
+                    PT_ZLOB_FIRST, PT_ZLOB_DATA, PT_ZLOB_FRAG):
+                yield data[shift:]+data[:shift], "byte_rotate", [source], dict(left_bytes=shift)
+            pos = wrapped.find(key, pos+1)
+
+        for width in (512, 256, 128):
+            for start in range(0, size, width):
+                if any(data[start:start+width]):
+                    yield (data[:start]+bytes(width)+data[start+width:], "zero_span",
+                           [source], dict(offset=start, length=width))
+
+    # Two complementary tears may have no equal byte at the splice.
+    for a, b in permutations(images, 2):
+        left, right = images[a], images[b]
+        for cut in range(1, len(left)):
+            if left[cut-1] != right[cut-1]:
+                yield left[:cut]+right[cut:], "torn_join", [a,b], dict(cut=cut)
+
+    for source, data in images.items():
+        fixed = bytearray(data)
+        for pos, value in enumerate(data):
+            for bit in range(8):
+                fixed[pos] = value ^ (1 << bit)
+                yield bytes(fixed), "single_bit", [source], dict(offset=pos, bit=bit)
+            fixed[pos] = value
+
+
 class _BoundedScanner:
     """Read-only scanner facade enforcing page geometry and a read budget."""
     def __init__(self, scanner, page_size: int, max_pages: int, trace=None, trusted=None):
@@ -397,6 +441,7 @@ class _BoundedScanner:
         self.page_size = page_size
         self.max_pages = max_pages
         self.read_count = 0
+        self._physical_budget = 16 << 20
 
     def page(self, page_no: int) -> bytes:
         if (not isinstance(page_no, int) or isinstance(page_no, bool)
@@ -561,6 +606,16 @@ class _BoundedScanner:
                     raise
                 continue
             if accept(raw, method, donors):
+                return raw
+        # Reserve this bounded fallback for pages with trusted digests.
+        # Share the extra hashing budget across the reader's page chain.
+        for raw, method, sources, detail in _physical_candidates(images, evidence["page"]):
+            if self._physical_budget < self.page_size:
+                evidence["physical_search_limited"] = True
+                break
+            self._physical_budget -= self.page_size
+            if accept(raw, method, sources):
+                evidence["repair"].update(detail)
                 return raw
         return None
 
