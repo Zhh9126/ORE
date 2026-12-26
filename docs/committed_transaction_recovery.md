@@ -21,3 +21,4 @@ The PostgreSQL outcome gate includes XACT COMMIT, ABORT, COMMIT PREPARED, ABORT 
 ## Remaining correctness boundary
 
 For PostgreSQL, a commit record in a selected segment proves the outcome only within the supplied WAL window; it does not prove that the window contains every WAL record from the backup/checkpoint recovery start. A full PITR run still needs a complete archive range/manifest and a matching base backup. The CLI currently validates the supplied segment(s), not a complete base-backup-to-target-time manifest. No claim of end-to-end PITR success is made by SQL generation alone.
+MySQL safety note: the committed-undo path also checks the per-row before/after presence bitmaps. `binlog_row_image=MINIMAL` or any partial row image is quarantined as a whole transaction; it is never padded with SQL NULLs and never turned into a partial-row INSERT/UPDATE. Use full row images or provide a verified full column mapping before recovery.
