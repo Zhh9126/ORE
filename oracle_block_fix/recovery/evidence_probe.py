@@ -219,6 +219,8 @@ def probe_evidence(engine: str, root: str, *, max_files: int = MAX_FILES_DEFAULT
             elif canonical == "oracle":
                 if name.endswith(".dbf") or name in ("system01.dbf", "sysaux01.dbf"):
                     evidence["datafile"] = True
+                    if "undo" in name:
+                        evidence["undo"] = True
                     artifact = {"kind": "oracle_datafile", "path": os.path.relpath(path, root), "size": size}
                 elif "arch" in name or name.endswith((".arc", ".archivelog")):
                     evidence["redo"] = True
