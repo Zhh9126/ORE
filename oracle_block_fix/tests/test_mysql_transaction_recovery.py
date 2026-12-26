@@ -150,6 +150,73 @@ class MySQLTransactionRecoveryTests(unittest.TestCase):
         self.assertEqual(result["summary"]["executable_transactions"], 0)
         self.assertEqual(result["summary"]["rejected_transactions"], 1)
 
+    def test_myflash_transaction_boundaries_cli(self):
+        import contextlib
+        import io
+        import re
+        import struct
+        import tempfile
+        import zlib
+        from pathlib import Path
+        from cli.commands import CliRunner
+        from mysqlrec.binlog import FORMAT_DESCRIPTION_EVENT, TABLE_MAP_EVENT, DELETE_ROWS_EVENT
+
+        def query(sql):
+            return QUERY_EVENT, bytes(8)+b"\x02"+bytes(4)+b"db\x00"+sql.encode("ascii")
+
+        def delete(value):
+            return DELETE_ROWS_EVENT, (table_id+b"\x02\x00\x01\x01\x00"
+                                      + struct.pack("<i", value))
+
+        def commit():
+            return XID_EVENT, struct.pack("<Q", 7)
+
+        table_id = b"\x01"+bytes(7)
+        table_map = TABLE_MAP_EVENT, table_id+b"\x02db\x00\x01t\x00\x01\x03\x00\x00"
+        fde = bytearray(102)
+        fde[:2] = b"\x04\x00"
+        fde[56] = 19
+        fde[-5] = 1
+        base = [(FORMAT_DESCRIPTION_EVENT, fde[:-4])]
+        cases = (
+            ("orphan", [table_map, delete(11), commit()],
+             [99], "lacks an explicit transaction start"),
+            ("nested", [query("BEGIN"), table_map, delete(11), query("BEGIN"),
+                        table_map, delete(22), commit()], [99, 22], "before previous transaction"),
+            ("savepoint", [query("BEGIN"), table_map, delete(11), query("SAVEPOINT s"),
+                           delete(22), query("ROLLBACK WORK TO SAVEPOINT `s`"),
+                           query("RELEASE SAVEPOINT s"), delete(33), commit()],
+             [99, 33, 11], ""),
+            ("mixed", [query("BEGIN"), table_map, delete(11),
+                       query("UPDATE t SET id=4"), delete(22), commit()],
+             [99], "statement or savepoint cannot be inverted"),
+            ("xa", [(GTID_LOG_EVENT, b"\x00"+bytes(16)+struct.pack("<Q", 1)),
+                    query("XA START 'x'"), table_map, delete(11),
+                    query("XA END 'x'"), commit()],
+             [99], "XA transaction boundary is unsupported"),
+        )
+        for mode, events, expected, quarantine in cases:
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
+                data = bytearray(b"\xfebin")
+                for code, body in [*base, *events, query("BEGIN"), table_map, delete(99), commit()]:
+                    size = 19+len(body)+4
+                    header = struct.pack("<IBIIIH", 100, code, 1, size, len(data)+size, 0)
+                    framed = header+body
+                    data.extend(framed+struct.pack("<I", zlib.crc32(framed)))
+                path = Path(tmp)/"bin.000001"
+                path.write_bytes(data)
+                output = io.StringIO()
+                with contextlib.redirect_stdout(output):
+                    rc = CliRunner(["myflash", str(path), "TABLE=t", "SCHEMA=db", "COLS=id"]).run()
+                self.assertEqual(rc, 0, output.getvalue())
+                sql = output.getvalue()
+                self.assertEqual([int(v) for v in re.findall(r"VALUES \((\d+)\);", sql)],
+                                 expected, sql)
+                if quarantine:
+                    self.assertIn(quarantine, sql)
+                else:
+                    self.assertNotIn("QUARANTINED", sql)
+                self.assertEqual(path.read_bytes(), data)
 
     def test_recover_any_uses_committed_undo_gate_with_window(self):
         import tempfile
