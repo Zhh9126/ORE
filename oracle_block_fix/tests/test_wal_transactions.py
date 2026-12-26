@@ -38,6 +38,7 @@ class WalTransactionOutcomeTests(unittest.TestCase):
         commit = self.record(22, XACT_RMGR_ID, XLOG_XACT_COMMIT)
         outcomes = transaction_outcomes([heap, commit])
         self.assertEqual(outcomes["committed_xids"], [22])
+        self.assertEqual(outcomes["unresolved_xids"], [21])
 
     def test_assigned_subtransaction_inherits_top_level_commit(self):
         import struct
