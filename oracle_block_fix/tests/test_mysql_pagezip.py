@@ -594,6 +594,98 @@ class ClusteredTest(unittest.TestCase):
                     self.assertEqual(next(dest.glob("*.bin")).read_bytes(),b"ABonemiddleend")
                     self.assertEqual(stats["verified_lob_pages"],2)
 
+    def test_zlob_link_repairs_cli(self):
+        import contextlib
+        import hashlib
+        import io
+        import json
+        import tempfile
+        from pathlib import Path
+
+        from cli.commands import CliRunner
+        from mysqlrec.lob import PT_ZLOB_DATA, PT_ZLOB_FRAG
+        from test_mysql_lob_checked import CheckedLobReaderTests
+
+        scenarios = (
+            ("first_locator", 5, ((4, b"\x99"*4), (24, b"\x00\x00"),
+                                  (34, b"\x99"*4), (40, b"\x99"*4))),
+            ("first_payload_length", 5, ((54, b"\x00"*4),)),
+            ("data_payload_length", 6, ((39, b"\x00"*4),)),
+            ("data_end_link", 6, ((12, b"\x00"*4),)),
+            ("fragment_suffix_extent", 8, ((204, b"\x00"*2),)),
+        )
+        for method, target, overwrites in scenarios:
+            for verified in (False, True):
+                with self.subTest(method=method, verified=verified), tempfile.TemporaryDirectory() as tmp:
+                    root, _ = CheckedLobReaderTests().indexed()
+                    root = root[:1024]
+                    struct.pack_into(">I", root, 34, 0)
+                    packed = zlib.compress(b"sample")
+                    pages = [bytes(1024)]*5 + [root, bytes(1024)]
+                    if target != 5:
+                        root[900:900+len(packed)] = bytes(len(packed))
+                        struct.pack_into(">I", root, 54, 0)
+                        struct.pack_into(">I", root, 184, 6)
+                        data = bytearray(1024)
+                        pages[6] = data
+                        data[25] = PT_ZLOB_DATA
+                        split = 5 if target == 8 else len(packed)
+                        for offset, value in ((4, 6), (12, 8 if target == 8 else 0xffffffff),
+                                              (39, split)):
+                            struct.pack_into(">I", data, offset, value)
+                        data[49:49+split] = packed[:split]
+                    leaf = bytearray(self.frame(
+                        slots=(127,), records=1, heap_top=166, descriptor=bytes([9, 27, 127, 1]),
+                        stream=bytes([22, 192])+b"key1AB"))
+                    leaf[-35:-15] = struct.pack(">IIIQ", 0, 5, 1, 6)
+                    pages.append(leaf)
+                    lob_pages = [5] if target == 5 else [5, 6]
+                    if target == 8:
+                        struct.pack_into(">H", root, 188, 0)
+                        frag = bytearray(1024)
+                        frag[25] = PT_ZLOB_FRAG
+                        struct.pack_into(">I", frag, 4, 8)
+                        struct.pack_into(">HH", frag, 1012, 200, 1)
+                        struct.pack_into(">HH", frag, 204, 8+len(packed)-split, 0)
+                        frag[208:208+len(packed)-split] = packed[split:]
+                        pages.append(frag)
+                        lob_pages.append(8)
+                    manifest = dict(
+                        page_size=1024, space_id=0, index_id=1234,
+                        pages=[dict(page=7, records=1, sha256=hashlib.sha256(leaf).hexdigest())],
+                        lob_pages=[dict(page=n, sha256=hashlib.sha256(pages[n]).hexdigest())
+                                   for n in lob_pages],
+                    )
+                    if not verified:
+                        for entry in manifest["lob_pages"]:
+                            if entry["page"] == target:
+                                entry["sha256"] = "0"*64
+                    for offset, replacement in overwrites:
+                        pages[target][offset:offset+len(replacement)] = replacement
+                    src, mf, dest = (Path(tmp)/name for name in ("db.ibd", "mf.json", "out"))
+                    image = b"".join(pages)
+                    src.write_bytes(image)
+                    mf.write_text(json.dumps(manifest))
+                    output = io.StringIO()
+                    with contextlib.redirect_stdout(output):
+                        rc = CliRunner(["mysql-recover", "recover", str(src), "PAGEZIP=1",
+                            "PAGESIZE=1024", "INDEX_ID=1234", "SPACE_ID=0", "BLOB=1",
+                            "COLS=id:int4!,v:blob!", "LEAF_MANIFEST="+str(mf),
+                            "LOB_DIR="+str(dest)]).run()
+                    self.assertEqual(src.read_bytes(), image)
+                    row, stats = map(json.loads, output.getvalue().splitlines())
+                    files = list(dest.glob("*.bin"))
+                    if verified:
+                        self.assertEqual(rc, 0, row)
+                        page = next(p for p in row["lobs"][0]["pages"] if p["page"] == target)
+                        self.assertEqual(page["repair"]["method"], method)
+                        self.assertEqual(stats["verified_lob_pages"], len(lob_pages))
+                        self.assertEqual([path.read_bytes() for path in files], [b"ABsample"])
+                    else:
+                        self.assertNotEqual(rc, 0)
+                        self.assertNotIn("values", row)
+                        self.assertEqual(files, [])
+
     def test_zlob_export(self):
         import contextlib, io, json, tempfile
         from pathlib import Path
