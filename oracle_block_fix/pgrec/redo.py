@@ -375,7 +375,8 @@ def sql_literal(v: Any) -> str:
 
 
 def write_sql_redo(path: str, ops: List[Dict[str, Any]],
-                   dbname: str = "", tables: Optional[Dict] = None) -> int:
+                   dbname: str = "", tables: Optional[Dict] = None, *,
+                   exclusive: bool = False) -> int:
     """Write one atomic SQL transaction per XID, even when WAL records interleave."""
     from collections import OrderedDict
     grouped = OrderedDict()
@@ -383,7 +384,7 @@ def write_sql_redo(path: str, ops: List[Dict[str, Any]],
         xid = op.get("xid")
         grouped.setdefault(xid, []).append(op)
     specs = tables or {}
-    with open(path, "w", encoding="utf-8") as fh:
+    with open(path, "x" if exclusive else "w", encoding="utf-8") as fh:
         if dbname:
             fh.write("\\connect %s\n" % dbname)
         n = 0
