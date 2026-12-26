@@ -229,7 +229,10 @@ class ClusteredTest(unittest.TestCase):
             if space:
                 self.assertIn("error", field)
             else:
+                import hashlib
                 self.assertEqual(field["value"], b"CDhello")
+                self.assertEqual(field["length"], 7)
+                self.assertEqual(field["sha256"], hashlib.sha256(b"CDhello").hexdigest())
 
     def test_log_variable_layout(self):
         params = dict(slots=(126,), records=1, heap_top=142,
