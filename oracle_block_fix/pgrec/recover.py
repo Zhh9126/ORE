@@ -493,32 +493,80 @@ def _sql_literal(v: Any) -> str:
     return str(v)
 
 
+def _metadata_names(names, fields):
+    used = set(names)
+    result = []
+    for field in fields:
+        while field in used:
+            field = "_" + field
+        used.add(field)
+        result.append(field)
+    return result
+
+
 def write_csv(path: str, columns: List, rows: List[Dict[str, Any]],
               null: str = "", *, exclusive=False) -> None:
+    names = [c.name for c in columns]
+    meta = _metadata_names(names, ("_page", "_state", "_segment", "_offset", "_null_columns"))
     with open(path, "x" if exclusive else "w", newline="", encoding="utf-8") as fh:
         w = csv.writer(fh)
-        w.writerow([c.name for c in columns] + ["_page", "_state", "_segment", "_offset"])
+        w.writerow(names + meta)
         for r in rows:
-            w.writerow(["" if v is None else
+            w.writerow([null if v is None else
                         (v if not isinstance(v, (dict, list)) else
                          json.dumps(v, ensure_ascii=False))
-                        for v in r["values"]] + [r["page"], r["state"], r.get("segment", 0), r.get("offset")])
+                        for v in r["values"]] + [r["page"], r["state"], r.get("segment", 0), r.get("offset"),
+                            json.dumps([i for i, v in enumerate(r["values"], 1) if v is None])])
 
 
 def write_sql(path: str, table: Table, columns: List,
-              rows: List[Dict[str, Any]], *, exclusive=False) -> None:
+              rows: List[Dict[str, Any]], *, exclusive=False, review=None) -> None:
+    import math
+    import re
+
+    def identifier(name):
+        if not name or "\x00" in name:
+            raise ValueError("invalid SQL identifier")
+        return '"' + name.replace('"', '""') + '"'
+
+    def literal(value, col):
+        if value is None:
+            return "NULL"
+        if T.semantic_oid(col.typid) == T.T_BYTEA:
+            if not isinstance(value, str) or not re.fullmatch(r"\\x(?:[0-9a-fA-F]{2})*", value):
+                raise ValueError("invalid binary value")
+            return "decode('%s', 'hex')" % value[2:]
+        if isinstance(value, str) and "\x00" not in value:
+            return "E'" + value.replace("\\", "\\\\").replace("'", "''") + "'"
+        if isinstance(value, (bool, int)) or (isinstance(value, float) and math.isfinite(value)):
+            return str(value)
+        raise ValueError("unrepresentable SQL value")
+
+    active = [c for c in columns if not c.dropped]
+    names = ", ".join(identifier(c.name) for c in active)
+    target = ".".join(identifier(part) for part in (table.schema, table.name)) if hasattr(table, "schema") else identifier(table.qname)
     with open(path, "x" if exclusive else "w", encoding="utf-8") as fh:
         for r in rows:
-            vals = ", ".join(_sql_literal(v) for v in r["values"])
-            fh.write("INSERT INTO %s VALUES (%s);\n" % (table.qname, vals))
+            try:
+                if r["state"] != "live":
+                    raise ValueError("historical row")
+                if len(r["values"]) != len(active):
+                    raise ValueError("row width mismatch")
+                vals = ", ".join(literal(v, c) for v, c in zip(r["values"], active))
+            except ValueError as exc:
+                if review is not None:
+                    review[str(exc)] = review.get(str(exc), 0) + 1
+                fh.write("-- %s: %s\n" % (exc, json.dumps(r, ensure_ascii=True, default=str)))
+                continue
+            fh.write("INSERT INTO %s (%s) VALUES (%s);\n" % (target, names, vals))
 
 
 def write_json(path: str, columns: List, rows: List[Dict[str, Any]], *, exclusive=False) -> None:
     names = [c.name for c in columns]
+    meta = _metadata_names(names, ("_page", "_state", "_segment", "_offset"))
     with open(path, "x" if exclusive else "w", encoding="utf-8") as fh:
         json.dump([dict(zip(names, r["values"]),
-                        **{"_page": r["page"], "_state": r["state"],
-                           "_segment": r.get("segment", 0), "_offset": r.get("offset")})
+                        **dict(zip(meta, (r["page"], r["state"], r.get("segment", 0), r.get("offset")))))
                    for r in rows], fh, ensure_ascii=False, indent=1,
                   default=str)
 

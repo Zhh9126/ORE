@@ -3412,6 +3412,9 @@ def cmd_pgrecover(args) -> int:
     if not columns:
         print("Error: need COLS= or --pgdata with --table")
         return C.EXIT_ARG
+    if len({c.name for c in columns}) != len(columns):
+        print("Error: duplicate recovery column names")
+        return C.EXIT_ARG
     path = getattr(args, "file", "")
     if not path and tab is not None:
         path = tab.file(pgdata, dboid) or ""
@@ -3523,17 +3526,17 @@ def cmd_pgrecover(args) -> int:
     if res["bad_pages"]:
         print("bad_pages=%d" % res["bad_pages"])
     rows = res["rows"]
-    from core.audit import record as _ar
-    _ar(action="pgrecover", source="cli", user=_cli_user(), target=path,
-        ok=not incomplete, detail={"db": dboid or None, "table": table or None,
-                         "pgdata": pgdata or None,
-                         "live": res["live"], "dead": res["dead"],
-                         "residual": res["residual"],
-                         "rows_total": len(rows)})
     if fmt == "sql":
-        qname = tab.qname if tab else "recovered_table"
-        fake = type("T", (), {"qname": qname})()
-        write_sql(out, fake, columns, rows, exclusive=True)
+        target = tab or type("T", (), {"qname": "recovered_table"})()
+        review = {}
+        try:
+            write_sql(out, target, columns, rows, exclusive=True, review=review)
+        except (OSError, ValueError) as exc:
+            print("Error: cannot create recovery SQL: %s" % exc)
+            return C.EXIT_IO
+        if review:
+            print("SQL review only: %s" % review)
+            incomplete = True
         print("written: %s" % out)
     elif fmt == "json":
         write_json(out, columns, rows, exclusive=True)
@@ -3541,6 +3544,13 @@ def cmd_pgrecover(args) -> int:
     else:
         write_csv(out, columns, rows, exclusive=True)
         print("written: %s" % out)
+    from core.audit import record as _ar
+    _ar(action="pgrecover", source="cli", user=_cli_user(), target=path,
+        ok=not incomplete, detail={"db": dboid or None, "table": table or None,
+                         "pgdata": pgdata or None,
+                         "live": res["live"], "dead": res["dead"],
+                         "residual": res["residual"],
+                         "rows_total": len(rows)})
     return C.EXIT_IO if incomplete else C.EXIT_OK
 
 
