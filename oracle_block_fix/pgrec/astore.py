@@ -48,23 +48,43 @@ def _page_repairs(raw):
             for end in range(HEADER, upper+1, 4):
                 if end != lower:
                     yield "directory_end", patch(12, "H", end), {"slots": (end-HEADER)//4}
-    if lower % 4 or not HEADER <= lower <= BLOCKSZ:
-        yield from directory_ends()
-        return
 
-    def tuple_header(pos, length):
-        if not lower <= pos <= BLOCKSZ-length or pos % 8 or length < 24:
+    def tuple_header(pos, length, floor):
+        if not floor <= pos <= BLOCKSZ-length or pos % 8 or length < 24:
             return False
         tup = HeapTuple(raw[pos:pos+length])
         bitmap = (tup.natts+7)//8 if tup.infomask & HEAP_HASNULL else 0
         return bool(tup.natts and 23+bitmap <= tup.hoff <= length and not tup.hoff % 8)
 
+    if lower % 4 or not HEADER <= lower <= BLOCKSZ:
+        if not HEADER <= upper <= BLOCKSZ:
+            # Both bounds are missing. Test directory prefixes that point
+            # to valid tuples and derive the start of the tuple region.
+            first = BLOCKSZ
+            for end in range(HEADER+4, BLOCKSZ+1, 4):
+                if end > first:
+                    break
+                word, = struct.unpack_from("<I", raw, end-4)
+                pos, flag, length = word & 32767, (word >> 15) & 3, word >> 17
+                if flag in (LP_NORMAL, LP_DEAD) and length:
+                    if not tuple_header(pos, length, end):
+                        break
+                    first = min(first, pos)
+                elif word and not (flag == LP_REDIRECT and not length and pos):
+                    break
+                if first < BLOCKSZ:
+                    yield ("directory_bounds", patch(12, "HH", end, first),
+                           {"slots": (end-HEADER)//4})
+        yield from directory_ends()
+        return
+
     placed = set()
     damaged = []
-    for index, (word,) in enumerate(struct.iter_unpack("<I", raw[HEADER:lower])):
+    slots = [word for (word,) in struct.iter_unpack("<I", raw[HEADER:lower])]
+    for index, word in enumerate(slots):
         pos, flag, length = word & 32767, (word >> 15) & 3, word >> 17
         if flag in (LP_NORMAL, LP_DEAD) and length >= 24:
-            if tuple_header(pos, length):
+            if tuple_header(pos, length, lower):
                 placed.add(pos)
             else:
                 damaged.append((index, word, length))
@@ -73,9 +93,36 @@ def _page_repairs(raw):
     if len(damaged) == 1 and lower <= upper <= BLOCKSZ:
         index, word, length = damaged[0]
         for pos in range((upper+7) & ~7, BLOCKSZ-length+1, 8):
-            if pos not in placed and tuple_header(pos, length):
+            if pos not in placed and tuple_header(pos, length, lower):
                 yield ("slot_offset", patch(HEADER+4*index, "I", (word & ~32767) | pos),
                        {"slot": index+1, "offset": pos})
+
+    for index, word in enumerate(slots):
+        pos, flag, length = word & 32767, (word >> 15) & 3, word >> 17
+        where = HEADER+4*index
+        detail = {"slot": index+1}
+        if flag == LP_REDIRECT and not length and not 1 <= pos <= len(slots):
+            for target, target_word in enumerate(slots, 1):
+                if target != index+1 and target_word:
+                    yield "redirect_target", patch(where, "I", (word & ~32767) | target), detail
+        if not lower <= pos <= BLOCKSZ-24 or pos % 8:
+            continue
+        if flag == 0 and tuple_header(pos, length, lower):
+            for state in (LP_NORMAL, LP_DEAD):
+                yield "slot_state", patch(where, "I", word | (state<<15)), detail
+        if flag not in (LP_NORMAL, LP_DEAD):
+            continue
+        if length < 24 or pos+length > BLOCKSZ:
+            stop = min((n for n in placed if n > pos), default=BLOCKSZ)
+            if tuple_header(pos, stop-pos, lower):
+                for size in range(raw[pos+22], stop-pos+1):
+                    yield "slot_length", patch(where, "I", (word & 0x1ffff) | (size<<17)), detail
+        elif not tuple_header(pos, length, lower):
+            tup = HeapTuple(raw[pos:pos+length])
+            if tup.natts:
+                bitmap = (tup.natts+7)//8 if tup.infomask & HEAP_HASNULL else 0
+                for header_size in range((23+bitmap+7) & ~7, min(130, length)+1, 8):
+                    yield "tuple_header_size", patch(pos+22, "B", header_size), detail
     yield from directory_ends()
 
 
