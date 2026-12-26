@@ -480,7 +480,8 @@ class LobResolver:
         active, cache = set(), {}
         trace = []
         visits = 0
-        # Only substitute an unambiguous content-addressed leaf. Its decoded
+        alias_trials = 64
+        # A matching catalog digest nominates physical copies. Their decoded
         # bytes must still pass both the edge and whole-object checks.
         by_hash = {}
         for name, leaf in nodes.items():
@@ -699,8 +700,63 @@ class LobResolver:
             limited = True
             return None
 
+        def load_leaf(key, node, bound, *, recover=True):
+            if not valid_digest(node["sha256"]):
+                raise ValueError("invalid chunk digest")
+            declared = node.get("length", bound)
+            if "length" in node and (type(declared) is not int or not 0 < declared <= size):
+                raise ValueError("invalid chunk length")
+            if key not in cache and "zero" in node:
+                if (node["zero"] is not True or not declared
+                        or set(node) - {"zero", "length", "sha256"}):
+                    raise ValueError("invalid zero extent")
+                payload = bytes(declared)
+                if hashlib.sha256(payload).hexdigest() != node["sha256"]:
+                    raise ValueError("zero extent digest mismatch")
+                cache[key] = payload, dict(zero=True, sha256=node["sha256"], tail_ok=True)
+            if key not in cache:
+                replicas = node.get("replicas", [])
+                if not isinstance(replicas, list) or len(replicas) > 8:
+                    raise ValueError("invalid replica list")
+                failures = []
+                for copy, replica in enumerate([node["blocks"], *replicas]):
+                    try:
+                        encoding = node
+                        blocks = replica
+                        if copy and isinstance(replica, dict):
+                            if (set(replica) - {"codec", "blocks", "dictionary_hex", "members",
+                                                "decoded_offset", "decoded_length", "packed_overlap"}
+                                    or "codec" not in replica or "blocks" not in replica):
+                                raise ValueError("invalid replica encoding")
+                            encoding = dict(replica, sha256=node["sha256"])
+                            blocks = replica["blocks"]
+                        payload, sources = decode(encoding, blocks, declared or size-len(output))
+                    except (ValueError, OSError, ObfIOError, zlib.error) as exc:
+                        failures.append(str(exc))
+                        continue
+                    if declared and len(payload) != declared:
+                        raise ValueError("chunk length conflict")
+                    cache[key] = payload, dict(sources=sources, selected_copy=copy,
+                                               tail_ok=all(s["tail_ok"] for s in sources),
+                                               sha256=node["sha256"], failures=failures)
+                    break
+                else:
+                    if not declared:
+                        raise ValueError(failures[0])
+                    match = mine(declared, node["sha256"]) if recover else None
+                    if match:
+                        match[1]["failures"] = failures
+                        cache[key] = match
+                    else:
+                        gap = dict(gap=failures[0], failures=failures)
+                        if not recover:
+                            return None, gap, declared
+                        cache[key] = None, gap
+            payload, detail = cache[key]
+            return payload, detail, declared
+
         def visit(key, bound=None):
-            nonlocal visits
+            nonlocal visits, alias_trials, limited
             visits += 1
             if (not isinstance(key, str) or key in active or visits > 4096
                     or len(active) >= 32 or key not in nodes):
@@ -740,14 +796,20 @@ class LobResolver:
                                  for c in children)
                 if positioned:
                     children = sorted(children, key=lambda c: c["offset"])
-                for child in children:
+                end = base + bound if bound is not None else size if key == spec["root"] else None
+                for index, child in enumerate(children):
                     if positioned and len(output) < child["offset"] <= size:
                         hole = child["offset"] - len(output)
                         trace.append(dict(node=key, offset=len(output), length=hole,
                                           gap="unmapped_index_range"))
                         output.extend(bytes(hole))
                     if not isinstance(child, dict):
-                        visit(child)
+                        # The final sequential child has a known span when
+                        # its enclosing index range ends at a known offset.
+                        trailing_span = None
+                        if index == len(children)-1 and end is not None and end > len(output):
+                            trailing_span = end-len(output)
+                        visit(child, trailing_span)
                         continue
                     # A bounded edge can describe an unavailable subtree.
                     target = child.get("node")
@@ -759,9 +821,26 @@ class LobResolver:
                             or child.get("offset", begin) != begin):
                         raise ValueError("invalid subtree extent")
                     if target not in nodes and valid_digest(child.get("sha256")):
-                        matches = by_hash.get(child["sha256"], [])
-                        if len(matches) == 1 and nodes[matches[0]].get("length", span) == span:
-                            target = matches[0]
+                        # Duplicate catalog entries can describe different
+                        # physical copies of the same authenticated bytes.
+                        for alias in by_hash.get(child["sha256"], []):
+                            visits += 1
+                            if visits > 4096:
+                                raise ValueError("index traversal limit")
+                            if nodes[alias].get("length", span) != span:
+                                continue
+                            if alias not in cache:
+                                if not alias_trials:
+                                    limited = True
+                                    continue
+                                alias_trials -= 1
+                            try:
+                                data, _, _ = load_leaf(alias, nodes[alias], span, recover=False)
+                            except (KeyError, TypeError, ValueError):
+                                continue
+                            if data is not None and len(data) == span:
+                                target = alias
+                                break
                     if target not in nodes:
                         visits += 1
                         if visits > 4096:
@@ -797,45 +876,13 @@ class LobResolver:
                                 raise ValueError("subtree digest mismatch")
                 # Only explicitly positioned children establish a sparse
                 # range. Sequential short lists remain ambiguous.
-                end = base + bound if bound is not None else size if key == spec["root"] else None
                 if positioned and end is not None and len(output) < end:
                     trace.append(dict(node=key, offset=len(output), length=end-len(output),
                                       gap="unmapped_index_range"))
                     output.extend(bytes(end-len(output)))
                 active.remove(key)
                 return
-            if not valid_digest(node["sha256"]):
-                raise ValueError("invalid chunk digest")
-            declared = node.get("length", bound)
-            if "length" in node and (type(declared) is not int or not 0 < declared <= size):
-                raise ValueError("invalid chunk length")
-            if key not in cache:
-                replicas = node.get("replicas", [])
-                if not isinstance(replicas, list) or len(replicas) > 8:
-                    raise ValueError("invalid replica list")
-                failures = []
-                for copy, blocks in enumerate([node["blocks"], *replicas]):
-                    try:
-                        payload, sources = decode(node, blocks, declared or size-len(output))
-                    except (ValueError, OSError, ObfIOError, zlib.error) as exc:
-                        failures.append(str(exc))
-                        continue
-                    if declared and len(payload) != declared:
-                        raise ValueError("chunk length conflict")
-                    cache[key] = payload, dict(sources=sources, selected_copy=copy,
-                                               tail_ok=all(s["tail_ok"] for s in sources),
-                                               sha256=node["sha256"], failures=failures)
-                    break
-                else:
-                    if not declared:
-                        raise ValueError(failures[0])
-                    match = mine(declared, node["sha256"])
-                    if match:
-                        match[1]["failures"] = failures
-                        cache[key] = match
-                    else:
-                        cache[key] = None, dict(gap=failures[0], failures=failures)
-            payload, detail = cache[key]
+            payload, detail, declared = load_leaf(key, node, bound)
             if payload is None and not declared:
                 raise ValueError("unknown missing chunk size")
             if declared and payload is not None and len(payload) != declared:
@@ -883,6 +930,9 @@ class LobResolver:
             if not all(isinstance(b, dict) for b in blocks):
                 raise ValueError("invalid extent")
             positioned = any("packed_offset" in b for b in blocks)
+            allow_overlap = node.get("packed_overlap", False)
+            if type(allow_overlap) is not bool or (allow_overlap and not positioned):
+                raise ValueError("packed overlap requires explicit offsets")
             if positioned:
                 if any(type(b.get("packed_offset")) is not int for b in blocks):
                     raise ValueError("incomplete packed offsets")
@@ -912,9 +962,15 @@ class LobResolver:
                 packed = bytearray()
                 sources = []
                 for item, (data, source) in zip(blocks, selection):
-                    if positioned and item["packed_offset"] != len(packed):
-                        error = "packed extent gap or overlap"
-                        break
+                    if positioned:
+                        offset = item["packed_offset"]
+                        overlap = min(len(packed)-offset, len(data))
+                        if (offset < 0 or overlap < 0 or
+                                (overlap and (not allow_overlap or
+                                 packed[offset:offset+overlap] != data[:overlap]))):
+                            error = "packed extent gap or conflicting overlap"
+                            break
+                        data = data[overlap:]
                     sources.append(source)
                     packed.extend(data)
                 else:
