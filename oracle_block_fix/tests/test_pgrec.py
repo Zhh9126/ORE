@@ -533,6 +533,29 @@ class StreamStopTest(unittest.TestCase):
         texts = struct.pack("<iiI4i", 2, 40, 25, 2, 2, 0, 1)
         texts += bytes([13])+bytes(7)+element(b"NULL")+element(b"")+element(b"a,b")
         for kind, data, want in [
+            ("timetz[]", var(struct.pack("<iiIiiB7xqi4xqi4x",1,32,1266,3,0,5,0,0,1,-3600)),
+             "[0:2]={00:00:00+00:00,NULL,00:00:00.000001+01:00}"),
+            ("timestamp[]", array(1114,struct.pack("<q",-63082281600000000),1),
+             '{"0001-01-01 00:00:00"}'),
+            ("time[]", array(1083,struct.pack("<qq",1234567,86400000000)),
+             "{00:00:01.234567,24:00:00}"),
+            ("timetz[]", array(1266,struct.pack("<qi4xqi4x",0,-19800,1234567,12630)),
+             "{00:00:00+05:30,00:00:01.234567-03:30:30}"),
+            ("timestamp[]", array(1114,struct.pack("<qq",-1,0)),
+             '{"1999-12-31 23:59:59.999999","2000-01-01 00:00:00"}'),
+            ("timestamptz[]", array(1184,struct.pack("<qq",1,2**63-1)),
+             '{"2000-01-01 00:00:00.000001+00","infinity"}'),
+            ("macaddr[]", array(829,bytes.fromhex("001122334455aabbccddeeff")),
+             "{00:11:22:33:44:55,aa:bb:cc:dd:ee:ff}"),
+            ("macaddr8[]", array(774,bytes(range(8)),1), "{00:01:02:03:04:05:06:07}"),
+            ("pg_lsn[]", array(3220,struct.pack("<QQ",0,0x12345678000000ab)), "{0/0,12345678/AB}"),
+            ("xid[]", array(28,struct.pack("<II",1,2**32-1)), "{1,4294967295}"),
+            ("cid[]", array(29,struct.pack("<II",0,2**31)), "{0,2147483648}"),
+            ("time[]", array(1083,bytes(112),14), "{"+",".join(["00:00:00"]*14)+"}"),
+            ("time[]", array(1083,struct.pack("<q",-1),1), None),
+            ("timetz[]", array(1266,struct.pack("<qi4x",0,57600),1), None),
+            ("timestamp[]", array(1114,struct.pack("<q",2**63-2),1), None),
+            ("xid[]", array(29,bytes(8)), None),
             ("text[]", var(texts), '[0:1][1:2]={{"NULL",NULL},{"","a,b"}}'),
             ("varchar[]", array(1043, element("恢复".encode())+element(b'a"b\\c')),
              r'{"恢复","a\"b\\c"}'),
@@ -644,7 +667,7 @@ class StreamStopTest(unittest.TestCase):
                 align = 1 if kind.startswith(("bit","varbit","cidr","inet","numeric")) else (
                     8 if kind in ("point","line","lseg","box","circle","pg_lsn") else 4)
                 if kind.endswith("[]"):
-                    align = 1 if data[0] & 1 else (8 if kind in ("int8[]","float8[]","point[]","line[]","lseg[]","box[]","circle[]","interval[]") else 4)
+                    align = 1 if data[0] & 1 else (8 if kind in ("time[]","timetz[]","timestamp[]","timestamptz[]","pg_lsn[]","int8[]","float8[]","point[]","line[]","lseg[]","box[]","circle[]","interval[]") else 4)
                 if kind in ("path","polygon"):
                     align = 1 if data[0] & 1 else 8
                 body = bytes([1])+bytes(align-1)+data
