@@ -547,6 +547,7 @@ class BinlogEvent:
         self.rows: List[Tuple[Optional[List[Any]], Optional[List[Any]]]] = []
         # XID_EVENT
         self.xid: Optional[int] = None
+        self.gtid: Optional[str] = None
 
     @property
     def when(self) -> str:
@@ -708,6 +709,12 @@ class BinlogReader:
             self._decode_rows(ev, body)
         elif code == XID_EVENT:
             ev.xid = struct.unpack_from("<Q", body, 0)[0]
+        elif code in (GTID_LOG_EVENT, ANONYMOUS_GTID_LOG_EVENT):
+            # GTID event: commit flag, SID (16 bytes), GNO (8 bytes).
+            if len(body) >= 25 and code == GTID_LOG_EVENT:
+                sid = body[1:17].hex()
+                gno = struct.unpack_from("<Q", body, 17)[0]
+                ev.gtid = "%s:%d" % (sid, gno)
 
     def _decode_query(self, ev: BinlogEvent, body: bytes) -> None:
         # post-header: slave_proxy_id(4) exec_time(4) schema_len(1)
