@@ -10,6 +10,53 @@ SIZE = fixtures.SIZE
 
 
 class ArchiveTests(unittest.TestCase):
+    def test_extended_archives(self):
+        import bz2, json, lzma, subprocess, sys, zlib
+        codecs = {
+            ".zlib": zlib.compress,
+            ".deflate": lambda b: zlib.compress(b)[2:-4],
+            ".lzma": lambda b: lzma.compress(b, format=lzma.FORMAT_ALONE),
+            ".partial.bz2": bz2.compress,
+            ".partial.xz": lzma.compress,
+        }
+        try:
+            import zstandard
+        except ImportError:
+            pass
+        else:
+            codecs[".zst"] = zstandard.ZstdCompressor().compress
+        first, second = self.hashes
+        raw = (self.secondary/first).read_bytes()
+        (self.secondary/first).unlink()
+        spec = self.primary/"extended.json"
+        for suffix, encode in codecs.items():
+            with self.subTest(suffix=suffix), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                path = root/(first+suffix)
+                args = dict(start=0, stop=2*SIZE, segment_size=SIZE,
+                            timeline=1, system_id=42, hashes=self.hashes)
+                if suffix.startswith(".partial"):
+                    args["page_hashes"] = {first:[hashlib.sha256(raw[i:i+8192]).hexdigest()
+                                                  for i in range(0,SIZE,8192)]}
+                    payload = encode(raw[:12345])+encode(raw[12345:])
+                else:
+                    payload = encode(raw)
+                path.write_bytes(payload)
+                spec.write_text(json.dumps(args))
+                out = root/"out"
+                run = subprocess.run([sys.executable,"-m","pgrec.wal_archive",str(spec),
+                    str(root),str(self.secondary),"--recover-dir",str(out)],
+                    cwd=Path(__file__).resolve().parents[1], capture_output=True)
+                self.assertEqual(run.returncode,0,run.stderr)
+                self.assertEqual(json.loads(run.stdout)["records"],2)
+                self.assertEqual((out/first).read_bytes(),raw)
+                self.assertEqual((out/second).read_bytes(),(self.secondary/second).read_bytes())
+                self.assertEqual(path.read_bytes(),payload)
+                from pgrec.wal_archive import check_copy
+                for bad in (payload[:-1],payload+b"garbage"):
+                    path.write_bytes(bad)
+                    self.assertNotEqual(check_copy(path,SIZE,self.hashes[first]),"match")
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
