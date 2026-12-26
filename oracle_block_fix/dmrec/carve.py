@@ -328,7 +328,7 @@ def scan_file(path: str, cols: List[dict],
 
     base = 0 if base_offset is None else base_offset
     if not salvage and (base or pages is not None or logical_page is not None
-                        or segment is not None or deleted_only or raw_rows):
+                        or raw_rows):
         raise ValueError("selection requires salvage")
     if segment is not None and not 0 <= segment <= 0xffffffff:
         raise ValueError("invalid storage id")
@@ -387,7 +387,6 @@ def scan_file(path: str, cols: List[dict],
             raise ValueError("not a DM data file (no valid pages found): %s"
                              % path)
         rows: List[dict] = []
-        bad_rowid_fixed = 0
         pages_hit = 0
         total, tail = divmod(len(data)-base, ps)
         if hashes is not None:
@@ -489,20 +488,9 @@ def scan_file(path: str, cols: List[dict],
                 if deleted_only and not deleted:
                     continue
                 vals = decoded["values"]
-                # reconcile col[0] against the cluster rowid (PK): deleted
-                # versions carry the undo pointer in that slot instead.
-                # Only trust the rowid when it is SMALLER than the column value:
-                # an undo pointer is a buffer address (typically huge), a real
-                # PK id is small.  The reverse (rowid 65535 vs id 2, observed on
-                # a live PROD instance) means the column value is intact and the
-                # "rowid" is garbage - replacing it corrupted the PK.
+                # The cluster guess is evidence, not a replacement for a stored value.
                 clu = decoded.get("clu_rowid")
-                if (not salvage and clu is not None and vals and isinstance(vals[0], int)
-                        and 0 < clu <= 0xFFFFFFFFFFFF
-                        and clu != vals[0]
-                        and (not isinstance(vals[0], int) or clu < vals[0])):
-                    vals[0] = clu
-                    bad_rowid_fixed += 1
+                conflict = clu is not None and vals and clu != vals[0]
                 rows.append({"values": vals,
                              "seg": pg.storage_id,
                              "trx_id": trx_id,
@@ -515,9 +503,13 @@ def scan_file(path: str, cols: List[dict],
                              "page": i, "slot": r["slot"]})
                 if decoded.get("warnings"):
                     rows[-1]["decode_warnings"] = decoded["warnings"]
+                if conflict and (salvage or type(vals[0]) is int):
+                    rows[-1]["cluster_rowid_candidate"] = clu
+                if (conflict and type(vals[0]) is int
+                        and type(clu) is int and 0 < clu <= 0xffffffffffff):
+                    rows[-1].setdefault("decode_warnings", []).append(
+                        {"column": 1, "error": "cluster_rowid_conflict", "candidate": clu})
                 if salvage:
-                    if clu is not None and vals and clu != vals[0]:
-                        rows[-1]["cluster_rowid_candidate"] = clu
                     off = base + i*ps + r["offset"]
                     if raw_rows:
                         rows[-1]["raw_hex"] = image[r["offset"]:r["offset"]+r["length"]].hex()
@@ -545,7 +537,7 @@ def scan_file(path: str, cols: List[dict],
                 "path": path, "page_size": ps, "pages_seen": pages_seen,
                "pages_hit": pages_hit, "rows": rows, "live": live,
                "deleted": len(rows) - live, "bad_rows": bad,
-               "id_fixed": bad_rowid_fixed,
+               "id_fixed": 0, "matching_pages": matches,
                "stale_rows": stale_rows, "oversize_rows": oversize,
                "skipped_segs": sorted(skipped_segs),
                "engine_note": ("dmrec-adaptive: page=%dB walk-chain guard="
@@ -557,7 +549,7 @@ def scan_file(path: str, cols: List[dict],
                 res.update(page_checks=checks, source_paths=[path, *(mirror or [])],
                            source_trailing_bytes=(len(data)-base)%ps)
             res.update(damaged_pages=damaged_pages, trailing_bytes=tail,
-                       base_offset=base, page_range=[begin, stop], matching_pages=matches,
+                       base_offset=base, page_range=[begin, stop],
                        ambiguous_address=bool(target and matches > 1),
                        rejected_rows=rejected_rows, unparsed_ranges=unparsed,
                        incomplete=bool(not rows or damaged_pages or rejected_rows or unparsed
@@ -635,7 +627,7 @@ def write_csv(out: str, cols: List[dict], rows: List[dict]) -> str:
     return out
 
 
-def write_sql(out: str, table: str, cols: List[dict], rows: List[dict], *, review=None) -> str:
+def write_sql(out: str, table: str, cols: List[dict], rows: List[dict], *, review=None, inferred_table=False) -> str:
     """Emit named inserts and single-line evidence for non-replayable rows."""
     def identifier(name):
         name = name.strip()
@@ -658,7 +650,11 @@ def write_sql(out: str, table: str, cols: List[dict], rows: List[dict], *, revie
             return "'" + v.replace("'", "''") + "'"
         return str(v)
 
-    target = ".".join(identifier(part) for part in table.split("."))
+    import re
+    component = r'"(?:[^"]|"")+"|[^".]+'
+    if not re.fullmatch(rf"(?:{component})(?:\.(?:{component}))*", table):
+        raise ValueError("invalid qualified DM table name")
+    target = ".".join(identifier(part) for part in re.findall(component, table))
     names = ", ".join(identifier(c["name"]) for c in cols)
     mixed = len({r.get("seg") for r in rows}) > 1
     with open(out, "x", encoding="utf-8") as fh:
@@ -668,6 +664,8 @@ def write_sql(out: str, table: str, cols: List[dict], rows: List[dict], *, revie
             reason = None
             if r["deleted"]:
                 reason = "deleted"
+            elif inferred_table:
+                reason = "inferred_table"
             elif mixed:
                 reason = "mixed_segments"
             elif r.get("stale") or r.get("decode_warnings") or len(values) != len(cols):

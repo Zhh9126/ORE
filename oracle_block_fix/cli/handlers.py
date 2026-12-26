@@ -4029,14 +4029,14 @@ def _dmrecover_auto(path: str, dic, out: str, fmt: str,
         # the storage id MUST be in the filename or the later segment
         # silently overwrites the earlier one (171 DM8 regression)
         fname = "%s.seg%s.%s.%s" % (out, seg, safe, ext)
-        if fmt == "sql":
-            try:
-                write_sql(fname, name, specs[seg], rows, review=review)
-            except ValueError as exc:
-                print("Error: %s" % exc)
-                return C.EXIT_ARG
-        else:
-            write_csv(fname, specs[seg], rows)
+        try:
+            if fmt == "sql":
+                write_sql(fname, name, specs[seg], rows, review=review, inferred_table=True)
+            else:
+                write_csv(fname, specs[seg], rows)
+        except (OSError, ValueError) as exc:
+            print("Error: cannot create DM output: %s" % exc)
+            return C.EXIT_IO
         written.append(fname)
         print("segment %-6s -> %-24s confidence=%3d%% rows=%d -> %s"
               % (seg, name, att["confidence"], len(rows), fname))
@@ -4081,6 +4081,9 @@ def cmd_dmrecover(args) -> int:
     charset = kw.get("CHARSET") or getattr(args, "charset", "gbk") or "gbk"
     auto = (str(kw.get("AUTO", "")).lower() in ("1", "yes", "true")
             or bool(getattr(args, "auto", False)))
+    if fmt not in ("csv", "sql"):
+        print("Error: FORMAT must be csv|sql")
+        return C.EXIT_ARG
     if layout not in ("real", "dmdul"):
         print("Error: LAYOUT must be real|dmdul")
         return C.EXIT_ARG
@@ -4090,6 +4093,12 @@ def cmd_dmrecover(args) -> int:
     options = {key: getattr(args, key, None) for key in
                ("base_offset", "pages", "logical_page", "segment", "deleted_only", "raw_rows", "page_hashes", "mirror", "page_map")}
     strict = getattr(args, "strict", False)
+    if not salvage:
+        segment = options.pop("segment")
+        deleted_only = options.pop("deleted_only")
+        if (segment is not None or deleted_only) and auto:
+            print("Error: segment and deleted selection require a specific table layout")
+            return C.EXIT_ARG
     if not salvage and (size or strict or any(v is not None and v is not False for v in options.values())):
         print("Error: physical selection and evidence options require --salvage")
         return C.EXIT_ARG
@@ -4120,11 +4129,14 @@ def cmd_dmrecover(args) -> int:
         if auto:
             return _dmrecover_auto(path, dic, out, fmt, layout, charset)
         if table:
-            rec = dic.find_table(table)
+            rec = next((t for t in dic.tables if t["name"].casefold() == table.casefold()), None)
             if rec is None:
                 print("Error: table not found in dictionary: %s" % table)
                 print("available tables: %s"
                       % ", ".join(dic.table_names()[:40]))
+                return C.EXIT_ARG
+            if fmt == "sql" and segment is None:
+                print("Error: DICT and TABLE SQL export requires an explicit --segment")
                 return C.EXIT_ARG
             cols = spec_columns(rec)
             print("table: %s (id=%s confidence=%s) cols=%s"
@@ -4146,12 +4158,16 @@ def cmd_dmrecover(args) -> int:
               "DICT=<SYSTEM.DBF> TABLE=<name> / AUTO=1 works without COLS")
         return C.EXIT_ARG
     try:
-        res = scan_file(path, cols, layout=layout, charset=charset)
+        res = scan_file(path, cols, layout=layout, charset=charset,
+                        segment=segment, deleted_only=deleted_only)
     except (OSError, ValueError) as e:
         print("Error: %s" % e)
         return C.EXIT_IO
     print("page_size=%(page_size)d pages=%(pages_seen)d rows=%(live)d "
           "deleted=%(deleted)d bad=%(bad_rows)d" % res)
+    if segment is not None and not res["matching_pages"]:
+        print("Error: requested storage segment was not found")
+        return C.EXIT_IO
     segs = res.get("segs") or {}
     if len(segs) > 1:
         print("segments: " + ", ".join("%s=%d" % ("0x%x" % k if isinstance(
@@ -4165,8 +4181,15 @@ def cmd_dmrecover(args) -> int:
         except ValueError as exc:
             print("Error: %s" % exc)
             return C.EXIT_ARG
+        except OSError as exc:
+            print("Error: cannot create DM output: %s" % exc)
+            return C.EXIT_IO
     else:
-        _rt = write_csv_grouped(out, cols, res["rows"])
+        try:
+            _rt = write_csv_grouped(out, cols, res["rows"])
+        except OSError as exc:
+            print("Error: cannot create DM output: %s" % exc)
+            return C.EXIT_IO
         p = _rt[0]
         if len(_rt) > 1:
             print("per-segment files:")
