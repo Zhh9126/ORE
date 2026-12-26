@@ -7,12 +7,19 @@ but never emitted as executable recovery statements.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import re
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from mysqlrec.binlog import (
     ANONYMOUS_GTID_LOG_EVENT, GTID_LOG_EVENT, QUERY_EVENT, XID_EVENT,
 )
 from mysqlrec.flashback import resolve_names, undo_sql
+
+
+_SAVEPOINT = re.compile(
+    r"(SAVEPOINT|ROLLBACK(?: WORK)? TO(?: SAVEPOINT)?|RELEASE SAVEPOINT)"
+    r" +(?:\x60([A-Z_][A-Z0-9_$]*)\x60|([A-Z_][A-Z0-9_$]*))"
+)
 
 
 @dataclass
@@ -42,6 +49,8 @@ def group_transactions(events: Iterable[Any]) -> Dict[str, Any]:
     current: Optional[BinlogTransaction] = None
     sequence = 0
     blocked_until_boundary = False
+    opened_with_begin = False
+    savepoints: Dict[str, int] = {}
     stream_warnings: List[str] = []
 
     def reject(reason: str) -> None:
@@ -53,11 +62,24 @@ def group_transactions(events: Iterable[Any]) -> Dict[str, Any]:
             current = None
 
     def begin(token: str, gtid: Optional[str] = None) -> None:
-        nonlocal current, sequence
+        nonlocal current, sequence, opened_with_begin
         if current is not None:
             reject("new transaction marker before previous transaction committed")
         sequence += 1
         current = BinlogTransaction(token or "tx:%d" % sequence, gtid=gtid)
+        opened_with_begin = False
+        savepoints.clear()
+
+    def commit(ev, xid=None) -> None:
+        nonlocal current
+        if current is None:
+            return
+        current.xid = xid
+        current.state = "committed"
+        current.commit_pos = getattr(ev, "end_pos", None)
+        current.commit_timestamp = getattr(ev, "timestamp", None)
+        committed.append(current)
+        current = None
 
     for ev in events:
         code = getattr(ev, "type_code", None)
@@ -78,12 +100,13 @@ def group_transactions(events: Iterable[Any]) -> Dict[str, Any]:
             blocked_until_boundary = False
             continue
         if code == QUERY_EVENT:
-            stmt = (getattr(ev, "statement", "") or "").strip().rstrip(";").upper()
-            if stmt in ("BEGIN", "START TRANSACTION"):
-                if current is None:
+            raw_statement = getattr(ev, "statement", "") or ""
+            stmt = (" ".join(raw_statement.rstrip().rstrip(";").upper().split())
+                    if raw_statement.isascii() else "")
+            if stmt in ("BEGIN", "BEGIN WORK", "START TRANSACTION"):
+                if current is None or opened_with_begin or current.events:
                     begin("begin:%s" % getattr(ev, "start_pos", "unknown"))
-                else:
-                    current.events.append(ev)
+                opened_with_begin = True
                 blocked_until_boundary = False
                 continue
             if stmt in ("ROLLBACK", "ROLLBACK WORK"):
@@ -91,36 +114,59 @@ def group_transactions(events: Iterable[Any]) -> Dict[str, Any]:
                 blocked_until_boundary = False
                 continue
             if stmt in ("COMMIT", "COMMIT WORK"):
-                if current is not None:
-                    current.state = "committed"
-                    current.commit_pos = getattr(ev, "end_pos", None)
-                    current.commit_timestamp = getattr(ev, "timestamp", None)
-                    committed.append(current)
-                    current = None
+                if not blocked_until_boundary:
+                    commit(ev)
                 blocked_until_boundary = False
                 continue
-        if code == XID_EVENT:
-            if blocked_until_boundary:
+            if stmt.startswith("XA "):
+                reason = "XA transaction boundary is unsupported"
+                if current is None and not blocked_until_boundary:
+                    stream_warnings.append("%s at position %s" %
+                                           (reason, getattr(ev, "start_pos", "?")))
+                reject(reason)
+                blocked_until_boundary = True
                 continue
-            if current is None:
-                begin("xid:%s" % getattr(ev, "xid", "unknown"))
-            current.xid = getattr(ev, "xid", None)
-            current.events.append(ev)
-            current.state = "committed"
-            current.commit_pos = getattr(ev, "end_pos", None)
-            current.commit_timestamp = getattr(ev, "timestamp", None)
-            committed.append(current)
-            current = None
+            if current is not None:
+                marker = _SAVEPOINT.fullmatch(stmt)
+                if marker:
+                    operation, quoted, bare = marker.groups()
+                    name = quoted or bare
+                    if operation == "SAVEPOINT":
+                        savepoints.pop(name, None)
+                        savepoints[name] = len(current.events)
+                        continue
+                    if name in savepoints:
+                        if operation == "RELEASE SAVEPOINT":
+                            del savepoints[name]
+                        else:
+                            del current.events[savepoints[name]:]
+                            # Creation order breaks ties when two savepoints
+                            # were taken without a row event in between.
+                            while next(reversed(savepoints)) != name:
+                                savepoints.popitem()
+                        continue
+                reject("statement or savepoint cannot be inverted at position %s" %
+                       getattr(ev, "start_pos", "?"))
+                blocked_until_boundary = True
+            continue
+        if code == XID_EVENT:
+            if not blocked_until_boundary:
+                commit(ev, getattr(ev, "xid", None))
             continue
         if getattr(ev, "is_row_event", lambda: False)():
             if blocked_until_boundary:
                 continue
             if current is None:
-                begin("implicit:%s" % getattr(ev, "start_pos", "unknown"))
+                begin("orphan:%s" % getattr(ev, "start_pos", "unknown"))
+                current.events.append(ev)
+                reject("row event lacks an explicit transaction start")
+                blocked_until_boundary = True
+                continue
             current.events.append(ev)
         elif current is not None and getattr(ev, "type_name", "") in (
                 "Xa_prepare", "Transaction_payload"):
             reject("XA prepare or compressed transaction payload is unsupported")
+            blocked_until_boundary = True
     if current is not None:
         reject("end of input before a commit marker")
     return {
