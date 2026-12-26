@@ -388,7 +388,7 @@ def _zlob_candidates(raw, number):
     yield "adler", fixed
 
 
-def _physical_candidates(images, number):
+def _physical_candidates(images, number, kinds=(PT_ZLOB_FIRST, PT_ZLOB_DATA, PT_ZLOB_FRAG)):
     """Yield complete page hypotheses, with offsets in the repaired image."""
     from itertools import permutations
     for source, data in images.items():
@@ -405,8 +405,7 @@ def _physical_candidates(images, number):
         pos = wrapped.find(key)
         while 0 <= pos < size:
             shift = (pos-4) % size
-            if shift % 512 and _page_type(wrapped[shift:shift+26]) in (
-                    PT_ZLOB_FIRST, PT_ZLOB_DATA, PT_ZLOB_FRAG):
+            if shift % 512 and _page_type(wrapped[shift:shift+26]) in kinds:
                 yield data[shift:]+data[:shift], "byte_rotate", [source], dict(left_bytes=shift)
             pos = wrapped.find(key, pos+1)
 
@@ -434,7 +433,9 @@ def _physical_candidates(images, number):
 
 class _BoundedScanner:
     """Read-only scanner facade enforcing page geometry and a read budget."""
-    def __init__(self, scanner, page_size: int, max_pages: int, trace=None, trusted=None):
+    def __init__(self, scanner, page_size: int, max_pages: int, trace=None, trusted=None,
+                 *, leaf_identity=None):
+        self.leaf_identity = leaf_identity
         self.trusted = trusted
         self.trace = trace
         self._scanner = scanner
@@ -585,7 +586,12 @@ class _BoundedScanner:
                 if accept(fixed, "rotate", [source]):
                     evidence["repair"]["left_bytes"] = shift
                     return fixed
-            for method, fixed in _zlob_candidates(data, number):
+            if self.leaf_identity is not None:
+                from mysqlrec.pagezip import leaf_candidates
+                candidates = leaf_candidates(data, entry, *self.leaf_identity)
+            else:
+                candidates = _zlob_candidates(data, number)
+            for method, fixed in candidates:
                 if fixed != data and accept(fixed, method, [source]):
                     return bytes(fixed)
         for method, key in (("spans", "spans"), ("xor", "xor_pages")):
@@ -609,7 +615,12 @@ class _BoundedScanner:
                 return raw
         # Reserve this bounded fallback for pages with trusted digests.
         # Share the extra hashing budget across the reader's page chain.
-        for raw, method, sources, detail in _physical_candidates(images, evidence["page"]):
+        if self.leaf_identity is not None:
+            from mysqlrec.pagezip import FIL_PAGE_INDEX
+            search = _physical_candidates(images, evidence["page"], (FIL_PAGE_INDEX,))
+        else:
+            search = _physical_candidates(images, evidence["page"])
+        for raw, method, sources, detail in search:
             if self._physical_budget < self.page_size:
                 evidence["physical_search_limited"] = True
                 break
