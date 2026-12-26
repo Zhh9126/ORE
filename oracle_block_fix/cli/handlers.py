@@ -2616,6 +2616,18 @@ def cmd_recoverany(args) -> int:
 
     pr = probe(target)
     print("=== probe ===")
+    if pr.recovery_evidence:
+        import json
+        print("=== Oracle historical recovery evidence (read-only) ===")
+        ev = pr.recovery_evidence.get("evidence", {})
+        print("evidence    : %s" % json.dumps(ev, ensure_ascii=False, sort_keys=True))
+        undo = pr.recovery_evidence.get("undo", {})
+        print("UNDO        : configured=%ss tuned=%ss max_query=%ss" % (
+            undo.get("configured_retention_seconds", 0),
+            undo.get("tuned_retention_seconds", 0),
+            undo.get("max_query_length_seconds", 0)))
+        for warning in pr.recovery_evidence.get("warnings", []):
+            print("  evidence warning: %s" % warning)
     print("target      : %s" % getattr(args, "target", ""))
     print("reachable   : %s" % pr.reachable)
     print("db_online   : %s  (%s %s)" % (pr.db_online, pr.db_kind, pr.db_version))

@@ -130,6 +130,189 @@ def _age_seconds(created: str) -> Optional[float]:
         return None
 
 
+
+def probe_oracle_recovery_evidence(user: str, password: str, dsn: str,
+                                  as_sysdba: bool = False,
+                                  timeout: int = 45) -> Dict[str, Any]:
+    """Inspect Oracle historical-recovery evidence using read-only SQL.
+
+    Each dynamic view is queried independently; missing privileges do not
+    suppress evidence available from other views. Flags are observations,
+    not a guarantee that a requested target SCN can be reconstructed.
+    """
+    if as_sysdba and not password:
+        from recovery.orchestrator import _sqlplus
+        cmd = [_sqlplus() or "sqlplus", "-S", "/ as sysdba"]
+        conn_line = ""
+    else:
+        cmd, conn_line = _sqlplus_cmd(user, password, dsn, as_sysdba)
+    sep = "~|~"
+    warnings: List[str] = []
+    errors: Dict[str, str] = {}
+
+    def query(key: str, sql: str) -> List[List[str]]:
+        script = ("SET PAGESIZE 0 FEEDBACK OFF HEADING OFF VERIFY OFF ECHO OFF "
+                  "TRIMSPOOL ON LINESIZE 32767 TAB OFF\n" + sql + "\nEXIT\n")
+        try:
+            output = _run_sqlplus(cmd, conn_line + "\n" + script,
+                                  timeout=timeout)
+        except Exception as exc:
+            errors[key] = str(exc)[-500:]
+            warnings.append("%s unavailable: %s" % (key, str(exc)[-180:]))
+            return []
+        rows: List[List[str]] = []
+        for line in output.splitlines():
+            line = line.strip()
+            if not line or line.upper().startswith(("ORA-", "SP2-", "SQL>")):
+                continue
+            if sep in line:
+                values = [part.strip() for part in line.split(sep)]
+                if values and values[0] == key:
+                    rows.append(values[1:])
+        return rows
+
+    def number(value: Any, default: int = 0) -> int:
+        try:
+            return int(str(value).strip().replace(",", ""))
+        except (TypeError, ValueError):
+            return default
+
+    database_rows = query("DATABASE", """
+SELECT 'DATABASE' || '~|~' || name || '~|~' || TO_CHAR(dbid) ||
+       '~|~' || TO_CHAR(current_scn) || '~|~' || flashback_on
+  FROM v$database
+""")
+    undo_rows = query("UNDO", """
+SELECT 'UNDO' || '~|~' || value
+  FROM v$parameter WHERE name = 'undo_retention'
+""")
+    undostat_rows = query("UNDOSTAT", """
+SELECT 'UNDOSTAT' || '~|~' ||
+       NVL(TO_CHAR(MAX(tuned_undoretention)), '0') || '~|~' ||
+       NVL(TO_CHAR(MAX(maxquerylen)), '0') || '~|~' ||
+       NVL(TO_CHAR(MIN(begin_time), 'YYYY-MM-DD HH24:MI:SS'), '')
+  FROM v$undostat
+""")
+    flash_rows = query("FLASHLOG", """
+SELECT 'FLASHLOG' || '~|~' ||
+       NVL(TO_CHAR(oldest_flashback_scn), '0') || '~|~' ||
+       NVL(TO_CHAR(oldest_flashback_time, 'YYYY-MM-DD HH24:MI:SS'), '') ||
+       '~|~' || NVL(TO_CHAR(retention_target), '0') || '~|~' ||
+       NVL(TO_CHAR(flashback_size), '0')
+  FROM v$flashback_database_log
+""")
+    archive_rows = query("ARCHIVE", """
+SELECT 'ARCHIVE' || '~|~' || TO_CHAR(thread#) || '~|~' ||
+       TO_CHAR(resetlogs_change#) || '~|~' ||
+       TO_CHAR(MIN(sequence#)) || '~|~' || TO_CHAR(MAX(sequence#)) ||
+       '~|~' || TO_CHAR(COUNT(DISTINCT sequence#))
+  FROM v$archived_log
+ WHERE archived = 'YES' AND deleted = 'NO' AND status = 'A'
+ GROUP BY thread#, resetlogs_change#
+ ORDER BY thread#, resetlogs_change#
+""")
+    redo_rows = query("REDO", """
+SELECT 'REDO' || '~|~' || TO_CHAR(COUNT(*)) || '~|~' ||
+       TO_CHAR(SUM(CASE WHEN status = 'CURRENT' THEN 1 ELSE 0 END)) ||
+       '~|~' || TO_CHAR(SUM(CASE WHEN status = 'ACTIVE' THEN 1 ELSE 0 END))
+  FROM v$log
+""")
+    recycle_rows = query("RECYCLEBIN", """
+SELECT 'RECYCLEBIN' || '~|~' || TO_CHAR(COUNT(*)) FROM dba_recyclebin
+""")
+    if not recycle_rows:
+        recycle_rows = query("RECYCLEBIN_USER", """
+SELECT 'RECYCLEBIN_USER' || '~|~' || TO_CHAR(COUNT(*)) FROM user_recyclebin
+""")
+    dictionary_rows = query("DICTIONARY", """
+SELECT 'DICTIONARY' || '~|~' || TO_CHAR(COUNT(*))
+  FROM all_tab_columns WHERE ROWNUM = 1
+""")
+    flash_archive_rows = query("FLASHARCHIVE", """
+SELECT 'FLASHARCHIVE' || '~|~' || TO_CHAR(COUNT(*))
+  FROM dba_flashback_archive
+""")
+
+    db = database_rows[0] if database_rows else []
+    undo = undo_rows[0] if undo_rows else []
+    us = undostat_rows[0] if undostat_rows else []
+    fl = flash_rows[0] if flash_rows else []
+    rd = redo_rows[0] if redo_rows else []
+    rb = recycle_rows[0] if recycle_rows else []
+    da = dictionary_rows[0] if dictionary_rows else []
+    fa = flash_archive_rows[0] if flash_archive_rows else []
+    database = {
+        "name": db[0] if len(db) > 0 else "",
+        "dbid": number(db[1]) if len(db) > 1 else 0,
+        "current_scn": number(db[2]) if len(db) > 2 else 0,
+        "flashback_database_state": db[3].upper() if len(db) > 3 else "UNKNOWN",
+        "flashback_database_on": db[3].upper() in ("YES", "RESTORE POINT ONLY") if len(db) > 3 else False,
+    }
+    undo_info = {
+        "configured_retention_seconds": number(undo[0]) if undo else 0,
+        "tuned_retention_seconds": number(us[0]) if len(us) > 0 else 0,
+        "max_query_length_seconds": number(us[1]) if len(us) > 1 else 0,
+        "oldest_undostat_begin_time": us[2] if len(us) > 2 else "",
+    }
+    flash_info = {
+        "oldest_flashback_scn": number(fl[0]) if len(fl) > 0 else 0,
+        "oldest_flashback_time": fl[1] if len(fl) > 1 else "",
+        "retention_target_minutes": number(fl[2]) if len(fl) > 2 else 0,
+        "flashback_size_bytes": number(fl[3]) if len(fl) > 3 else 0,
+    }
+    archive_ranges = []
+    for row in archive_rows:
+        if len(row) >= 5:
+            first, last, count = number(row[2]), number(row[3]), number(row[4])
+            archive_ranges.append({
+                "thread": number(row[0]),
+                "resetlogs_change": number(row[1]),
+                "first_sequence": first,
+                "last_sequence": last,
+                "distinct_sequences": count,
+                "gap_suspected": bool(first and last and count < last - first + 1),
+            })
+    redo = {
+        "groups": number(rd[0]) if len(rd) > 0 else 0,
+        "current_groups": number(rd[1]) if len(rd) > 1 else 0,
+        "active_groups": number(rd[2]) if len(rd) > 2 else 0,
+    }
+    recycle_count = number(rb[0]) if rb else 0
+    return {
+        "database": database,
+        "undo": undo_info,
+        "flashback_log": flash_info,
+        "archive_ranges": archive_ranges,
+        "redo": redo,
+        "recyclebin": {"items": recycle_count, "accessible": bool(recycle_rows)},
+        "dictionary": {"accessible": bool(da), "sample_count": number(da[0]) if da else 0},
+        "flashback_archive": {"count": number(fa[0]) if fa else 0, "accessible": bool(fa)},
+        "evidence": {
+            "online": bool(database_rows),
+            "undo_configured": undo_info["configured_retention_seconds"] > 0,
+            "undo_activity_observed": undo_info["tuned_retention_seconds"] > 0,
+            "flashback_database": database["flashback_database_on"],
+            "flashback_log": flash_info["oldest_flashback_scn"] > 0,
+            "redo": redo["groups"] > 0,
+            "archived_redo": bool(archive_ranges),
+            "recyclebin": recycle_count > 0,
+            "dictionary": bool(da),
+        },
+        "warnings": warnings,
+        "errors": errors,
+        "source_mutation": False,
+        "sql_executed": False,
+        "recovery_started": False,
+        "limitations": [
+            "UNDO_RETENTION is configuration, not a guarantee that every old version remains available.",
+            "V$UNDOSTAT is a rolling estimate; it does not certify a requested target SCN.",
+            "Archived-log min/max/count is a coarse inventory; continuity must be verified per thread and incarnation before REDO replay.",
+            "Flashback Database logs and Flashback Query UNDO are different mechanisms.",
+            "A positive evidence flag does not prove that a requested row image can be reconstructed.",
+        ],
+    }
+
+
 def flashback_undelete(conn, outdir: str, minutes: int = 5,
                        table: str = "", user: str = "",
                        password: str = "", dsn: str = "",
