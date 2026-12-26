@@ -59,7 +59,7 @@ class OracleHistoryEvidenceTests(unittest.TestCase):
             if "FROM v$log" in script:
                 return "REDO~|~2~|~1~|~0"
             return ""
-        with mock.patch("recovery.orchestrator._sqlplus", return_value="sqlplus"), \\
+        with mock.patch("recovery.orchestrator._sqlplus", return_value="sqlplus"), \
              mock.patch("recovery.ora_online._run_sqlplus", side_effect=run):
             result = probe_oracle_recovery_evidence("", "", "orcl", as_sysdba=True)
         self.assertTrue(calls)
