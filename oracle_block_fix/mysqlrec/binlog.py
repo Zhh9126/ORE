@@ -548,6 +548,7 @@ class BinlogEvent:
         # XID_EVENT
         self.xid: Optional[int] = None
         self.gtid: Optional[str] = None
+        self.integrity_error: Optional[str] = None
 
     @property
     def when(self) -> str:
@@ -673,13 +674,16 @@ class BinlogReader:
             # The FORMAT_DESCRIPTION_EVENT checksum is computed by the server
             # before the checksum-algorithm byte is appended, so it never
             # matches a plain CRC over the stored bytes - skip it.
+            integrity_error = None
             if self.checksum_len and code != FORMAT_DESCRIPTION_EVENT:
                 stored = int.from_bytes(body[-self.checksum_len:], "little")
                 if (zlib.crc32(hdr + body[:-self.checksum_len]) & 0xFFFFFFFF
                         != stored):
-                    LOG.warning("binlog: CRC mismatch at position %d", pos)
+                    integrity_error = "CRC mismatch at position %d" % pos
+                    LOG.warning("binlog: %s", integrity_error)
                 body = body[:-self.checksum_len]
             ev = BinlogEvent(code, pos, pos + size, ts, sid, flags)
+            ev.integrity_error = integrity_error
             try:
                 self._decode(ev, body)
             except Exception as e:                            # keep streaming
