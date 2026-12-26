@@ -132,6 +132,7 @@ class ApiHandler:
         "/api/info": "handle_info",
         "/api/recover-any": "handle_recoverany",
         "/api/recovery/plan": "handle_recovery_plan",
+        "/api/recovery/probe": "handle_recovery_probe",
         "/api/oracle/workflow": "handle_oracle_workflow",
         "/api/dm/fixredo": "handle_dm_fixredo",
     }
@@ -1565,6 +1566,17 @@ class ApiHandler:
         try:
             return plan_recovery(engine, scenario, evidence)
         except (TypeError, ValueError) as exc:
+            raise C.ArgError("Error: %s" % exc)
+
+    def handle_recovery_probe(self, form) -> Dict[str, Any]:
+        """Discover local evidence artifacts; no DB connection or writes."""
+        from recovery.evidence_probe import probe_evidence
+
+        engine = self._one(form, "engine")
+        root = self._one(form, "root")
+        try:
+            return probe_evidence(engine, root)
+        except (OSError, TypeError, ValueError, RuntimeError) as exc:
             raise C.ArgError("Error: %s" % exc)
 
     def handle_license_activate(self, form) -> Dict[str, Any]:
