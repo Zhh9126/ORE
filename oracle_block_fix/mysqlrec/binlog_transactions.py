@@ -96,7 +96,6 @@ def group_transactions(events: Iterable[Any]) -> Dict[str, Any]:
                 continue
         if code == XID_EVENT:
             if blocked_until_boundary:
-                blocked_until_boundary = False
                 continue
             if current is None:
                 begin("xid:%s" % getattr(ev, "xid", "unknown"))
