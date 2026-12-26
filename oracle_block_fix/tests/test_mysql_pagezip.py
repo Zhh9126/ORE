@@ -887,7 +887,18 @@ class ClusteredTest(unittest.TestCase):
             "page_kind": (6, 24, bytes(2)),
         }
         native = ("directory", "links", "fil_page", "adler", "bit_vote", "rotate", *corrupt)
-        for mode in ("vote", "sectors", "xor", "spans", "runs", "byte_offsets", *native):
+        decoder = zlib.decompressobj()
+        decoder.decompress(leaf[94:])
+        end = len(leaf) - len(decoder.unused_data)
+        layouts = {
+            "leaf_identity": [(4, bytes(4)), (24, bytes(2)), (34, b"bad!"), (64, bytes(10))],
+            "leaf_directory": [(38, bytes(2)), (42, bytes(2)), (54, bytes(2))],
+            "leaf_wrapper": [(94, bytes(2))],
+            "leaf_adler": [(end-4, bytes(4))],
+            "byte_rotate": [(0, leaf[6:]+leaf[:6])],
+            "leaf_dword": [(0, b"".join(leaf[i:i+4][::-1] for i in range(0, len(leaf), 4)))],
+        }
+        for mode in ("vote", "sectors", "xor", "spans", "runs", "byte_offsets", *native, *layouts):
             with self.subTest(mode=mode), tempfile.TemporaryDirectory() as folder:
                 image = bytearray(bytes(5120)+root+damage(frag,290)+damage(leaf,100))
                 entry = dict(page=7, records=1, sha256=digest(leaf))
@@ -916,6 +927,11 @@ class ClusteredTest(unittest.TestCase):
                         target.update(copies=[8,9])
                     else:
                         image[6144:7168] = frag[512:]+frag[:512]
+                elif mode in layouts:
+                    image[7168:] = leaf
+                    for offset, patch in layouts[mode]:
+                        start = 7168 + offset
+                        image[start:start+len(patch)] = patch
                 elif mode == "vote":
                     image.extend(damage(leaf,102)+damage(leaf,104))
                     entry.update(copies=[8,9])
