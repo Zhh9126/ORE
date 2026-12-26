@@ -545,6 +545,9 @@ class BinlogEvent:
         # ROWS_EVENT
         self.kind = ""            # insert / update / delete
         self.rows: List[Tuple[Optional[List[Any]], Optional[List[Any]]]] = []
+        # Per-row column-presence bitmaps: needed to reject MINIMAL images
+        # that cannot safely reconstruct a complete historical row.
+        self.row_presence: List[Tuple[List[bool], List[bool]]] = []
         # XID_EVENT
         self.xid: Optional[int] = None
         self.gtid: Optional[str] = None
@@ -825,6 +828,7 @@ class BinlogReader:
         if ev.kind == "update":
             cols2 = _bitmap(body[pos:pos + nb], ncol); pos += nb
         ev.rows = []
+        ev.row_presence = []
         while pos < len(body):
             if ev.kind == "update":
                 before, pos = self._decode_image(body, pos, cols1, metas,
@@ -832,14 +836,17 @@ class BinlogReader:
                 after, pos = self._decode_image(body, pos, cols2, metas,
                                                 ev.column_types)
                 ev.rows.append((before, after))
+                ev.row_presence.append((list(cols1), list(cols2)))
             elif ev.kind == "insert":
                 after, pos = self._decode_image(body, pos, cols1, metas,
                                                 ev.column_types)
                 ev.rows.append((None, after))
+                ev.row_presence.append(([], list(cols1)))
             else:
                 before, pos = self._decode_image(body, pos, cols1, metas,
                                                  ev.column_types)
                 ev.rows.append((before, None))
+                ev.row_presence.append((list(cols1), []))
             if pos >= len(body):
                 break
 
