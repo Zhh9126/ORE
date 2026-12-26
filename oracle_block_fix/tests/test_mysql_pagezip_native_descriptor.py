@@ -85,7 +85,7 @@ class NativeDescriptorValidationTests(unittest.TestCase):
         descriptor = _decode_field_descriptor(bytes((127, 27, 1)), leaf=True)
         payload = b"V" * 300
         # Heap number 2; 0x81 0x2c encodes a 300-byte variable field.
-        log = bytes((2, 0x81, 0x2c)) + payload + b"\\x00"
+        log = bytes((2, 0x81, 0x2c)) + payload + b"\x00"
         rebuilt, first = _append_inline(
             b"prefix", log, [133], descriptor, 446)
         self.assertEqual(first, 0)
