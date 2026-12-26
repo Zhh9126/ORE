@@ -572,12 +572,96 @@ def _physical_candidates(images, number, kinds=(PT_ZLOB_FIRST, PT_ZLOB_DATA, PT_
             fixed[pos] = value
 
 
+def _validate_trusted_manifest(trusted, page_size, max_pages):
+    """Validate recovery evidence before it can influence page selection."""
+    if trusted is None:
+        return None
+    if not isinstance(trusted, dict):
+        raise LobError("trusted LOB manifest must be a page mapping")
+    if len(trusted) > max_pages:
+        raise LobError("trusted LOB manifest exceeds page budget")
+    validated = {}
+    for page_no, entry in trusted.items():
+        if (not isinstance(page_no, int) or isinstance(page_no, bool)
+                or not 1 <= page_no < UINT32_MAX):
+            raise LobError("trusted LOB manifest has an invalid page number")
+        if not isinstance(entry, dict):
+            raise LobError("trusted LOB manifest entry must be an object")
+        digest = entry.get("sha256")
+        if (not isinstance(digest, str) or len(digest) != 64
+                or any(ch not in "0123456789abcdef" for ch in digest)):
+            raise LobError("trusted LOB page requires a lowercase SHA-256 digest")
+        clean = {"sha256": digest}
+        copies = entry.get("copies", [])
+        if not isinstance(copies, list) or len(copies) > 8:
+            raise LobError("trusted LOB copies must contain at most eight page numbers")
+        seen = {page_no}
+        checked_copies = []
+        for copy_no in copies:
+            if (not isinstance(copy_no, int) or isinstance(copy_no, bool)
+                    or not 1 <= copy_no < UINT32_MAX or copy_no in seen):
+                raise LobError("trusted LOB copies contain an invalid or duplicate page")
+            seen.add(copy_no)
+            checked_copies.append(copy_no)
+        if checked_copies:
+            clean["copies"] = checked_copies
+
+        offsets = entry.get("byte_offsets", [])
+        if not isinstance(offsets, list) or len(offsets) > 8:
+            raise LobError("trusted LOB byte offsets must contain at most eight offsets")
+        checked_offsets = []
+        for offset in offsets:
+            if (not isinstance(offset, int) or isinstance(offset, bool)
+                    or offset < 0 or offset >= max_pages * page_size):
+                raise LobError("trusted LOB byte offset is outside the read budget")
+            checked_offsets.append(offset)
+        if checked_offsets:
+            clean["byte_offsets"] = checked_offsets
+
+        spans = entry.get("spans", [])
+        if not isinstance(spans, list) or len(spans) > 64:
+            raise LobError("trusted LOB spans must contain at most 64 ranges")
+        checked_spans = []
+        for span in spans:
+            if not isinstance(span, (list, tuple)) or len(span) != 3:
+                raise LobError("trusted LOB span must be [page, offset, length]")
+            source, offset, length = span
+            if (not isinstance(source, int) or isinstance(source, bool)
+                    or not 1 <= source < UINT32_MAX
+                    or not isinstance(offset, int) or isinstance(offset, bool)
+                    or not isinstance(length, int) or isinstance(length, bool)
+                    or offset < 0 or length <= 0 or offset + length > page_size):
+                raise LobError("trusted LOB span is outside page bounds")
+            checked_spans.append([source, offset, length])
+        if checked_spans:
+            clean["spans"] = checked_spans
+
+        donors = entry.get("xor_pages", [])
+        if not isinstance(donors, list) or len(donors) not in (0, 2, 3):
+            raise LobError("trusted LOB XOR repair requires two or three donor pages")
+        if donors:
+            if any(not isinstance(n, int) or isinstance(n, bool)
+                   or not 1 <= n < UINT32_MAX for n in donors) or len(set(donors)) != len(donors):
+                raise LobError("trusted LOB XOR donors contain invalid or duplicate pages")
+            clean["xor_pages"] = list(donors)
+        validated[page_no] = clean
+    return validated
+
+
 class _BoundedScanner:
     """Read-only scanner facade enforcing page geometry and a read budget."""
     def __init__(self, scanner, page_size: int, max_pages: int, trace=None, trusted=None,
                  *, leaf_identity=None):
+        if (not isinstance(page_size, int) or isinstance(page_size, bool)
+                or page_size not in (1024, 2048, 4096, 8192, 16384, 32768, 65536)):
+            raise LobError("unsupported page size")
+        if (not isinstance(max_pages, int) or isinstance(max_pages, bool)
+                or max_pages <= 0):
+            raise LobError("max_pages must be a positive integer")
+        if trace is not None and not isinstance(trace, list):
+            raise LobError("LOB trace must be a list")
         self.leaf_identity = leaf_identity
-        self.trusted = trusted
+        self.trusted = _validate_trusted_manifest(trusted, page_size, max_pages)
         self.trace = trace
         self._scanner = scanner
         self.page_size = page_size
