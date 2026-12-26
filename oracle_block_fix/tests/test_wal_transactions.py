@@ -39,6 +39,35 @@ class WalTransactionOutcomeTests(unittest.TestCase):
         outcomes = transaction_outcomes([heap, commit])
         self.assertEqual(outcomes["committed_xids"], [22])
 
+    def test_assigned_subtransaction_inherits_top_level_commit(self):
+        import struct
+        assignment = self.record(30, XACT_RMGR_ID, 0x40)
+        assignment.main_data = struct.pack("<II", 30, 2) + struct.pack("<II", 31, 32)
+        commit = self.record(30, XACT_RMGR_ID, XLOG_XACT_COMMIT)
+        result = transaction_outcomes([assignment, commit])
+        self.assertEqual(result["committed_xids"], [30, 31, 32])
+        self.assertEqual(result["assigned_subxids"], [31, 32])
+
+    def test_interleaved_xids_are_written_as_atomic_groups(self):
+        import os
+        import tempfile
+        from pgrec.redo import write_sql_redo
+        ops = [
+            {"xid": 1, "lsn": 10, "qname": "public.t", "op": "INSERT", "values": {"id": 1}},
+            {"xid": 2, "lsn": 11, "qname": "public.t", "op": "INSERT", "values": {"id": 2}},
+            {"xid": 1, "lsn": 12, "qname": "public.t", "op": "INSERT", "values": {"id": 3}},
+        ]
+        with tempfile.TemporaryDirectory() as root:
+            path = os.path.join(root, "redo.sql")
+            count = write_sql_redo(path, ops)
+            with open(path, encoding="utf-8") as fh:
+                sql = fh.read()
+        self.assertEqual(count, 3)
+        self.assertEqual(sql.count("BEGIN;"), 2)
+        self.assertEqual(sql.count("COMMIT;"), 2)
+        tx1 = sql.split("-- xid=1", 1)[1].split("-- xid=2", 1)[0]
+        self.assertIn("id) VALUES (1)", tx1)
+        self.assertIn("id) VALUES (3)", tx1)
     def test_committed_filter_reports_excluded_records(self):
         # Empty table map is valid: the test asserts gating, not row decoding.
         heap = self.record(21, 10, 0x00)
