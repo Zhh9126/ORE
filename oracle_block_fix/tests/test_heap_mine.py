@@ -273,6 +273,56 @@ class ChainTests(unittest.TestCase):
             self.assertEqual(result["dependent_reads"][0]["selected_copy"], "sectors")
             self.assertEqual(next(r for r in result["rows"] if r.get("cross_file"))["raw"], ["4142"])
 
+    def test_mapped_salvage_sources_cli(self):
+        import hashlib
+        from core.oracle import OracleBlock
+
+        def checked(data):
+            block = bytearray(data)
+            struct.pack_into("<H", block, 102, 1)
+            struct.pack_into("<H", block, 106, 20)
+            struct.pack_into("<H", block, 116, 1)
+            header = OracleBlock(bytes(block), 8192, "<")
+            header.fix_tailchk()
+            return header.data
+
+        for option in ("--chain-fragment", "--chain-block-pack"):
+            with self.subTest(option=option), tempfile.TemporaryDirectory() as tmp:
+                directory = Path(tmp)
+                root, peer, piece, manifest = [
+                    directory/name for name in ("source.dbf", "peer.dbf", "piece", "hashes")]
+                root.write_bytes(bytes(16384)+checked(self.make(2, 0x29, b"A", 0x400003)))
+                target = bytearray(self.make(3, 6, b"B"))
+                struct.pack_into("<I", target, 4, 0xc00003)
+                target = checked(target)
+                peer.write_bytes(bytes(24576)+target[:123] if option == "--chain-fragment"
+                                 else bytes(24576))
+                piece.write_bytes(target[123:] if option == "--chain-fragment"
+                                  else bytes(8192)+target)
+                source = ("3:24699=" if option == "--chain-fragment" else "3=")+str(piece)
+                command = [sys.executable, "-m", "core.heap_mine", str(root), "2",
+                           "--columns", "1", "--chains", "--strict", "--chain-file", "3="+str(peer),
+                           option, source]
+                cwd = Path(__file__).resolve().parents[1]
+                before = [path.read_bytes() for path in (root, peer, piece)]
+                rejected = subprocess.run(command, cwd=cwd, capture_output=True)
+                self.assertNotEqual(rejected.returncode, 0)
+                manifest.write_text(json.dumps({"3":hashlib.sha256(target).hexdigest()}))
+                command.extend(["--chain-hashes", "3="+str(manifest)])
+                run = subprocess.run(command, cwd=cwd, capture_output=True)
+                self.assertEqual(run.returncode, 0, (run.stderr, run.stdout))
+                report = json.loads(run.stdout)
+                row = next(item for item in report["rows"] if item.get("cross_file"))
+                self.assertEqual(row["raw"], ["4142"])
+                self.assertEqual(row["chain_status"], "assembled")
+                self.assertEqual(report["dependent_reads"][0]["selected_copy"],
+                                 "sectors" if option == "--chain-fragment" else "pack")
+                self.assertEqual([path.read_bytes() for path in (root, peer, piece)], before)
+                manifest.write_text(json.dumps({"3":"0"*64}))
+                failed = subprocess.run(command, cwd=cwd, capture_output=True)
+                self.assertEqual(failed.returncode, 2)
+                self.assertIn("error", json.loads(failed.stdout)["dependent_reads"][0])
+
     def test_migrated(self):
         stub = bytearray(self.make(2, 0x20, b"", 3))
         stub[8008] = 0
@@ -422,6 +472,48 @@ class BatchTests(unittest.TestCase):
         self.assertEqual(rc, 0, rows)
         self.assertEqual(rows[0]["selected_copy"], "overlay")
         self.assertEqual(self.src.read_bytes()[91:8091], b"x"*8000)
+
+    def test_image_and_torn_copies_cli(self):
+        import base64
+        import hashlib
+        block = self.copy.read_bytes()[:8192]
+        for mode in ("image", "torn_mirrors", "overlay"):
+            with self.subTest(mode=mode):
+                patch = self.dir/"patch"
+                if mode == "image":
+                    self.src.write_bytes(bytes(8192))
+                    self.copy.write_bytes(bytes(65529)+block+b"trailing")
+                    args = ["--block-image", str(self.copy)]
+                elif mode == "torn_mirrors":
+                    cut = 2187
+                    self.src.write_bytes(block[:cut]+b"x"*(8192-cut))
+                    self.copy.write_bytes(b"y"*cut+block[cut:])
+                    args = ["--mirror", str(self.copy)]
+                else:
+                    self.src.write_bytes(b"x"*8192)
+                    self.copy.write_bytes(block[:99]+b"y"*7900+block[7999:])
+                    patch.write_bytes(block[99:7999])
+                    args = ["--mirror", str(self.copy), "--fragment", "99="+str(patch)]
+                before = {path:path.read_bytes() for path in (self.src, self.copy, patch)
+                          if path.exists()}
+                self.spec.write_text(json.dumps({"0":hashlib.sha256(block).hexdigest()}))
+                rc, reports = self.recover(*args, "--emit-block-base64")
+                self.assertEqual(rc, 0, reports)
+                report = reports[0]
+                self.assertEqual(report["selected_copy"], mode)
+                self.assertEqual(base64.b64decode(report["block_base64"]), block)
+                self.assertEqual([row["raw"][0] for row in report["rows"]], ["41", "42"])
+                if mode == "image":
+                    self.assertEqual(report["attempts"][-1]["image_offset"], 65529)
+                elif mode == "overlay":
+                    self.assertEqual(report["attempts"][-1]["base_copy"], 1)
+                else:
+                    self.assertEqual(report["attempts"][-1]["split"], cut)
+                self.spec.write_text(json.dumps({"0":"0"*64}))
+                rc, reports = self.recover(*args, "--emit-block-base64")
+                self.assertEqual(rc, 1)
+                self.assertNotIn("block_base64", reports[0])
+                self.assertEqual({path:path.read_bytes() for path in before}, before)
 
     def test_relocated_pack(self):
         self.copy.write_bytes(bytes(16384)+self.copy.read_bytes())
