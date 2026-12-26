@@ -591,6 +591,96 @@ class FragmentTest(unittest.TestCase):
                 self.assertIn(rejected["status"], ("unresolved", "partial"))
                 self.assertNotIn("hex", rejected)
 
+    def test_verified_securefile_donors_cli(self):
+        import gzip
+        import hashlib
+        import json
+        import subprocess
+        import sys
+        import zlib
+        from test_heap_mine import page
+
+        def digest(value):
+            return hashlib.sha256(value).hexdigest()
+
+        for mode in ("xor", "stripe", "replica_rank", "replica_only", "subtree"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
+                resolver, spec, expected = self.mapped()
+                nodes = spec["nodes"]
+                leaf = nodes["z"]
+                value = expected[5:3005]
+
+                def add(payload):
+                    number = len(resolver.io.blocks)
+                    block = self.secure_page(payload, number)
+                    resolver.io.blocks.append(block)
+                    return dict(rdba=0x800000+number, block_sha256=digest(block))
+
+                if mode == "xor":
+                    packed = zlib.compress(value)
+                    mask = b"\x5a"*len(packed)
+                    leaf.update(packed_mode="xor", blocks=[
+                        add(mask), add(bytes(a^b for a,b in zip(packed, mask)))])
+                elif mode == "stripe":
+                    stripes = [value[i:i+3] for i in range(0, len(value), 3)]
+                    leaf.update(codec="raw", packed_mode="stripe", stripe_bytes=3,
+                                blocks=[add(b"".join(stripes[i::2])) for i in range(2)])
+                elif mode == "replica_rank":
+                    pieces = [value[i:i+600] for i in range(0, len(value), 600)]
+                    leaf.update(codec="raw", blocks=[dict(add(b"X"*len(part)), copies=[add(part)])
+                                                     for part in pieces])
+                elif mode == "replica_only":
+                    leaf.pop("blocks")
+                    leaf["replicas"] = [dict(codec="gzip", blocks=[add(gzip.compress(value))])]
+                else:
+                    spec["mine_missing"] = True
+                    nodes["root"]["children"][1] = dict(node="branch", length=6000,
+                                                       sha256=digest(expected[5:]))
+                    nodes["branch"]["children"] = [dict(node="lost", length=3000), "z"]
+                    add(expected[5:])
+
+                heap = page()
+                raw = bytes([44, 0, 2, len(self.locator)])+self.locator+b"\xff"
+                heap[8006:8006+len(raw)] = raw
+                db, mapping = Path(tmp)/"copy.dbf", Path(tmp)/"map.json"
+                image = bytes(heap)+bytes(BS)+b"".join(resolver.io.blocks[2:])
+                db.write_bytes(image)
+
+                def recover():
+                    mapping.write_text(json.dumps(resolver.secure_maps))
+                    run = subprocess.run([sys.executable, "-m", "core.heap_mine", str(db), "0",
+                        "--columns", "2", "--lob", "--secure-map", str(mapping)],
+                        capture_output=True, cwd=Path(__file__).resolve().parents[1])
+                    self.assertEqual(run.returncode, 0, run.stderr)
+                    self.assertEqual(db.read_bytes(), image)
+                    return json.loads(run.stdout)["rows"][1]["lobs"]["1"]
+
+                result = recover()
+                self.assertEqual(result["status"], "mapped_verified", result.get("error"))
+                self.assertEqual(bytes.fromhex(result["hex"]), expected)
+                if mode == "replica_rank":
+                    self.assertEqual([entry["extent_copy"] for entry in result["trace"][1]["sources"]],
+                                     [1]*5)
+                elif mode == "replica_only":
+                    self.assertEqual(result["trace"][1]["selected_copy"], 1)
+                elif mode == "subtree":
+                    self.assertTrue(result["trace"][1]["mined_subtree"])
+                    nodes["root"]["children"][1]["sha256"] = "0"*64
+                    result = recover()
+                    self.assertEqual(result["status"], "partial")
+                    self.assertEqual(result["recovered_bytes"], 3005)
+                    self.assertNotIn("hex", result)
+                    continue
+                if mode in ("xor", "stripe"):
+                    compatible = leaf["blocks"][1]
+                    leaf["blocks"][1] = add(b"odd")
+                    image = bytes(heap)+bytes(BS)+b"".join(resolver.io.blocks[2:])
+                    db.write_bytes(image)
+                    self.assertNotIn("hex", recover())
+                    leaf["blocks"][1] = compatible
+                spec["sha256"] = "0"*64
+                self.assertNotIn("hex", recover())
+
     def test_reject_inconsistent_packed_evidence(self):
         for mode in ("overlap", "dictionary", "digest"):
             resolver, spec, _ = self.mapped()
