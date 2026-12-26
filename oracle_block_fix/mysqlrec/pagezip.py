@@ -274,6 +274,8 @@ def _apply_updates(page, log, offsets, layouts, extras, skips, descriptor,
         code = log[pos]
         pos += 1
         if not code:
+            if any(log[pos:]):
+                raise PageZipError("non-zero bytes follow modification-log terminator")
             if existing != len(offsets) or not cleared.issubset(free_offsets):
                 raise PageZipError("incomplete insertion or cleared live record")
             return history, inserted, sorted(offsets.index(o)+2 for o in cleared)
