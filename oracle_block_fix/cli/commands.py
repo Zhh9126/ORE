@@ -671,14 +671,15 @@ class CliRunner:
         dr.add_argument("--logical-page", help="match header FILE_ID:PAGE_NO even if displaced")
         dr.add_argument("--segment", type=int, help="match exact 32-bit storage id")
         dr.add_argument("--deleted-only", action="store_true", help="only deleted candidates")
-        dr.add_argument("--page-hashes", help="trusted JSON array of SHA-256 strings for all physical pages from page 0, requires --page-size")
+        dr.add_argument("--page-hashes", help="trusted JSON array indexed by physical page number. Use null for unknown pages. Requires --page-size")
         dr.add_argument("--page-map", help='JSON {"0":{"mode":"concat","parts":[[1,32,8192]]}} '
                         'with --page-hashes. Parts are [source,absolute byte offset,length], '
                         '0=primary, 1/2=mirror order. concat joins ranges, xor combines full '
                         'pages, stripe interleaves 512-byte sectors from equal lanes. '
-                        'sparse (zero base) and patch (primary base) append a fourth '
-                        'page-relative destination offset, sorted without overlap.')
-        dr.add_argument("--mirror", action="append", help="same-snapshot DBF copy with same base offset, up to two with --page-hashes")
+                        'sparse and patch add a page-relative destination offset; '
+                        'sparse_choices tries conflicting overlaps against the digest. '
+                        'gzip and zlib decode one mapped extent.')
+        dr.add_argument("--mirror", action="append", help="same-snapshot DBF copy, up to two with --page-hashes. A verified mirror can replace a missing primary.")
         dr.add_argument("--raw-rows", action="store_true", help="include full physical row hex")
         dr.add_argument("--strict", action="store_true", help="nonzero exit on incomplete salvage")
         dr.add_argument("--page-size", type=int, choices=(4096, 8192, 16384, 32768),
