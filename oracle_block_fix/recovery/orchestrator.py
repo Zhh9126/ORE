@@ -668,54 +668,53 @@ def _exec_logical(t: DBConn, s: str, out: str, cols: str, kw) -> Optional[Dict]:
                 else:
                     bll = [bl]
                 if bll:
-                    from mysqlrec.flashback import undo_sql
                     from mysqlrec.binlog import BinlogReader
-                    # Stream, don't materialise: list(rd.events()) on a 1 GB
-                    # binlog needs >1.7 GB RSS and the process was killed by
-                    # the OOM killer (exit 137) with no output at all.
-                    dels = []
+                    from mysqlrec.binlog_transactions import build_committed_undo
+                    # Preserve GTID/BEGIN/XID/COMMIT/ROLLBACK and integrity
+                    # markers. A row-only DELETE list is not transaction safe.
+                    # Bound memory; oversized windows fail closed rather than
+                    # silently falling back to partial or uncommitted images.
+                    events = []
                     n_events = 0
-                    tail = collections.deque(maxlen=500)
+                    max_events = 50000
                     for one in bll:
                         rd = BinlogReader(one)
                         try:
                             rd.open()
-                            for e in rd.events():
-                                is_del = (e.is_row_event()
-                                          and e.kind == "delete"
-                                          and (not tab or tab in
-                                               (e.table or "")))
-                                if is_del:
-                                    tail.append(e)
-                                ts = int(getattr(e, "timestamp", 0) or 0)
-                                if ts < cut:
-                                    continue
+                            for event in rd.events():
+                                events.append(event)
                                 n_events += 1
-                                if is_del:
-                                    dels.append(e)
+                                if n_events > max_events:
+                                    return {"error": ("binlog window exceeds the safe in-memory limit of %d events; use the dedicated myflash workflow with smaller time/file ranges" % max_events),
+                                            "files": len(bll), "events": n_events,
+                                            "recovery_started": False}
                         finally:
                             rd.close()
-                    if not dels and tail:
-                        # clock skew between binlog hosts: fall back to the
-                        # last matching DELETEs, bounded by `tail`.
-                        dels = list(tail)
-                        LOG.warning("mysql flashback: no event inside the "
-                                    "window, using the last %d matching "
-                                    "DELETE(s)", len(dels))
-                    if not dels:
-                        return {"error": ("no DELETE row events of table %r in "
-                                          "the last %s minutes - nothing to "
-                                          "roll back (%d binlog file(s) "
-                                          "scanned)" % (tab, kw.get("minutes", 5),
-                                                        len(bll)))}
-                    sql = "\n".join(undo_sql(dels, table=tab, schema=t.schema))
+                    report = build_committed_undo(
+                        events, table=tab, schema=t.schema,
+                        since_timestamp=cut)
+                    if not report["executable_transactions"]:
+                        reasons = [x.get("reason", "") for x in report["rejected_transactions"][:5]]
+                        return {"error": ("no safely recoverable committed row transaction for table %r in the requested window" % tab),
+                                "files": len(bll), "events": n_events,
+                                "transaction_report": report["summary"],
+                                "rejected_reasons": reasons,
+                                "stream_warnings": report.get("stream_warnings", []),
+                                "recovery_started": False}
+                    sql = "\\n".join(report["sql"])
                     p = os.path.join(out, "undo.sql")
-                    open(p, "w").write(sql)
-                    return {"path": p, "rows": sql.count("INSERT"),
-                            "binlog": ", ".join(os.path.basename(x)
-                                                for x in bll[-3:]),
-                            "files": len(bll),
-                            "events": n_events}
+                    with open(p, "w", encoding="utf-8") as fh:
+                        fh.write(sql + ("\\n" if sql else ""))
+                    dml_rows = sum(1 for line in report["sql"]
+                                   if line.startswith(("INSERT INTO", "UPDATE ", "DELETE FROM")))
+                    return {"path": p, "rows": dml_rows,
+                            "binlog": ", ".join(os.path.basename(x) for x in bll[-3:]),
+                            "files": len(bll), "events": n_events,
+                            "transaction_report": report["summary"],
+                            "rejected_reasons": [x.get("reason", "") for x in report["rejected_transactions"][:10]],
+                            "stream_warnings": report.get("stream_warnings", []),
+                            "source_mutation": False, "isolated_target_required": True,
+                            "requires_post_restore_row_validation": True}
             if s == SCENARIO_WHOLE_DB:
                 dump = os.path.join(out, "%s.sql" % (t.schema or "db"))
                 args = ["mysqldump", "-h", t.host, "-P", str(t.port or 3306),
