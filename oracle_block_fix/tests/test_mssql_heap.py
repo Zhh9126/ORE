@@ -655,6 +655,80 @@ class HeapTest(unittest.TestCase):
                     self.assertEqual(report["rows"][1]["values"][1],"数据库")
                     self.assertIsNone(report["rows"][1]["values"][-1])
 
+    def test_verified_capture_reconstruction_cli(self):
+        import hashlib
+
+        for mode in ("page_header_identity", "damaged_carve", "sparse_slices",
+                     "multi_copy_runs", "sector_move"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                src, manifest = root/"primary.mdf", root/"hashes.json"
+                good = fixture()
+                damaged = good.copy()
+                sources = []
+                args = []
+                if mode == "page_header_identity":
+                    damaged[:2] = bytes(2)
+                    damaged[32:38] = bytes(6)
+                elif mode == "damaged_carve":
+                    damaged[22:24] = bytes(2)
+                    displaced = root/"cache.bin"
+                    sources.append((displaced, b"X"*65535+damaged))
+                    args += ["--carve", str(displaced)]
+                    damaged = b""
+                elif mode == "sparse_slices":
+                    damaged[120] ^= 1
+                    damaged = damaged[:512]
+                    left, right = root/"overlap.bin", root/"tail.bin"
+                    sources += [(left, good[96:512]), (right, good[-512:])]
+                    args += ["--slice", str(PAGE+96), str(left),
+                             "--slice", str(2*PAGE-512), str(right)]
+                elif mode == "multi_copy_runs":
+                    offsets = (106, 120, 132)
+                    for offset in offsets[1:]:
+                        damaged[offset] ^= 1
+                    for index in (1, 2):
+                        replica = good.copy()
+                        for pos, offset in enumerate(offsets):
+                            if pos != index:
+                                replica[offset] ^= 1
+                        path = root/f"mirror{index}.mdf"
+                        sources.append((path, bytes(PAGE)+replica))
+                        args += ["--mirror", str(path)]
+                else:
+                    for index in range(1, PAGE//512-1):
+                        good[index*512] = index
+                    sectors = [good[i:i+512] for i in range(0, PAGE, 512)]
+                    sectors.insert(7, sectors.pop(2))
+                    damaged = b"".join(sectors)
+
+                sources.append((src, bytes(PAGE)+damaged))
+                for path, data in sources:
+                    path.write_bytes(data)
+                for verified in (True, False):
+                    digest = hashlib.sha256(good).hexdigest() if verified else "0"*64
+                    manifest.write_text(json.dumps(dict(file_id=3, pages={"1": digest})))
+                    dest = root/str(verified)
+                    run = subprocess.run([sys.executable, "-m", "mssql_heap", str(src), "1",
+                        "--file-id", "3", "--layout", "i32,nvarchar,var,raw:2,var",
+                        "--hashes", str(manifest), "--export-pages", str(dest), "--strict", *args],
+                        cwd=Path(__file__).resolve().parents[1], capture_output=True)
+                    self.assertEqual(run.returncode, int(not verified), (run.stdout, run.stderr))
+                    for path, data in sources:
+                        self.assertEqual(path.read_bytes(), data)
+                    report = json.loads(run.stdout)
+                    if not verified:
+                        self.assertFalse(list(dest.iterdir()))
+                        self.assertNotIn("rows", report)
+                        continue
+                    self.assertEqual((dest/"3-1.page").read_bytes(), good)
+                    self.assertEqual([r["values"][1] for r in report["rows"]], ["数据库"]*2)
+                    method = "slot_count" if mode == "damaged_carve" else mode
+                    self.assertEqual(report["repair"]["method"], method)
+                    if mode == "damaged_carve":
+                        self.assertTrue(any(a.get("source_offset") == 65535 and
+                                            a["error"] == "digest_mismatch" for a in report["attempts"]))
+
     def test_verified_plausible_metadata_cli(self):
         import hashlib
 
