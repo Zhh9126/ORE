@@ -6,6 +6,7 @@ Formatting stays aligned with the Go baseline (English strings).
 from __future__ import annotations
 
 import os
+import stat
 import struct
 import sys
 import time
@@ -1693,9 +1694,25 @@ def _split_list(value: str) -> List[str]:
     return [x.strip() for x in (value or "").split(",") if x.strip()]
 
 
+def _open_binlog_output(path, source, *, errors="strict"):
+    # Test the open descriptor before truncation, including aliases to source.
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT, 0o666)
+    try:
+        target = os.fstat(fd)
+        if os.path.samestat(source, target):
+            raise ValueError("OUT points to the input binlog")
+        if stat.S_ISREG(target.st_mode):
+            os.ftruncate(fd, 0)
+        return os.fdopen(fd, "w", encoding="utf-8", errors=errors)
+    except BaseException:
+        os.close(fd)
+        raise
+
+
 def cmd_mybinlog(args) -> int:
     """List / dump MySQL binlog events."""
     from mysqlrec.binlog import BinlogReader
+    from mysqlrec.flashback import matches_table
 
     kw = parse_kwargs(getattr(args, "kwargs", None),
                       ("TYPE", "TABLE", "SCHEMA", "LIMIT", "POS", "END",
@@ -1711,16 +1728,16 @@ def cmd_mybinlog(args) -> int:
     limit = int(kw.get("LIMIT", "0") or 0)
     shown = 0
     out = kw.get("OUT")
-    fh = open(out, "w", encoding="utf-8", errors="replace") if out else None
+    fh = None
     try:
+        if out:
+            fh = _open_binlog_output(out, os.fstat(reader.fh.fileno()), errors="replace")
         for ev in reader.events(start_pos=int(kw.get("POS", "4") or 4),
                                 stop_pos=(int(kw["END"]) if kw.get("END")
                                           else None)):
             if only and ev.type_name.upper() not in only:
                 continue
-            if kw.get("TABLE") and kw["TABLE"] not in ev.table:
-                continue
-            if kw.get("SCHEMA") and kw["SCHEMA"] not in (ev.schema or ""):
+            if not matches_table(ev, kw.get("TABLE", ""), kw.get("SCHEMA", "")):
                 continue
             if fh:
                 fh.write("%-14s %8d %8d  %s  %s\n"
@@ -1747,6 +1764,9 @@ def cmd_mybinlog(args) -> int:
         out_lines.insert(0, "Binlog %s (server %s, checksum %d bytes)"
                          % (args.file, reader.server_version,
                             reader.checksum_len))
+    except (OSError, ValueError) as e:
+        print("Error: %s" % e)
+        return C.EXIT_IO
     finally:
         if fh:
             fh.close()
@@ -1777,6 +1797,7 @@ def cmd_myflash(args) -> int:
         # would make commit/rollback and truncated-tail detection impossible.
         events = list(reader.events(start_pos=int(kw.get("POS", "4") or 4),
                                     stop_pos=(int(kw["END"]) if kw.get("END") else None)))
+        source = os.fstat(reader.fh.fileno())
     finally:
         reader.close()
     cols = _split_list(kw.get("COLS", "")) or None
@@ -1799,12 +1820,16 @@ def cmd_myflash(args) -> int:
     else:
         print("Error: MODE must be undo|committed-undo|forward|undo-unsafe")
         return C.EXIT_ARG
-    st = stats(row_events, kw.get("TABLE", ""))
+    st = stats(row_events, kw.get("TABLE", ""), kw.get("SCHEMA", ""))
     output = "\n".join(stmts)
     out = kw.get("OUT")
     if out:
-        with open(out, "w", encoding="utf-8") as fh:
-            fh.write(output + ("\n" if output else ""))
+        try:
+            with _open_binlog_output(out, source) as fh:
+                fh.write(output + ("\n" if output else ""))
+        except (OSError, ValueError) as e:
+            print("Error: %s" % e)
+            return C.EXIT_IO
         print("row changes: insert=%d update=%d delete=%d" %
               (st["insert"], st["update"], st["delete"]))
         print("transaction summary: %s" % report.get("summary", {}))

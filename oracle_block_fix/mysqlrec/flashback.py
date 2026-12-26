@@ -59,24 +59,6 @@ def sql_literal(v: Any) -> str:
     return "'%s'" % escape(str(v))
 
 
-def _quoted(names: Sequence[str]) -> str:
-    return ",".join("`%s`" % n for n in names)
-
-
-def _where(names: Sequence[str], vals: Sequence[Any]) -> str:
-    """NULL-safe equality so rows containing NULLs can still be matched."""
-    return " AND ".join("`%s` <=> %s" % (n, sql_literal(v))
-                        for n, v in zip(names, vals))
-
-
-def _skip(target: str, what: str) -> str:
-    return ("-- SKIP %s on %s: column names unknown (enable "
-            "binlog_row_metadata=FULL or pass COLS=)" % (what, target))
-
-
-# ---------------------------------------------------------------------------
-# statement builders
-# ---------------------------------------------------------------------------
 # ---------------------------------------------------------------------------
 # column naming
 # ---------------------------------------------------------------------------
@@ -95,13 +77,26 @@ def resolve_names(ev, ncol: int, override: Optional[Sequence[str]] = None
     return []
 
 
+def _identifier(name: str) -> str:
+    return "`%s`" % name.replace("`", "``")
+
+
+def matches_table(ev, table: str = "", schema: str = "") -> bool:
+    if schema and schema != ev.schema:
+        return False
+    if not table:
+        return True
+    return (table == getattr(ev, "table_name", None) or table == ev.table
+            or ev.table == "%s.%s" % (_identifier(ev.schema or ""), _identifier(table)))
+
+
 def _quoted(names: Sequence[str]) -> str:
-    return ",".join("`%s`" % n for n in names)
+    return ",".join(_identifier(n) for n in names)
 
 
 def _where(names: Sequence[str], vals: Sequence[Any]) -> str:
     """NULL-safe equality so rows containing NULLs can still be matched."""
-    return " AND ".join("`%s` <=> %s" % (n, sql_literal(v))
+    return " AND ".join("%s <=> %s" % (_identifier(n), sql_literal(v))
                         for n, v in zip(names, vals))
 
 
@@ -133,7 +128,7 @@ def build_update(target: str, before: Sequence[Any], after: Sequence[Any],
                  names: Sequence[str]) -> str:
     if not (names and len(names) == len(after) and len(names) == len(before)):
         return _skip(target, "UPDATE")
-    sets = ", ".join("`%s` = %s" % (n, sql_literal(v))
+    sets = ", ".join("%s = %s" % (_identifier(n), sql_literal(v))
                      for n, v in zip(names, after))
     return "UPDATE %s SET %s WHERE %s;" % (target, sets,
                                            _where(names, before))
@@ -158,9 +153,7 @@ def undo_sql(events: Iterable[Any], cols: Optional[Sequence[str]] = None,
                    "(mysqlrec.flashback)")
         out.append("-- events: %d, order: reversed (newest first)" % len(evs))
     for ev in evs:
-        if table and table not in ev.table:
-            continue
-        if schema and schema not in (ev.schema or ""):
+        if not matches_table(ev, table, schema):
             continue
         rows = ev.rows or []
         if not rows:
@@ -169,7 +162,7 @@ def undo_sql(events: Iterable[Any], cols: Optional[Sequence[str]] = None,
         names = resolve_names(ev, ncol, cols)
         out.append("-- %s %s at %s (pos %d)" % (ev.kind.upper(), ev.table,
                                                 ev.when, ev.start_pos))
-        for before, after in rows:
+        for before, after in reversed(rows):
             if ev.kind == "delete":
                 out.append(build_insert(ev.table, before or [], names))
             elif ev.kind == "insert":
@@ -195,9 +188,7 @@ def forward_sql(events: Iterable[Any], cols: Optional[Sequence[str]] = None,
                    "(mysqlrec.flashback)")
         out.append("-- events: %d, order: forward" % len(evs))
     for ev in evs:
-        if table and table not in ev.table:
-            continue
-        if schema and schema not in (ev.schema or ""):
+        if not matches_table(ev, table, schema):
             continue
         rows = ev.rows or []
         if not rows:
@@ -218,13 +209,13 @@ def forward_sql(events: Iterable[Any], cols: Optional[Sequence[str]] = None,
     return out
 
 
-def stats(events: Iterable[Any], table: str = "") -> Dict[str, int]:
+def stats(events: Iterable[Any], table: str = "", schema: str = "") -> Dict[str, int]:
     """Count row changes per kind - used by the CLI summary."""
     out = {"insert": 0, "update": 0, "delete": 0}
     for ev in events:
         if getattr(ev, "kind", "") not in out:
             continue
-        if table and table not in ev.table:
+        if not matches_table(ev, table, schema):
             continue
         out[ev.kind] += len(ev.rows or [])
     return out

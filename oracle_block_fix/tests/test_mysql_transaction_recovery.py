@@ -245,5 +245,111 @@ class MySQLTransactionRecoveryTests(unittest.TestCase):
         self.assertEqual(build.call_args.kwargs["since_timestamp"], 700)
         self.assertEqual(build.call_args.kwargs["table"], "t")
 
+    def test_binlog_row_recovery_cli(self):
+        import contextlib
+        import io
+        import os
+        from pathlib import Path
+        import struct
+        import tempfile
+        import zlib
+
+        from cli.commands import CliRunner
+        from mysqlrec.binlog import (DELETE_ROWS_EVENT, FORMAT_DESCRIPTION_EVENT,
+                                     TABLE_MAP_EVENT, UPDATE_ROWS_EVENT)
+
+        table_id = b"\x01" + bytes(7)
+        begin = QUERY_EVENT, bytes(8) + b"\x02" + bytes(4) + b"db\x00BEGIN"
+        commit = XID_EVENT, struct.pack("<Q", 7)
+        fde = bytearray(98)
+        fde[:2], fde[56], fde[-1] = b"\x04\x00", 19, 1
+
+        def table_map(types, meta=b"", optional=b"", schema=b"db", table=b"t"):
+            return TABLE_MAP_EVENT, (table_id + bytes([len(schema)]) + schema + b"\x00"
+                + bytes([len(table)]) + table + b"\x00" + bytes([len(types)]) + types
+                + bytes([len(meta)]) + meta + bytes((len(types)+7)//8) + optional)
+
+        def rows(types, data, present=b"\x01", code=DELETE_ROWS_EVENT):
+            return code, table_id + b"\x02\x00" + bytes([types]) + present + data
+
+        def integer(value):
+            return b"\x00" + struct.pack("<i", value)
+
+        def write_binlog(path, events):
+            data = bytearray(b"\xfebin")
+            for code, body in [(FORMAT_DESCRIPTION_EVENT, fde), *events]:
+                size = 19 + len(body) + 4
+                framed = struct.pack("<IBIIIH", 100, code, 1, size, len(data)+size, 0) + body
+                data.extend(framed + struct.pack("<I", zlib.crc32(framed)))
+            path.write_bytes(data)
+            return data
+
+        def cli(command, path, *args):
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                rc = CliRunner([command, str(path), *args]).run()
+            return rc, output.getvalue()
+
+        cases = (
+            ("unsigned", "myflash",
+             [table_map(b"\x0d\x0f\x08", b"\xff\x00", b"\x01\x01\x40"),
+              rows(3, b"\x00\x7c\x01x" + bytes([255])*8, b"\x07")],
+             ("COLS=yr,label,id",), "VALUES (2024, 'x', 18446744073709551615);", ""),
+            ("bit_width", "myflash",
+             [table_map(b"\x10\x03", b"\x01\x01"),
+              rows(2, b"\x00\x01\x05" + struct.pack("<i", 51), b"\x03")],
+             ("COLS=flags,id",), "VALUES (261, 51);", ""),
+            ("minimal_nulls", "mybinlog",
+             [table_map(b"\x03"*9), rows(9, b"\x01" + struct.pack("<i", 62), b"\x01\x01")],
+             ("TYPE=DELETE_ROWS",), "before=[None, None, None, None, None, None, None, None, 62]", ""),
+            ("incomplete_row", "myflash",
+             [table_map(b"\x03"), rows(1, integer(5) + b"\x00\x06")],
+             ("COLS=id",), "truncated row column 1", "INSERT INTO"),
+            ("exact_table", "myflash",
+             [table_map(b"\x03", schema=b"db_old"), rows(1, integer(11)),
+              table_map(b"\x03", table=b"t_history"), rows(1, integer(22)),
+              table_map(b"\x03"), rows(1, integer(33))],
+             ("TABLE=t", "SCHEMA=db", "COLS=id"), "VALUES (33);", "VALUES (11);"),
+            ("inverse_row_order", "myflash",
+             [table_map(b"\x03"), rows(1, integer(1) + integer(2) + integer(2) + integer(3),
+                                        b"\x01\x01", UPDATE_ROWS_EVENT)],
+             ("COLS=id",), "SET `id` = 2 WHERE `id` <=> 3;\nUPDATE `db`.`t` SET `id` = 1", ""),
+        )
+        for name, command, events, args, expected, forbidden in cases:
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp)/"bin.000001"
+                original = write_binlog(path, [begin, *events, commit])
+                rc, output = cli(command, path, *args)
+                self.assertEqual(rc, 0, output)
+                self.assertIn(expected, output)
+                if forbidden:
+                    self.assertNotIn(forbidden, output)
+                if name == "exact_table":
+                    self.assertNotIn("VALUES (22);", output)
+                self.assertEqual(path.read_bytes(), original)
+
+        for command in ("myflash", "mybinlog"):
+            for alias in ("original", "hardlink", "symlink"):
+                with self.subTest(command=command, alias=alias), tempfile.TemporaryDirectory() as tmp:
+                    path = Path(tmp)/"bin.000001"
+                    original = write_binlog(path, [begin, table_map(b"\x03"), rows(1, integer(1)), commit])
+                    target = Path(tmp)/"output"
+                    if alias == "hardlink":
+                        os.link(path, target)
+                    elif alias == "symlink":
+                        target.symlink_to(path)
+                    else:
+                        target = path
+                    rc, output = cli(command, path, "OUT=%s" % target)
+                    self.assertEqual(path.read_bytes(), original)
+                    self.assertNotEqual(rc, 0)
+                    self.assertIn("OUT points to the input binlog", output)
+                    separate = Path(tmp)/"separate"
+                    separate.write_bytes(b"OLD OUTPUT" * 500)
+                    rc, output = cli(command, path, "OUT=%s" % separate)
+                    self.assertEqual(rc, 0, output)
+                    self.assertNotIn(b"OLD OUTPUT", separate.read_bytes())
+                    self.assertEqual(path.read_bytes(), original)
+
 if __name__ == "__main__":
     unittest.main()
