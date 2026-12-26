@@ -1774,6 +1774,9 @@ def cmd_mybinlog(args) -> int:
     text = "\n".join(out_lines)
     if not fh:
         print(text)
+    if reader.framing_error:
+        print("Error: %s" % reader.framing_error)
+        return C.EXIT_IO
     return C.EXIT_OK
 
 
@@ -1842,16 +1845,18 @@ def cmd_myflash(args) -> int:
             print("-- QUARANTINED %s: %s" % (item.get("token"), item.get("reason")))
         for warning in report.get("stream_warnings", []):
             print("-- STREAM WARNING: %s" % warning)
+    if reader.framing_error and (out or mode not in ("undo", "committed-undo")):
+        print("Error: %s" % reader.framing_error)
     from core.audit import record as _ar
     _ar(action="myflash", source="cli", user=_cli_user(), target=args.file,
-        ok=True, detail={"table": kw.get("TABLE", "") or None,
+        ok=not reader.framing_error, detail={"table": kw.get("TABLE", "") or None,
                          "schema": kw.get("SCHEMA", "") or None,
                          "insert": st["insert"], "update": st["update"],
                          "delete": st["delete"], "out": out or None,
                          "transaction_summary": report.get("summary", {}),
                          "rejected_transactions": len(report.get("rejected_transactions", [])),
                          "mode": mode})
-    return C.EXIT_OK
+    return C.EXIT_IO if reader.framing_error else C.EXIT_OK
 
 def cmd_mypitr(args) -> int:
     """Locate TRUNCATE / DROP and emit a PITR recovery plan."""
