@@ -1,1 +1,0 @@
-Read-only JBD2 superblock geometry inspection. Format reference: https://docs.kernel.org/filesystems/ext4/journal.html (consulted 2026-12-21). No checksum, journal inode mapping, replay or database consistency certification. Synthetic fixtures only; real images unverified.

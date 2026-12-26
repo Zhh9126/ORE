@@ -131,6 +131,7 @@ class ApiHandler:
         "/api/dual/parity": "handle_dual_parity",
         "/api/info": "handle_info",
         "/api/recover-any": "handle_recoverany",
+        "/api/recovery/plan": "handle_recovery_plan",
         "/api/oracle/workflow": "handle_oracle_workflow",
         "/api/dm/fixredo": "handle_dm_fixredo",
     }
@@ -1541,6 +1542,30 @@ class ApiHandler:
         """Standardized capability matrix for the portal."""
         from core.capabilities import capability_matrix
         return {"ok": True, "data": capability_matrix()}
+
+    def handle_recovery_plan(self, form) -> Dict[str, Any]:
+        """Return a read-only incident recovery plan from explicit evidence."""
+        from recovery.scenario_planner import EVIDENCE_KEYS, plan_recovery
+
+        engine = self._one(form, "engine")
+        scenario = self._one(form, "scenario")
+        evidence = {}
+        for raw_key, raw_value in (form or {}).items():
+            key = str(raw_key).strip().lower()
+            if key in ("engine", "scenario"):
+                continue
+            value = raw_value[0] if isinstance(raw_value, (list, tuple)) and raw_value else raw_value
+            if type(value) is bool:
+                evidence[key] = value
+                continue
+            normalized = str(value).strip().lower()
+            if normalized not in ("true", "false"):
+                raise C.ArgError("Error: %s must be true or false" % key)
+            evidence[key] = normalized == "true"
+        try:
+            return plan_recovery(engine, scenario, evidence)
+        except (TypeError, ValueError) as exc:
+            raise C.ArgError("Error: %s" % exc)
 
     def handle_license_activate(self, form) -> Dict[str, Any]:
         from licensing.guard import activate
