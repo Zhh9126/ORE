@@ -653,3 +653,51 @@ def decode_page_zip_frame(raw: bytes, *, logical_page_size: int = 16384,
         "record_stream_decoded": False,
         "remaining_stage": "leaf reconstruction and optional ZBLOB resolution via view_page_zip_records",
     }
+
+
+def leaf_candidates(raw, entry, space_id, index_id):
+    """Propose repairs for the scanner's mandatory full-page digest check."""
+    fixed = bytearray(raw)
+    struct.pack_into(">I", fixed, 4, entry["page"])
+    struct.pack_into(">H", fixed, FIL_PAGE_TYPE_OFFSET, FIL_PAGE_INDEX)
+    struct.pack_into(">I", fixed, 34, space_id)
+    struct.pack_into(">HQ", fixed, PAGE_LEVEL_OFFSET, 0, index_id)
+    yield "leaf_identity", fixed
+
+    # Active slots precede free slots in dense-directory order. Only infer
+    # the heap size from live rows when no free-list head survives.
+    count = entry["records"]
+    if 2 * count < len(raw) - PAGE_DATA:
+        owned = sum(bool(struct.unpack_from(">H", raw, -2*i)[0] & PAGE_ZIP_DIR_SLOT_OWNED)
+                    for i in range(1, count+1))
+        fixed = bytearray(raw)
+        struct.pack_into(">H", fixed, PAGE_N_DIR_SLOTS_OFFSET, 2+owned)
+        struct.pack_into(">H", fixed, PAGE_N_RECS_OFFSET, count)
+        yield "leaf_directory", bytes(fixed)
+        if not struct.unpack_from(">H", raw, PAGE_FREE_OFFSET)[0]:
+            struct.pack_into(">H", fixed, PAGE_N_HEAP_OFFSET,
+                             0x8000 | (count + PAGE_HEAP_NO_USER_LOW))
+            yield "leaf_directory", fixed
+
+    yield "leaf_dword", b"".join(raw[i:i+4][::-1] for i in range(0, len(raw), 4))
+
+    # Find the exact end of raw DEFLATE without consuming the modification
+    # log or relying on an intact RFC1950 wrapper.
+    decoder = zlib.decompressobj(-15)
+    try:
+        plain = decoder.decompress(raw[PAGE_DATA+2:], 65537)
+    except zlib.error:
+        return
+    if not decoder.eof or len(plain) > 65536 or len(decoder.unused_data) < 4:
+        return
+    end = len(raw) - len(decoder.unused_data)
+    fixed = bytearray(raw)
+    struct.pack_into(">I", fixed, end, zlib.adler32(plain))
+    yield "leaf_adler", bytes(fixed)
+    # RFC1950, no preset dictionary. Also recover a lost trailer together
+    # with the header. Never recompress or change the record stream.
+    for window in range(8):
+        for level in range(4):
+            header = (window << 12) | 0x800 | (level << 6)
+            struct.pack_into(">H", fixed, PAGE_DATA, header + (-header % 31))
+            yield "leaf_wrapper", bytes(fixed)
