@@ -65,7 +65,7 @@ class MySQLTransactionRecoveryTests(unittest.TestCase):
         ]
         result = group_transactions(events)
         self.assertEqual(result["committed"], [])
-        self.assertIn("decode failure", result["rejected"][0].reason)
+        self.assertIn("integrity failure", result["rejected"][0].reason)
 
     def test_decode_error_blocks_rows_until_next_explicit_boundary(self):
         events = [
