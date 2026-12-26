@@ -1091,8 +1091,14 @@ def read_lob_checked(scanner, ref: bytes, page_size: int = 16384,
     checksum, transaction visibility, server-version compatibility or LOB
     ownership.
     """
-    if page_size not in (4096, 8192, 16384, 32768, 65536) and not (zip_space is not None and page_size in (1024, 2048)):
+    if (not isinstance(page_size, int) or isinstance(page_size, bool)
+            or page_size not in (4096, 8192, 16384, 32768, 65536)
+            and not (zip_space is not None and page_size in (1024, 2048))):
         raise LobError("unsupported page size")
+    if zip_space is not None and (
+            not isinstance(zip_space, int) or isinstance(zip_space, bool)
+            or not 0 <= zip_space <= UINT32_MAX):
+        raise LobError("invalid ZBLOB tablespace id")
     if (not isinstance(max_pages, int) or isinstance(max_pages, bool)
             or max_pages <= 0):
         raise LobError("max_pages must be a positive integer")
