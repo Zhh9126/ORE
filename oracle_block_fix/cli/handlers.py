@@ -1758,14 +1758,14 @@ def cmd_mybinlog(args) -> int:
 
 
 def cmd_myflash(args) -> int:
-    """Generate inverse SQL (flashback) for DELETE / INSERT / UPDATE."""
+    """Generate transaction-gated MySQL flashback SQL from committed row events."""
     from mysqlrec.binlog import BinlogReader
+    from mysqlrec.binlog_transactions import build_committed_undo
     from mysqlrec.flashback import forward_sql, stats, undo_sql
 
     kw = parse_kwargs(getattr(args, "kwargs", None),
                       ("TABLE", "SCHEMA", "COLS", "OUT", "POS", "END",
                        "MODE", "CHARSET"))
-    events = []
     try:
         reader = BinlogReader(args.file, charset=kw.get("CHARSET") or "utf-8")
         reader.open()
@@ -1773,39 +1773,60 @@ def cmd_myflash(args) -> int:
         print("Error: %s" % e)
         return C.EXIT_IO
     try:
-        for ev in reader.events(start_pos=int(kw.get("POS", "4") or 4),
-                                stop_pos=(int(kw["END"]) if kw.get("END")
-                                          else None)):
-            if ev.is_row_event():
-                events.append(ev)
+        # Preserve transaction markers and decoder failures; row-only filtering
+        # would make commit/rollback and truncated-tail detection impossible.
+        events = list(reader.events(start_pos=int(kw.get("POS", "4") or 4),
+                                    stop_pos=(int(kw["END"]) if kw.get("END") else None)))
     finally:
         reader.close()
     cols = _split_list(kw.get("COLS", "")) or None
-    st = stats(events, kw.get("TABLE", ""))
-    if (kw.get("MODE") or "undo").lower() == "forward":
-        stmts = forward_sql(events, cols=cols, table=kw.get("TABLE", ""),
+    mode = (kw.get("MODE") or "undo").lower()
+    row_events = [e for e in events if e.is_row_event()]
+    if mode in ("undo", "committed-undo"):
+        report = build_committed_undo(events, cols=cols, table=kw.get("TABLE", ""),
+                                      schema=kw.get("SCHEMA", ""))
+        stmts = report["sql"]
+    elif mode == "forward":
+        stmts = forward_sql(row_events, cols=cols, table=kw.get("TABLE", ""),
                             schema=kw.get("SCHEMA", ""))
-    else:
-        stmts = undo_sql(events, cols=cols, table=kw.get("TABLE", ""),
+        report = {"summary": {"row_events": len(row_events)},
+                  "rejected_transactions": []}
+    elif mode == "undo-unsafe":
+        stmts = undo_sql(row_events, cols=cols, table=kw.get("TABLE", ""),
                          schema=kw.get("SCHEMA", ""))
-    text = "\n".join(stmts)
+        report = {"summary": {"row_events": len(row_events)},
+                  "rejected_transactions": []}
+    else:
+        print("Error: MODE must be undo|committed-undo|forward|undo-unsafe")
+        return C.EXIT_ARG
+    st = stats(row_events, kw.get("TABLE", ""))
+    output = "\n".join(stmts)
     out = kw.get("OUT")
     if out:
-        with open(out, "w") as fh:
-            fh.write(text + "\n")
-        print("row changes: insert=%d update=%d delete=%d"
-              % (st["insert"], st["update"], st["delete"]))
+        with open(out, "w", encoding="utf-8") as fh:
+            fh.write(output + ("\n" if output else ""))
+        print("row changes: insert=%d update=%d delete=%d" %
+              (st["insert"], st["update"], st["delete"]))
+        print("transaction summary: %s" % report.get("summary", {}))
+        print("rejected transactions: %d" % len(report.get("rejected_transactions", [])))
         print("written: %s" % out)
     else:
-        print(text)
+        print(output)
+        print("-- transaction report: %s" % report.get("summary", {}))
+        for item in report.get("rejected_transactions", []):
+            print("-- QUARANTINED %s: %s" % (item.get("token"), item.get("reason")))
+        for warning in report.get("stream_warnings", []):
+            print("-- STREAM WARNING: %s" % warning)
     from core.audit import record as _ar
     _ar(action="myflash", source="cli", user=_cli_user(), target=args.file,
         ok=True, detail={"table": kw.get("TABLE", "") or None,
                          "schema": kw.get("SCHEMA", "") or None,
                          "insert": st["insert"], "update": st["update"],
-                         "delete": st["delete"], "out": out or None})
+                         "delete": st["delete"], "out": out or None,
+                         "transaction_summary": report.get("summary", {}),
+                         "rejected_transactions": len(report.get("rejected_transactions", [])),
+                         "mode": mode})
     return C.EXIT_OK
-
 
 def cmd_mypitr(args) -> int:
     """Locate TRUNCATE / DROP and emit a PITR recovery plan."""
@@ -3462,6 +3483,7 @@ def cmd_pgwal(args) -> int:
     from pgrec.redo import (collect_ops, dump_records_json, parse_lsn,
                             table_map_from_catalog, write_copy_bundle,
                             write_sql_redo)
+    from pgrec.wal_transactions import collect_committed_ops
     path = getattr(args, "file", "")
     if getattr(args, "remote", ""):
         from recovery import remote as R
@@ -3482,7 +3504,23 @@ def cmd_pgwal(args) -> int:
                 local = os.path.join(wdir, cand[0]) if cand else local
             path = local
     r = WalReader(path)
-    stats = r.parse()
+    requested_out = getattr(args, "out", "") or ""
+    requested_fmt = getattr(args, "format", "csv")
+    if requested_out and requested_fmt in ("sql", "copy"):
+        try:
+            # Executable redo requires a complete, ordered, identified segment.
+            stats = r.parse_segments([path], verify_records=False,
+                                     verify_filenames=True)
+            if not getattr(r, "kes", False):
+                stats = r.parse_segments([path], verify_records=True,
+                                         verify_filenames=True)
+            else:
+                print("WARNING: Kingbase WAL record CRC verification is not validated; manual validation is required.")
+        except Exception as exc:
+            print("Error: executable WAL redo requires a complete verified segment: %s" % exc)
+            return C.EXIT_IO
+    else:
+        stats = r.parse()
     print("records: %(records)d" % stats)
     for k in ("insert", "delete", "update", "hot_update", "truncate",
               "multi_insert", "xact"):
@@ -3532,11 +3570,13 @@ def cmd_pgwal(args) -> int:
         print("catalog mode : %d table(s)%s" % (
             len(tables), " (filtered: %s)" % table if table else ""))
         if out:
-            ops = collect_ops(r.records, tables, kes=getattr(r, "kes",
-                                                             False),
-                              start_lsn=start_lsn, end_lsn=end_lsn,
-                              xid=xid_f)
-            print("redo ops    : %d" % len(ops))
+            ops, tx_report = collect_committed_ops(
+                r.records, tables, kes=getattr(r, "kes", False),
+                start_lsn=start_lsn, end_lsn=end_lsn, xid=xid_f)
+            print("redo ops    : %d (committed XIDs only)" % len(ops))
+            print("transaction outcomes: committed=%d aborted=%d prepared=%d excluded_records=%d"
+                  % (len(tx_report["committed_xids"]), len(tx_report["aborted_xids"]),
+                     len(tx_report["prepared_xids"]), tx_report["excluded_record_count"]))
             if fmt == "sql":
                 n = write_sql_redo(out, ops, dbname=dbname, tables=tables)
                 print("redo stmts  : %d -> %s" % (n, out))
@@ -3577,11 +3617,13 @@ def cmd_pgwal(args) -> int:
         for ev in cat.events[:8]:
             print("  [%s]" % ev)
         if fmt == "sql":
-            ops = collect_ops(r.records, tables, kes=getattr(r, "kes",
-                                                             False),
-                              start_lsn=start_lsn, end_lsn=end_lsn,
-                              xid=xid_f)
-            print("redo ops    : %d" % len(ops))
+            ops, tx_report = collect_committed_ops(
+                r.records, tables, kes=getattr(r, "kes", False),
+                start_lsn=start_lsn, end_lsn=end_lsn, xid=xid_f)
+            print("redo ops    : %d (committed XIDs only)" % len(ops))
+            print("transaction outcomes: committed=%d aborted=%d prepared=%d excluded_records=%d"
+                  % (len(tx_report["committed_xids"]), len(tx_report["aborted_xids"]),
+                     len(tx_report["prepared_xids"]), tx_report["excluded_record_count"]))
             n = write_sql_redo(out, ops, tables=tables)
             print("redo stmts  : %d -> %s" % (n, out))
         else:

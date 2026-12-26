@@ -1,0 +1,232 @@
+"""Committed-transaction gating for MySQL row-binlog flashback.
+
+Only complete, committed row transactions are eligible for inverse SQL.
+Trailing, rolled-back, undecodable and XA-prepared transactions are reported
+but never emitted as executable recovery statements.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+
+from mysqlrec.binlog import (
+    ANONYMOUS_GTID_LOG_EVENT, GTID_LOG_EVENT, QUERY_EVENT, XID_EVENT,
+)
+from mysqlrec.flashback import resolve_names, undo_sql
+
+
+@dataclass
+class BinlogTransaction:
+    token: str
+    events: List[Any] = field(default_factory=list)
+    xid: Optional[int] = None
+    gtid: Optional[str] = None
+    commit_pos: Optional[int] = None
+    state: str = "open"
+    reason: str = ""
+
+
+def _gtid_token(event) -> str:
+    raw = getattr(event, "gtid", None)
+    if raw:
+        return str(raw)
+    return "binlog:%s:%s" % (getattr(event, "server_id", 0),
+                             getattr(event, "start_pos", 0))
+
+
+def group_transactions(events: Iterable[Any]) -> Dict[str, Any]:
+    """Partition a stream into committed and non-executable transaction groups."""
+    committed: List[BinlogTransaction] = []
+    rejected: List[BinlogTransaction] = []
+    current: Optional[BinlogTransaction] = None
+    sequence = 0
+    blocked_until_boundary = False
+    stream_warnings: List[str] = []
+
+    def reject(reason: str) -> None:
+        nonlocal current
+        if current is not None:
+            current.state = "rejected"
+            current.reason = reason
+            rejected.append(current)
+            current = None
+
+    def begin(token: str, gtid: Optional[str] = None) -> None:
+        nonlocal current, sequence
+        if current is not None:
+            reject("new transaction marker before previous transaction committed")
+        sequence += 1
+        current = BinlogTransaction(token or "tx:%d" % sequence, gtid=gtid)
+
+    for ev in events:
+        code = getattr(ev, "type_code", None)
+        decode_error = getattr(ev, "decode_error", None)
+        integrity_error = getattr(ev, "integrity_error", None)
+        if decode_error or integrity_error:
+            detail = decode_error or integrity_error
+            if current is not None:
+                reject("event integrity failure at position %s: %s" %
+                       (getattr(ev, "start_pos", "?"), detail))
+            blocked_until_boundary = True
+            stream_warnings.append("integrity failure at position %s; rows ignored until next transaction boundary"
+                                   % getattr(ev, "start_pos", "?"))
+            continue
+        if code in (GTID_LOG_EVENT, ANONYMOUS_GTID_LOG_EVENT):
+            gtid = getattr(ev, "gtid", None)
+            begin(_gtid_token(ev), gtid)
+            blocked_until_boundary = False
+            continue
+        if code == QUERY_EVENT:
+            stmt = (getattr(ev, "statement", "") or "").strip().rstrip(";").upper()
+            if stmt in ("BEGIN", "START TRANSACTION"):
+                if current is None:
+                    begin("begin:%s" % getattr(ev, "start_pos", "unknown"))
+                else:
+                    current.events.append(ev)
+                blocked_until_boundary = False
+                continue
+            if stmt in ("ROLLBACK", "ROLLBACK WORK"):
+                reject("transaction explicitly rolled back")
+                blocked_until_boundary = False
+                continue
+            if stmt in ("COMMIT", "COMMIT WORK"):
+                if current is not None:
+                    current.state = "committed"
+                    current.commit_pos = getattr(ev, "end_pos", None)
+                    committed.append(current)
+                    current = None
+                blocked_until_boundary = False
+                continue
+        if code == XID_EVENT:
+            if blocked_until_boundary:
+                continue
+            if current is None:
+                begin("xid:%s" % getattr(ev, "xid", "unknown"))
+            current.xid = getattr(ev, "xid", None)
+            current.events.append(ev)
+            current.state = "committed"
+            current.commit_pos = getattr(ev, "end_pos", None)
+            committed.append(current)
+            current = None
+            continue
+        if getattr(ev, "is_row_event", lambda: False)():
+            if blocked_until_boundary:
+                continue
+            if current is None:
+                begin("implicit:%s" % getattr(ev, "start_pos", "unknown"))
+            current.events.append(ev)
+        elif current is not None and getattr(ev, "type_name", "") in (
+                "Xa_prepare", "Transaction_payload"):
+            reject("XA prepare or compressed transaction payload is unsupported")
+    if current is not None:
+        reject("end of input before a commit marker")
+    return {
+        "committed": committed,
+        "rejected": rejected,
+        "stream_warnings": stream_warnings,
+        "summary": {
+            "committed_transactions": len(committed),
+            "rejected_transactions": len(rejected),
+            "committed_row_events": sum(len(t.events) for t in committed),
+            "rejected_row_events": sum(len(t.events) for t in rejected),
+        },
+    }
+
+
+def build_committed_undo(events: Iterable[Any], *, table: str = "",
+                         schema: str = "", cols: Optional[Sequence[str]] = None
+                         ) -> Dict[str, Any]:
+    """Build transaction-scoped inverse SQL; never emits partial transactions.
+
+    Transactions are undone in reverse commit order; row events inside each
+    transaction are reversed by the existing flashback engine. A transaction
+    containing unknown-column SKIP output is quarantined as a whole.
+    """
+    grouped = group_transactions(events)
+    statements: List[str] = []
+    executable: List[Dict[str, Any]] = []
+    rejected = list(grouped["rejected"])
+    for tx in reversed(grouped["committed"]):
+        # Refuse MINIMAL/partial images: absent columns are None in decoded
+        # arrays and must never be mistaken for genuine SQL NULL values.
+        image_error = ""
+        for ev in tx.events:
+            if not getattr(ev, "is_row_event", lambda: False)():
+                continue
+            rows = getattr(ev, "rows", []) or []
+            ncol = len(getattr(ev, "column_types", []) or [])
+            if not ncol:
+                ncol = max((len(before or after or []) for before, after in rows), default=0)
+            names = resolve_names(ev, ncol, cols)
+            if not ncol or len(names) != ncol:
+                image_error = "column identity is incomplete; provide FULL row metadata or exact COLS"
+                break
+            presence = getattr(ev, "row_presence", []) or []
+            if presence and len(presence) != len(rows):
+                image_error = "row-image presence metadata does not match decoded rows"
+                break
+            for idx, (before, after) in enumerate(rows):
+                if presence:
+                    before_bits, after_bits = presence[idx]
+                    if ev.kind in ("delete", "update") and (len(before_bits) != ncol or not all(before_bits)):
+                        image_error = "partial before image at position %s" % getattr(ev, "start_pos", "?")
+                        break
+                    if ev.kind in ("insert", "update") and (len(after_bits) != ncol or not all(after_bits)):
+                        image_error = "partial after image at position %s" % getattr(ev, "start_pos", "?")
+                        break
+                else:
+                    if ev.kind in ("delete", "update") and len(before or []) != ncol:
+                        image_error = "before image width mismatch at position %s" % getattr(ev, "start_pos", "?")
+                        break
+                    if ev.kind in ("insert", "update") and len(after or []) != ncol:
+                        image_error = "after image width mismatch at position %s" % getattr(ev, "start_pos", "?")
+                        break
+            if image_error:
+                break
+        if image_error:
+            tx.state = "rejected"
+            tx.reason = image_error
+            rejected.append(tx)
+            continue
+        body = undo_sql(tx.events, cols=cols, table=table, schema=schema,
+                        header=False)
+        body = [line for line in body if line.strip()]
+        if not body:
+            continue
+        if any(line.lstrip().startswith("-- SKIP") for line in body):
+            tx.state = "rejected"
+            tx.reason = "one or more row images lack safe column identity"
+            rejected.append(tx)
+            continue
+        statements.append("-- transaction %s; commit position %s" %
+                          (tx.token, tx.commit_pos))
+        statements.append("START TRANSACTION;")
+        # Strict insert: do not silently suppress duplicate-key conflicts.
+        statements.extend(line.replace("INSERT IGNORE INTO", "INSERT INTO", 1)
+                          if line.startswith("INSERT IGNORE INTO") else line
+                          for line in body)
+        statements.append("COMMIT;")
+        executable.append({
+            "token": tx.token, "xid": tx.xid, "commit_pos": tx.commit_pos,
+            "row_event_count": sum(1 for e in tx.events
+                                   if getattr(e, "is_row_event", lambda: False)()),
+        })
+    return {
+        "sql": statements,
+        "executable_transactions": executable,
+        "stream_warnings": grouped["stream_warnings"],
+        "rejected_transactions": [
+            {"token": tx.token, "xid": tx.xid, "reason": tx.reason,
+             "row_event_count": sum(1 for e in tx.events
+                                    if getattr(e, "is_row_event", lambda: False)())}
+            for tx in rejected
+        ],
+        "summary": {
+            "committed_transactions_seen": len(grouped["committed"]),
+            "executable_transactions": len(executable),
+            "rejected_transactions": len(rejected),
+        },
+        "source_mutation": False,
+        "isolated_target_required": True,
+        "requires_post_restore_row_validation": True,
+    }

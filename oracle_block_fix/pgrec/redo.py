@@ -376,63 +376,53 @@ def sql_literal(v: Any) -> str:
 
 def write_sql_redo(path: str, ops: List[Dict[str, Any]],
                    dbname: str = "", tables: Optional[Dict] = None) -> int:
-    """Transaction-bound redo script: BEGIN/COMMIT per xid."""
+    """Write one atomic SQL transaction per XID, even when WAL records interleave."""
+    from collections import OrderedDict
+    grouped = OrderedDict()
+    for op in ops:
+        xid = op.get("xid")
+        grouped.setdefault(xid, []).append(op)
     specs = tables or {}
     with open(path, "w", encoding="utf-8") as fh:
         if dbname:
             fh.write("\\connect %s\n" % dbname)
-        cur_xid = None
         n = 0
-        for op in ops:
-            if op["xid"] != cur_xid:
-                if cur_xid is not None:
-                    fh.write("COMMIT;\n\n")
-                fh.write("-- lsn=0x%x\n" % op["lsn"])
-                fh.write("BEGIN;\n")
-                cur_xid = op["xid"]
-            qname = op["qname"]
-            names = list(op["values"].keys()) \
-                if isinstance(op["values"], dict) else []
-            if op["op"] == "DELETE":
-                if op["values"] is None:
-                    fh.write("-- DELETE lost (slot unknown at lsn 0x%x)\n"
-                             % op["lsn"])
-                    continue
-                conds = " AND ".join(
-                    "%s IS NOT DISTINCT FROM %s" % (c, sql_literal(v))
-                    for c, v in op["values"].items())
-                fh.write("DELETE FROM %s WHERE %s;\n" % (qname, conds))
-            elif op["op"] == "UPDATE":
-                if op["values"] is None:
-                    fh.write("-- UPDATE at lsn 0x%x skipped (new tuple "
-                             "not reconstructable)\n" % op["lsn"])
-                    continue
-                if not op.get("where"):
-                    # new row recovered (e.g. from the FPI) but the OLD row
-                    # is outside the slot-tracking window - no safe WHERE,
-                    # never fabricate one from the new values
-                    fh.write("-- UPDATE at lsn 0x%x skipped (old row "
-                             "unknown; new row: %s)\n"
-                             % (op["lsn"], op["values"]))
-                    continue
-                sets = ", ".join("%s = %s" % (c, sql_literal(v))
-                                 for c, v in op["values"].items())
-                conds = " AND ".join(
-                    "%s IS NOT DISTINCT FROM %s" % (c, sql_literal(v))
-                    for c, v in op["where"].items())
-                fh.write("UPDATE %s SET %s WHERE %s;\n"
-                         % (qname, sets, conds))
-            else:
-                cols = ", ".join(op["values"].keys())
-                vals = ", ".join(sql_literal(v)
-                                 for v in op["values"].values())
-                fh.write("INSERT INTO %s (%s) VALUES (%s);\n"
-                         % (qname, cols, vals))
-            n += 1
-        if cur_xid is not None:
-            fh.write("COMMIT;\n")
+        for xid, tx_ops in grouped.items():
+            fh.write("-- xid=%s lsn=0x%x..0x%x\n" %
+                     (xid, min(o["lsn"] for o in tx_ops),
+                      max(o["lsn"] for o in tx_ops)))
+            fh.write("BEGIN;\n")
+            for op in tx_ops:
+                qname = op["qname"]
+                if op["op"] == "DELETE":
+                    if op["values"] is None:
+                        fh.write("-- DELETE lost (slot unknown at lsn 0x%x)\n" % op["lsn"])
+                        continue
+                    conds = " AND ".join(
+                        "%s IS NOT DISTINCT FROM %s" % (c, sql_literal(v))
+                        for c, v in op["values"].items())
+                    fh.write("DELETE FROM %s WHERE %s;\n" % (qname, conds))
+                elif op["op"] == "UPDATE":
+                    if op["values"] is None:
+                        fh.write("-- UPDATE at lsn 0x%x skipped (new tuple not reconstructable)\n" % op["lsn"])
+                        continue
+                    if not op.get("where"):
+                        fh.write("-- UPDATE at lsn 0x%x skipped (old row unknown; new row: %s)\n" %
+                                 (op["lsn"], op["values"]))
+                        continue
+                    sets = ", ".join("%s = %s" % (c, sql_literal(v))
+                                     for c, v in op["values"].items())
+                    conds = " AND ".join(
+                        "%s IS NOT DISTINCT FROM %s" % (c, sql_literal(v))
+                        for c, v in op["where"].items())
+                    fh.write("UPDATE %s SET %s WHERE %s;\n" % (qname, sets, conds))
+                else:
+                    cols = ", ".join(op["values"].keys())
+                    vals = ", ".join(sql_literal(v) for v in op["values"].values())
+                    fh.write("INSERT INTO %s (%s) VALUES (%s);\n" % (qname, cols, vals))
+                n += 1
+            fh.write("COMMIT;\n\n")
     return n
-
 
 def _copy_cell(v: Any) -> str:
     if v is None:

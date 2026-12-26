@@ -545,8 +545,13 @@ class BinlogEvent:
         # ROWS_EVENT
         self.kind = ""            # insert / update / delete
         self.rows: List[Tuple[Optional[List[Any]], Optional[List[Any]]]] = []
+        # Per-row column-presence bitmaps: needed to reject MINIMAL images
+        # that cannot safely reconstruct a complete historical row.
+        self.row_presence: List[Tuple[List[bool], List[bool]]] = []
         # XID_EVENT
         self.xid: Optional[int] = None
+        self.gtid: Optional[str] = None
+        self.integrity_error: Optional[str] = None
 
     @property
     def when(self) -> str:
@@ -672,13 +677,16 @@ class BinlogReader:
             # The FORMAT_DESCRIPTION_EVENT checksum is computed by the server
             # before the checksum-algorithm byte is appended, so it never
             # matches a plain CRC over the stored bytes - skip it.
+            integrity_error = None
             if self.checksum_len and code != FORMAT_DESCRIPTION_EVENT:
                 stored = int.from_bytes(body[-self.checksum_len:], "little")
                 if (zlib.crc32(hdr + body[:-self.checksum_len]) & 0xFFFFFFFF
                         != stored):
-                    LOG.warning("binlog: CRC mismatch at position %d", pos)
+                    integrity_error = "CRC mismatch at position %d" % pos
+                    LOG.warning("binlog: %s", integrity_error)
                 body = body[:-self.checksum_len]
             ev = BinlogEvent(code, pos, pos + size, ts, sid, flags)
+            ev.integrity_error = integrity_error
             try:
                 self._decode(ev, body)
             except Exception as e:                            # keep streaming
@@ -708,6 +716,12 @@ class BinlogReader:
             self._decode_rows(ev, body)
         elif code == XID_EVENT:
             ev.xid = struct.unpack_from("<Q", body, 0)[0]
+        elif code in (GTID_LOG_EVENT, ANONYMOUS_GTID_LOG_EVENT):
+            # GTID event: commit flag, SID (16 bytes), GNO (8 bytes).
+            if len(body) >= 25 and code == GTID_LOG_EVENT:
+                sid = body[1:17].hex()
+                gno = struct.unpack_from("<Q", body, 17)[0]
+                ev.gtid = "%s:%d" % (sid, gno)
 
     def _decode_query(self, ev: BinlogEvent, body: bytes) -> None:
         # post-header: slave_proxy_id(4) exec_time(4) schema_len(1)
@@ -814,6 +828,7 @@ class BinlogReader:
         if ev.kind == "update":
             cols2 = _bitmap(body[pos:pos + nb], ncol); pos += nb
         ev.rows = []
+        ev.row_presence = []
         while pos < len(body):
             if ev.kind == "update":
                 before, pos = self._decode_image(body, pos, cols1, metas,
@@ -821,14 +836,17 @@ class BinlogReader:
                 after, pos = self._decode_image(body, pos, cols2, metas,
                                                 ev.column_types)
                 ev.rows.append((before, after))
+                ev.row_presence.append((list(cols1), list(cols2)))
             elif ev.kind == "insert":
                 after, pos = self._decode_image(body, pos, cols1, metas,
                                                 ev.column_types)
                 ev.rows.append((None, after))
+                ev.row_presence.append(([], list(cols1)))
             else:
                 before, pos = self._decode_image(body, pos, cols1, metas,
                                                  ev.column_types)
                 ev.rows.append((before, None))
+                ev.row_presence.append((list(cols1), []))
             if pos >= len(body):
                 break
 
