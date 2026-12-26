@@ -531,6 +531,35 @@ class LobResolver:
 
         # Separate locator-wide limits keep the original exact search intact.
         repair_trials, repair_bytes = 8192, 64 << 20
+        block_digest_trials = 8192
+
+        def repair_extent_header(data, addr, endian, expected):
+            nonlocal block_digest_trials
+            page = bytearray(data)
+            fields = ((0, b"\x06", "block_type"), (20, b"\x05", "segment_type"),
+                      (76, b"\x20\x00", "chunk_signature"),
+                      (4, struct.pack(endian+"I", addr), "rdba"),
+                      (72, struct.pack(endian+"I", addr), "mirrored_rdba"))
+            changed = []
+            for offset, value, name in fields:
+                if page[offset:offset+len(value)] != value:
+                    page[offset:offset+len(value)] = value
+                    changed.append(name)
+            if changed and hashlib.sha256(page).hexdigest() == expected:
+                return bytes(page), changed
+            # Bound the full-page hashing work across all extents of the locator.
+            # The original full-block digest authorizes the exact used length.
+            old = struct.unpack_from(endian+"H", page, 124)[0]
+            for used in range(1, 8061):
+                if used == old:
+                    continue
+                if not block_digest_trials:
+                    raise ValueError("mapped block header search limit")
+                block_digest_trials -= 1
+                struct.pack_into(endian+"H", page, 124, used)
+                if hashlib.sha256(page).hexdigest() == expected:
+                    return bytes(page), [*changed, "high_water_mark"]
+            raise ValueError("no digest match for mapped block header")
 
         def candidates(length):
             nonlocal limited
@@ -933,11 +962,26 @@ class LobResolver:
             addr = item["rdba"]
             if type(addr) is not int or not 0x400000 <= addr <= 0xffffffff:
                 raise ValueError("invalid mapped address")
+            expected = item["block_sha256"]
+            if not valid_digest(expected):
+                raise ValueError("invalid mapped block digest")
             io = self.peers.get(addr >> 22, self).io
-            data = io.read_raw(addr & 0x3fffff)
-            if (len(data) != 8192 or data[0] != 6 or data[20] != 5
-                    or data[76:78] != bytes([32,0]) or data[100] not in (0,16)
-                    or hashlib.sha256(data).hexdigest() != item["block_sha256"]):
+            logical_block = addr & 0x3fffff
+            physical_block = item.get("physical_block", logical_block)
+            if ("physical_block" in item and
+                    (not repair or type(physical_block) is not int
+                     or not 2 <= physical_block < io.num_blocks())):
+                raise ValueError("invalid mapped physical block")
+            data = io.read_raw(physical_block)
+            if len(data) != 8192:
+                raise ValueError("mapped block identity mismatch")
+            changed = []
+            if hashlib.sha256(data).hexdigest() != expected:
+                if not repair:
+                    raise ValueError("mapped block identity mismatch")
+                data, changed = repair_extent_header(data, addr, io.endian, expected)
+            if (data[0] != 6 or data[20] != 5
+                    or data[76:78] != bytes([32,0]) or data[100] not in (0,16)):
                 raise ValueError("mapped block identity mismatch")
             header = OracleBlock(data, len(data), io.endian)
             if (header.rdba != addr or struct.unpack_from(io.endian+"I",data,72)[0] != addr
@@ -951,9 +995,14 @@ class LobResolver:
             if (type(start) is not int or type(length) is not int or start < 0
                     or length <= 0 or start+length > used):
                 raise ValueError("invalid payload range")
-            return data[128+start:128+start+length], dict(
-                rdba=addr, tail_ok=header.check_tailchk(), block_sha256=item["block_sha256"],
+            source = dict(
+                rdba=addr, tail_ok=header.check_tailchk(), block_sha256=expected,
                 payload_offset=start, payload_length=length)
+            if changed:
+                source["repaired_header_fields"] = changed
+            if physical_block != logical_block:
+                source["physical_block"] = physical_block
+            return data[128+start:128+start+length], source
 
         def decode(node, blocks, limit):
             codec = node["codec"]
