@@ -60,12 +60,15 @@ def group_transactions(events: Iterable[Any]) -> Dict[str, Any]:
 
     for ev in events:
         code = getattr(ev, "type_code", None)
-        if getattr(ev, "decode_error", None):
+        decode_error = getattr(ev, "decode_error", None)
+        integrity_error = getattr(ev, "integrity_error", None)
+        if decode_error or integrity_error:
+            detail = decode_error or integrity_error
             if current is not None:
-                reject("event decode failure at position %s: %s" %
-                       (getattr(ev, "start_pos", "?"), ev.decode_error))
+                reject("event integrity failure at position %s: %s" %
+                       (getattr(ev, "start_pos", "?"), detail))
             blocked_until_boundary = True
-            stream_warnings.append("decode error at position %s; rows ignored until next transaction boundary"
+            stream_warnings.append("integrity failure at position %s; rows ignored until next transaction boundary"
                                    % getattr(ev, "start_pos", "?"))
             continue
         if code in (GTID_LOG_EVENT, ANONYMOUS_GTID_LOG_EVENT):
