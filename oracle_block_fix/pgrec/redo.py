@@ -430,7 +430,7 @@ def _copy_cell(v: Any) -> str:
     if isinstance(v, (bytes, bytearray)):
         return "\\x" + v.hex()
     s = str(v)
-    return s.replace("\\", "\\\\").replace("\t", "\\t").replace("\n", "\n")
+    return s.replace("\\", "\\\\").replace("\t", "\\t").replace("\n", "\\n")
 
 
 def write_copy_bundle(outdir: str, ops: List[Dict[str, Any]],
