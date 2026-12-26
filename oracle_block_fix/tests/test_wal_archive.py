@@ -467,6 +467,81 @@ class ArchiveTests(unittest.TestCase):
                     self.assertEqual((out/first).read_bytes(),raw)
                     self.assertEqual((out/second).read_bytes(),tail)
 
+    def test_wal_source_recovery_cli(self):
+        import gzip
+        import json
+        import subprocess
+        import sys
+
+        first, second = self.hashes
+        raw, tail = [(self.secondary/name).read_bytes() for name in self.hashes]
+        block = 8192
+        page_hashes = [hashlib.sha256(raw[i:i+block]).hexdigest()
+                       for i in range(0, SIZE, block)]
+        modes = ("image_page", "renamed_archive", "reverse_overlay", "compressed_prefix",
+                 "page_to_segment_fallback", "wrong_image_page", "wrong_segment_digest")
+        for mode in modes:
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                spec, out = root/"spec.json", root/"out"
+                manifest = dict(start=0, stop=2*SIZE, timeline=1, system_id=42,
+                                segment_size=SIZE, hashes=dict(self.hashes))
+                args = [sys.executable, "-m", "pgrec.wal_archive", str(spec), str(root),
+                        "--recover-dir", str(out), "--segment-salvage"]
+                (root/second).write_bytes(tail)
+                if mode in ("image_page", "wrong_image_page"):
+                    manifest["page_hashes"] = {first:page_hashes}
+                    (root/first).write_bytes(raw[:-block])
+                    image = root/"disk.img"
+                    orphan = bytearray(raw[-block:])
+                    if mode == "wrong_image_page":
+                        orphan[29] ^= 1
+                    image.write_bytes(bytes(65511)+orphan+b"tail")
+                    args.extend(["--wal-image", str(image)])
+                elif mode == "renamed_archive":
+                    (root/(second+".gz")).write_bytes(gzip.compress(raw))
+                elif mode == "reverse_overlay":
+                    (root/first).write_bytes(raw[:2*block])
+                    (root/(first+f".{block+64}.slice")).write_bytes(b"wrong overlaps")
+                    (root/(first+".2.part")).write_bytes(raw[2*block:])
+                elif mode == "compressed_prefix":
+                    # A missing gzip trailer makes this archive invalid for
+                    # strict reads, but the first two pages remain usable.
+                    (root/(first+".partial.gz")).write_bytes(gzip.compress(raw[:2*block])[:-8])
+                    (root/(first+".2.part")).write_bytes(raw[2*block:])
+                else:
+                    manifest["page_hashes"] = {first:page_hashes}
+                    if mode == "wrong_segment_digest":
+                        manifest["hashes"][first] = "0"*64
+                        (root/first).write_bytes(raw)
+                    else:
+                        (root/"000000010000000000000002").write_bytes(raw)
+                spec.write_text(json.dumps(manifest))
+                before = {path:path.read_bytes() for path in root.iterdir()}
+                run = subprocess.run(args, cwd=Path(__file__).resolve().parents[1],
+                                     capture_output=True)
+                self.assertTrue(run.stdout, run.stderr)
+                report = json.loads(run.stdout)
+                self.assertEqual({path:path.read_bytes() for path in before}, before)
+                if mode in ("wrong_image_page", "wrong_segment_digest"):
+                    self.assertEqual(run.returncode, 1, report)
+                    self.assertFalse((out/first).exists())
+                    self.assertTrue((out/(first+".0.part")).exists())
+                    continue
+                self.assertEqual(run.returncode, 0, report)
+                self.assertEqual(report["records"], 2)
+                self.assertEqual((out/first).read_bytes(), raw)
+                self.assertEqual((out/second).read_bytes(), tail)
+                entry = report["segments"][0]
+                if mode == "image_page":
+                    self.assertEqual(entry["page_runs"][-1]["source_offset"], 65511)
+                    self.assertEqual(entry["page_runs"][-1]["source"], str(image))
+                else:
+                    method = {"compressed_prefix":"ranges", "page_to_segment_fallback":"renamed"}
+                    self.assertEqual(entry["salvage"]["method"], method.get(mode, mode))
+                    if mode == "compressed_prefix":
+                        self.assertTrue(entry["salvage"]["writes"][0]["incomplete_stream"])
+
     def test_structural_segment_cli(self):
         import json, subprocess, sys, struct
         from pgrec.wal_integrity import crc32c

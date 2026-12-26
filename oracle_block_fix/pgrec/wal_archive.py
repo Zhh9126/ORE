@@ -9,6 +9,9 @@ With page hashes the roots may also contain NAME.partial with optional compressi
 or prior NAME.PAGE.part outputs. NAME.BYTE.slice is
 a range with a decimal byte offset. Multi-member .partial.gz/.bz2/.xz
 requires page hashes or explicit --segment-salvage. source_offset is in decompressed bytes.
+With --wal-image and page hashes, individual WAL pages may be recovered from
+unaligned image offsets. Explicit segment salvage can also retry a failed page
+assembly against the whole-segment digest.
 Manifest keys are bare segment names and SHA-256 covers uncompressed bytes.
 A root contributes at most one copy per segment. retry_ranges uses half-open
 byte LSN intervals clipped to the request. Verification reads whole segments.
@@ -395,7 +398,7 @@ def _repair_pages(entry, out, sources, offsets, hashes, segment_base):
                     entry.setdefault("repair_inputs", {})[str(index)] = sorted({p[3] for p in parts})
 
 
-def _assemble(entry, stage, size, digest, hashes, base):
+def _assemble(entry, stage, size, digest, hashes, base, image_pages=()):
     """Only individually authenticated full pages can enter the scratch image."""
     count = size // BLOCKSZ
     if (not isinstance(hashes, list) or len(hashes) != count or
@@ -406,7 +409,26 @@ def _assemble(entry, stage, size, digest, hashes, base):
     target = stage / entry["name"]
     left = count
     with target.open("xb") as out:
+        for i, physical, path in image_pages:
+            try:
+                meta = path.lstat()
+                if not stat.S_ISREG(meta.st_mode):
+                    continue
+                with path.open("rb") as src:
+                    if not os.path.samestat(meta, os.fstat(src.fileno())):
+                        continue
+                    src.seek(physical)
+                    page = src.read(BLOCKSZ)
+            except OSError:
+                continue
+            if len(page) == BLOCKSZ and hashlib.sha256(page).hexdigest() == hashes[i].lower():
+                out.seek(i*BLOCKSZ)
+                out.write(page)
+                sources[i], offsets[i] = str(path), physical
+                left -= 1
         for attempt in entry["attempts"]:
+            if not left:
+                break
             if attempt["status"] in ("not_regular", "missing", "changed"):
                 continue
             if attempt["format"] == "slice":
@@ -504,6 +526,44 @@ def _publish(report, stage, output, size, hashes):
             os.link(stage/entry["name"], entry["output"])
 
 
+def _image_page_index(images, page_hashes, size, timeline, first, limit):
+    """Locate individually authenticated WAL pages at arbitrary image offsets."""
+    found = {}
+    for path in images:
+        meta = path.lstat()
+        if not stat.S_ISREG(meta.st_mode):
+            raise ValueError("expected regular WAL image")
+        with path.open("rb") as src:
+            if not os.path.samestat(meta, os.fstat(src.fileno())):
+                raise WalError("WAL image changed before scanning")
+            carry = b""
+            while chunk := src.read(65536):
+                window = carry+chunk
+                origin = src.tell()-len(window)
+                for match in _MAGIC.finditer(window):
+                    p = match.start()
+                    if p+BLOCKSZ > len(window):
+                        break
+                    addr = int.from_bytes(window[p+8:p+16], "little")
+                    if (not first <= addr < limit or addr % BLOCKSZ or
+                            int.from_bytes(window[p+4:p+8], "little") != timeline):
+                        continue
+                    name = f"{timeline:08X}{addr >> 32:08X}{(addr % 2**32)//size:08X}"
+                    checks = page_hashes.get(name)
+                    slot = (addr % size)//BLOCKSZ
+                    if (not isinstance(checks, list) or slot >= len(checks)
+                            or not isinstance(checks[slot], str)
+                            or (name, slot) in found):
+                        continue
+                    if hashlib.sha256(window[p:p+BLOCKSZ]).hexdigest() == checks[slot].lower():
+                        found[name, slot] = (slot, origin+p, path)
+                carry = window[-(BLOCKSZ-1):]
+    grouped = {}
+    for (name, _), hit in found.items():
+        grouped.setdefault(name, []).append(hit)
+    return grouped
+
+
 def _segment_index(roots, images, size, hashes, timeline, first, limit):
     """Index raw mislabeled segments and embedded long headers once per run."""
     index = {}
@@ -512,19 +572,30 @@ def _segment_index(roots, images, size, hashes, timeline, first, limit):
         try:
             with os.scandir(root) as files:
                 for item in files:
-                    if not re.fullmatch("[0-9A-Fa-f]{24}", item.name):
+                    path = Path(item.path)
+                    compressed = path.suffix in ARCHIVE_FORMATS
+                    if not re.fullmatch("[0-9A-Fa-f]{24}", path.stem if compressed else path.name):
                         continue
                     try:
-                        if not item.is_file(follow_symlinks=False) or item.stat().st_size != size:
+                        meta = item.stat(follow_symlinks=False)
+                        if not stat.S_ISREG(meta.st_mode) or (not compressed and meta.st_size != size):
                             continue
-                        with open(item.path, "rb") as src:
+                        with path.open("rb") as src:
+                            if not os.path.samestat(meta, os.fstat(src.fileno())):
+                                continue
                             h = hashlib.sha256()
-                            for chunk in iter(lambda: src.read(65536), b""):
+                            remaining = size
+                            for chunk in segment_chunks(src, path, 65536):
+                                remaining -= len(chunk)
+                                if remaining < 0:
+                                    break
                                 h.update(chunk)
                             digest = h.hexdigest()
-                        if digest in wanted:
-                            index.setdefault(digest, [(item.path, 0, "renamed")])
-                    except OSError:
+                        if remaining == 0 and digest in wanted:
+                            hits = index.setdefault(digest, [])
+                            if len(hits) < 32:
+                                hits.append((item.path, 0, "renamed_archive" if compressed else "renamed"))
+                    except (WalError, OSError):
                         continue
         except OSError:
             continue
@@ -670,16 +741,28 @@ def _salvage_segment(entry, target, size, digest, index, fragments, base, timeli
     """Only a whole digest match may leave scratch. Never infer zero-filled gaps."""
     for path, offset, method in index.get(digest, ()):
         try:
+            meta = os.lstat(path)
+            if not stat.S_ISREG(meta.st_mode):
+                continue
             with open(path, "rb") as src, target.open("wb") as dst:
-                src.seek(offset)
+                if not os.path.samestat(meta, os.fstat(src.fileno())):
+                    continue
                 remaining = size
-                while remaining:
-                    data = src.read(min(remaining, 65536))
-                    if not data:
-                        break
-                    dst.write(data)
-                    remaining -= len(data)
-        except OSError:
+                if method == "renamed_archive":
+                    for chunk in segment_chunks(src, path, 65536):
+                        if len(chunk) > remaining:
+                            raise WalError("renamed WAL grew during export")
+                        dst.write(chunk)
+                        remaining -= len(chunk)
+                else:
+                    src.seek(offset)
+                    while remaining:
+                        data = src.read(min(remaining, 65536))
+                        if not data:
+                            break
+                        dst.write(data)
+                        remaining -= len(data)
+        except (OSError, WalError):
             target.unlink(missing_ok=True)
             continue
         if check_copy(target, size, digest) == "match":
@@ -687,57 +770,87 @@ def _salvage_segment(entry, target, size, digest, index, fragments, base, timeli
             return target
         target.unlink()
     pieces = [a for a in entry["attempts"] if a["status"] in
-              ("wrong_length", "digest_mismatch", "short_read")] + list(fragments)
-    # Apply later offsets over earlier ranges, retaining source order on ties.
-    def position(a):
-        return a.get("byte_offset", a.get("start_page", 0)*BLOCKSZ)
+              ("wrong_length", "digest_mismatch", "short_read", "invalid_compression")]
+    pieces.extend(fragments)
 
-    runs = []
-    with target.open("xb") as dst:
-        for item in sorted(pieces, key=position):
-            path = Path(item["path"])
-            start = position(item)
-            # A failed decoder must not overwrite a good range before its
-            # trailer is checked. Bound scratch to one segment per candidate.
-            with tempfile.TemporaryFile(dir=target.parent) as piece:
-                try:
-                    meta = path.lstat()
-                    if not stat.S_ISREG(meta.st_mode):
-                        continue
-                    with path.open("rb") as src:
-                        if not os.path.samestat(meta, os.fstat(src.fileno())):
+    def position(item):
+        return item.get("byte_offset", item.get("start_page", 0)*BLOCKSZ)
+
+    def assemble(order, *, record_errors):
+        runs = []
+        with target.open("wb") as dst:
+            for item in order:
+                path = Path(item["path"])
+                start = position(item)
+                # The scratch file holds at most one fragment. Retain a
+                # decoded prefix on decoder failure only when a whole-segment
+                # digest can validate the resulting overlay.
+                with tempfile.TemporaryFile(dir=target.parent) as piece:
+                    incomplete = False
+                    try:
+                        meta = path.lstat()
+                        if not stat.S_ISREG(meta.st_mode):
                             continue
-                        for chunk in _salvage_chunks(src, path):
-                            if start+piece.tell()+len(chunk) > size:
-                                raise WalError("oversized segment fragment")
-                            piece.write(chunk)
-                except (WalError, OSError) as exc:
-                    entry.setdefault("fragment_errors", []).append(dict(path=str(path), error=str(exc)))
-                    continue
-                piece.seek(0)
-                dst.seek(start)
-                for chunk in iter(lambda: piece.read(65536), b""):
-                    dst.write(chunk)
-                if dst.tell() > start:
-                    runs.append(dict(source=str(path), start=start, stop=dst.tell()))
+                        with path.open("rb") as src:
+                            if not os.path.samestat(meta, os.fstat(src.fileno())):
+                                continue
+                            try:
+                                for chunk in _salvage_chunks(src, path):
+                                    if start+piece.tell()+len(chunk) > size:
+                                        piece.truncate(0)
+                                        raise WalError("oversized segment fragment")
+                                    piece.write(chunk)
+                            except WalError as exc:
+                                incomplete = True
+                                if record_errors:
+                                    entry.setdefault("fragment_errors", []).append(
+                                        dict(path=str(path), error=str(exc)))
+                    except OSError as exc:
+                        if record_errors:
+                            entry.setdefault("fragment_errors", []).append(
+                                dict(path=str(path), error=str(exc)))
+                        continue
+                    piece.seek(0)
+                    dst.seek(start)
+                    for chunk in iter(lambda: piece.read(65536), b""):
+                        dst.write(chunk)
+                    if dst.tell() > start:
+                        run = dict(source=str(path), start=start, stop=dst.tell())
+                        if incomplete:
+                            run["incomplete_stream"] = True
+                        runs.append(run)
+        return runs
+
+    ordered = sorted(pieces, key=position)
+    runs = assemble(ordered, record_errors=True)
     end = 0
     gaps = []
+    overlap = False
     for run in runs:
         if end < run["start"]:
             gaps.append([end, run["start"]])
+        elif run["start"] < end:
+            overlap = True
         end = max(end, run["stop"])
     if end < size:
         gaps.append([end, size])
     if gaps:
         entry["missing_bytes"] = gaps
-    elif check_copy(target, size, digest) == "match":
-        entry["salvage"] = dict(method="ranges", writes=runs)
-        return target
     else:
+        if check_copy(target, size, digest) == "match":
+            entry["salvage"] = dict(method="ranges", writes=runs)
+            return target
         repairs = _repair_structure(target, size, digest, base, timeline, system_id)
         if repairs:
             entry["salvage"] = dict(method="structure", writes=runs, repairs=repairs)
             return target
+        # An overlapping later fragment is not inherently the better copy.
+        # Bound the retry and leave the original source untouched.
+        if overlap and len(ordered) <= 32:
+            runs = assemble(reversed(ordered), record_errors=False)
+            if check_copy(target, size, digest) == "match":
+                entry["salvage"] = dict(method="reverse_overlay", writes=runs)
+                return target
         entry["salvage_error"] = "segment_digest_mismatch"
     target.unlink()
     return None
@@ -772,6 +885,15 @@ def inspect_archive(roots, *, start, stop, timeline, segment_size, system_id, ha
     report.update(retry_ranges=[], selected_formats={})
     fragment_cache = {}
     salvage_index = None
+    image_pages = None
+
+    def salvage(entry, target, digest, base, fragments):
+        nonlocal salvage_index
+        if salvage_index is None:
+            salvage_index = _segment_index(roots, _images, size, hashes, timeline, first, limit)
+        return _salvage_segment(entry, target, size, digest, salvage_index,
+                                fragments, base, timeline, system_id)
+
     paths, expected = [], []
     for pos in range(first, limit, size):
         name = f"{timeline:08X}{pos >> 32:08X}{(pos % 2**32) // size:08X}"
@@ -807,10 +929,8 @@ def inspect_archive(roots, *, start, stop, timeline, segment_size, system_id, ha
                     break
         if (_salvage and entry["selected"] is None and "error" not in entry
                 and (page_hashes is None or name not in page_hashes)):
-            if salvage_index is None:
-                salvage_index = _segment_index(roots, _images, size, hashes, timeline, first, limit)
-            target = _salvage_segment(entry, _stage/name, size, digest.lower(), salvage_index,
-                                      _fragment_inputs(roots, name, size//BLOCKSZ, fragment_cache), pos, timeline, system_id)
+            target = salvage(entry, _stage/name, digest.lower(), pos,
+                             _fragment_inputs(roots, name, size//BLOCKSZ, fragment_cache))
             if target:
                 entry.update(selected=str(target), format="rebuilt")
                 paths.append(str(target))
@@ -819,8 +939,22 @@ def inspect_archive(roots, *, start, stop, timeline, segment_size, system_id, ha
                 formats["rebuilt"] = formats.get("rebuilt", 0)+1
         if (entry["selected"] is None and "error" not in entry
                 and page_hashes is not None and name in page_hashes):
-            entry["attempts"].extend(_fragment_inputs(roots, name, size//BLOCKSZ, fragment_cache))
-            rebuilt = _assemble(entry, _stage, size, digest.lower(), page_hashes[name], pos)
+            fragments = list(_fragment_inputs(roots, name, size//BLOCKSZ, fragment_cache))
+            entry["attempts"].extend(fragments)
+            if image_pages is None:
+                image_pages = _image_page_index(_images, page_hashes, size, timeline, first, limit)
+            rebuilt = _assemble(entry, _stage, size, digest.lower(), page_hashes[name], pos,
+                                image_pages.get(name, ()))
+            if rebuilt is None and _salvage:
+                # Keep authenticated page runs available if the alternate
+                # whole-segment attempt also fails.
+                with tempfile.TemporaryDirectory(dir=_stage) as tmp:
+                    recovered = salvage(entry, Path(tmp)/name, digest.lower(), pos, fragments)
+                    if recovered:
+                        rebuilt = _stage/name
+                        recovered.replace(rebuilt)
+                        entry.pop("page_runs", None)
+                        entry.pop("error", None)
             if entry.get("error") == "missing_verified_pages":
                 for run in entry["page_runs"]:
                     if run["source"] is None:
