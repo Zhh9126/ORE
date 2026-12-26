@@ -99,6 +99,8 @@ class RowDecoder:
                         bounded = True
                     if strict_inline and col.typid in (T.T_TEXT, T.T_VARCHAR):
                         val = payload.decode(encoding, "strict")
+                    elif strict_inline and col.typid in T.ARRAY_ELEMENTS:
+                        val = T._array_text(col.typid, payload, encoding)
                     else:
                         val = self._varlena_value(col, payload)
                 elif col.typlen == -2:
