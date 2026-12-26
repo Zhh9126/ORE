@@ -252,7 +252,7 @@ def _probe_oracle(t: DBConn, r: ProbeResult) -> ProbeResult:
                 from recovery.ora_online import probe_oracle_recovery_evidence
                 r.recovery_evidence = probe_oracle_recovery_evidence(
                     t.user, t.password, t.oracle_dsn,
-                    as_sysdba=(t.user.upper() in ("SYS", "/")), timeout=45)
+                    as_sysdba=(not t.password or t.user.upper() in ("SYS", "/")), timeout=45)
                 if r.recovery_evidence.get("warnings"):
                     r.errors.extend("Oracle evidence: " + x
                                     for x in r.recovery_evidence["warnings"][:3])
