@@ -556,6 +556,62 @@ class HeapTest(unittest.TestCase):
                         self.assertNotIn("rows", report)
                         self.assertEqual(list(dest.iterdir()), [])
 
+    def test_verified_partial_and_displaced_page_cli(self):
+        import hashlib
+        original = fixture()
+        # Distinguish all sector pairs as well as the populated record area.
+        for sector in range(1, 16):
+            original[512*sector:512*sector+4] = bytes([sector, sector+20, sector+40, sector+60])
+        original[-32:-4] = bytes(28)
+        for mode in ("dword_swap", "four_byte_lanes", "adjacent_sectors",
+                     "zero_fill", "slice_seam"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                src, fragment, manifest = (root/name for name in ("a.mdf", "fragment", "sha.json"))
+                good = bytearray(original)
+                flags = []
+                if mode == "dword_swap":
+                    damaged = b"".join(good[i:i+4][::-1] for i in range(0, PAGE, 4))
+                elif mode == "four_byte_lanes":
+                    damaged = b"".join(good[i::4] for i in range(4))
+                elif mode == "adjacent_sectors":
+                    damaged = b"".join(good[i*512:(i+1)*512] for i in
+                                       (index^1 for index in range(16)))
+                elif mode == "zero_fill":
+                    # A sparse acquisition omitted bytes between the data rows and tail.
+                    damaged = good[:300]
+                    fragment.write_bytes(good[500:])
+                    flags = ["--slice", str(PAGE+500), str(fragment)]
+                else:
+                    # Both fragments cover the middle range but each has a
+                    # damaged piece at a different side of that overlap.
+                    damaged = good[:181]
+                    damaged[150:181] = bytes([255])*31
+                    data = good[107:]
+                    data[:20] = bytes([254])*20
+                    fragment.write_bytes(data)
+                    flags = ["--slice", str(PAGE+107), str(fragment)]
+                src.write_bytes(bytes(PAGE)+damaged)
+                before = {path: path.read_bytes() for path in (src, fragment) if path.exists()}
+                for verified in (True, False):
+                    expected = hashlib.sha256(good).hexdigest() if verified else "0"*64
+                    manifest.write_text(json.dumps(dict(file_id=3,pages={"1":expected})))
+                    export = root/str(verified)
+                    cli = subprocess.run([sys.executable,"-m","mssql_heap",str(src),"1",
+                        "--file-id","3","--layout","i32,nvarchar,var,raw:2,var","--strict",
+                        "--hashes",str(manifest),"--export-pages",str(export),*flags],
+                        cwd=Path(__file__).resolve().parents[1],capture_output=True)
+                    self.assertEqual({p:p.read_bytes() for p in before}, before)
+                    self.assertEqual(cli.returncode, int(not verified), cli.stdout)
+                    report = json.loads(cli.stdout)
+                    if verified:
+                        self.assertEqual(report["repair"]["method"], mode)
+                        self.assertEqual((export/"3-1.page").read_bytes(), good)
+                        self.assertEqual([row["values"][1] for row in report["rows"]], ["数据库"]*2)
+                    else:
+                        self.assertNotIn("rows", report)
+                        self.assertFalse(list(export.iterdir()))
+
     def test_structural_repair_cli(self):
         import hashlib
         good = fixture()
