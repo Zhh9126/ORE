@@ -1,0 +1,552 @@
+import json
+from pathlib import Path
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+
+from mssql_heap import PAGE, decode, inspect_page, layout
+
+FIELDS = layout("i32,nvarchar,var,raw:2,var")
+
+
+def record(text="数据库"):
+    body = text.encode("utf-16-le")
+    end = 19 + len(body)
+    return (struct.pack("<BBHi2sHBHHH", 48, 0, 10, -77, b"AB", 5, 16, 2, end, end)
+            + body)
+
+
+def fixture():
+    page = bytearray(PAGE)
+    page[:2] = bytes([1, 1])
+    struct.pack_into("<IH", page, 32, 1, 3)
+    struct.pack_into("<H", page, 22, 2)
+    struct.pack_into("<HH", page, PAGE-4, 100, 150)
+    for off in [100, 150]:
+        row = record()
+        page[off:off+len(row)] = row
+    return page
+
+
+class HeapTest(unittest.TestCase):
+    def inspect(self, data):
+        return inspect_page(bytes(data), 1, 3, FIELDS)
+
+    def test_reverse_slots(self):
+        rows = self.inspect(fixture())["rows"]
+        self.assertEqual([r["offset"] for r in rows], [150, 100])
+        self.assertEqual(rows[0]["values"], [-77, "数据库", "", "4142", None])
+        self.assertEqual(rows[0]["raw"], record().hex())
+
+    def test_fixed_null(self):
+        data = struct.pack("<BBHqHB", 16, 0, 12, -8, 1, 1)
+        self.assertEqual(decode(data, layout("i64")), ([None], 15))
+
+    def test_bad_slot(self):
+        data = fixture()
+        struct.pack_into("<H", data, PAGE-2, 8191)
+        report = self.inspect(data)
+        self.assertEqual(report["rows"][0]["slot"], 1)
+        self.assertEqual(report["rejected"][0]["slot"], 0)
+
+    def test_duplicate(self):
+        data = fixture()
+        struct.pack_into("<H", data, PAGE-2, 100)
+        self.assertFalse(self.inspect(data)["rows"])
+
+    def test_neighbor(self):
+        data = fixture()
+        struct.pack_into("<HH", data, 115, 51, 51)
+        report = self.inspect(data)
+        self.assertEqual(len(report["rows"]), 1)
+        self.assertEqual(report["rejected"][0]["error"], "bad_variable_range")
+
+    def test_invalid_unicode(self):
+        data = bytearray(record("A"))
+        data[-2:] = bytes([0, 216])
+        self.assertEqual(decode(data, FIELDS)[0][1]["hex"], "00d8")
+
+    def test_no_guess(self):
+        for off, value in [(0, 0x3c), (1, 1), (12, 0), (16, 128)]:
+            data = bytearray(record())
+            data[off] = value
+            with self.assertRaises(ValueError):
+                decode(data, FIELDS)
+
+    def test_identity(self):
+        for off in (0, 1, 3, 32, 36):
+            page = fixture()
+            page[off] ^= 1
+            with self.assertRaises(ValueError):
+                self.inspect(page)
+
+    def test_short(self):
+        for n in range(len(record())):
+            with self.assertRaises(ValueError):
+                decode(record()[:n], FIELDS)
+
+    def test_corruption_stays_local(self):
+        import random
+        rng = random.Random(712)
+        for _ in range(500):
+            data = fixture()
+            data[rng.randrange(100, 125)] ^= rng.randrange(1, 256)
+            report = self.inspect(data)
+            self.assertEqual(report["rows"][0]["raw"], record().hex())
+            for row in report["rows"]:
+                if row["offset"] == 100:
+                    self.assertLessEqual(row["length"], 50)
+
+    def test_partial_columns(self):
+        data = fixture()
+        struct.pack_into("<H",data,117,51)
+        report = self.inspect(data)
+        self.assertEqual(report["rejected"][0]["partial_columns"],
+                         {"1":-77,"2":"数据库","4":"4142"})
+        self.assertEqual(len(report["rows"]),1)
+        data[100] = 255
+        self.assertNotIn("partial_columns",self.inspect(data)["rejected"][0])
+
+    def test_verified_repair_cli(self):
+        import hashlib
+        good = fixture()
+        digest = hashlib.sha256(good).hexdigest()
+        layouts = ("byte_lanes", "word_swap", "stripe_merge", "reverse_sectors", "zero_sector", "torn_join")
+        for mode in (*layouts, "unaligned", "rotate", "swap", "runs", "bit_vote", "missing", "sectors", "vote", "slices", "carve", "gap", "wrong", "identity"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                src, mirror, extra, manifest = [root/n for n in ("a","b","c","hashes")]
+                manifest.write_text(json.dumps(dict(file_id=3,pages={"1":digest})))
+                export = root/"verified"
+                args = ["--hashes",str(manifest),"--export-pages",str(export)]
+                if mode in layouts:
+                    original = bytearray(good)
+                    for i in range(1,15):
+                        if i != 8:
+                            original[i*512] = i
+                    manifest.write_text(json.dumps(dict(file_id=3,pages={
+                        "1":hashlib.sha256(original).hexdigest()})))
+                    sectors = [original[i:i+512] for i in range(0,PAGE,512)]
+                    words = bytearray(original)
+                    words[::2], words[1::2] = original[1::2], original[::2]
+                    damaged = {
+                        "byte_lanes": original[::2]+original[1::2],
+                        "word_swap": words,
+                        "stripe_merge": b"".join(sectors[::2]+sectors[1::2]),
+                        "reverse_sectors": b"".join(reversed(sectors)),
+                        "zero_sector": original[:4096]+bytes([255])*512+original[4608:],
+                        "torn_join": original[:115]+bytes([255])*21+original[136:],
+                    }[mode]
+                    src.write_bytes(bytes(PAGE)+damaged)
+                    if mode == "torn_join":
+                        mirror.write_bytes(bytes(PAGE)+original[:100]+bytes([254])*15+original[115:])
+                        args += ["--mirror",str(mirror)]
+                elif mode == "identity":
+                    bad = bytearray(good)
+                    struct.pack_into("<H",bad,36,4)
+                    src.write_bytes(bytes(PAGE)+bad)
+                    manifest.write_text(json.dumps(dict(file_id=3,pages={
+                        "1":hashlib.sha256(bad).hexdigest()})))
+                elif mode == "missing":
+                    mirror.write_bytes(bytes(PAGE)+good)
+                    args += ["--mirror",str(extra),"--mirror",str(mirror)]
+                elif mode == "unaligned":
+                    src.write_bytes(bytes(PAGE*2))
+                    extra.write_bytes(bytes(65535)+good)
+                    args += ["--carve",str(extra)]
+                elif mode == "rotate":
+                    src.write_bytes(bytes(PAGE)+good[512:]+good[:512])
+                elif mode == "swap":
+                    src.write_bytes(bytes(PAGE)+good[-512:]+good[512:-512]+good[:512])
+                elif mode == "carve":
+                    src.write_bytes(bytes(PAGE*2))
+                    extra.write_bytes(bytes(PAGE*3)+good)
+                    args += ["--carve",str(extra)]
+                elif mode in ("slices","gap"):
+                    src.write_bytes(bytes(PAGE)+good[:123])
+                    start = 124 if mode == "gap" else 123
+                    extra.write_bytes(good[start:4097])
+                    mirror.write_bytes(good[4097:])
+                    args += ["--slice",str(PAGE+4097),str(mirror),
+                             "--slice",str(PAGE+start),str(extra)]
+                else:
+                    positions = {"sectors":[119,8190], "vote":[119,120,121],
+                                 "runs":[110,160], "bit_vote":[119]*3, "wrong":[119,119]}[mode]
+                    for path,pos in zip((src,mirror,extra),positions):
+                        page = bytearray(good)
+                        page[pos] ^= (1 << (src,mirror,extra).index(path)) if mode == "bit_vote" else 1
+                        path.write_bytes(bytes(PAGE)+page)
+                        if path != src:
+                            args += ["--mirror",str(path)]
+                before = {p:p.read_bytes() for p in root.iterdir()}
+                result = subprocess.run([sys.executable,"-m","mssql_heap",str(src),"1",
+                    "--file-id","3","--layout","i32,nvarchar,var,raw:2,var","--strict",
+                    "--summary",*args],cwd=Path(__file__).resolve().parents[1],capture_output=True)
+                self.assertEqual(before,{p:p.read_bytes() for p in root.iterdir() if p.is_file()})
+                self.assertEqual(result.returncode, int(mode in ("gap","wrong","identity")),result.stderr)
+                page, stats = map(json.loads,result.stdout.splitlines())
+                if mode in ("gap","wrong","identity"):
+                    self.assertEqual(list(export.iterdir()), [])
+                    self.assertNotIn("rows",page)
+                    self.assertTrue(page["incomplete"])
+                    continue
+                expected = original if mode in layouts else good
+                self.assertEqual(page["page_sha256"],hashlib.sha256(expected).hexdigest())
+                dest = export/"3-1.page"
+                self.assertEqual(dest.read_bytes(),expected)
+                if mode in (*layouts, "runs", "bit_vote", "rotate", "swap", "unaligned"):
+                    self.assertEqual(len(page["rows"]),2)
+                    manifest.write_text(json.dumps(dict(file_id=3,pages={"1":"0"*64})))
+                    rejected = root/"rejected"
+                    cmd = list(result.args)
+                    cmd[cmd.index(str(export))] = str(rejected)
+                    bad = subprocess.run(cmd, cwd=Path(__file__).resolve().parents[1],
+                                         capture_output=True)
+                    self.assertEqual(bad.returncode,1)
+                    self.assertNotIn("rows",json.loads(bad.stdout.splitlines()[0]))
+                    self.assertEqual(list(rejected.iterdir()),[])
+                if mode == "sectors":
+                    dest.write_bytes(b"existing")
+                    again = subprocess.run(result.args,cwd=Path(__file__).resolve().parents[1],
+                                           capture_output=True)
+                    self.assertNotEqual(again.returncode,0)
+                    self.assertEqual(dest.read_bytes(), b"existing")
+                self.assertEqual(page["rows"][0]["values"][1],"数据库")
+                self.assertEqual(stats["summary"]["fallback"],1)
+                if mode == "unaligned":
+                    self.assertEqual(page["repair"]["source_offset"],65535)
+                elif mode == "missing":
+                    self.assertEqual(page["selected_copy"],2)
+                else:
+                    self.assertEqual(page["repair"]["method"],mode)
+
+    def test_batch(self):
+        import hashlib
+        with tempfile.TemporaryDirectory() as tmp:
+            src, copy, mf, prior = [Path(tmp)/n for n in ("src","mirror","hash","retry")]
+            good = fixture()
+            torn = fixture()
+            torn[119:121] = bytes([0,216])
+            image = bytes(PAGE)+torn
+            src.write_bytes(image)
+            copy.write_bytes(bytes(PAGE)+good)
+            mf.write_text(json.dumps(dict(file_id=3,pages={"1":hashlib.sha256(good).hexdigest()})))
+            def scan(*args):
+                return subprocess.run([sys.executable,"-m","mssql_heap",str(src),*args,
+                    "--file-id","3","--layout","i32,nvarchar,var,raw:2,var","--summary"],
+                    cwd=Path(__file__).resolve().parents[1],capture_output=True)
+            run = scan("1:3","1","--strict")
+            self.assertEqual(run.returncode,1,run.stderr)
+            warn,error,summary = map(json.loads,run.stdout.splitlines())
+            self.assertEqual(summary["summary"]["pages"],2)
+            self.assertEqual(warn["warnings"][0]["column"],2)
+            self.assertEqual(error["error"],"short_page")
+            self.assertEqual(scan("1","--strict").returncode,1)
+            self.assertEqual(scan("1").returncode,0)
+            prior.write_bytes(run.stdout)
+            run = scan("2","--retry",str(prior),"--mirror",str(copy),"--hashes",str(mf))
+            error,recovered,summary = map(json.loads,run.stdout.splitlines())
+            self.assertEqual(error["error"],"missing_or_invalid_digest")
+            self.assertEqual(recovered["rows"][1]["values"][1],"数据库")
+            self.assertEqual(summary["summary"]["fallback"],1)
+            self.assertEqual(recovered["attempts"][0]["error"],"digest_mismatch")
+            self.assertEqual(src.read_bytes(),image)
+            self.assertEqual(copy.read_bytes(),bytes(PAGE)+good)
+            self.assertNotEqual(scan("1","--mirror",str(copy)).returncode,0)
+            prior.write_text(json.dumps(dict(warn,file_id=2)))
+            self.assertNotEqual(scan("--retry",str(prior)).returncode,0)
+
+    def test_cli(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/"offline.ndf"
+            original = bytes(PAGE) + fixture()
+            path.write_bytes(original)
+            run = subprocess.run([sys.executable, "-m", "mssql_heap", str(path), "2", "1",
+                                  "--file-id", "3", "--layout", "i32,nvarchar,var,raw:2,var"],
+                                 cwd=Path(__file__).resolve().parents[1], capture_output=True)
+            self.assertEqual(run.returncode, 1)
+            error, report = map(json.loads, run.stdout.splitlines())
+            self.assertEqual(error["error"], "short_page")
+            self.assertEqual(len(report["rows"]), 2)
+            self.assertEqual(path.read_bytes(), original)
+
+    def test_version_and_complex_bounds(self):
+        row = bytearray(record())
+        row[0] |= 64
+        with self.assertRaisesRegex(ValueError,"short_version_tag"):
+            decode(row+bytes(13), FIELDS)
+        row[0] |= 12
+        with self.assertRaisesRegex(ValueError,"unsupported_record"):
+            decode(row+bytes(14), FIELDS)
+        self.assertEqual(decode(row+bytes(14), FIELDS, ghosts=True)[1],len(row)+14)
+        row = bytearray(record())
+        struct.pack_into("<H",row,15,0xffff)
+        with self.assertRaisesRegex(ValueError,"bad_variable_range"):
+            decode(row,FIELDS,opaque_complex=True)
+        with self.assertRaisesRegex(ValueError,"layout_mismatch"):
+            decode(record(),layout("i64,nvarchar,var,raw:2,var,u8"),allow_short_layout=True)
+
+    def test_record_modes_cli(self):
+        def run(row, spec, *options):
+            data = fixture()
+            for off in (100,150):
+                data[off:off+len(row)] = row
+            with tempfile.TemporaryDirectory() as d:
+                src = Path(d)/"copy.mdf"
+                image = bytes(PAGE)+data
+                src.write_bytes(image)
+                proc = subprocess.run([sys.executable,"-m","mssql_heap",str(src),"1",
+                    "--file-id","3","--layout",spec,"--summary",*options],
+                    cwd=Path(__file__).resolve().parents[1],capture_output=True)
+                self.assertEqual(src.read_bytes(),image)
+                self.assertTrue(proc.stdout,proc.stderr)
+                report, stats = map(json.loads,proc.stdout.splitlines())
+                return proc.returncode, report, stats["summary"]
+
+        spec = "i32,nvarchar,var,raw:2,var"
+        for mode in ("bits","ghost","version","complex","short","codepage"):
+            with self.subTest(mode=mode):
+                row = bytearray(record())
+                if mode == "bits":
+                    packed = struct.pack("<BBHBBBHH",16,0,7,5,1,42,10,2)
+                    rc,r,_ = run(packed, "bit,"*9+"u8")
+                    self.assertEqual(rc,0)
+                    self.assertEqual(r["rows"][0]["values"],
+                        [True,None,True,False,False,False,False,False,True,42])
+                elif mode == "ghost":
+                    row[0] |= 12
+                    self.assertEqual(run(row,spec)[0],1)
+                    rc,r,s = run(row,spec,"--ghosts")
+                    self.assertEqual(s["ghosts"],2)
+                    self.assertTrue(r["rows"][0]["ghost"])
+                    self.assertEqual(r["rows"][0]["values"][1],"数据库")
+                elif mode == "version":
+                    row[0] |= 64
+                    row.extend(bytes(range(14)))
+                    rc,r,_ = run(row,spec)
+                    self.assertEqual(rc,0)
+                    self.assertEqual(r["rows"][0]["version_tag"],bytes(range(14)).hex())
+                    self.assertEqual(r["rows"][0]["raw"],row.hex())
+                elif mode == "complex":
+                    row[16] |= 128
+                    rc,r,_ = run(row,spec,"--opaque-complex","--strict")
+                    self.assertEqual(rc,1)
+                    values = r["rows"][0]["values"]
+                    self.assertEqual(values[1]["hex"],row[19:].hex())
+                    self.assertEqual(values[2],"")
+                    self.assertTrue(r["incomplete"])
+                elif mode == "short":
+                    rc,r,_ = run(row,spec+",nvarchar","--allow-short-layout")
+                    self.assertEqual(r["rows"][0]["values"][1],"数据库")
+                    self.assertEqual(r["rows"][0]["values"][5]["warning"],"not_stored")
+                else:
+                    payload = "Привет".encode("cp1251")
+                    row[19:] = payload
+                    rc,r,_ = run(row,spec.replace("nvarchar","varchar:cp1251"))
+                    self.assertEqual(r["rows"][0]["values"][1],"Привет")
+
+    def test_legacy_heap_cli(self):
+        from datetime import date
+        day = (date(2024,2,29).toordinal()-1).to_bytes(3,"little")
+        ticks = (86399*10**7+1234567).to_bytes(5,"little")
+        for kind, raw, expected, variable in [
+            ("datetime", struct.pack("<iI",-1,2), "1899-12-31T00:00:00.007", False),
+            ("smalldatetime", struct.pack("<HH",1,1439), "1900-01-02T23:59:00", False),
+            ("datetimeoffset:7", ticks+day+struct.pack("<h",330),
+             "2024-03-01T05:29:59.1234567+05:30", False),
+            ("datetimeoffset:0", bytes(3)+day+struct.pack("<h",-30),
+             "2024-02-28T23:30:00-00:30", False),
+            ("smallmoney",struct.pack("<i",-2147483648),"-214748.3648",False),
+            ("char:5:cp936","数据 ".encode("gbk"),"数据 ",False),
+            ("varchar:cp1252",b"\x80","€",True),
+            ("varchar:cp936","恢复".encode("gbk"),"恢复",True),
+            ("datetime",struct.pack("<iI",0,25920000),None,False),
+            ("smalldatetime",struct.pack("<HH",0,1440),None,False),
+            ("datetimeoffset:0",bytes(6)+struct.pack("<h",-1),None,False),
+            ("varchar:cp936",b"\x81",None,True),
+        ]:
+            with self.subTest(kind=kind, raw=raw), tempfile.TemporaryDirectory() as tmp:
+                fixed = (b"" if variable else raw)+b"\x2a"
+                row = struct.pack("<BBH",48 if variable else 16,0,4+len(fixed))+fixed
+                row += struct.pack("<HB",2,0)
+                if variable:
+                    row += struct.pack("<HH",1,len(row)+4+len(raw))+raw
+                data = fixture()
+                for off in (100,150):
+                    data[off:off+len(row)] = row
+                image = bytes(PAGE)+data
+                src = Path(tmp)/"copy.mdf"
+                src.write_bytes(image)
+                run = subprocess.run([sys.executable,"-m","mssql_heap",str(src),"1",
+                    "--file-id","3","--layout",kind+",u8","--strict","--summary"],
+                    cwd=Path(__file__).resolve().parents[1],capture_output=True)
+                self.assertEqual(src.read_bytes(),image)
+                self.assertEqual(run.returncode,int(expected is None),run.stderr)
+                report, totals = map(json.loads,run.stdout.splitlines())
+                self.assertEqual(totals["summary"]["rows"],2)
+                for item in report["rows"]:
+                    value, tail = item["values"]
+                    self.assertEqual(tail,42)
+                    if expected is None:
+                        self.assertEqual(value["hex"],raw.hex())
+                        self.assertTrue(report["incomplete"])
+                    else:
+                        self.assertEqual(value,expected)
+
+    def test_typed_cli(self):
+        import datetime
+        fields = "date,datetime2:7,time:3,decimal:38:7,uuid,nchar:3,u8,i16,real,float64,utf8"
+        day = (datetime.date(2024,2,29).toordinal()-1).to_bytes(3,"little")
+        ticks = (86399*10**7+1234567).to_bytes(5,"little")
+        amount = 10**37+12345
+        fixed = (day+ticks+day+(1234).to_bytes(4,"little")+bytes([0])+amount.to_bytes(16,"little")
+                 +bytes.fromhex("33221100554477668899aabbccddeeff")
+                 +"金仓 ".encode("utf-16-le")+struct.pack("<Bhfd",255,-32768,1.25,-2.5))
+        text = "恢复".encode()
+        record = (struct.pack("<BBH",48,0,len(fixed)+4)+fixed+
+                  struct.pack("<HHHH",11,0,1,len(fixed)+12+len(text))+text)
+        data = fixture()
+        struct.pack_into("<HH",data,PAGE-4,300,100)
+        for off in (100,300):
+            data[off:off+len(record)] = record
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp)/"copy.mdf"
+            def run():
+                image = bytes(PAGE)+data
+                src.write_bytes(image)
+                result = subprocess.run([sys.executable,"-m","mssql_heap",str(src),"1",
+                    "--file-id","3","--layout",fields,"--strict","--summary"],
+                    cwd=Path(__file__).resolve().parents[1],capture_output=True)
+                self.assertEqual(src.read_bytes(),image)
+                report, totals = map(json.loads,result.stdout.splitlines())
+                self.assertEqual(totals["summary"]["rows"],2)
+                return result.returncode,report
+            rc,report = run()
+            self.assertEqual(rc,0)
+            expected = ["2024-02-29","2024-02-29T23:59:59.1234567","00:00:01.234",
+                        "-1000000000000000000000000000000.0012345",
+                        "00112233-4455-6677-8899-aabbccddeeff","金仓 ",255,-32768,1.25,-2.5,"恢复"]
+            self.assertEqual(report["rows"][0]["values"],expected)
+            data[104:107] = bytes([255])*3
+            data[119] = 8
+            data[100+len(record)-1] = 255
+            rc,report = run()
+            self.assertEqual(rc,1)
+            self.assertEqual([w["column"] for w in report["warnings"]],[1,4,11])
+            self.assertEqual(report["rows"][1]["values"],expected)
+            self.assertEqual(report["rows"][0]["values"][4:10],expected[4:10])
+
+    def test_variable_suffix(self):
+        data = fixture()
+        row = struct.pack("<BBHHBHHHH",48,0,4,3,0,3,65535,17,19)+b"abCD"
+        data[100:100+len(row)] = row
+        report = inspect_page(data,1,3,layout("var,var,utf8"))
+        self.assertEqual(report["rejected"][-1]["partial_columns"],{"3":"CD"})
+
+    def test_typed_bounds(self):
+        for spec in ("decimal:39:1","decimal:1:2","time:8","datetime2:9","nchar:4001"):
+            with self.assertRaises(ValueError):
+                layout(spec)
+        for precision,width in ((9,5),(10,9),(19,9),(20,13),(28,13),(29,17)):
+            self.assertEqual(layout("decimal:%d:0"%precision)[0][1],width)
+        for scale,width in enumerate((3,3,3,4,4,5,5,5)):
+            self.assertEqual(layout("time:%d"%scale)[0][1],width)
+
+    def test_spatial_heap_cli(self):
+        def spatial(points, figures=(), shapes=(), flags=4, extra=b""):
+            data = struct.pack("<iBB", 4326, 1, flags)
+            if not flags & 24:
+                data += struct.pack("<I", len(points))
+            data += b"".join(struct.pack("<dd", *p) for p in points)+extra
+            if not flags & 24:
+                data += struct.pack("<I", len(figures))
+                data += b"".join(struct.pack("<BI", *f) for f in figures)
+                data += struct.pack("<I", len(shapes))
+                data += b"".join(struct.pack("<iiB", *s) for s in shapes)
+            return data
+
+        a, b, c = [1,2], [3,4], [5,1]
+        ring = [a,b,c,a]
+        hole = [[2,2],[2.5,2.5],[3,2],[2,2]]
+        other = [[x+10,y] for x,y in ring]
+        multi = lambda t: [(-1,0,t+3),(0,0,t),(0,1,t)]
+        for kind, raw, shape, coords in [
+            ("geometry", spatial([a], flags=15, extra=struct.pack("<dd",3,4)),
+             "Point", [1,2,3,4]),
+            ("geography", spatial([[31,121]], flags=12), "Point", [121,31]),
+            ("geometry", spatial([a,b], flags=20), "LineString", [a,b]),
+            ("geometry", spatial([a,b,c], [(1,0)], [(-1,0,2)]), "LineString", [a,b,c]),
+            ("geometry", spatial(ring+hole, [(2,0),(0,4)], [(-1,0,3)]), "Polygon", [ring,hole]),
+            ("geometry", spatial([a,b], [(1,0),(1,1)], multi(1)), "MultiPoint", [a,b]),
+            ("geometry", spatial([a,b,b,c], [(1,0),(1,2)], multi(2)), "MultiLineString", [[a,b],[b,c]]),
+            ("geometry", spatial(ring+other, [(2,0),(2,4)], multi(3)), "MultiPolygon", [[ring],[other]]),
+            ("geometry", spatial([a,b], [(1,0),(1,7)], multi(1)), None, None),
+            ("geometry", spatial(ring[:-1], [(2,0)], [(-1,0,3)]), None, None),
+            ("geography", spatial([[91,1]], flags=12), None, None),
+            ("geometry", spatial([a], flags=12)[:-1], None, None),
+        ]:
+            with self.subTest(kind=kind, shape=shape), tempfile.TemporaryDirectory() as tmp:
+                data = fixture()
+                struct.pack_into("<H", data, 22, 1)
+                row = struct.pack("<BBHBHBHHH",48,0,5,42,3,0,2,14+len(raw),16+len(raw))+raw+b"ok"
+                data[150:150+len(row)] = row
+                src = Path(tmp)/"copy.mdf"
+                image = bytes(PAGE)+data
+                src.write_bytes(image)
+                run = subprocess.run([sys.executable,"-m","mssql_heap",str(src),"1",
+                    "--file-id","3","--layout","u8,"+kind+",utf8","--strict"],
+                    cwd=Path(__file__).resolve().parents[1], capture_output=True)
+                self.assertEqual(run.returncode, int(shape is None), run.stderr)
+                self.assertEqual(src.read_bytes(), image)
+                head, value, tail = json.loads(run.stdout)["rows"][0]["values"]
+                self.assertEqual((head,tail), (42,"ok"))
+                if shape:
+                    self.assertEqual((value["srid"],value["type"],value["coordinates"]),
+                                     (4326,shape,coords))
+                else:
+                    self.assertEqual(value["hex"], raw.hex())
+
+    def test_structural_repair_cli(self):
+        import hashlib
+        good = fixture()
+        for mode, losses in {
+            "identity": [(32,6)],
+            "slot_count": [(22,2)],
+            "directory": [(PAGE-4,4)],
+            "mispointed": [],
+            "row_layout": [(102,2),(110,2),(152,2)],
+            "null_bitmap": [(112,1)],
+            "variable_end": [(115,2)],
+        }.items():
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                src, manifest = root/"a.mdf", root/"hashes"
+                damaged = bytearray(good)
+                for start, length in losses:
+                    damaged[start:start+length] = bytes(length)
+                if mode == "mispointed":
+                    struct.pack_into("<H",damaged,PAGE-2,107)
+                image = bytes(PAGE)+damaged
+                src.write_bytes(image)
+                for valid in (True, False):
+                    digest = hashlib.sha256(good).hexdigest() if valid else "0"*64
+                    manifest.write_text(json.dumps(dict(file_id=3,pages={"1":digest})))
+                    dest = root/str(valid)
+                    result = subprocess.run([sys.executable,"-m","mssql_heap",str(src),"1",
+                        "--file-id","3","--layout","i32,nvarchar,var,raw:2,var",
+                        "--hashes",str(manifest),"--export-pages",str(dest),"--strict"],
+                        cwd=Path(__file__).resolve().parents[1],capture_output=True)
+                    self.assertEqual(src.read_bytes(),image)
+                    self.assertEqual(result.returncode,int(not valid),result.stdout)
+                    report = json.loads(result.stdout)
+                    if not valid:
+                        self.assertNotIn("rows",report)
+                        self.assertFalse(list(dest.iterdir()))
+                        continue
+                    self.assertEqual(report["repair"]["method"],"directory" if mode=="mispointed" else mode)
+                    self.assertEqual((dest/"3-1.page").read_bytes(),good)
+                    self.assertEqual([r["offset"] for r in report["rows"]],[150,100])
+                    self.assertEqual(report["rows"][1]["values"][1],"数据库")
+                    self.assertIsNone(report["rows"][1]["values"][-1])

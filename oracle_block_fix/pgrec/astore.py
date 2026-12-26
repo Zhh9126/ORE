@@ -1,0 +1,185 @@
+"""Experimental openGauss Astore evidence reader. Synthetic v5 profile only."""
+import struct
+
+from pgrec.pages import (BLOCKSZ, HEAP_HASEXTERNAL, HEAP_HASNULL,
+                         HEAP_XMAX_IS_MULTI, HeapTuple, LP_DEAD, LP_NORMAL, LP_REDIRECT)
+from pgrec.recover import RowDecoder
+from pgrec.types import DecodeError
+
+HEADER = 40
+
+
+def _full(base, short):
+    value = short if short < 3 else base + short
+    if value >= 1 << 64:
+        raise ValueError("transaction id overflow")
+    return value
+
+
+def _page(buf, loc, decoder, dead, slot, partial, encoding):
+    if len(buf) < BLOCKSZ:
+        yield dict(loc, error="short page", available=len(buf))
+    if not any(buf) and slot is None:
+        return
+    if len(buf) < HEADER:
+        return
+    lower, upper, special, version = struct.unpack_from("<4H", buf, 12)
+    if (version != 0x2005 or special != BLOCKSZ or lower % 4 or
+            not HEADER <= lower <= upper <= special or lower > len(buf)):
+        yield dict(loc, error="unsupported or damaged Astore header")
+        return
+    base, multi = struct.unpack_from("<QQ", buf, 24)
+    ranges = {}
+    requested = slot
+    redirects = {}
+    for i, (word,) in enumerate(struct.iter_unpack("<I", buf[HEADER:lower]), 1):
+        start, flag, size = word & 32767, (word >> 15) & 3, word >> 17
+        if flag == LP_REDIRECT:
+            if size:
+                yield dict(loc, slot=i, error="invalid redirect length")
+            else:
+                redirects[i] = start
+        if flag not in (LP_NORMAL, LP_DEAD) or (flag == LP_DEAD and not size):
+            continue
+        end = start + size
+        torn = partial and decoder and start+24 <= len(buf) < end <= BLOCKSZ
+        if start < upper or start % 8 or (end > len(buf) and not torn) or size < 24:
+            yield dict(loc, slot=i, error="invalid tuple extent")
+            continue
+        ranges.setdefault((start, end), []).append((i, flag))
+
+    # Check all pointers even for targeted recovery. An alias must not
+    # conceal a conflict with an unselected slot.
+    chain = []
+    visited = set()
+    while slot in redirects:
+        if slot in visited:
+            yield dict(loc, slot=requested, error="cyclic redirect", redirect_chain=chain+[slot])
+            return
+        visited.add(slot)
+        chain.append(slot)
+        slot = redirects[slot]
+    origins = {}
+    if requested is None and redirects:
+        # Resolve shared suffixes once. A redirect names an existing physical
+        # row and must never add a second copy of that row to the output.
+        resolved = {i:i for refs in ranges.values() for i, _ in refs}
+        for source in redirects:
+            if source in resolved:
+                continue
+            path = []
+            seen = set()
+            current = source
+            while current in redirects and current not in resolved and current not in seen:
+                path.append(current)
+                seen.add(current)
+                current = redirects[current]
+            target = resolved.get(current)
+            if target is None:
+                reason = "cyclic redirect" if current in seen else "broken redirect"
+                yield dict(loc, slot=source, error=reason, redirect_chain=path+[current])
+            for ref in path:
+                resolved[ref] = target
+                if target is not None:
+                    origins.setdefault(target, []).append(ref)
+
+    ordered = sorted(ranges)
+    occupied = 0
+    found = False
+    for j, (start, end) in enumerate(ordered):
+        overlap = start < occupied or (j+1 < len(ordered) and ordered[j+1][0] < end)
+        occupied = max(occupied, end)
+        refs = ranges[start, end]
+        slots = [i for i, flag in refs if dead or flag == LP_NORMAL]
+        if not slots or (slot is not None and slot not in slots):
+            continue
+        found = True
+        where = dict(loc, slots=slots, offset=start)
+        if origins:
+            aliases = sorted(ref for i in slots for ref in origins.get(i, ()))
+            if aliases:
+                where["redirect_slots"] = aliases
+        if chain:
+            where["redirect_from"] = requested
+            where["redirect_chain"] = chain+[slot]
+        if end > len(buf):
+            where["missing_tuple_bytes"] = end-len(buf)
+        if overlap:
+            yield dict(where, error="overlapping tuples")
+            continue
+        if len(refs) > 1:
+            yield dict(where, error="aliased tuple", aliases=[i for i, _ in refs])
+        raw = buf[start:end]
+        t = HeapTuple(raw)
+        bitmap = (t.natts + 7) // 8 if t.infomask & HEAP_HASNULL else 0
+        if not t.natts or not 23 + bitmap <= t.hoff <= len(raw) or t.hoff % 8:
+            yield dict(where, error="invalid tuple header")
+            continue
+        is_multi = bool(t.infomask & HEAP_XMAX_IS_MULTI)
+        high, low, item = struct.unpack_from("<HHH", raw, 12)
+        row = dict(where, profile="experimental-astore-v5", raw_hex=raw.hex(),
+                   dead_slots=[i for i, flag in refs if flag == LP_DEAD],
+                   xmin_short=t.xmin, xmax_short=t.xmax, xmax_multi=is_multi,
+                   ctid=[(high << 16) | low, item])
+        try:
+            row.update(xmin=_full(base, t.xmin),
+                       xmax=_full(multi if is_multi else base, t.xmax))
+            if decoder:
+                if t.natts > len(decoder.cols) or (not partial and (
+                        t.natts != len(decoder.cols) or t.infomask & HEAP_HASEXTERNAL)):
+                    raise ValueError("schema mismatch or external value")
+                errors = [] if partial else None
+                values = decoder.decode(t, strict_inline=True, encoding=encoding, column_errors=errors)
+                absent = [c.name for c in decoder.cols[t.natts:]]
+                if not errors and t.infomask & HEAP_HASEXTERNAL:
+                    raise ValueError("external flag without pointer")
+                if errors or absent or end > len(buf):
+                    # The generic decoder pads old rows with NULL. Do not
+                    # confuse those synthetic placeholders with stored NULLs.
+                    values = values[:t.natts]
+                    failed = {e["index"] for e in errors}
+                    row["partial_values"] = {decoder.cols[i].name: value
+                                             for i, value in enumerate(values) if i not in failed}
+                    row["column_errors"] = errors
+                    row["unread_columns"] = [c.name for i,c in enumerate(decoder.cols)
+                                             if i >= len(values) and i not in failed]
+                    if absent:
+                        row["not_stored"] = absent
+                    yield dict(where, error="partial tuple", column_errors=errors)
+                else:
+                    row["values"] = values
+        except (DecodeError, ValueError, OverflowError, struct.error) as exc:
+            yield dict(where, error=str(exc), raw_hex=raw.hex())
+            continue
+        yield row
+    if slot is not None and not found:
+        yield dict(loc, error="no eligible slot", slot=requested)
+
+
+def scan(path, columns=None, dead=False, page=None, slot=None, *,
+         partial=False, encoding="utf-8"):
+    decoder = RowDecoder(columns) if columns else None
+    number = page or 0
+    blank = True
+    try:
+        with open(path, "rb") as src:
+            src.seek(number * BLOCKSZ)
+            while True:
+                buf = src.read(BLOCKSZ)
+                if not buf:
+                    if page is not None or not number:
+                        yield dict(file=path, page=number, error="page missing")
+                    elif blank and slot is None:
+                        yield dict(file=path, pages=number, error="all pages zero-filled")
+                    return
+                if blank and (len(buf) != BLOCKSZ or any(buf)):
+                    blank = False
+                if page is not None and len(buf) == BLOCKSZ and not any(buf):
+                    yield dict(file=path, page=number, error="empty target page")
+                    return
+                yield from _page(buf, dict(file=path, page=number), decoder, dead, slot, partial, encoding)
+                if page is not None:
+                    return
+                number += 1
+    except (OSError, OverflowError) as exc:
+        yield dict(file=path, page=number, error=str(exc))

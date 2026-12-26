@@ -1,0 +1,20 @@
+# ============================================================================
+# PHOENIX 数据库数据救援平台 (oracle_block_fix / aidbm) 依赖清单
+#
+# == 运行时依赖 ==
+#   无。工具为 Python 3.8+ 纯标准库实现（hashlib/struct/zlib/bz2/socket/
+#   http.server/...），零第三方运行时依赖 —— 现场无网络、无法装包也能跑。
+#
+# == 构建依赖（打离线包时才需要，见 build_offline.sh）==
+#   PyInstaller>=6.0   单文件打包（dist/aidbm）
+#   Cython>=3.0        授权/审计核心与 dmrec 引擎编译为 .so 机器码
+#   gcc / g++          Cython 后端编译器
+#
+# == 可选依赖（仅开发/测试环境，不进离线包）==
+#   paramiko>=2.11     tests 内 SSH 远程真机测试用
+#
+# 安装构建依赖:
+#   pip install -r requirements.txt
+# ============================================================================
+PyInstaller>=6.0,<7
+Cython>=3.0
