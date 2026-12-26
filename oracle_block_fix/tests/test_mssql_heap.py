@@ -508,6 +508,54 @@ class HeapTest(unittest.TestCase):
                 else:
                     self.assertEqual(value["hex"], raw.hex())
 
+    def test_verified_row_boundaries_cli(self):
+        import hashlib
+
+        good = fixture()
+        # Use ASCII UTF-16 units so a misbound can still decode as a
+        # complete but incorrect row, without raising a codec error.
+        row = record("ABC")
+        for off in (100, 150):
+            good[off:off+len(row)] = row
+        scenarios = (
+            ("page_kind", 0, b"\xff\xfe"),
+            ("row_status", 100, b"\xff\xff"),
+            ("variable_count", 113, b"\xff\xff"),
+            ("variable_split", 115, struct.pack("<H", 21)),
+            ("occupied_null_bitmap", 112, b"\x12"),
+        )
+        for method, offset, bad in scenarios:
+            with self.subTest(method=method), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                src, manifest = root/"copy.mdf", root/"hashes.json"
+                damaged = bytearray(good)
+                damaged[offset:offset+len(bad)] = bad
+                if method == "variable_split":
+                    unverified = self.inspect(damaged)
+                    self.assertFalse(unverified["incomplete"])
+                    self.assertEqual(unverified["rows"][1]["values"][1:3], ["A", "42004300"])
+                image = bytes(PAGE)+damaged
+                src.write_bytes(image)
+                for verified in (True, False):
+                    dest = root/str(verified)
+                    digest = hashlib.sha256(good).hexdigest() if verified else "0"*64
+                    manifest.write_text(json.dumps(dict(file_id=3, pages={"1":digest})))
+                    run = subprocess.run([sys.executable, "-m", "mssql_heap", str(src), "1",
+                        "--file-id", "3", "--layout", "i32,nvarchar,var,raw:2,var",
+                        "--hashes", str(manifest), "--export-pages", str(dest), "--strict"],
+                        cwd=Path(__file__).resolve().parents[1], capture_output=True)
+                    self.assertEqual(src.read_bytes(), image)
+                    self.assertEqual(run.returncode, int(not verified), (run.stderr, run.stdout))
+                    report = json.loads(run.stdout)
+                    if verified:
+                        self.assertEqual(report["repair"]["method"], method)
+                        self.assertEqual((dest/"3-1.page").read_bytes(), good)
+                        self.assertEqual([r["values"] for r in report["rows"]],
+                                         [[-77, "ABC", "", "4142", None]]*2)
+                    else:
+                        self.assertNotIn("rows", report)
+                        self.assertEqual(list(dest.iterdir()), [])
+
     def test_structural_repair_cli(self):
         import hashlib
         good = fixture()

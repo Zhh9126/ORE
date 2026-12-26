@@ -581,6 +581,9 @@ def _structural_candidates(raw, number, file_id, fields):
         struct.pack_into("<"+fmt, data, pos, *args)
         return data
 
+    if raw[:2] != b"\x01\x01":
+        # This entry point only reads version-1, type-1 data pages.
+        yield "page_kind", patch(0, "BB", 1, 1)
     if struct.unpack_from("<IH", raw, 32) != (number, file_id):
         yield "identity", patch(32,"IH",number,file_id)
     fixed = 4 + sum(width for _,width in fields)
@@ -641,13 +644,20 @@ def _structural_candidates(raw, number, file_id, fields):
     ordered = sorted(slots)
     layout_page = bytearray(raw)
     null_page = bytearray(raw)
+    occupied_null_page = bytearray(raw)
     intervals = []
+    count_candidates = []
+    status_candidates = []
     for pos,limit in zip(ordered,ordered[1:]+[boundary]):
         if pos+cursor > limit:
             continue
         struct.pack_into("<H",layout_page,pos+2,fixed)
         struct.pack_into("<H",layout_page,pos+fixed,len(fields))
         if not plausible(pos,limit):
+            if u16(raw,pos+2) == fixed and u16(raw,pos+fixed) == len(fields):
+                # Fixed layout and an intact slot independently locate
+                # the two status bytes, including ghost/version flags.
+                status_candidates.append(pos)
             continue
         n = 0
         if raw[pos] & 0x20:
@@ -656,14 +666,19 @@ def _structural_candidates(raw, number, file_id, fields):
             n = u16(raw,pos+cursor)
             start = cursor+2+2*n
             stop = limit-pos-(14 if raw[pos] & 0x40 else 0)
+            count_candidates.append((pos, n, stop))
             if n > len(variables) or start > stop:
                 continue
             ends = [u16(raw,pos+cursor+2+2*j) & 0x7fff for j in range(n)]
             for j,end in enumerate(ends):
                 lo = ends[j-1] if j else start
                 hi = ends[j+1] if j+1<n else stop
-                if start <= lo <= hi <= stop and not lo <= end <= hi:
-                    intervals.append((pos+cursor+2+2*j,lo,hi))
+                address = pos+cursor+2+2*j
+                if start <= lo <= hi <= stop:
+                    intervals.append((address, lo, hi, end, u16(raw, address) & 0x8000))
+                    if lo < end <= hi:
+                        index = variables[j]
+                        occupied_null_page[pos+bitmap+index//8] &= ~(1 << (index%8))
         # Omitted variable suffix columns must be NULL. Never infer NULL
         # solely from an empty value with a stored end offset.
         for index in variables[n:]:
@@ -672,9 +687,44 @@ def _structural_candidates(raw, number, file_id, fields):
         yield "row_layout", layout_page
     if null_page != raw:
         yield "null_bitmap", null_page
-    for address,lo,hi in sorted(intervals,key=lambda x:x[2]-x[1]):
-        for end in range(lo,hi+1):
-            yield "variable_end", patch(address,"H",end)
+    intervals.sort(key=lambda item: item[2]-item[1])
+    for address, lo, hi, stored, flags in intervals:
+        if not lo <= stored <= hi:
+            for end in range(lo, hi+1):
+                yield "variable_end", patch(address, "H", flags | end)
+    if occupied_null_page != raw:
+        yield "occupied_null_bitmap", occupied_null_page
+    for pos in status_candidates:
+        for kind in (0x10, 0x30, 0x1c, 0x3c):
+            for version in (0, 0x40):
+                yield "row_status", patch(pos, "BB", kind | version, 0)
+    for pos, stored, stop in count_candidates:
+        needed = max((j+1 for j, index in enumerate(variables)
+                      if not raw[pos+bitmap+index//8] & (1 << (index%8))), default=0)
+        directory = cursor+2
+        maximum = min(len(variables), (stop-directory)//2)
+        if maximum < needed:
+            continue
+        if needed == 0 and stored != 0:
+            yield "variable_count", patch(pos+cursor, "H", 0)
+        if not maximum:
+            continue
+        first = u16(raw, pos+directory) & 0x7fff
+        previous = directory
+        for count_guess in range(1, maximum+1):
+            end = u16(raw, pos+directory+2*(count_guess-1)) & 0x7fff
+            if not previous <= end <= stop or first < directory+2*count_guess:
+                break
+            previous = end
+            if count_guess >= needed and count_guess != stored:
+                yield "variable_count", patch(pos+cursor, "H", count_guess)
+    # A torn end can remain monotone and silently move bytes between two
+    # values, so probe splits only after the structural errors above.
+    for address, lo, hi, stored, flags in intervals:
+        if lo <= stored <= hi:
+            for end in range(lo, hi+1):
+                if end != stored:
+                    yield "variable_split", patch(address, "H", flags | end)
 
 
 def _layout_candidates(parts):
