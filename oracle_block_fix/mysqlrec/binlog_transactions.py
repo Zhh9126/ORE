@@ -171,6 +171,7 @@ def build_committed_undo(events: Iterable[Any], *, table: str = "",
     return {
         "sql": statements,
         "executable_transactions": executable,
+        "stream_warnings": grouped["stream_warnings"],
         "rejected_transactions": [
             {"token": tx.token, "xid": tx.xid, "reason": tx.reason,
              "row_event_count": sum(1 for e in tx.events
