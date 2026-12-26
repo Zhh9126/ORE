@@ -1,4 +1,7 @@
 """Experimental openGauss Astore evidence reader. Synthetic v5 profile only."""
+import hashlib
+import json
+import re
 import struct
 
 from pgrec.pages import (BLOCKSZ, HEAP_HASEXTERNAL, HEAP_HASNULL,
@@ -7,6 +10,85 @@ from pgrec.recover import RowDecoder
 from pgrec.types import DecodeError
 
 HEADER = 40
+
+
+def page_manifest(path):
+    """Load a sparse block-number to SHA-256 map for one relation segment."""
+    with open(path, encoding="utf-8") as stream:
+        manifest = json.load(stream)
+    if (not isinstance(manifest, dict) or not manifest or any(
+            not re.fullmatch(r"0|[1-9][0-9]{0,9}", key) or int(key) >= 2**32
+            or not isinstance(value, str) or not re.fullmatch(r"[0-9a-fA-F]{64}", value)
+            for key, value in manifest.items())):
+        raise ValueError("expected a page number to SHA-256 map")
+    return {int(key): value.lower() for key, value in manifest.items()}
+
+
+def _page_repairs(raw):
+    """Propose page-local corrections for the supported Astore profile."""
+    if HEADER <= len(raw) < BLOCKSZ:
+        yield "zero_tail", raw.ljust(BLOCKSZ, b"\x00"), {"missing_bytes": BLOCKSZ-len(raw)}
+        return
+    if len(raw) != BLOCKSZ:
+        return
+    lower, upper, special, version = struct.unpack_from("<4H", raw, 12)
+
+    def patch(offset, fmt, *values):
+        fixed = bytearray(raw)
+        struct.pack_into("<"+fmt, fixed, offset, *values)
+        return bytes(fixed)
+
+    if (special, version) != (BLOCKSZ, 0x2005):
+        yield "page_profile", patch(16, "HH", BLOCKSZ, 0x2005), {}
+
+    def directory_ends():
+        # Empty or unused line pointers can appear between live items.
+        # Use the declared tuple boundary as the upper limit of the walk.
+        if HEADER <= upper <= BLOCKSZ:
+            for end in range(HEADER, upper+1, 4):
+                if end != lower:
+                    yield "directory_end", patch(12, "H", end), {"slots": (end-HEADER)//4}
+    if lower % 4 or not HEADER <= lower <= BLOCKSZ:
+        yield from directory_ends()
+        return
+
+    def tuple_header(pos, length):
+        if not lower <= pos <= BLOCKSZ-length or pos % 8 or length < 24:
+            return False
+        tup = HeapTuple(raw[pos:pos+length])
+        bitmap = (tup.natts+7)//8 if tup.infomask & HEAP_HASNULL else 0
+        return bool(tup.natts and 23+bitmap <= tup.hoff <= length and not tup.hoff % 8)
+
+    placed = set()
+    damaged = []
+    for index, (word,) in enumerate(struct.iter_unpack("<I", raw[HEADER:lower])):
+        pos, flag, length = word & 32767, (word >> 15) & 3, word >> 17
+        if flag in (LP_NORMAL, LP_DEAD) and length >= 24:
+            if tuple_header(pos, length):
+                placed.add(pos)
+            else:
+                damaged.append((index, word, length))
+    if placed and min(placed) != upper:
+        yield "tuple_area_start", patch(14, "H", min(placed)), {}
+    if len(damaged) == 1 and lower <= upper <= BLOCKSZ:
+        index, word, length = damaged[0]
+        for pos in range((upper+7) & ~7, BLOCKSZ-length+1, 8):
+            if pos not in placed and tuple_header(pos, length):
+                yield ("slot_offset", patch(HEADER+4*index, "I", (word & ~32767) | pos),
+                       {"slot": index+1, "offset": pos})
+    yield from directory_ends()
+
+
+def _verify_page(raw, expected, budget):
+    if len(raw) == BLOCKSZ and hashlib.sha256(raw).hexdigest() == expected:
+        return raw, {"method":"original"}
+    for method, candidate, detail in _page_repairs(raw):
+        if not budget[0]:
+            break
+        budget[0] -= 1
+        if hashlib.sha256(candidate).hexdigest() == expected:
+            return candidate, dict(method=method, **detail)
+    return None, None
 
 
 def _full(base, short):
@@ -157,12 +239,29 @@ def _page(buf, loc, decoder, dead, slot, partial, encoding):
 
 
 def scan(path, columns=None, dead=False, page=None, slot=None, *,
-         partial=False, encoding="utf-8"):
+         partial=False, encoding="utf-8", hashes=None):
     decoder = RowDecoder(columns) if columns else None
     number = page or 0
     blank = True
     try:
         with open(path, "rb") as src:
+            if hashes is not None:
+                budget = [8192]
+                numbers = sorted(hashes) if page is None else [page]
+                for number in numbers:
+                    loc = dict(file=path, page=number)
+                    if number not in hashes:
+                        yield dict(loc, error="missing trusted page digest")
+                        continue
+                    src.seek(number*BLOCKSZ)
+                    buf, repair = _verify_page(src.read(BLOCKSZ), hashes[number], budget)
+                    if buf is None:
+                        yield dict(loc, error="page digest mismatch" if budget[0]
+                                   else "page repair search limit")
+                        continue
+                    loc.update(page_sha256=hashes[number], page_repair=repair)
+                    yield from _page(buf, loc, decoder, dead, slot, partial, encoding)
+                return
             src.seek(number * BLOCKSZ)
             while True:
                 buf = src.read(BLOCKSZ)

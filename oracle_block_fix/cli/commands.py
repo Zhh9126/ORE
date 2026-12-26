@@ -572,6 +572,7 @@ class CliRunner:
         og.add_argument("--dead", action="store_true", help="also recover stored LP_DEAD versions")
         og.add_argument("--page", type=int, help="only this zero-based block in each file")
         og.add_argument("--slot", type=int, help="only this one-based line pointer")
+        og.add_argument("--page-hashes", help="trusted page to SHA-256 JSON map for one segment")
 
         pr = sub.add_parser("pgrecover", help="offline PG heap recovery")
         pr.add_argument("file", nargs="?", default="", help="heap file")

@@ -113,6 +113,58 @@ class AstoreCLI(unittest.TestCase):
             self.assertEqual(bool(err.getvalue()), partial)
             return [json.loads(s) for s in out.getvalue().splitlines()]
 
+    def test_verified_page_repairs_cli(self):
+        import hashlib
+
+        rows = [row(struct.pack("<i", value)) for value in (42, 73)]
+        original = page((4096, 1, rows[0]), (5000, 1, rows[1]))
+        slot_word, = struct.unpack_from("<I", original, 44)
+        cases = (
+            ("page_profile", 16, struct.pack("<HH", 0, 0xffff)),
+            ("directory_end", 12, struct.pack("<H", 44)),
+            ("tuple_area_start", 14, struct.pack("<H", 4608)),
+            ("slot_offset", 44, struct.pack("<I", slot_word & ~32767)),
+            ("zero_tail", 8101, b""),
+        )
+        for method, offset, patch in cases:
+            with self.subTest(method=method), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                src, manifest = root/"901", root/"hashes.json"
+                damaged = original[:offset]+patch
+                if method != "zero_tail":
+                    damaged += original[offset+len(patch):]
+                image = bytes(8192)+damaged
+                src.write_bytes(image)
+                cmd = ["ogrecover", str(src), "--cols", "id:int4"]
+                out, err = io.StringIO(), io.StringIO()
+                with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                    unchecked = CliRunner(cmd).run()
+                unchecked_rows = [json.loads(line) for line in out.getvalue().splitlines()]
+                self.assertTrue(unchecked or len(unchecked_rows) != 2)
+                if method == "directory_end":
+                    self.assertEqual(unchecked, 0)
+                    self.assertEqual([item["values"] for item in unchecked_rows], [[42]])
+                for verified in (True, False):
+                    digest = hashlib.sha256(original).hexdigest() if verified else "0"*64
+                    manifest.write_text(json.dumps({"1":digest}))
+                    out, err = io.StringIO(), io.StringIO()
+                    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                        code = CliRunner(cmd+["--page-hashes", str(manifest)]).run()
+                    self.assertEqual(code, int(not verified), (out.getvalue(), err.getvalue()))
+                    self.assertEqual(src.read_bytes(), image)
+                    if not verified:
+                        self.assertFalse(out.getvalue())
+                        self.assertIn("digest mismatch", err.getvalue())
+                        continue
+                    self.assertFalse(err.getvalue())
+                    restored = [json.loads(line) for line in out.getvalue().splitlines()]
+                    self.assertEqual([item["page"] for item in restored], [1, 1])
+                    self.assertEqual([item["values"] for item in restored], [[42], [73]])
+                    self.assertEqual([item["raw_hex"] for item in restored], [r.hex() for r in rows])
+                    for item in restored:
+                        self.assertEqual(item["page_repair"]["method"], method)
+                        self.assertEqual(item["page_sha256"], digest)
+
     def test_inline(self):
         raw = row(struct.pack("<i", -17) + b"\x07hi\x05\xff", 2, 3)
         data = page((4096, 1, raw))
