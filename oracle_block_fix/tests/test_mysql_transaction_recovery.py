@@ -14,6 +14,7 @@ class Event:
         self.statement = statement
         self.xid = xid
         self.start_pos = pos
+        self.timestamp = timestamp
         self.end_pos = pos + 10
         self.columns = list(columns)
         self.table = table
@@ -96,6 +97,21 @@ class MySQLTransactionRecoveryTests(unittest.TestCase):
         self.assertEqual(result["committed"], [])
         self.assertEqual(len(result["rejected"]), 1)
         self.assertIn("CRC mismatch", result["rejected"][0].reason)
+
+    def test_recovery_window_filters_by_commit_time_not_row_time(self):
+        events = [
+            Event(GTID_LOG_EVENT, pos=4, timestamp=80, gtid="old"),
+            Event(0x20, kind="delete", rows=[([1], None)], pos=20, timestamp=90),
+            Event(XID_EVENT, xid=1, pos=40, timestamp=95),
+            Event(GTID_LOG_EVENT, pos=60, timestamp=110, gtid="new"),
+            Event(0x20, kind="delete", rows=[([2], None)], pos=80, timestamp=120),
+            Event(XID_EVENT, xid=2, pos=100, timestamp=130),
+        ]
+        result = build_committed_undo(events, table="t", schema="db",
+                                      since_timestamp=100)
+        self.assertEqual(result["summary"]["executable_transactions"], 1)
+        self.assertEqual(result["executable_transactions"][0]["xid"], 2)
+        self.assertEqual(result["executable_transactions"][0]["commit_timestamp"], 130)
 
     def test_undo_is_strict_and_wrapped_per_transaction(self):
         events = [
