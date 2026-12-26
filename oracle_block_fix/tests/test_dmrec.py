@@ -597,6 +597,61 @@ class DmOfflineCliTest(unittest.TestCase):
                 for i, data in enumerate([primary]+donors):
                     self.assertEqual((root/str(i)).read_bytes(),data)
 
+    def test_verified_additional_sources_cli(self):
+        import hashlib
+        import json
+        import tempfile
+        from pathlib import Path
+
+        row = _mk_row((123, "中文", 8.5, "ok"))
+        good = _mk_page([row], 0)
+        cut = 2187
+        scenarios = (
+            ("prefix", [b"X"*123+good[123:], good[:123]], None, [1, 0]),
+            ("patch", [b"X"*PS, good[:123]+b"Y"*7000+good[7123:], good[123:7123]],
+             [[2, 0, 7000, 123]], [1, 2]),
+            ("runs", [good[:65]+b"X"*4300+good[4365:],
+                      good[:4370]+b"Y"*(PS-4376)+good[-6:]], None, [0, 1]),
+            ("torn_join", [good[:cut]+b"X"*(PS-cut), b"Y"*cut+good[cut:]], None, [0, 1]),
+            ("dword_order", [b"".join(good[i:i+4][::-1] for i in range(0, PS, 4))], None, [0]),
+        )
+        for method, images, parts, inputs in scenarios:
+            with self.subTest(method=method), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                hashes, mapping = root/"hashes", root/"map"
+                args = ["dmrecover", str(root/"0"),
+                        "COLS=id:int4,name:varchar,salary:float8,note:varchar",
+                        "LAYOUT=dmdul", "CHARSET=utf-8", "--salvage", "--page-size", str(PS),
+                        "--strict", "--raw-rows", "--page-hashes", str(hashes)]
+                for i, data in enumerate(images):
+                    (root/str(i)).write_bytes(data)
+                    if i:
+                        args.extend(["--mirror", str(root/str(i))])
+                if parts:
+                    mapping.write_text(json.dumps({"0":dict(mode="patch", parts=parts)}))
+                    args.extend(["--page-map", str(mapping)])
+                hashes.write_text(json.dumps([hashlib.sha256(good).hexdigest()]))
+                rc, output = self._run(args)
+                self.assertEqual(rc, 0, output)
+                report = json.loads(output)
+                check, = report["page_checks"]
+                self.assertTrue(check["verified"])
+                self.assertEqual((check["method"], check["inputs"]), (method, inputs))
+                if method == "torn_join":
+                    self.assertEqual(check["cut"], cut)
+                if method == "prefix":
+                    self.assertEqual(check["prefix_bytes"], 123)
+                if method == "patch":
+                    self.assertEqual(check["base_copy"], 1)
+                item, = report["rows"]
+                self.assertEqual(item["raw_hex"], row.hex())
+                self.assertEqual(item["values"], [123, "中文", 8.5, "ok"])
+                hashes.write_text(json.dumps(["0"*64]))
+                rc, output = self._run(args)
+                self.assertEqual(rc, 1)
+                self.assertEqual(json.loads(output)["rows"], [])
+                self.assertEqual([(root/str(i)).read_bytes() for i in range(len(images))], images)
+
     def test_mapped_range_validation(self):
         import hashlib, json, tempfile
         from pathlib import Path
