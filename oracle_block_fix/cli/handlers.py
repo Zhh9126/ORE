@@ -3300,6 +3300,16 @@ def cmd_ogrecover(args) -> int:
             (args.slot is not None and args.slot < 1)):
         raise C.ArgError("page starts at 0, slot starts at 1")
     hashes = None
+    if (args.mirror or args.slice or args.page_image or args.export_pages) and not args.page_hashes:
+        raise C.ArgError("capture sources and page export require --page-hashes")
+    if len(args.mirror) + len(args.slice) + len(args.page_image) > 16:
+        raise C.ArgError("at most 16 additional capture sources")
+    slices = []
+    for offset, path in args.slice:
+        if (not offset.isascii() or not offset.isdecimal() or len(offset) > 14
+                or int(offset) >= 8192 * 2**32):
+            raise C.ArgError("invalid capture slice offset")
+        slices.append((int(offset), path))
     if getattr(args, "page_hashes", None):
         if len(args.files) != 1:
             raise C.ArgError("--page-hashes requires exactly one segment")
@@ -3336,10 +3346,17 @@ def cmd_ogrecover(args) -> int:
             raise C.ArgError("duplicate column name")
     elif args.partial_columns or args.encoding != "utf-8":
         raise C.ArgError("column options require --cols")
+    export = Path(args.export_pages) if args.export_pages else None
+    if export is not None:
+        try:
+            export.mkdir(mode=0o700)
+        except OSError as exc:
+            raise C.ArgError("cannot create page export directory: %s" % exc) from exc
     code = C.EXIT_OK
     for path in args.files:
         for event in scan(path, columns, args.dead, args.page, args.slot,
-                          partial=args.partial_columns, encoding=args.encoding, hashes=hashes):
+                          partial=args.partial_columns, encoding=args.encoding, hashes=hashes,
+                          mirrors=args.mirror, slices=slices, images=args.page_image, export=export):
             issue = "error" in event
             if issue:
                 code = C.EXIT_IO
