@@ -354,6 +354,87 @@ class ChainTests(unittest.TestCase):
                 self.assertEqual(recovered["chain_status"],row["chain_status"])
                 self.assertEqual(recovered["raw"],row["raw"])
 
+    def test_recover_chain_from_incomplete_or_damaged_dbfs_cli(self):
+        import hashlib
+        from core.oracle import OracleBlock
+
+        def digest(data):
+            return hashlib.sha256(data).hexdigest()
+
+        cases = ("peer_image", "missing_primary", "short_chain",
+                 "bad_dependent_checksum", "null_fragment")
+        for case in cases:
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                source, mirror, peer, image, hashes = [
+                    root/name for name in ("primary.dbf", "mirror.dbf", "peer.dbf", "capture", "hashes")]
+                head = bytearray(self.make(2, 0x28, b"A", 3))
+                tail = bytearray(self.make(3, 4, b"B"))
+                extra = []
+                columns = 2
+                if case == "peer_image":
+                    struct.pack_into(">I", head, 8009, 0xc00003)
+                    struct.pack_into("<I", tail, 4, 0xc00003)
+                    block = OracleBlock(bytes(tail), 8192, "<")
+                    block.fix_tailchk()
+                    tail = block.data
+                    peer.write_bytes(bytes(32768))
+                    image.write_bytes(bytes(65533)+tail)
+                    hashes.write_text(json.dumps({"3": digest(tail)}))
+                    extra += ["--chain-file", f"3={peer}", "--chain-hashes", f"3={hashes}",
+                              "--chain-block-image", f"3={image}"]
+                elif case == "missing_primary":
+                    mirror.write_bytes(bytes(16384)+head+tail)
+                    hashes.write_text(json.dumps({"2": digest(head), "3": digest(tail)}))
+                    extra += ["--mirror", str(mirror), "--block-hashes", str(hashes)]
+                elif case == "short_chain":
+                    columns = 3
+                    extra += ["--short-rows"]
+                elif case == "bad_dependent_checksum":
+                    tail[15] |= 4
+                    self.assertFalse(OracleBlock(bytes(tail), 8192, "<").check_checksum())
+                else:
+                    head[8006] = 0x29
+                    head[8008] = 2
+                    head[8017] = 255
+                if case != "missing_primary":
+                    source.write_bytes(bytes(16384)+head+(bytes(8192) if case == "peer_image" else tail))
+                sources = {p: p.read_bytes() for p in (source, mirror, peer, image) if p.exists()}
+                cmd = [sys.executable, "-m", "core.heap_mine", str(source), "2",
+                       "--columns", str(columns), "--slot", "0", "--chains", *extra]
+
+                def mine_chain():
+                    run = subprocess.run(cmd, cwd=Path(__file__).resolve().parents[1], capture_output=True)
+                    self.assertEqual(run.returncode, 0, (run.stdout, run.stderr))
+                    report = json.loads(run.stdout)
+                    for path, initial in sources.items():
+                        self.assertEqual(path.read_bytes(), initial)
+                    return report, report["rows"][0]
+
+                report, row = mine_chain()
+                if case in ("bad_dependent_checksum", "null_fragment"):
+                    self.assertEqual(row["raw"], ["41"])
+                    self.assertEqual(row["chain_status"],
+                                     "dependent_checksum" if case == "bad_dependent_checksum" else case)
+                    self.assertTrue(report["incomplete"])
+                    continue
+                self.assertEqual(row["chain_status"], "assembled")
+                self.assertEqual(row["raw"], ["41", "42"])
+                if case == "short_chain":
+                    self.assertEqual((row["stored_columns"], row["unknown_columns"]), (2, 1))
+                elif case == "missing_primary":
+                    self.assertFalse(source.exists())
+                    self.assertEqual(report["selected_copy"], 1)
+                    self.assertEqual(report["attempts"][0]["reason"], "source_unavailable")
+                else:
+                    attempt, = report["dependent_reads"]
+                    self.assertEqual(attempt["selected_copy"], "image")
+                    self.assertEqual(attempt["attempts"][-1]["image_offset"], 65533)
+                    hashes.write_text(json.dumps({"3": "0"*64}))
+                    rejected, prefix = mine_chain()
+                    self.assertEqual(prefix["raw"], ["41"])
+                    self.assertTrue(rejected["incomplete"])
+
     def test_migration_followed_by_chain(self):
         stub = bytearray(self.make(2, 0x20, b"", 3))
         stub[8008] = 0
