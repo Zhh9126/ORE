@@ -677,6 +677,41 @@ def _structural_candidates(raw, number, file_id, fields):
             yield "variable_end", patch(address,"H",end)
 
 
+def _layout_candidates(parts):
+    """Try physical rearrangements before interpreting damaged row offsets."""
+    from itertools import permutations
+    full = [(idx, data) for idx, start, data in parts if not start and len(data) == PAGE]
+    for idx, data in full:
+        work = bytearray(PAGE)
+        work[::2], work[1::2] = data[:PAGE//2], data[PAGE//2:]
+        yield bytes(work), dict(method="byte_lanes", inputs=[idx])
+        work[::2], work[1::2] = data[1::2], data[::2]
+        yield bytes(work), dict(method="word_swap", inputs=[idx])
+
+        sectors = [data[i:i+512] for i in range(0, PAGE, 512)]
+        yield b"".join(reversed(sectors)), dict(method="reverse_sectors", inputs=[idx])
+        half = len(sectors)//2
+        for parity in (0, 1):
+            merged = sectors.copy()
+            merged[parity::2] = sectors[:half]
+            merged[1-parity::2] = sectors[half:]
+            yield b"".join(merged), dict(method="stripe_merge", inputs=[idx], first_lane=parity)
+        for i, sector in enumerate(sectors):
+            if any(sector):
+                start = i*512
+                yield (data[:start]+bytes(512)+data[start+512:],
+                       dict(method="zero_sector", inputs=[idx], sector=i))
+
+    # A continuous disagreement can hide a seam inside one sector.
+    # Enumerate only distinct prefix/suffix combinations.
+    for (a, left), (b, right) in permutations(full, 2):
+        if left == right:
+            continue
+        for cut in range(1, PAGE):
+            if left[cut-1] != right[cut-1]:
+                yield left[:cut]+right[cut:], dict(method="torn_join", inputs=[a,b], cut=cut)
+
+
 def _read_page(sources, page, digest, attempts, file_id, fields):
     parts = []
     for index, (stream, base, locations) in enumerate(sources):
@@ -711,6 +746,12 @@ def _read_page(sources, page, digest, attempts, file_id, fields):
     try:
         data, detail = _repair(parts, digest)
     except ValueError:
+        # Independent 16 MiB hash budget keeps structural recovery available.
+        from itertools import islice
+        for trial, (candidate, detail) in enumerate(islice(_layout_candidates(parts), 2048), 1):
+            if hashlib.sha256(candidate).hexdigest() == digest:
+                detail["trials"] = trial
+                return candidate, None, detail
         trials = 0
         for idx, start, raw in parts:
             if start or len(raw) != PAGE:
