@@ -718,14 +718,21 @@ class LobResolver:
                 replicas = node.get("replicas", [])
                 if not isinstance(replicas, list) or len(replicas) > 8:
                     raise ValueError("invalid replica list")
+                primary = node.get("blocks")
+                if primary is None and not replicas:
+                    raise ValueError("no chunk blocks or replicas")
                 failures = []
-                for copy, replica in enumerate([node["blocks"], *replicas]):
+                for copy, replica in enumerate([primary, *replicas]):
+                    if not copy and primary is None:
+                        failures.append("primary extent map unavailable")
+                        continue
                     try:
                         encoding = node
                         blocks = replica
                         if copy and isinstance(replica, dict):
                             if (set(replica) - {"codec", "blocks", "dictionary_hex", "members",
-                                                "decoded_offset", "decoded_length", "packed_overlap"}
+                                                "decoded_offset", "decoded_length", "packed_overlap",
+                                                "packed_mode", "stripe_bytes"}
                                     or "codec" not in replica or "blocks" not in replica):
                                 raise ValueError("invalid replica encoding")
                             encoding = dict(replica, sha256=node["sha256"])
@@ -861,6 +868,7 @@ class LobResolver:
                                               length=span, gap="missing_index_subtree"))
                             output.extend(bytes(span))
                     else:
+                        first_piece = len(trace)
                         visit(target, span)
                         if target != child["node"]:
                             trace[-1]["substitute_for"] = child["node"]
@@ -869,9 +877,14 @@ class LobResolver:
                         if "sha256" in child:
                             if not valid_digest(child["sha256"]):
                                 raise ValueError("invalid subtree digest")
-                            if any(
-                                    "gap" in p and p["offset"] >= begin for p in trace):
-                                continue  # never hash placeholders
+                            if any("gap" in p for p in trace[first_piece:]):
+                                match = mine(span, child["sha256"])
+                                if match is None:
+                                    continue  # never hash placeholders
+                                output[begin:] = match[0]
+                                trace[first_piece:] = [dict(
+                                    node=target, parent=key, offset=begin, length=span,
+                                    mined_subtree=True, **match[1])]
                             if hashlib.sha256(output[begin:]).hexdigest() != child["sha256"]:
                                 raise ValueError("subtree digest mismatch")
                 # Only explicitly positioned children establish a sparse
@@ -931,6 +944,13 @@ class LobResolver:
                 raise ValueError("invalid extent")
             positioned = any("packed_offset" in b for b in blocks)
             allow_overlap = node.get("packed_overlap", False)
+            mode = node.get("packed_mode", "concat")
+            stripe = node.get("stripe_bytes")
+            if (mode not in ("concat", "xor", "stripe")
+                    or (mode != "concat" and (positioned or allow_overlap or not 2 <= len(blocks) <= 16))
+                    or (mode == "stripe" and (type(stripe) is not int or not 1 <= stripe <= 8192))
+                    or (mode != "stripe" and "stripe_bytes" in node)):
+                raise ValueError("invalid packed layout")
             if type(allow_overlap) is not bool or (allow_overlap and not positioned):
                 raise ValueError("packed overlap requires explicit offsets")
             if positioned:
@@ -958,7 +978,48 @@ class LobResolver:
                     available.append((data, source))
                 options.append(available)
             error = "no matching extent combination"
-            for selection in islice(product(*options), 16):
+            def selections():
+                # Keep the established first 16 candidates. Then try
+                # synchronized replica ranks and independent replacements,
+                # which can sit very late in a Cartesian traversal.
+                counts = [len(extent) for extent in options]
+                tried = set()
+                for indexes in islice(product(*(range(n) for n in counts)), 16):
+                    tried.add(indexes)
+                    yield [extent[i] for extent, i in zip(options, indexes)]
+                def alternatives():
+                    for rank in range(1, min(counts)):
+                        yield (rank,)*len(options)
+                    for rank in range(1, max(counts)):
+                        for i, count in enumerate(counts):
+                            if rank < count:
+                                yield (0,)*i+(rank,)+(0,)*(len(options)-i-1)
+                for indexes in islice((item for item in alternatives() if item not in tried), 16):
+                    yield [extent[i] for extent, i in zip(options, indexes)]
+
+            for selection in selections():
+                if mode != "concat":
+                    payloads, sources = zip(*selection)
+                    length = len(payloads[0])
+                    if any(len(d) != length for d in payloads):
+                        error = "packed donor lengths differ"
+                        continue
+                    if mode == "xor":
+                        value = 0
+                        for data in payloads:
+                            value ^= int.from_bytes(data, "little")
+                        packed = value.to_bytes(length, "little")
+                    elif length % stripe:
+                        error = "packed stripe lane is incomplete"
+                        continue
+                    else:
+                        packed = b"".join(data[i:i+stripe] for i in range(0, length, stripe)
+                                          for data in payloads)
+                    try:
+                        return unpack(node, codec, packed, limit), list(sources)
+                    except (ValueError, zlib.error) as exc:
+                        error = str(exc)
+                        continue
                 packed = bytearray()
                 sources = []
                 for item, (data, source) in zip(blocks, selection):
@@ -1023,10 +1084,17 @@ class LobResolver:
 
         visit(spec["root"])
         if len(output) == size and any("gap" in part for part in trace):
-            chunks = {key: data.hex() for key, (data, _) in cache.items() if data is not None}
-            return dict(status="partial" if chunks else "unresolved", ordered=True,
+            emitted = {part["node"] for part in trace if "gap" not in part}
+            chunks = {key: data.hex() for key, (data, _) in cache.items()
+                      if key in emitted and data is not None}
+            recovered = sum(p["length"] for p in trace if "gap" not in p)
+            for part in trace:
+                if part.get("mined_subtree"):
+                    start = part["offset"]
+                    part["hex"] = output[start:start+part["length"]].hex()
+            return dict(status="partial" if recovered else "unresolved", ordered=True,
                         length=size, pieces=trace, chunks=chunks, mining_limited=limited,
-                        recovered_bytes=sum(p["length"] for p in trace if "gap" not in p))
+                        recovered_bytes=recovered)
         if len(output) != size or hashlib.sha256(output).hexdigest() != spec["sha256"]:
             raise ValueError("whole LOB mismatch")
         return dict(status="mapped_verified", ordered=True, hex=output.hex(),
