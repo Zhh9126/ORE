@@ -54,7 +54,77 @@ def probe_page_size(data: bytes) -> Optional[int]:
     return best
 
 
-def _verified_page(primary, streams, offset, size, digest, budget):
+def _page_plan(path, count, size, sources):
+    """Map absolute physical source ranges to zero-based DBF pages."""
+    with open(path, encoding="utf-8") as stream:
+        plan = json.load(stream)
+    if not isinstance(plan, dict) or not plan:
+        raise ValueError("invalid page map")
+    for key, spec in plan.items():
+        if (not key.isascii() or not key.isdecimal() or str(int(key)) != key
+                or int(key) >= count or not isinstance(spec, dict)
+                or set(spec) != {"mode","parts"}):
+            raise ValueError("invalid mapped page")
+        mode, parts = spec["mode"], spec["parts"]
+        if (mode not in ("concat","xor","stripe","sparse","patch")
+                or not isinstance(parts, list) or not 1 <= len(parts) <= 256):
+            raise ValueError("invalid page map recipe")
+        placed = mode in ("sparse","patch")
+        end = 0
+        for part in parts:
+            if (not isinstance(part,list) or len(part) != 3+placed
+                    or any(type(n) is not int or n < 0 for n in part)
+                    or part[0] >= sources or part[1]+part[2] >= 2**63
+                    or not 1 <= part[2] <= size):
+                raise ValueError("invalid page map extent")
+            if placed:
+                if part[3] < end:
+                    raise ValueError("unordered or overlapping page map")
+                end = part[3]
+            end += part[2]
+        if mode == "xor":
+            if not 2 <= len(parts) <= 16 or any(p[2] != size for p in parts):
+                raise ValueError("xor requires full page operands")
+        elif placed:
+            if end > size:
+                raise ValueError("page map outside page")
+        elif end != size or (mode == "stripe" and
+                (len(parts) < 2 or any(p[2]%512 or p[2]!=parts[0][2] for p in parts))):
+            raise ValueError("invalid mapped page dimensions")
+    return plan
+
+
+def _mapped_page(spec, primary, data, streams, size):
+    mode, parts = spec["mode"], spec["parts"]
+    chunks = []
+    for source, start, length, *_ in parts:
+        if source:
+            stream = streams[source-1]
+            stream.seek(start)
+            chunk = stream.read(length)
+        else:
+            chunk = data[start:start+length]
+        if len(chunk) != length:
+            return None
+        chunks.append(chunk)
+    if mode == "concat":
+        return b"".join(chunks)
+    if mode == "stripe":
+        return b"".join(c[i:i+512] for i in range(0,len(chunks[0]),512) for c in chunks)
+    if mode == "xor":
+        value = 0
+        for chunk in chunks:
+            value ^= int.from_bytes(chunk,"little")
+        return value.to_bytes(size,"little")
+    if mode == "patch" and len(primary) != size:
+        return None
+    page = bytearray(primary if mode == "patch" else size)
+    for part, chunk in zip(parts,chunks):
+        page[part[3]:part[3]+len(chunk)] = chunk
+    return bytes(page)
+
+
+def _verified_page(primary, streams, offset, size, digest, budget, spec=None, data_source=None):
     """Use the snapshot digest as the only admission test for repairs."""
     import hashlib
     from itertools import product
@@ -72,6 +142,19 @@ def _verified_page(primary, streams, offset, size, digest, budget):
             return data, "mirror", [i]
         if len(data) == size:
             copies[i] = data
+
+    if spec:
+        mapped = _mapped_page(spec, primary, data_source, streams, size)
+        if mapped is not None and matches(mapped):
+            inputs = {p[0] for p in spec["parts"]}
+            if spec["mode"] == "patch":
+                inputs.add(0)
+            return mapped, spec["mode"], sorted(inputs)
+    if 0 < len(primary) < size:
+        for idx, other in copies.items():
+            joined = primary + other[len(primary):]
+            if matches(joined):
+                return joined, "prefix", [0,idx]
 
     def candidates():
         images = list(copies.values())
@@ -129,7 +212,7 @@ def scan_file(path: str, cols: List[dict],
               cols_by_seg: Optional[Dict[int, List[dict]]] = None, *,
               salvage=False, page_size=None, base_offset=None, pages=None,
               logical_page=None, segment=None, deleted_only=False, raw_rows=False,
-              page_hashes=None, mirror=None) -> Dict:
+              page_hashes=None, mirror=None, page_map=None) -> Dict:
     """Scan a DM data file: auto page size, extract rows (live + deleted).
 
     ``cols_by_seg`` is the offline-dictionary path: a column spec keyed by
@@ -179,6 +262,8 @@ def scan_file(path: str, cols: List[dict],
     hashes = None
     budget = [4096]
     try:
+        if page_map is not None and not page_hashes:
+            raise ValueError("page map requires page hashes")
         if mirror and (not page_hashes or len(mirror) > 2):
             raise ValueError("up to two mirrors require page hashes")
         if page_hashes is not None:
@@ -210,6 +295,7 @@ def scan_file(path: str, cols: List[dict],
             if len(data)-base > len(hashes)*ps:
                 raise ValueError("manifest does not cover source")
             total, tail = len(hashes), 0
+            plan = _page_plan(page_map, total, ps, 1+len(streams)) if page_map is not None else {}
         begin, stop = pair(pages) if pages is not None else (0, total)
         if pages is not None and not 0 <= begin < stop <= total:
             raise ValueError("page range outside complete pages")
@@ -232,9 +318,16 @@ def scan_file(path: str, cols: List[dict],
                 image = data[pos:pos+ps]
                 if hashes is not None:
                     digest = hashes[number].lower()
-                    image, method, inputs = _verified_page(image, streams, pos, ps, digest, budget)
+                    spec = plan.get(str(number))
+                    prefix = len(image)
+                    image, method, inputs = _verified_page(
+                        image, streams, pos, ps, digest, budget, spec, data)
                     checks.append(dict(page=number, method=method, inputs=inputs,
                                        verified=image is not None, expected_sha256=digest))
+                    if spec and method == spec["mode"]:
+                        checks[-1]["parts"] = spec["parts"]
+                    if method == "prefix":
+                        checks[-1]["prefix_bytes"] = prefix
                     if image is None:
                         continue
                 page = parse_page(image, 0, ps, protected, salvage=True,

@@ -3957,7 +3957,7 @@ def cmd_dmrecover(args) -> int:
     salvage = getattr(args, "salvage", False)
     size = getattr(args, "page_size", None)
     options = {key: getattr(args, key, None) for key in
-               ("base_offset", "pages", "logical_page", "segment", "deleted_only", "raw_rows", "page_hashes", "mirror")}
+               ("base_offset", "pages", "logical_page", "segment", "deleted_only", "raw_rows", "page_hashes", "mirror", "page_map")}
     strict = getattr(args, "strict", False)
     if not salvage and (size or strict or any(v is not None and v is not False for v in options.values())):
         print("Error: physical selection and evidence options require --salvage")
