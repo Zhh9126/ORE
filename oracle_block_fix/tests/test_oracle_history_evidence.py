@@ -46,6 +46,27 @@ class OracleHistoryEvidenceTests(unittest.TestCase):
         self.assertFalse(result["source_mutation"])
         self.assertFalse(result["recovery_started"])
 
+    def test_os_authenticated_sysdba_probe_and_restore_point_only_state(self):
+        calls = []
+        def run(cmd, script, timeout=45):
+            calls.append(cmd)
+            if "FROM v$database" in script:
+                return "DATABASE~|~ORCL~|~10~|~20~|~RESTORE POINT ONLY"
+            if "FROM v$parameter" in script:
+                return "UNDO~|~300"
+            if "FROM v$undostat" in script:
+                return "UNDOSTAT~|~200~|~30~|~"
+            if "FROM v$log" in script:
+                return "REDO~|~2~|~1~|~0"
+            return ""
+        with mock.patch("recovery.orchestrator._sqlplus", return_value="sqlplus"), \\
+             mock.patch("recovery.ora_online._run_sqlplus", side_effect=run):
+            result = probe_oracle_recovery_evidence("", "", "orcl", as_sysdba=True)
+        self.assertTrue(calls)
+        self.assertEqual(calls[0], ["sqlplus", "-S", "/ as sysdba"])
+        self.assertTrue(result["evidence"]["flashback_database"])
+        self.assertEqual(result["database"]["flashback_database_state"], "RESTORE POINT ONLY")
+
     def test_missing_dynamic_view_is_a_warning_not_a_total_probe_failure(self):
         mapping = {
             "FROM v$database": "DATABASE~|~ORCL~|~12345~|~900001~|~NO",
