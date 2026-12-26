@@ -4,6 +4,7 @@ from contextlib import ExitStack
 import hashlib
 import json
 import os
+import re
 from collections import Counter, defaultdict
 from itertools import product
 import base64
@@ -404,9 +405,12 @@ class _Sources:
     def __init__(self, files, size, order="little"):
         self.order = order
         self.word_budget = 64 << 20
+        self.splice_budget = 128 << 20
         self.files = files
         self.fragments = []
         self.pack = {}
+        self.image = {}
+        self.image_limited = False
         self.end = max(os.fstat(f.fileno()).st_size for f in files)
         self.size = size
 
@@ -434,6 +438,37 @@ class _Sources:
             if (number.isdecimal() and len(number) <= 10 and isinstance(digest, str)
                     and digest.lower() in self.pack):
                 self.end = max(self.end, (int(number)+1)*self.size)
+
+    def index_image(self, stream, hashes):
+        """Carve heap/index and BasicFile blocks at arbitrary image offsets."""
+        # Only the calibrated 0xa2 block format is a carving anchor.
+        markers = re.compile(b"[\x06\x28]\xa2")
+        endian = "<" if self.order == "little" else ">"
+        tail = b""
+        budget = 64 << 20
+        while chunk := stream.read(65536):
+            window = tail+chunk
+            origin = stream.tell()-len(window)
+            for hit in markers.finditer(window):
+                start = hit.start()
+                if start+self.size > len(window):
+                    break
+                number = int.from_bytes(window[start+4:start+8], self.order) & 0x3fffff
+                expected = hashes.get(str(number))
+                if not isinstance(expected, str) or number in self.image:
+                    continue
+                candidate = window[start:start+self.size]
+                header = OracleBlock(candidate, self.size, endian)
+                if not header.check_tailchk():
+                    continue
+                if budget < self.size:
+                    self.image_limited = True
+                    return
+                budget -= self.size
+                if hashlib.sha256(candidate).hexdigest() == expected.lower():
+                    self.image[number] = (stream, origin+start)
+                    self.end = max(self.end, (number+1)*self.size)
+            tail = window[-(self.size-1):]
 
 
 def _assemble(parts, size, expected, attempts):
@@ -568,7 +603,19 @@ def _select_block(readers, number, size, hashes, attempts):
             attempts.append(dict(reason="pack_mismatch"))
         except OSError:
             attempts.append(dict(reason="pack_read_error"))
-    full = [data for _, _, data in parts if len(data) == size]
+    if expected and number in readers.image:
+        stream, offset = readers.image[number]
+        try:
+            stream.seek(offset)
+            data = stream.read(size)
+            if len(data) == size and hashlib.sha256(data).hexdigest() == expected:
+                attempts.append(dict(method="image", image_offset=offset))
+                return data, "image"
+            attempts.append(dict(reason="image_mismatch"))
+        except OSError:
+            attempts.append(dict(reason="image_read_error"))
+    full_copies = [(index, data) for index, _, data in parts if len(data) == size]
+    full = [data for _, data in full_copies]
     if expected and len(full) >= 3:
         voted = bytearray()
         for column in zip(*full):
@@ -598,10 +645,13 @@ def _select_block(readers, number, size, hashes, attempts):
     # A contiguous patch can span more sectors than the combination budget.
     if expected and full and readers.fragments:
         for label, start, patch in parts:
-            if isinstance(label, str):
-                candidate = full[0][:start] + patch + full[0][start+len(patch):]
-                if hashlib.sha256(candidate).hexdigest() == expected:
-                    original = next(i for i, _, data in parts if len(data) == size)
+            if isinstance(label, str) and len(patch) < size:
+                for original, _, copy in parts:
+                    if not isinstance(original, int) or len(copy) != size:
+                        continue
+                    candidate = copy[:start] + patch + copy[start+len(patch):]
+                    if hashlib.sha256(candidate).hexdigest() != expected:
+                        continue
                     attempts.append(dict(method="overlay", base_copy=original, fragment=label,
                                          start=start, end=start+len(patch)))
                     return candidate, "overlay"
@@ -611,6 +661,23 @@ def _select_block(readers, number, size, hashes, attempts):
             return result
         if attempts[-1]["reason"] not in ("combination_limit", "fragment_limit", "uncovered_range"):
             attempts.append(dict(reason="digest_mismatch"))
+    # Two torn mirrors can meet within a physical sector. Equivalent
+    # splices inside equal-byte runs only need one digest trial.
+    if expected and len(full) == 2 and full[0] != full[1]:
+        first, second = full
+        for cut, (a, b) in enumerate(zip(first[:-1], second[:-1]), 1):
+            if a == b:
+                continue
+            if readers.splice_budget < 2*size:
+                attempts.append(dict(reason="splice_search_limit"))
+                break
+            readers.splice_budget -= 2*size
+            for left, right in (full_copies, full_copies[::-1]):
+                candidate = left[1][:cut]+right[1][cut:]
+                if hashlib.sha256(candidate).hexdigest() == expected:
+                    attempts.append(dict(method="torn_mirrors", split=cut,
+                                         sources=[left[0], right[0]]))
+                    return candidate, "torn_mirrors"
     if expected:
         readers.word_limited = False
         for index, start, raw in parts:
@@ -623,6 +690,8 @@ def _select_block(readers, number, size, hashes, attempts):
                     return candidate, method
         if readers.word_limited:
             attempts.append(dict(reason="word_search_limit"))
+        if readers.image_limited:
+            attempts.append(dict(reason="image_search_limit"))
     raise ValueError(attempts[-1]["reason"])
 
 
@@ -667,12 +736,17 @@ def main():
     parser.add_argument("--fragment", action="append", default=[], metavar="OFFSET=PATH",
                         help="same snapshot byte range at decimal primary DBF byte offset")
     parser.add_argument("--block-pack", help="unordered aligned primary blocks matched by trusted digest")
+    parser.add_argument("--block-image", help="carve unaligned primary DBF blocks using --block-hashes")
     parser.add_argument("--emit-block-base64", action="store_true",
                         help="include verified primary block bytes in each successful JSON record")
     parser.add_argument("--chain-hashes", action="append", default=[], metavar="RFILE=JSON",
                         help="trusted SHA-256 manifest for a mapped DBF")
     parser.add_argument("--chain-mirror", action="append", default=[], metavar="RFILE=DBF",
                         help="same-snapshot mapped DBF copy, requires --chain-hashes")
+    parser.add_argument("--chain-fragment", action="append", default=[], metavar="RFILE:OFFSET=PATH",
+                        help="same-snapshot byte range for a mapped DBF, requires --chain-hashes")
+    parser.add_argument("--chain-block-pack", action="append", default=[], metavar="RFILE=PATH",
+                        help="unordered aligned blocks for a mapped DBF, requires --chain-hashes")
     parser.add_argument("--object-id", type=int)
     parser.add_argument("--slot", type=int, action="append")
     parser.add_argument("--summary", action="store_true")
@@ -709,8 +783,9 @@ def main():
         parser.error("partial blocks require standalone heap mining without trusted full-block hashes")
     if not args.blocks and not args.retry:
         parser.error("specify blocks or --retry")
-    if (args.mirror or args.fragment or args.block_pack or args.emit_block_base64) and not args.block_hashes:
-        parser.error("mirror, fragment, pack and binary export require --block-hashes")
+    if (args.mirror or args.fragment or args.block_pack or args.block_image
+            or args.emit_block_base64) and not args.block_hashes:
+        parser.error("mirror, fragment, pack, image and binary export require --block-hashes")
     if args.object_id is not None and (args.object_id <= 0 or args.scan_from is not None):
         parser.error("object filter requires positive ID and directory-only mining")
     hashes = None
@@ -732,7 +807,8 @@ def main():
             maps = json.load(stream)
         if not isinstance(maps, dict):
             parser.error("expected locator SHA-256 map")
-    if (args.chain_file or args.chain_hashes or args.chain_mirror) and not (args.chains or args.lob):
+    if (args.chain_file or args.chain_hashes or args.chain_mirror or args.chain_fragment
+            or args.chain_block_pack) and not (args.chains or args.lob):
         parser.error("--chain-file requires --chains or --lob")
     types = list(map(int, args.types.split(","))) if args.types else None
     if args.lob:
@@ -750,6 +826,8 @@ def main():
             readers.add_fragment(int(offset), stack.enter_context(open(path, "rb")))
         if args.block_pack:
             readers.index_pack(stack.enter_context(open(args.block_pack, "rb")), hashes)
+        if args.block_image:
+            readers.index_image(stack.enter_context(open(args.block_image, "rb")), hashes)
         if args.lob and readers.end > original_end + 1000000*args.size:
             parser.error("fragment or pack extends sequential LOB scan by over 1000000 blocks")
         events = {}
@@ -773,14 +851,25 @@ def main():
                 files[number] = reader
             manifests = {}
             copies = defaultdict(list)
-            for option, specs in (("hash", args.chain_hashes), ("copy", args.chain_mirror)):
+            packs = defaultdict(list)
+            fragments = defaultdict(list)
+            for option, specs in (("hash", args.chain_hashes), ("copy", args.chain_mirror),
+                                  ("pack", args.chain_block_pack), ("fragment", args.chain_fragment)):
                 for spec in specs:
                     ident, _, path = spec.partition("=")
+                    if option == "fragment":
+                        ident, _, offset = ident.partition(":")
+                        if not offset.isdecimal() or len(offset) > 18:
+                            parser.error("expected RFILE:OFFSET=PATH")
                     if not ident.isdecimal() or len(ident) > 4 or int(ident) not in files or not path:
                         parser.error("expected mapped RFILE=path")
                     ident = int(ident)
                     if option == "copy":
                         copies[ident].append(path)
+                    elif option == "pack":
+                        packs[ident].append(path)
+                    elif option == "fragment":
+                        fragments[ident].append((int(offset), path))
                     else:
                         if ident in manifests:
                             parser.error("duplicate mapped file manifest")
@@ -788,13 +877,20 @@ def main():
                             manifests[ident] = json.load(stream)
                         if not isinstance(manifests[ident], dict):
                             parser.error("invalid mapped file manifest")
-            if copies.keys() - manifests.keys():
-                parser.error("each --chain-mirror requires matching --chain-hashes")
+            if (copies.keys() | packs.keys() | fragments.keys()) - manifests.keys():
+                parser.error("mapped copies, fragments and packs require matching --chain-hashes")
             for ident, digest_map in manifests.items():
                 sources = [files[ident].fh] + [
                     stack.enter_context(open(path, "rb", buffering=0)) for path in copies[ident]]
-                files[ident] = _VerifiedBlocks(_Sources(sources, args.size, args.order), digest_map, args.size, source.endian,
-                                               ident, events)
+                mapped = _Sources(sources, args.size, args.order)
+                original_end = mapped.end
+                for offset, path in fragments[ident]:
+                    mapped.add_fragment(offset, stack.enter_context(open(path, "rb")))
+                for path in packs[ident]:
+                    mapped.index_pack(stack.enter_context(open(path, "rb")), digest_map)
+                if args.lob and mapped.end > original_end + 1000000*args.size:
+                    parser.error("mapped fragments or packs extend LOB scan by over 1000000 blocks")
+                files[ident] = _VerifiedBlocks(mapped, digest_map, args.size, source.endian, ident, events)
         if args.lob:
             from recovery.outrow_lob import LobResolver
             resolver = LobResolver(source, forensic=True, files=files, secure_maps=maps)
