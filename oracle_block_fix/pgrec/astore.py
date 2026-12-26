@@ -3,6 +3,10 @@ import hashlib
 import json
 import re
 import struct
+import os
+import tempfile
+from contextlib import ExitStack
+from itertools import islice, product
 
 from pgrec.pages import (BLOCKSZ, HEAP_HASEXTERNAL, HEAP_HASNULL,
                          HEAP_XMAX_IS_MULTI, HeapTuple, LP_DEAD, LP_NORMAL, LP_REDIRECT)
@@ -213,6 +217,103 @@ def _verify_page(raw, expected, budgets, expected_columns):
     return None, None
 
 
+def _assemble_capture(parts, expected):
+    edges = set(range(0, BLOCKSZ+1, 512))
+    for _, start, data in parts:
+        edges.update((start, start+len(data)))
+    edges = sorted(edges)
+    choices = []
+    for lo, hi in zip(edges, edges[1:]):
+        candidates = {}
+        for name, start, data in parts:
+            if start <= lo and hi <= start+len(data):
+                candidates.setdefault(data[lo-start:hi-start], name)
+        if not candidates:
+            return None, None
+        choices.append(tuple(candidates.items()))
+    for selection in islice(product(*choices), 256):
+        candidate = b"".join(data for data, _ in selection)
+        if hashlib.sha256(candidate).hexdigest() == expected:
+            sources = list(dict.fromkeys(name for _, name in selection))
+            return candidate, dict(method="capture_fragments", sources=sources)
+    return None, None
+
+
+def _index_image(stream, wanted, found):
+    """Index matching Astore pages even when page offsets are unaligned."""
+    carry = b""
+    marker = struct.pack("<HH", BLOCKSZ, 0x2005)
+    while len(found) < len(wanted) and (data := stream.read(65536)):
+        window = carry+data
+        origin = stream.tell()-len(window)
+        pos = window.find(marker, 16)
+        while 16 <= pos <= len(window)-BLOCKSZ+16:
+            start = pos-16
+            lower, upper = struct.unpack_from("<HH", window, start+12)
+            if HEADER <= lower <= upper <= BLOCKSZ and lower % 4 == 0:
+                page = window[start:start+BLOCKSZ]
+                digest = hashlib.sha256(page).hexdigest()
+                if digest in wanted and digest not in found:
+                    found[digest] = (stream, origin+start)
+            pos = window.find(marker, pos+1)
+        carry = window[-(BLOCKSZ-1):]
+
+
+def _recover_capture(primary, sources, images, offset, expected, budgets, expected_columns):
+    parts = []
+    for src, base, kind in [(primary, 0, "original"), *sources]:
+        start = max(base-offset, 0)
+        if start >= BLOCKSZ:
+            continue
+        try:
+            physical = max(offset-base, 0)
+            src.seek(physical)
+            data = src.read(BLOCKSZ-start)
+        except OSError:
+            continue
+        if len(data) == BLOCKSZ and hashlib.sha256(data).hexdigest() == expected:
+            detail = dict(method=kind)
+            if kind != "original":
+                detail.update(source=src.name, source_offset=physical)
+            return data, detail
+        if data:
+            parts.append((src.name, start, data))
+    if expected in images:
+        src, pos = images[expected]
+        try:
+            src.seek(pos)
+            data = src.read(BLOCKSZ)
+        except OSError:
+            data = b""
+        if len(data) == BLOCKSZ and hashlib.sha256(data).hexdigest() == expected:
+            return data, dict(method="displaced_capture", source=src.name, source_offset=pos)
+    if len(parts) > 1:
+        page, detail = _assemble_capture(parts, expected)
+        if page is not None:
+            return page, detail
+    for name, start, data in parts:
+        if start:
+            continue
+        page, detail = _verify_page(data, expected, budgets, expected_columns)
+        if page is not None:
+            if name != primary.name:
+                detail["source"] = name
+            return page, detail
+    return None, None
+
+
+def _export_verified_page(directory, number, data):
+    path = directory / ("%d.page" % number)
+    staged = tempfile.NamedTemporaryFile(dir=directory, delete=False)
+    try:
+        with staged:
+            staged.write(data)
+        os.link(staged.name, path)
+    finally:
+        os.unlink(staged.name)
+    return str(path)
+
+
 def _full(base, short):
     value = short if short < 3 else base + short
     if value >= 1 << 64:
@@ -361,28 +462,52 @@ def _page(buf, loc, decoder, dead, slot, partial, encoding):
 
 
 def scan(path, columns=None, dead=False, page=None, slot=None, *,
-         partial=False, encoding="utf-8", hashes=None):
+         partial=False, encoding="utf-8", hashes=None, mirrors=(), slices=(),
+         images=(), export=None):
     decoder = RowDecoder(columns) if columns else None
     number = page or 0
     blank = True
     try:
-        with open(path, "rb") as src:
+        with ExitStack() as stack:
+            src = stack.enter_context(open(path, "rb"))
             if hashes is not None:
                 budgets = ([8192], [4096])
                 count = len(decoder.cols) if decoder and len(decoder.cols) <= 2047 else None
                 numbers = sorted(hashes) if page is None else [page]
+                sources = []
+                for source, base, kind in ([(p, 0, "mirror") for p in mirrors]
+                                           + [(p, o, "slice") for o, p in slices]):
+                    try:
+                        stream = stack.enter_context(open(source, "rb"))
+                    except OSError as exc:
+                        yield dict(file=source, error=str(exc))
+                        continue
+                    sources.append((stream, base, kind))
+                wanted = {hashes[n] for n in numbers if n in hashes}
+                found = {}
+                for image in images:
+                    try:
+                        stream = stack.enter_context(open(image, "rb"))
+                        _index_image(stream, wanted, found)
+                    except OSError as exc:
+                        yield dict(file=image, error=str(exc))
                 for number in numbers:
                     loc = dict(file=path, page=number)
                     if number not in hashes:
                         yield dict(loc, error="missing trusted page digest")
                         continue
-                    src.seek(number*BLOCKSZ)
-                    buf, repair = _verify_page(src.read(BLOCKSZ), hashes[number], budgets, count)
+                    buf, repair = _recover_capture(
+                        src, sources, found, number*BLOCKSZ, hashes[number], budgets, count)
                     if buf is None:
                         yield dict(loc, error="page digest mismatch" if all(b[0] for b in budgets)
                                    else "page repair search limit")
                         continue
                     loc.update(page_sha256=hashes[number], page_repair=repair)
+                    if export is not None:
+                        try:
+                            loc["page_export"] = _export_verified_page(export, number, buf)
+                        except OSError as exc:
+                            yield dict(loc, error=str(exc))
                     yield from _page(buf, loc, decoder, dead, slot, partial, encoding)
                 return
             src.seek(number * BLOCKSZ)
