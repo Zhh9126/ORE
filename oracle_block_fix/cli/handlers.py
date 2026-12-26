@@ -1800,11 +1800,11 @@ def cmd_myflash(args) -> int:
         print("Error: MODE must be undo|committed-undo|forward|undo-unsafe")
         return C.EXIT_ARG
     st = stats(row_events, kw.get("TABLE", ""))
-    output = "\\n".join(stmts)
+    output = "\n".join(stmts)
     out = kw.get("OUT")
     if out:
         with open(out, "w", encoding="utf-8") as fh:
-            fh.write(output + ("\\n" if output else ""))
+            fh.write(output + ("\n" if output else ""))
         print("row changes: insert=%d update=%d delete=%d" %
               (st["insert"], st["update"], st["delete"]))
         print("transaction summary: %s" % report.get("summary", {}))
