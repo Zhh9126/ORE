@@ -67,6 +67,25 @@ class OracleHistoryEvidenceTests(unittest.TestCase):
         self.assertTrue(result["warnings"])
         self.assertFalse(result["recovery_started"])
 
+    def test_orchestrator_plan_uses_measured_undo_evidence(self):
+        from recovery.orchestrator import DBConn, ProbeResult, plan, _probe_dict
+        target = DBConn(kind="oracle", user="app", host="db", port=1521, sid="orcl")
+        positive = ProbeResult(db_online=True, db_kind="oracle",
+                               recovery_evidence={
+                                   "evidence": {"undo_activity_observed": True},
+                                   "undo": {"tuned_retention_seconds": 600},
+                               })
+        selected = plan(target, "delete", positive)
+        self.assertIn("Flashback Query", selected.steps[0])
+        self.assertTrue(any("estimate" in w for w in selected.warnings))
+        self.assertIn("recovery_evidence", _probe_dict(positive))
+
+        negative = ProbeResult(db_online=True, db_kind="oracle",
+                               recovery_evidence={"evidence": {}, "undo": {}})
+        cautious = plan(target, "delete", negative)
+        self.assertIn("do not generate inverse SQL", cautious.steps[1])
+        self.assertTrue(cautious.warnings)
+
     def test_probe_sql_is_read_only_and_does_not_return_credentials(self):
         seen = []
         def run(_cmd, script, timeout=45):
