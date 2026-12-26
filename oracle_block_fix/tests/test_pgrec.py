@@ -299,6 +299,82 @@ class WalLayoutTest(unittest.TestCase):
         self.assertEqual(1, len(rows))
         self.assertEqual([1, "a", "100.50"], rows[0]["values"])
 
+    def test_wal_csv_recovery_cli(self):
+        import contextlib
+        import csv
+        import io
+        import tempfile
+        from pathlib import Path
+        from cli.commands import CliRunner
+
+        def insert(xid, value):
+            return self._heap_insert_record(
+                xid, struct.pack("<HHBi", 1, 0, 23, value), struct.pack("<HB", 1, 0))
+
+        def heap2(main, *, kes=False, image=False):
+            if image:
+                page = bytearray(8192)
+                pos = 8192
+                for i, value in enumerate((11, 22, 33)):
+                    tup = bytes(18) + struct.pack("<HHBi", 1, 0, 23, value)
+                    pos -= len(tup)
+                    page[pos:pos+len(tup)] = tup
+                    struct.pack_into("<I", page, 24+4*i, pos | (1<<15) | (len(tup)<<17))
+                struct.pack_into("<HHHH", page, 12, 36, pos, 8192, 0x2004)
+                packed = bytes(page[:36] + page[pos:])
+                ref = bytes([0, 0x10, 0, 0]) + struct.pack("<HHB", len(packed), 36, 3)
+            else:
+                packed = struct.pack("<HHHBi", 4, 1, 0, 23, 91)
+                ref = bytes([0, 0x20]) + struct.pack("<H", len(packed))
+            body = ref + struct.pack("<IIII", 1663, 40960, 40966, 4)
+            body += bytes([255, len(main)]) + packed + main
+            return struct.pack("<IIQBBHI", 24+len(body), 19, 0, 0x50,
+                               12 if kes else 9, 0, 0) + body
+
+        def segment(records, kes=False):
+            page = bytearray(8192)
+            struct.pack_into("<HHIQI", page, 0, 0xD101 if kes else 0xD113, 2, 1, 0, 0)
+            struct.pack_into("<QII", page, 24, 12345, 1 << 20, 8192)
+            pos = 40
+            for record in records:
+                page[pos:pos+len(record)] = record
+                pos += (len(record)+7) & ~7
+            return bytes(page)
+
+        batch = [insert(17, 10), insert(18, 20), insert(19, 30)]
+        second = 40 + ((len(batch[0])+7) & ~7)
+        cases = [
+            ("xid", segment(batch), ["--xid", "18"], [20]),
+            ("lsn", segment(batch), ["--start-lsn", f"0/{second:X}",
+                                    "--end-lsn", str(second)], [20]),
+            ("duplicates", segment([insert(17, 10), insert(18, 10)]), [], [10, 10]),
+            ("fpi", segment([heap2(struct.pack("<BBHHH", 0, 0, 2, 2, 3), image=True)]),
+             [], [22, 33]),
+            ("no_slot_evidence", segment([heap2(struct.pack("<BBH", 0, 0, 2), image=True)]),
+             [], []),
+            ("kingbase", segment([heap2(struct.pack("<BBHH", 0, 0, 1, 1), kes=True)], kes=True),
+             [], [91]),
+            ("source_alias", segment(batch), [], None),
+        ]
+        for mode, image, flags, expected in cases:
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
+                src = Path(tmp)/"000000010000000000000000"
+                dest = Path(tmp)/"rows.csv"
+                src.write_bytes(image)
+                if expected is None:
+                    dest.hardlink_to(src)
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    rc = CliRunner(["kbwal" if mode == "kingbase" else "pgwal", str(src),
+                                    "--cols", "id:int4", "--out", str(dest), *flags]).run()
+                self.assertEqual(src.read_bytes(), image)
+                if expected is None:
+                    self.assertNotEqual(rc, 0, buf.getvalue())
+                else:
+                    self.assertEqual(rc, 0, buf.getvalue())
+                    with dest.open(newline="") as fh:
+                        self.assertEqual([int(row["id"]) for row in csv.DictReader(fh)], expected)
+
     def test_numeric_truncation_signature_rejected(self):
         """A 2-byte-clipped numeric (100.50 -> 100.00 signature) must not
         be produced by any current parse path: the exact-fit model choice
