@@ -406,6 +406,7 @@ class _Sources:
         self.order = order
         self.word_budget = 64 << 20
         self.splice_budget = 128 << 20
+        self.layout_budget = 64 << 20
         self.files = files
         self.fragments = []
         self.pack = {}
@@ -570,6 +571,34 @@ def _oracle_candidates(raw, size, number, order, readers):
         fixed[pos:pos+2] = raw[pos:pos+2]
 
 
+def _capture_layout_candidates(raw):
+    """Reverse supported block-local capture layouts in memory."""
+    size = len(raw)
+    sectors = [raw[i:i+512] for i in range(0, size, 512)]
+    for width in (2, 4):
+        swapped = bytearray(size)
+        interleaved = bytearray(size)
+        lane_size = size//width
+        for lane in range(width):
+            swapped[lane::width] = raw[width-1-lane::width]
+            interleaved[lane::width] = raw[lane*lane_size:(lane+1)*lane_size]
+        yield "capture_word_order", swapped, {"width": width}
+        yield "capture_byte_lanes", interleaved, {"lanes": width}
+    for first_lane in (0, 1):
+        half = len(sectors)//2
+        ordered = sectors.copy()
+        ordered[first_lane::2] = sectors[:half]
+        ordered[1-first_lane::2] = sectors[half:]
+        yield "capture_sector_lanes", b"".join(ordered), {"first_lane": first_lane}
+    for cut in range(512, size, 512):
+        yield "capture_sector_rotation", raw[cut:]+raw[:cut], {"left_bytes": cut}
+    zero = bytes(512)
+    for i, sector in enumerate(sectors):
+        if sector != zero:
+            start = i*512
+            yield "capture_zero_sector", raw[:start]+zero+raw[start+512:], {"sector": i}
+
+
 def _select_block(readers, number, size, hashes, attempts):
     expected = hashes.get(str(number)) if hashes is not None else None
     if hashes is not None and (not isinstance(expected, str) or len(expected) != 64):
@@ -679,6 +708,17 @@ def _select_block(readers, number, size, hashes, attempts):
                                          sources=[left[0], right[0]]))
                     return candidate, "torn_mirrors"
     if expected:
+        if readers.layout_budget >= size:
+            for index, raw in full_copies:
+                for method, candidate, detail in _capture_layout_candidates(raw):
+                    if readers.layout_budget < size:
+                        break
+                    readers.layout_budget -= size
+                    if hashlib.sha256(candidate).hexdigest() == expected:
+                        attempts.append(dict(method=method, copy=index, **detail))
+                        return candidate, method
+        if readers.layout_budget < size:
+            attempts.append(dict(reason="capture_layout_search_limit"))
         readers.word_limited = False
         for index, start, raw in parts:
             if start:

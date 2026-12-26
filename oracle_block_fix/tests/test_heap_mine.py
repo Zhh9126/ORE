@@ -430,6 +430,47 @@ class BatchTests(unittest.TestCase):
     def recover(self, *args):
         return self.cli("0", "--block-hashes", str(self.spec), *args)
 
+    def test_verified_capture_layouts_cli(self):
+        import base64
+        import hashlib
+
+        from core.oracle import OracleBlock
+        original = bytearray(self.copy.read_bytes()[:8192])
+        for i in range(1, 15):
+            if i != 8:
+                original[512*i+19] = i
+        header = OracleBlock(bytes(original), 8192, "<")
+        header.fix_tailchk()
+        original = header.data
+        sectors = [original[i:i+512] for i in range(0, 8192, 512)]
+        swapped = bytearray(len(original))
+        for lane in range(4):
+            swapped[lane::4] = original[3-lane::4]
+        damaged = {
+            "capture_word_order": bytes(swapped),
+            "capture_byte_lanes": b"".join(original[lane::4] for lane in range(4)),
+            "capture_sector_lanes": b"".join(sectors[1::2]+sectors[::2]),
+            "capture_sector_rotation": original[1536:]+original[:1536],
+            "capture_zero_sector": original[:4096]+b"\xff"*512+original[4608:],
+        }
+        for method, image in damaged.items():
+            with self.subTest(method=method):
+                self.src.write_bytes(image)
+                for verified in (True, False):
+                    digest = hashlib.sha256(original).hexdigest() if verified else "0"*64
+                    self.spec.write_text(json.dumps({"0": digest}))
+                    code, result = self.recover("--emit-block-base64")
+                    self.assertEqual(self.src.read_bytes(), image)
+                    self.assertEqual(code, int(not verified), result)
+                    report, = result
+                    if verified:
+                        self.assertEqual(report["selected_copy"], method)
+                        self.assertEqual(base64.b64decode(report["block_base64"]), original)
+                        self.assertEqual(len(report["rows"]), 2)
+                    else:
+                        self.assertNotIn("block_base64", report)
+                        self.assertNotIn("rows", report)
+
     def test_sector_recovery(self):
         block = self.copy.read_bytes()[:8192]
         self.src.write_bytes(bytes(512)+block[512:])
