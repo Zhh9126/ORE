@@ -4,7 +4,7 @@ from pgrec.wal import WalRecord
 from pgrec.wal_transactions import (
     transaction_outcomes, collect_committed_ops,
     XACT_RMGR_ID, XLOG_XACT_COMMIT, XLOG_XACT_ABORT,
-    XLOG_XACT_COMMIT_PREPARED,
+    XLOG_XACT_COMMIT_PREPARED, XLOG_XACT_ABORT_PREPARED,
 )
 
 
@@ -18,11 +18,12 @@ class WalTransactionOutcomeTests(unittest.TestCase):
             self.record(10, XACT_RMGR_ID, XLOG_XACT_COMMIT),
             self.record(11, XACT_RMGR_ID, XLOG_XACT_ABORT),
             self.record(12, XACT_RMGR_ID, XLOG_XACT_COMMIT_PREPARED),
+            self.record(13, XACT_RMGR_ID, XLOG_XACT_ABORT_PREPARED),
         ]
         result = transaction_outcomes(records)
-        self.assertEqual(result["committed_xids"], [10])
-        self.assertEqual(result["aborted_xids"], [11])
-        self.assertEqual(result["prepared_xids"], [12])
+        self.assertEqual(result["committed_xids"], [10, 12])
+        self.assertEqual(result["aborted_xids"], [11, 13])
+        self.assertEqual(result["prepared_xids"], [])
 
     def test_conflicting_outcome_is_excluded(self):
         records = [
