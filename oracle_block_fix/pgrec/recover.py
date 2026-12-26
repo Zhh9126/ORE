@@ -83,19 +83,15 @@ class RowDecoder:
                         if self.toast_loader is None:
                             raise T.DecodeError("unresolved external datum")
                         payload = self.toast_loader.fetch(rawsize, stored, value_id, relation)
-                    elif strict_inline and marker & 3 == 2:
+                    elif marker & 3 == 2:
                         total = struct.unpack_from("<I", buf, off)[0] >> 2
                         if total < 8 or total > n-off:
                             raise T.DecodeError("bad compressed extent")
                         off += total
                         bounded = True
-                        size = struct.unpack_from("<I", buf, start+4)[0]
-                        if not 0 < size <= 1024*1024:
-                            raise T.DecodeError("unsupported compression or size")
-                        payload = T.pglz_decompress(buf[start+8:off], size, strict=True)
+                        limit = 1024*1024 if strict_inline else ToastStore.MAX_VALUE
+                        payload = T.decompress_varlena(buf[start+4:off], limit=limit)
                     else:
-                        if (col.typid in T.ARRAY_ELEMENTS or col.typid in (T.T_PATH, T.T_POLYGON)) and marker & 3 == 2:
-                            raise T.DecodeError("external/compressed datum")
                         payload, consumed = T.varlena_read(buf, off)
                         off += consumed
                         bounded = True
@@ -174,13 +170,23 @@ class ToastStore:
             self._load(os.fspath(path))
 
     def _load(self, path: str) -> None:
-        segment = 0
-        while True:
-            name = path if not segment else "%s.%d" % (path, segment)
+        directory, basename = os.path.split(path)
+        segments = {0: path}
+        try:
+            with os.scandir(directory or ".") as entries:
+                for entry in entries:
+                    stem, _, suffix = entry.name.rpartition(".")
+                    if (stem == basename and suffix.isascii() and suffix.isdecimal()
+                            and not suffix.startswith("0") and len(suffix) <= 10
+                            and entry.is_file(follow_symlinks=False)):
+                        segments[int(suffix)] = entry.path
+        except OSError:
+            pass  # the explicit base file may still be readable
+        for name in (segments[i] for i in sorted(segments)):
             try:
                 stream = open(name, "rb")
             except OSError:
-                return
+                continue
             with stream:
                 while True:
                     page_offset = stream.tell()
@@ -206,12 +212,13 @@ class ToastStore:
                         if not value_id or not payload or 8+consumed != len(body):
                             continue
                         value = self.chunks.setdefault(value_id, {})
+                        digest = hashlib.sha256(payload).digest()
                         if sequence in value:
-                            self.duplicates.add(value_id)
+                            if value[sequence][2:] != (len(payload), digest):
+                                self.duplicates.add(value_id)
                             continue
                         offset = page_offset+item["offset"]+tup.hoff+8+consumed-len(payload)
-                        value[sequence] = (name, offset, len(payload), hashlib.sha256(payload).digest())
-            segment += 1
+                        value[sequence] = (name, offset, len(payload), digest)
 
     def fetch(self, raw_size, stored_word, value_id, relation_id) -> bytes:
         if not self.relation_id or self.relation_id != relation_id:
@@ -221,7 +228,7 @@ class ToastStore:
         method = stored_word >> 30
         if not 0 < stored <= size <= self.MAX_VALUE:
             raise T.DecodeError("invalid external datum lengths")
-        if method != 0:
+        if method not in (0, 1) or (stored == size and method != 0):
             raise T.DecodeError("unsupported TOAST compression method")
         if value_id in self.duplicates:
             raise T.DecodeError("duplicate TOAST chunk sequence")
@@ -243,9 +250,7 @@ class ToastStore:
             data.extend(chunk)
         if stored == size:
             return bytes(data)
-        if len(data) < 5 or int.from_bytes(data[:4], "little") != size:
-            raise T.DecodeError("invalid TOAST pglz header")
-        return T.pglz_decompress(data[4:], size, strict=True)
+        return T.decompress_varlena(bytes(data), limit=self.MAX_VALUE, expected=size, method=method)
 
 
 def _tuple_disk_size(blk: bytes, pos: int, cols: List) -> Optional[int]:
