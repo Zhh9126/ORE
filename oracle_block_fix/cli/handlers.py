@@ -3241,11 +3241,19 @@ def _pg_pick_live(cat, table: str, exists) -> Optional[object]:
 def cmd_ogrecover(args) -> int:
     import json
     import sys
-    from pgrec.astore import scan
+    from pgrec.astore import page_manifest, scan
 
     if ((args.page is not None and args.page < 0) or
             (args.slot is not None and args.slot < 1)):
         raise C.ArgError("page starts at 0, slot starts at 1")
+    hashes = None
+    if getattr(args, "page_hashes", None):
+        if len(args.files) != 1:
+            raise C.ArgError("--page-hashes requires exactly one segment")
+        try:
+            hashes = page_manifest(args.page_hashes)
+        except (ValueError, OSError) as exc:
+            raise C.ArgError("invalid page hashes: %s" % exc) from exc
     columns = None
     if args.cols is not None:
         import re
@@ -3278,7 +3286,7 @@ def cmd_ogrecover(args) -> int:
     code = C.EXIT_OK
     for path in args.files:
         for event in scan(path, columns, args.dead, args.page, args.slot,
-                          partial=args.partial_columns, encoding=args.encoding):
+                          partial=args.partial_columns, encoding=args.encoding, hashes=hashes):
             issue = "error" in event
             if issue:
                 code = C.EXIT_IO
