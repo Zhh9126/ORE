@@ -447,7 +447,7 @@ def _geometry(oid, data):
     return pair
 
 
-def _array_var_element(elem, data, pos):
+def _array_var_element(elem, data, pos, encoding):
     """Decode one inline element and advance over its own INTALIGN padding."""
     if pos >= len(data) or data[pos] == 1 or data[pos] & 3 == 2:
         raise DecodeError("missing, external or compressed array element")
@@ -458,9 +458,9 @@ def _array_var_element(elem, data, pos):
         raise DecodeError("invalid array element padding")
     if elem in (T_TEXT, T_VARCHAR):
         try:
-            value = payload.decode("utf-8", "strict")
+            value = payload.decode(encoding, "strict")
         except UnicodeDecodeError as exc:
-            raise DecodeError("invalid UTF-8 array element") from exc
+            raise DecodeError(f"invalid {encoding} array element") from exc
         if "\x00" in value:
             raise DecodeError("NUL in text array")
     else:
@@ -471,7 +471,7 @@ def _array_var_element(elem, data, pos):
     return value, next_pos
 
 
-def _array_text(oid, data):
+def _array_text(oid, data, encoding="utf-8"):
     """Preserve dimensions and SQL NULLs in PostgreSQL array text syntax."""
     elem, width = ARRAY_ELEMENTS[oid]
     if len(data) < 12:
@@ -505,7 +505,7 @@ def _array_text(oid, data):
             items.append("NULL")
             continue
         if width == -1:
-            value, pos = _array_var_element(elem, data, pos)
+            value, pos = _array_var_element(elem, data, pos, encoding)
             remaining -= len(value)
             if remaining < 0:
                 raise DecodeError("array text expansion limit")

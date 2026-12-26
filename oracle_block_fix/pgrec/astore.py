@@ -34,8 +34,11 @@ def _page(buf, loc, decoder, dead, slot, partial, encoding):
     redirects = {}
     for i, (word,) in enumerate(struct.iter_unpack("<I", buf[HEADER:lower]), 1):
         start, flag, size = word & 32767, (word >> 15) & 3, word >> 17
-        if flag == LP_REDIRECT and requested is not None and not size:
-            redirects[i] = start
+        if flag == LP_REDIRECT:
+            if size:
+                yield dict(loc, slot=i, error="invalid redirect length")
+            else:
+                redirects[i] = start
         if flag not in (LP_NORMAL, LP_DEAD) or (flag == LP_DEAD and not size):
             continue
         end = start + size
@@ -56,6 +59,30 @@ def _page(buf, loc, decoder, dead, slot, partial, encoding):
         visited.add(slot)
         chain.append(slot)
         slot = redirects[slot]
+    origins = {}
+    if requested is None and redirects:
+        # Resolve shared suffixes once. A redirect names an existing physical
+        # row and must never add a second copy of that row to the output.
+        resolved = {i:i for refs in ranges.values() for i, _ in refs}
+        for source in redirects:
+            if source in resolved:
+                continue
+            path = []
+            seen = set()
+            current = source
+            while current in redirects and current not in resolved and current not in seen:
+                path.append(current)
+                seen.add(current)
+                current = redirects[current]
+            target = resolved.get(current)
+            if target is None:
+                reason = "cyclic redirect" if current in seen else "broken redirect"
+                yield dict(loc, slot=source, error=reason, redirect_chain=path+[current])
+            for ref in path:
+                resolved[ref] = target
+                if target is not None:
+                    origins.setdefault(target, []).append(ref)
+
     ordered = sorted(ranges)
     occupied = 0
     found = False
@@ -68,6 +95,10 @@ def _page(buf, loc, decoder, dead, slot, partial, encoding):
             continue
         found = True
         where = dict(loc, slots=slots, offset=start)
+        if origins:
+            aliases = sorted(ref for i in slots for ref in origins.get(i, ()))
+            if aliases:
+                where["redirect_slots"] = aliases
         if chain:
             where["redirect_from"] = requested
             where["redirect_chain"] = chain+[slot]
