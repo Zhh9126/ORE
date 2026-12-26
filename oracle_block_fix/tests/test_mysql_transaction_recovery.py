@@ -66,6 +66,24 @@ class MySQLTransactionRecoveryTests(unittest.TestCase):
         self.assertEqual(result["committed"], [])
         self.assertIn("decode failure", result["rejected"][0].reason)
 
+    def test_decode_error_blocks_rows_until_next_explicit_boundary(self):
+        events = [
+            Event(GTID_LOG_EVENT, pos=4, gtid="tx-bad"),
+            Event(0x20, kind="delete", rows=[([7], None)], pos=20),
+            Event(0x20, kind="delete", rows=[([8], None)], pos=30,
+                  decode_error="truncated row image"),
+            Event(XID_EVENT, xid=1, pos=40),
+            Event(0x20, kind="delete", rows=[([9], None)], pos=50),
+            Event(XID_EVENT, xid=2, pos=60),
+            Event(GTID_LOG_EVENT, pos=70, gtid="tx-good"),
+            Event(0x20, kind="delete", rows=[([10], None)], pos=80),
+            Event(XID_EVENT, xid=3, pos=90),
+        ]
+        result = group_transactions(events)
+        self.assertEqual([tx.xid for tx in result["committed"]], [3])
+        self.assertEqual(len(result["rejected"]), 1)
+        self.assertTrue(result["stream_warnings"])
+
     def test_undo_is_strict_and_wrapped_per_transaction(self):
         events = [
             Event(GTID_LOG_EVENT, pos=4, gtid="tx1"),
