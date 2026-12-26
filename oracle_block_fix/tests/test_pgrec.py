@@ -375,6 +375,111 @@ class WalLayoutTest(unittest.TestCase):
                     with dest.open(newline="") as fh:
                         self.assertEqual([int(row["id"]) for row in csv.DictReader(fh)], expected)
 
+    def test_committed_wal_transactions_cli(self):
+        import contextlib
+        import io
+        import re
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+
+        from cli.commands import CliRunner
+        from pgrec.catalog import Column
+        from pgrec.redo import TableSpec
+        from pgrec.wal_integrity import crc32c
+        from test_wal_segments import segment
+
+        rnode = (1663, 40960, 40966)
+        tables = {rnode: TableSpec(rnode, "public.recovered", [Column("id", 23, 4, 1)])}
+
+        def insert(xid, value, offnum):
+            return self._heap_insert_record(xid, struct.pack("<HHBi", 1, 0, 23, value),
+                                            struct.pack("<HB", offnum, 0))
+
+        def xact(info, xid, payload, *, origin=False):
+            hdr = b"\xfd\x03\x00" if origin else b""
+            body = hdr + bytes([255, len(payload)]) + payload
+            return struct.pack("<IIQBBHI", 24+len(body), xid, 0, info, 1, 0, 0) + body
+
+        def finish(xid, op=0, *, children=(), target=0, origin=False):
+            flags = (3 if children else 0) | (16 if target else 0)
+            data = bytes(8)
+            if flags:
+                data += struct.pack("<I", flags)
+            if children:
+                data += struct.pack("<III", 40960, 1663, len(children))
+                data += struct.pack("<" + "I"*len(children), *children)
+            if target:
+                data += struct.pack("<I", target)
+            return xact(op | (128 if flags else 0), xid, data, origin=origin)
+
+        def prepare(xid):
+            return xact(0x10, xid, struct.pack("<III", 0x57F94534, 68, xid)+bytes(52))
+
+        def assignment(top, child):
+            return xact(0x50, 0, struct.pack("<III", top, 1, child))
+
+        a, b, c = insert(31, 101, 1), insert(32, 202, 2), insert(33, 303, 3)
+        cases = (
+            ("prepare", [a, prepare(31), b, finish(32)], [], [[202]]),
+            ("commit_prepared", [a, b, prepare(31),
+                                 finish(0, 0x30, target=31, children=(32,), origin=True)],
+             [], [[101, 202]]),
+            ("abort_prepared", [a, prepare(31), finish(0, 0x40, target=31), b, finish(32)], [], [[202]]),
+            ("savepoint_commit", [a, b, finish(31, children=(32,))], [], [[101, 202]]),
+            ("savepoint_abort", [a, b, c, assignment(31, 32), assignment(31, 33),
+                                finish(32, 0x20, children=(33,)), finish(31)], [], [[101]]),
+            ("root_selector", [a, b, c, finish(33), finish(31, children=(32,))],
+             ["--xid", "31"], [[101, 202]]),
+            ("commit_cutoff", [a, b, finish(32), finish(31)], ["--end-lsn", "third"], [[202]]),
+            ("commit_order", [a, b, insert(31, 102, 3), finish(32), finish(31)], [], [[202], [101, 102]]),
+            ("malformed_commit", [a, xact(0x80, 31, bytes(8)), b, finish(32)], [], [[202]]),
+            ("conflicting_children", [a, b, c, finish(31, children=(33,)),
+                                      finish(32, children=(33,))], [], []),
+            ("source_alias", [a, finish(31)], [], None),
+        )
+        for mode, records, options, expected in cases:
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
+                src = Path(tmp)/"000000010000000000000000"
+                out = Path(tmp)/"rows.sql"
+                image = segment(0)
+                offset, previous = 40, 0
+                lsns = []
+                for record in records:
+                    raw = bytearray(record)
+                    struct.pack_into("<Q", raw, 8, previous)
+                    struct.pack_into("<I", raw, 20, crc32c(raw[24:], raw[:20]))
+                    image[offset:offset+len(raw)] = raw
+                    lsns.append(offset)
+                    previous = offset
+                    offset += (len(raw)+7) & ~7
+                src.write_bytes(image)
+                if expected is None:
+                    out.hardlink_to(src)
+                if options and options[-1] == "third":
+                    options = [*options[:-1], str(lsns[2])]
+                stdout = io.StringIO()
+                with patch("pgrec.redo.table_map_from_catalog", return_value=tables), \
+                     contextlib.redirect_stdout(stdout):
+                    rc = CliRunner(["pgwal", str(src), "--pgdata", tmp, "--db", "40960",
+                                    "--format", "sql", "--out", str(out), *options]).run()
+                self.assertEqual(src.read_bytes(), image)
+                if expected is None:
+                    self.assertNotEqual(rc, 0, stdout.getvalue())
+                    self.assertIn("cannot create WAL SQL output", stdout.getvalue())
+                    continue
+                self.assertEqual(rc, 0, stdout.getvalue())
+                sql = out.read_text()
+                groups = re.findall(r"BEGIN;\n(.*?)COMMIT;", sql, re.S)
+                self.assertEqual([[int(n) for n in re.findall(r"VALUES \((\d+)\);", tx)]
+                                  for tx in groups], expected, sql)
+                if mode == "savepoint_abort":
+                    self.assertIn("aborted=2", stdout.getvalue())
+                if mode == "malformed_commit":
+                    self.assertIn("malformed XACT records=1", stdout.getvalue())
+                if mode == "conflicting_children":
+                    self.assertIn("conflicting XIDs=3", stdout.getvalue())
+
     def test_numeric_truncation_signature_rejected(self):
         """A 2-byte-clipped numeric (100.50 -> 100.00 signature) must not
         be produced by any current parse path: the exact-fit model choice
