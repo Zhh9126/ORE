@@ -122,18 +122,56 @@ class WalError(Exception):
     pass
 
 
-def segment_chunks(fh, path, chunk_size):
-    """Stream one archive member. Reject trailing bytes and truncated trailers."""
-    name = os.fspath(path)
-    if name.endswith(".gz"):
-        decoder = zlib.decompressobj(31)
-        gzip_stream = True
-    elif name.endswith(".xz"):
-        decoder = lzma.LZMADecompressor(format=lzma.FORMAT_XZ, memlimit=128 << 20)
-        gzip_stream = False
-    elif name.endswith(".bz2"):
-        decoder = bz2.BZ2Decompressor()
-        gzip_stream = False
+ARCHIVE_FORMATS = {".gz": "gzip", ".bz2": "bzip2", ".xz": "xz",
+                   ".zlib": "zlib", ".deflate": "deflate", ".lzma": "lzma",
+                   ".zst": "zstd"}
+
+
+def _zstd_chunks(fh, chunk_size):
+    try:
+        import zstandard as zstd
+    except ImportError as exc:
+        raise WalError("Zstandard WAL requires zstandard") from exc
+    buf = bytearray()
+    try:
+        decoder = zstd.ZstdDecompressor(max_window_size=128 << 20).decompressobj()
+        while not decoder.eof:
+            # decompressobj has no output limit. Bound compressed input per
+            # call even for a frame consisting entirely of RLE blocks.
+            block = fh.read(128)
+            if not block:
+                raise WalError("truncated Zstandard WAL")
+            buf.extend(decoder.decompress(block))
+            end = len(buf)//chunk_size*chunk_size
+            for i in range(0,end,chunk_size):
+                yield bytes(buf[i:i+chunk_size])
+            del buf[:end]
+        if decoder.unused_data or fh.read(1):
+            raise WalError("trailing Zstandard WAL data")
+        if buf:
+            yield bytes(buf)
+    except zstd.ZstdError as exc:
+        raise WalError("corrupt Zstandard WAL") from exc
+
+
+def segment_chunks(fh, path, chunk_size, *, partial_members=False):
+    """Strict single stream unless explicitly salvaging partial XZ/BZip2."""
+    suffix = os.path.splitext(os.fspath(path))[1]
+    if suffix == ".zst":
+        yield from _zstd_chunks(fh, chunk_size)
+        return
+    windows = {".gz":31, ".zlib":15, ".deflate":-15}
+    zstream = suffix in windows
+    if zstream:
+        decoder = zlib.decompressobj(windows[suffix])
+    elif suffix in (".xz", ".lzma"):
+        fmt = lzma.FORMAT_XZ if suffix == ".xz" else lzma.FORMAT_ALONE
+        def factory():
+            return lzma.LZMADecompressor(format=fmt, memlimit=128 << 20)
+        decoder = factory()
+    elif suffix == ".bz2":
+        factory = bz2.BZ2Decompressor
+        decoder = factory()
     else:
         while True:
             data = fh.read(chunk_size)
@@ -142,8 +180,19 @@ def segment_chunks(fh, path, chunk_size):
             yield data
     buf = bytearray()
     pending = b""
-    while not decoder.eof:
-        if not pending and (gzip_stream or decoder.needs_input):
+    members = 1
+    while True:
+        if decoder.eof:
+            if not partial_members or suffix not in (".xz", ".bz2"):
+                break
+            pending = decoder.unused_data or fh.read(65536)
+            if not pending:
+                break
+            members += 1
+            if members > 4096:
+                raise WalError("too many partial archive members")
+            decoder = factory()
+        if not pending and (zstream or decoder.needs_input):
             pending = fh.read(65536)
             if not pending:
                 raise WalError("truncated compressed WAL")
@@ -151,7 +200,7 @@ def segment_chunks(fh, path, chunk_size):
             buf.extend(decoder.decompress(pending, chunk_size-len(buf)))
         except (OSError, EOFError, lzma.LZMAError, zlib.error) as exc:
             raise WalError("corrupt compressed WAL") from exc
-        pending = decoder.unconsumed_tail if gzip_stream else b""
+        pending = decoder.unconsumed_tail if zstream else b""
         if len(buf) == chunk_size:
             yield bytes(buf)
             buf.clear()
@@ -295,7 +344,7 @@ class WalReader:
                             if verify_filenames:
                                 try:
                                     logical = os.fspath(path)
-                                    if logical.endswith((".gz", ".bz2", ".xz")):
+                                    if logical.endswith(tuple(ARCHIVE_FORMATS)):
                                         logical = os.path.splitext(logical)[0]
                                     validate_segment_filename(logical, timeline,
                                                               segment_size, address)

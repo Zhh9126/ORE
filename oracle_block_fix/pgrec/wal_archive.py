@@ -1,12 +1,13 @@
 """Read-only PostgreSQL WAL archive selection and verification.
 
-Each root may contain raw segments or single-member .gz, .bz2 or .xz archives.
+Each root may contain raw segments or single-member .gz, .bz2, .xz, .lzma,
+.zlib, .deflate (raw) or .zst (requires zstandard) archives.
 With --recover-dir, optional page_hashes maps a bare name to a list of
 SHA-256 strings for successive 8192-byte uncompressed pages. Page runs
 are zero-based and stop-exclusive. Only a verified chain gets WAL names.
-With page hashes the roots may also contain NAME.partial[.gz|.xz|.bz2]
-or prior NAME.PAGE.part[.gz|.xz|.bz2] outputs. NAME.BYTE.slice[.gz|.bz2|.xz] is
-a range with a decimal byte offset. Multi-member .partial.gz
+With page hashes the roots may also contain NAME.partial with optional compression
+or prior NAME.PAGE.part outputs. NAME.BYTE.slice is
+a range with a decimal byte offset. Multi-member .partial.gz/.bz2/.xz
 requires page hashes or explicit --segment-salvage. source_offset is in decompressed bytes.
 Manifest keys are bare segment names and SHA-256 covers uncompressed bytes.
 A root contributes at most one copy per segment. retry_ranges uses half-open
@@ -26,7 +27,7 @@ import stat
 import tempfile
 from pathlib import Path
 
-from .wal import XLOG_PAGE_MAGIC_V, BLOCKSZ, WalReader, WalError, segment_chunks
+from .wal import ARCHIVE_FORMATS, XLOG_PAGE_MAGIC_V, BLOCKSZ, WalReader, WalError, segment_chunks
 
 
 def lsn(value):
@@ -43,7 +44,7 @@ def check_copy(path, size, digest, *, seen=None):
         meta = path.lstat()
         if not stat.S_ISREG(meta.st_mode):
             return "not_regular"
-        if path.suffix not in (".gz", ".bz2", ".xz") and meta.st_size != size:
+        if path.suffix not in ARCHIVE_FORMATS and meta.st_size != size:
             return "wrong_length"
         h = hashlib.sha256()
         with path.open("rb") as f:
@@ -93,7 +94,7 @@ def _salvage_chunks(stream, path):
         except (EOFError, OSError, zlib.error) as exc:
             raise WalError("damaged partial gzip") from exc
     else:
-        yield from segment_chunks(stream, path, BLOCKSZ)
+        yield from segment_chunks(stream, path, BLOCKSZ, partial_members=path.name.endswith((".partial.bz2", ".partial.xz")))
 
 
 def _page_candidates(stream, path, size, base, start):
@@ -130,7 +131,7 @@ def _fragment_inputs(roots, name, count, cache):
             try:
                 with os.scandir(root) as files:
                     for f in files:
-                        m = re.fullmatch(r"([A-F0-9]{24})\.(0|[1-9][0-9]{0,9})\.((?:slice|part)(?:\.(?:gz|bz2|xz))?)", f.name)
+                        m = re.fullmatch(r"([A-F0-9]{24})\.(0|[1-9][0-9]{0,9})\.((?:slice|part)(?:\.(?:gz|bz2|xz|deflate|zlib|lzma|zst))?)", f.name)
                         if m and f.is_file(follow_symlinks=False):
                             offset = int(m[2]) * (1 if m[3].startswith("slice") else BLOCKSZ)
                             if offset < count*BLOCKSZ:
@@ -142,7 +143,7 @@ def _fragment_inputs(roots, name, count, cache):
                 yield dict(path=path, status="candidate", format="slice", byte_offset=offset)
             else:
                 yield dict(path=path, status="candidate", format="part", start_page=offset//BLOCKSZ)
-        for suffix in ("", ".gz", ".bz2", ".xz"):
+        for suffix in ("", *ARCHIVE_FORMATS):
             path = root / (name + ".partial" + suffix)
             if path.is_file() and not path.is_symlink():
                 yield dict(path=str(path), status="candidate", format="partial")
@@ -206,7 +207,7 @@ def _repair_pages(entry, out, sources, offsets, hashes):
                 continue
             base = attempt.get("byte_offset", attempt.get("start_page", 0)*BLOCKSZ)
             length = meta.st_size
-            if path.suffix in (".gz", ".bz2", ".xz"):
+            if path.suffix in ARCHIVE_FORMATS:
                 # Keep random access off heap. Never spool beyond the segment.
                 scratch = stack.enter_context(tempfile.TemporaryFile(dir=Path(out.name).parent))
                 remaining = len(sources)*BLOCKSZ - base
@@ -740,7 +741,7 @@ def inspect_archive(roots, *, start, stop, timeline, segment_size, system_id, ha
             entry["error"] = "missing_or_invalid_digest"
         else:
             for index, root in enumerate(roots):
-                for suffix, codec in (("", "raw"), (".gz", "gzip"), (".bz2", "bzip2"), (".xz", "xz")):
+                for suffix, codec in (("", "raw"), *ARCHIVE_FORMATS.items()):
                     path = root / (name + suffix)
                     status = check_copy(path, size, digest.lower(), seen=seen)
                     if suffix and status == "missing":
