@@ -1048,6 +1048,90 @@ class DmOfflineCliTest(unittest.TestCase):
                 if mode=="encoding":
                     self.assertEqual(json.loads(item["_warnings"])[0]["hex"],"ff")
 
+    def test_verified_export_selection_cli(self):
+        import csv
+        import json
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            src = root/"copy.dbf"
+            a = bytearray(_mk_page([_user_row(45, b"first")], 0))
+            b = bytearray(_mk_page([_user_row(52, b"second")], 1))
+            struct.pack_into("<I", a, 0x3A, 7)
+            struct.pack_into("<I", b, 0x3A, 9)
+            image = bytes(a+b)
+            src.write_bytes(image)
+            args = ["dmrecover",str(src),"LAYOUT=dmdul","COLS=id:int4,name:varchar"]
+            with self.subTest(case="segment"):
+                target = root/"result"
+                rc, out = self._run(args+["OUTPUT="+str(target),"--segment","9"])
+                self.assertEqual(rc, 0, out)
+                with target.open() as stream:
+                    self.assertEqual([r["id"] for r in csv.DictReader(stream)], ["52"])
+                missing = root/"missing"
+                rc, out = self._run(args+["OUTPUT="+str(missing),"--segment","11"])
+                self.assertNotEqual(rc, 0, out)
+                self.assertFalse(missing.exists())
+                self.assertEqual(src.read_bytes(), image)
+
+            with self.subTest(case="deleted_rows"):
+                mixed = _mk_page([_mk_row((4,"live",1.0,"")), _mk_row((5,"dead",1.0,""), True)], 0)
+                deleted_src = root/"deleted.dbf"
+                deleted_src.write_bytes(mixed + _mk_page([_mk_row((6,"live",1.0,""))], 1))
+                dead = root/"deleted"
+                rc, out = self._run(["dmrecover",str(deleted_src),"LAYOUT=dmdul",
+                                     "COLS=id:int4,name:varchar,salary:float8,note:varchar",
+                                     "OUTPUT="+str(dead),"--deleted-only"])
+                self.assertEqual(rc, 0, out)
+                with dead.open() as stream:
+                    self.assertEqual([r["id"] for r in csv.DictReader(stream)], ["5"])
+
+            with self.subTest(case="quoted_name"):
+                names = root/"names.sql"
+                rc, out = self._run(["dmrecover",self.data_path,"LAYOUT=dmdul","COLS=id:int4,name:varchar",
+                                     "FORMAT=sql",'TABLE="App.Group"."T.Name"',"OUT="+str(names)])
+                self.assertEqual(rc, 0, out)
+                self.assertIn('INSERT INTO "App.Group"."T.Name" ', names.read_text())
+
+            with self.subTest(case="cluster_conflict"):
+                candidate = root/"conflict.csv"
+                with patch("dmrec.carve.decode_row_real",
+                           side_effect=lambda *a, **kw: {"values":[45, "first"], "clu_rowid":7}):
+                    rc, out = self._run(["dmrecover",str(src),"COLS=id:int4,name:varchar",
+                                         "OUT="+str(candidate)])
+                self.assertEqual(rc, 0, out)
+                with candidate.open() as stream:
+                    row = next(csv.DictReader(stream))
+                self.assertEqual(row["id"], "45")
+                self.assertEqual(json.loads(row["_warnings"])[0]["candidate"], 7)
+
+            with self.subTest(case="dictionary_exact"):
+                exact = root/"exact"
+                rc, out = self._run(["dmrecover",self.data_path,"DICT="+self.dict_path,
+                                     "LAYOUT=dmdul","TABLE=EM","OUT="+str(exact)])
+                self.assertNotEqual(rc, 0, out)
+                self.assertFalse(exact.exists())
+
+            with self.subTest(case="inferred_sql"):
+                auto = root/"auto"
+                rc, out = self._run(["dmrecover",self.data_path,"DICT="+self.dict_path,
+                                     "LAYOUT=dmdul","AUTO=1","FORMAT=sql","OUT="+str(auto)])
+                self.assertNotEqual(rc, 0, out)
+                review = list(root.glob("auto.*.sql"))
+                self.assertEqual(len(review), 1, out)
+                self.assertIn("inferred_table", review[0].read_text())
+                self.assertNotIn("INSERT INTO", review[0].read_text())
+
+            with self.subTest(case="invalid_format"):
+                invalid = root/"invalid"
+                rc, out = self._run(args+["FORMAT=jsn","OUT="+str(invalid)])
+                self.assertNotEqual(rc, 0, out)
+                self.assertFalse(invalid.exists())
+                self.assertEqual(src.read_bytes(), image)
+
     def test_cli_legacy_cols_still_works(self):
         """The original hand-written COLS path is unchanged."""
         import os
