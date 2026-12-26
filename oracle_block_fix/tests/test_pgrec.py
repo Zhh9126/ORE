@@ -619,6 +619,67 @@ class StreamStopTest(unittest.TestCase):
         struct.pack_into("<H H", page, 12, 28, upper)
         return bytes(page)
 
+    def test_kb_batch_export_preserves_values(self):
+        import contextlib
+        import csv
+        import io
+        import json
+        import tempfile
+        from pathlib import Path
+        from cli.commands import CliRunner
+
+        base = bytearray(self._page(20, 1))
+        base[-4:] = b"\\xaf"
+        pos, = struct.unpack_from("<H", base, 14)
+        deleted = bytearray(self._page(21, 2))
+        dpos, = struct.unpack_from("<H", deleted, 14)
+        struct.pack_into("<I", deleted, dpos+4, 99)
+        struct.pack_into("<H", deleted, dpos+20, 0x0402)
+        nullable = bytearray(base)
+        struct.pack_into("<H", nullable, pos+20, 3)
+        nullable[pos+23] = 1  # the second attribute is NULL
+        cases = (
+            ("text_literal", "id:int4,val:text", "sql", bytes(base), 0),
+            ("binary_literal", "id:int4,val:bytea", "sql", bytes(base), 0),
+            ("columns", 'CamelCase:int4,with"quote:text', "sql", bytes(base), 0),
+            ("history", "id:int4,val:text", "sql", bytes(base+deleted), 1),
+            ("csv_null", "id:int4,val:text", "csv", bytes(nullable), 0),
+            ("json_names", "_page:int4,_state:text", "json", bytes(base), 0),
+            ("duplicate_names", "id:int4,id:text", "json", bytes(base), None),
+        )
+        for case, columns, fmt, image, code in cases:
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
+                src, out = Path(tmp)/"42", Path(tmp)/"output"
+                src.write_bytes(image)
+                stdout = io.StringIO()
+                with contextlib.redirect_stdout(stdout):
+                    rc = CliRunner(["kbrecover",str(src),"--cols",columns,
+                                    "--format",fmt,"--out",str(out)]).run()
+                self.assertEqual(src.read_bytes(), image)
+                if code is None:
+                    self.assertNotEqual(rc, 0, stdout.getvalue())
+                    self.assertFalse(out.exists())
+                    continue
+                self.assertEqual(rc, code, stdout.getvalue())
+                value = out.read_text()
+                if case == "text_literal":
+                    self.assertIn(r"E'\\xaf'", value)
+                    self.assertNotIn("::bytea", value)
+                elif case == "binary_literal":
+                    self.assertIn("decode('5c786166', 'hex')", value)
+                elif case == "columns":
+                    self.assertIn('("CamelCase", "with""quote") VALUES', value)
+                elif case == "history":
+                    self.assertEqual(value.count("INSERT INTO"), 1)
+                    self.assertIn("-- historical row", value)
+                elif case == "csv_null":
+                    rec = next(csv.DictReader(io.StringIO(value)))
+                    self.assertEqual(json.loads(rec["_null_columns"]), [2])
+                elif case == "json_names":
+                    rec = json.loads(value)[0]
+                    self.assertEqual((rec["_page"], rec["_state"]), (1, r"\xaf"))
+                    self.assertEqual((rec["__page"], rec["__state"]), (0, "live"))
+
     def test_free_space_residue_survives(self):
         import tempfile
         from pathlib import Path
