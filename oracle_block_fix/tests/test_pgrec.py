@@ -687,6 +687,85 @@ class StreamStopTest(unittest.TestCase):
                     row, = json.loads(out.read_text())
                     self.assertEqual((row["v"],row["id"]),(want,73))
 
+    def test_kes_external_datum_cli(self):
+        import contextlib
+        import io
+        import json
+        import tempfile
+        from pathlib import Path
+        from cli.commands import CliRunner
+        from pgrec.pages import HEAP_HASEXTERNAL
+
+        def toast_page(chunks):
+            page = bytearray(_mk_heap_page([
+                (7, 0, b"\x00"+struct.pack("<II", 99, seq)+_mk_varlena(chunk))
+                for seq, chunk in chunks]))
+            for item in Page(page).tuples():
+                struct.pack_into("<H", page, item["offset"]+18, 3)
+            return bytes(page)
+
+        plain = ("恢复"*700).encode()
+        chunks = [(i//1996, plain[i:i+1996]) for i in range(0, len(plain), 1996)]
+        pglz = struct.pack("<I", 32)+b"\x02A\x0f\x01\x0d"
+        for mode in ("plain", "segments", "compressed", "gap", "duplicate", "wrong_relation",
+                     "wrong_length", "missing_source", "stream", "stream_gap"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                main, toast, suffix, out = (root/name for name in ("42", "84", "84.1", "out.json"))
+                expected = plain.decode()
+                raw_size, stored = len(plain)+4, len(plain)
+                if mode == "compressed":
+                    raw_size, stored = 36, len(pglz)
+                    expected = "A"*32
+                    toast.write_bytes(toast_page([(0, pglz)]))
+                elif mode in ("segments", "stream"):
+                    toast.write_bytes(toast_page([chunks[1]]))
+                    suffix.write_bytes(toast_page([chunks[2], chunks[0]]))
+                elif mode in ("gap", "stream_gap"):
+                    toast.write_bytes(toast_page([chunks[0], chunks[2]]))
+                elif mode == "duplicate":
+                    toast.write_bytes(toast_page([*chunks, (1, b"x"*1996)]))
+                else:
+                    toast.write_bytes(toast_page(list(reversed(chunks))))
+                relation = 1235 if mode == "wrong_relation" else 1234
+                pointer = bytes([1, 18])+struct.pack("<IIII", raw_size,
+                    stored-1 if mode == "wrong_length" else stored, 99, relation)
+                body = pointer+bytes(2)+struct.pack("<i", 73)
+                target, _, _ = WalLayoutTest._kes_security_page(
+                    struct.pack("<HHBx", 2, 2 | HEAP_HASEXTERNAL, 24)+body)
+                inline, _, _ = WalLayoutTest._kes_security_page(
+                    struct.pack("<HHBx", 2, 2, 24)+_mk_varlena(b"ok")+b"\x00"+struct.pack("<i", 74))
+                main.write_bytes(target+inline)
+                before = {path:path.read_bytes() for path in (main, toast, suffix) if path.exists()}
+                cmd = ["kbrecover", str(main), "--cols", "value:text,id:int4",
+                       "--format", "json", "--out", str(out)]
+                if mode != "missing_source":
+                    cmd.extend(["--toast-file", str(toast), "--toast-oid", "1234"])
+                streamed = mode in ("stream", "stream_gap")
+                if streamed:
+                    out = root/"out.jsonl"
+                    cmd.extend(["--stream", str(out)])
+                log = io.StringIO()
+                with contextlib.redirect_stdout(log):
+                    code = CliRunner(cmd).run()
+                self.assertEqual({path:path.read_bytes() for path in before}, before)
+                reasons = {"gap":"missing TOAST chunk", "duplicate":"duplicate TOAST chunk",
+                           "wrong_relation":"TOAST relation mismatch", "wrong_length":"length mismatch",
+                           "missing_source":"TOAST relation mismatch"}
+                rows = (list(map(json.loads, out.read_text().splitlines())) if streamed
+                        else json.loads(out.read_text()))
+                if mode == "stream_gap":
+                    self.assertNotEqual(code, 0, log.getvalue())
+                    self.assertIn("rejected 1", log.getvalue())
+                    self.assertEqual([(r["id"], r["value"]) for r in rows], [(74, "ok")])
+                elif mode in reasons:
+                    self.assertNotEqual(code, 0, log.getvalue())
+                    self.assertIn(reasons[mode], log.getvalue())
+                    self.assertEqual([(r["id"], r["value"]) for r in rows], [(74, "ok")])
+                else:
+                    self.assertEqual(code, 0, log.getvalue())
+                    self.assertEqual([(r["id"], r["value"]) for r in rows], [(73, expected), (74, "ok")])
+
     def test_kes_fixed_cli(self):
         import tempfile, contextlib, io, json
         from pathlib import Path

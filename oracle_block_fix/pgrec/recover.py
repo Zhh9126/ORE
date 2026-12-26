@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import csv
+import hashlib
 import json
 import os
 import struct
@@ -69,17 +70,20 @@ class RowDecoder:
             try:
                 if col.typlen == -1:
                     marker = buf[off] if off < n else 0
-                    if strict_inline and marker == 1:
+                    if marker == 1:
                         # Only the on-disk tag has a known physical extent.
-                        if (tup.infomask & HEAP_HASEXTERNAL and off+18 <= n
-                                and buf[off+1] == 18):
-                            rawsize, stored, value_id, relation = struct.unpack_from("<IIII",buf,off+2)
-                            external = dict(raw_size=rawsize, stored_word=stored,
-                                            value_id=value_id, relation_id=relation)
-                            off += 18
-                            bounded = True
-                        raise T.DecodeError("unresolved external datum")
-                    if strict_inline and marker & 3 == 2:
+                        if (not tup.infomask & HEAP_HASEXTERNAL or off+18 > n
+                                or buf[off+1] != 18):
+                            raise T.DecodeError("invalid external datum pointer")
+                        rawsize, stored, value_id, relation = struct.unpack_from("<IIII", buf, off+2)
+                        external = dict(raw_size=rawsize, stored_word=stored,
+                                        value_id=value_id, relation_id=relation)
+                        off += 18
+                        bounded = True
+                        if self.toast_loader is None:
+                            raise T.DecodeError("unresolved external datum")
+                        payload = self.toast_loader.fetch(rawsize, stored, value_id, relation)
+                    elif strict_inline and marker & 3 == 2:
                         total = struct.unpack_from("<I", buf, off)[0] >> 2
                         if total < 8 or total > n-off:
                             raise T.DecodeError("bad compressed extent")
@@ -90,10 +94,8 @@ class RowDecoder:
                             raise T.DecodeError("unsupported compression or size")
                         payload = T.pglz_decompress(buf[start+8:off], size, strict=True)
                     else:
-                        if (col.typid in T.ARRAY_ELEMENTS or col.typid in (T.T_PATH, T.T_POLYGON)) and (marker == 1 or marker & 3 == 2):
+                        if (col.typid in T.ARRAY_ELEMENTS or col.typid in (T.T_PATH, T.T_POLYGON)) and marker & 3 == 2:
                             raise T.DecodeError("external/compressed datum")
-                        if col.typid in (T.T_NUMERIC, T.T_INET, T.T_CIDR, T.T_BIT, T.T_VARBIT) and marker == 1:
-                            raise T.DecodeError("unresolved external scalar")
                         payload, consumed = T.varlena_read(buf, off)
                         off += consumed
                         bounded = True
@@ -161,75 +163,89 @@ class RowDecoder:
 
 
 class ToastStore:
-    """chunk_id -> concatenated payload, from pg_toast_<toast_oid>."""
+    """Read a known TOAST relation from the same snapshot as the heap."""
+    MAX_VALUE = 16 << 20
 
-    def __init__(self, path: Optional[str]):
-        self.chunks: Dict[int, bytes] = {}
-        self.ready = False
-        if path and os.path.exists(path):
-            self._load(path)
+    def __init__(self, path: Optional[str], relation_id: Optional[int] = None):
+        self.relation_id = relation_id
+        self.chunks = {}
+        self.duplicates = set()
+        if path and relation_id:
+            self._load(os.fspath(path))
 
     def _load(self, path: str) -> None:
-        segs = [path]
-        i = 1
-        while os.path.exists("%s.%d" % (path, i)):
-            segs.append("%s.%d" % (path, i))
-            i += 1
-        per_chunk: Dict[int, List] = []
-        for seg in segs:
+        segment = 0
+        while True:
+            name = path if not segment else "%s.%d" % (path, segment)
             try:
-                with open(seg, "rb") as fh:
-                    data = fh.read()
+                stream = open(name, "rb")
             except OSError:
-                continue
-            for _pn, pg in iter_pages(data):
-                for item in pg.tuples(include_deleted=False):
-                    tup = item["tuple"]
+                return
+            with stream:
+                while True:
+                    page_offset = stream.tell()
+                    data = stream.read(BLOCKSZ)
+                    if len(data) != BLOCKSZ:
+                        break
                     try:
-                        chunk_id = struct.unpack_from("<i", tup.body(), 0)[0]
-                        seq = struct.unpack_from("<i", tup.body(), 4)[0]
-                    except struct.error:
+                        page = Page(data)
+                    except PageError:
                         continue
-                    chunk_data = tup.body()[8:]
-                    per_chunk.append((chunk_id, seq, chunk_data))
-        built: Dict[int, Dict[int, bytes]] = {}
-        for cid, seq, data in per_chunk:
-            built.setdefault(cid, {})[seq] = data
-        for cid, seqs in built.items():
-            self.chunks[cid] = b"".join(seqs[k] for k in sorted(seqs))
-        self.ready = True
+                    for item in page.tuples(include_deleted=False):
+                        tup = item["tuple"]
+                        if tup.natts != 3 or any(tup.is_null(i) for i in range(3)):
+                            continue
+                        body = tup.body()
+                        if len(body) <= 8 or not body[8] or body[8] == 1 or body[8] & 3 == 2:
+                            continue
+                        try:
+                            value_id, sequence = struct.unpack_from("<II", body)
+                            payload, consumed = T.varlena_read(body, 8)
+                        except (T.DecodeError, struct.error):
+                            continue
+                        if not value_id or not payload or 8+consumed != len(body):
+                            continue
+                        value = self.chunks.setdefault(value_id, {})
+                        if sequence in value:
+                            self.duplicates.add(value_id)
+                            continue
+                        offset = page_offset+item["offset"]+tup.hoff+8+consumed-len(payload)
+                        value[sequence] = (name, offset, len(payload), hashlib.sha256(payload).digest())
+            segment += 1
 
-    def fetch(self, pointer: bytes) -> Optional[bytes]:
-        """Resolve a TOAST external pointer (14B payload after the varlena
-        1-byte header): va_tag u32, toast_typid u32, rawsize u32, extsize u32,
-        value/rel u32, key u32.  The reassembled datum may still be pglz
-        compressed (4B varlena header with bit30 + 4B rawsize + pglz data)."""
-        if len(pointer) < 20:
-            return None
-        va_tag, _typid, rawsize = struct.unpack_from("<I I I", pointer, 0)[0:3]
-        if va_tag != 18:                                  # VARATT_IS_EXTERNAL
-            return None
-        chunk_id = struct.unpack_from("<I", pointer, 12)[0]
-        data = self.chunks.get(chunk_id)
-        if data is None:
-            return None
-        data = data[:rawsize]
-        # reassembled datum may be pglz-compressed (4B-C: total<<2|0x02,
-        # then 4B rawsize + pglz stream)
-        if len(data) >= 8:
-            first = data[0]
-            if first & 0x03 == 0x02:
-                total = struct.unpack_from("<I", data, 0)[0] >> 2
-                if 8 <= total <= len(data):
-                    raw_len = struct.unpack_from("<I", data, 4)[0]
-                    try:
-                        out = T.pglz_decompress(data[8:total], raw_len)
-                        if len(out) == raw_len:
-                            return out
-                    except Exception:
-                        pass
-        return data
-
+    def fetch(self, raw_size, stored_word, value_id, relation_id) -> bytes:
+        if not self.relation_id or self.relation_id != relation_id:
+            raise T.DecodeError("unresolved external datum: TOAST relation mismatch or unavailable")
+        size = raw_size-4  # external raw size includes the original varlena header
+        stored = stored_word & ((1 << 30)-1)
+        method = stored_word >> 30
+        if not 0 < stored <= size <= self.MAX_VALUE:
+            raise T.DecodeError("invalid external datum lengths")
+        if method != 0:
+            raise T.DecodeError("unsupported TOAST compression method")
+        if value_id in self.duplicates:
+            raise T.DecodeError("duplicate TOAST chunk sequence")
+        parts = self.chunks.get(value_id, {})
+        if (not parts or max(parts) != len(parts)-1
+                or sum(part[2] for part in parts.values()) != stored):
+            raise T.DecodeError("missing TOAST chunk sequence or length mismatch")
+        data = bytearray()
+        for i in range(len(parts)):
+            path, offset, length, digest = parts[i]
+            try:
+                with open(path, "rb") as stream:
+                    stream.seek(offset)
+                    chunk = stream.read(length)
+            except OSError as exc:
+                raise T.DecodeError("TOAST chunk unavailable during recovery") from exc
+            if len(chunk) != length or hashlib.sha256(chunk).digest() != digest:
+                raise T.DecodeError("TOAST chunk changed during recovery")
+            data.extend(chunk)
+        if stored == size:
+            return bytes(data)
+        if len(data) < 5 or int.from_bytes(data[:4], "little") != size:
+            raise T.DecodeError("invalid TOAST pglz header")
+        return T.pglz_decompress(data[4:], size, strict=True)
 
 
 def _tuple_disk_size(blk: bytes, pos: int, cols: List) -> Optional[int]:
@@ -311,7 +327,8 @@ def _carve_page(blk: bytes, cols: Optional[List] = None
     return out
 
 def decode_file(path: str, columns: List, include_deleted: bool = True,
-                include_residual: bool = True, toast_path: Optional[str] = None
+                include_residual: bool = True, toast_path: Optional[str] = None,
+                toast_relation: Optional[int] = None
                 ) -> Dict[str, Any]:
     """Unload one heap file: live + dead + residual rows."""
     path = os.fspath(path)
@@ -328,7 +345,7 @@ def decode_file(path: str, columns: List, include_deleted: bool = True,
                     segs[int(suffix)] = entry.path
     except OSError as exc:
         issues.append(dict(directory=directory, error=str(exc)))
-    toast = ToastStore(toast_path)
+    toast = ToastStore(toast_path, toast_relation)
     dec = RowDecoder(columns, toast_loader=toast)
     rows: List[Dict[str, Any]] = []
     stats = {"pages": 0, "bad_pages": 0, "live": 0, "dead": 0, "residual": 0}
@@ -504,7 +521,8 @@ def write_json(path: str, columns: List, rows: List[Dict[str, Any]], *, exclusiv
 def stream_export(path: str, columns: List, out_path: str, fmt: str = "csv",
                   include_deleted: bool = True, include_residual: bool = True,
                   toast_path: Optional[str] = None, table_qname: str = "table",
-                  progress=None, stop=None) -> Dict[str, Any]:
+                  progress=None, stop=None, *, toast_relation: Optional[int] = None,
+                  exclusive: bool = False) -> Dict[str, Any]:
     """pgder-style real-time export: rows are appended to ``out_path`` while
     the heap file is scanned, so a multi-GB table never materialises in
     memory.  Returns the same stats dict as decode_file (minus "rows"),
@@ -521,13 +539,13 @@ def stream_export(path: str, columns: List, out_path: str, fmt: str = "csv",
     while os.path.exists("%s.%d" % (path, i)):
         segs.append("%s.%d" % (path, i))
         i += 1
-    toast = ToastStore(toast_path)
+    toast = ToastStore(toast_path, toast_relation)
     dec = RowDecoder(columns, toast_loader=toast)
     stats = {"pages": 0, "bad_pages": 0, "live": 0, "dead": 0, "residual": 0,
-             "written": 0, "file": out_path, "interrupted": False}
+             "written": 0, "file": out_path, "interrupted": False, "rejected": 0}
     names = [c.name for c in columns]
     stopped = False
-    with open(out_path, "w", newline="", encoding="utf-8") as fh:
+    with open(out_path, "x" if exclusive else "w", newline="", encoding="utf-8") as fh:
         w = csv.writer(fh) if fmt == "csv" else None
         if fmt == "csv":
             w.writerow(names + ["_page", "_state"])
@@ -570,12 +588,13 @@ def stream_export(path: str, columns: List, out_path: str, fmt: str = "csv",
                 allocated = pg.tuples(include_deleted=True)
                 for item in allocated:
                     tup = item["tuple"]
-                    try:
-                        vals = dec.decode(tup)
-                    except Exception:
-                        continue
                     dead = tup.deleted
                     if dead and not include_deleted:
+                        continue
+                    try:
+                        vals = dec.decode(tup)
+                    except (T.DecodeError, ValueError, OverflowError, struct.error):
+                        stats["rejected"] += 1
                         continue
                     stats["dead" if dead else "live"] += 1
                     _stream_write(fh, w, fmt, table_qname, names, pno,
