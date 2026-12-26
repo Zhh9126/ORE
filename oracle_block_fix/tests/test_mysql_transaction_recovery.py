@@ -351,5 +351,82 @@ class MySQLTransactionRecoveryTests(unittest.TestCase):
                     self.assertNotIn(b"OLD OUTPUT", separate.read_bytes())
                     self.assertEqual(path.read_bytes(), original)
 
+class MySQLScanExportTests(unittest.TestCase):
+    def test_myscan_exports_exact_csv_and_physical_raw_boundaries(self):
+        import contextlib
+        import csv
+        import io
+        import json
+        from pathlib import Path
+        import struct
+        import tempfile
+        from cli.commands import CliRunner
+        from mysqlrec.innodb import write_checksum
+
+        image = bytearray(4096)
+        struct.pack_into(">II", image, 8, 0xffffffff, 0xffffffff)
+        struct.pack_into(">H", image, 24, 0x45bf)
+        struct.pack_into(">HH", image, 40, 320, 0x8004)
+        struct.pack_into(">H", image, 54, 2)
+        for origin, status, target in ((99, 2, 260), (112, 3, 112),
+                                        (260, 0, 160), (160, 0, 112)):
+            image[origin-3] = status
+            struct.pack_into(">h", image, origin-2, target-origin)
+        for origin, ident, text, opt in ((260, 1, b'A,"B"\nC', None),
+                                         (160, 2, b"", 0)):
+            image[origin-7:origin-5] = bytes([len(text), int(opt is None)])
+            payload = struct.pack(">I", 0x80000000+ident)+bytes(13)+text+b"\xff\x00"
+            if opt is not None:
+                payload += struct.pack(">I", 0x80000000+opt)
+            image[origin:origin+len(payload)] = payload
+        image[320:330] = b"AFTER_HEAP"
+        write_checksum(image)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp)/"copy.ibd"
+            cmd = ["myscan", str(src), "PAGESIZE=4096", "PAGES=0"]
+            cols = ["COLS=id:int4!,text:varchar(40)!,raw:binary(2)!,opt:int4"]
+
+            def run(*args):
+                src.write_bytes(image)
+                out, err = io.StringIO(), io.StringIO()
+                with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                    code = CliRunner([*cmd, *args]).run()
+                return code, out.getvalue(), err.getvalue()
+
+            for mode in ("quoting", "binary", "null", "stdout", "raw", "reserved", "source"):
+                with self.subTest(mode=mode):
+                    if mode == "source":
+                        alias = Path(tmp)/"alias"
+                        src.write_bytes(image)
+                        alias.hardlink_to(src)
+                        for options in (cols, ["RAW=1"]):
+                            code, _, _ = run(*options, "OUT="+str(alias))
+                            self.assertNotEqual(code, 0)
+                            self.assertEqual(src.read_bytes(), image)
+                        continue
+                    if mode == "reserved":
+                        code, _, error = run("COLS=_page:int4!")
+                        self.assertNotEqual(code, 0)
+                        self.assertIn("reserved", error)
+                        continue
+                    code, data, notices = run(*(["RAW=1"] if mode == "raw" else cols))
+                    self.assertEqual(code, 0, (data, notices))
+                    self.assertEqual(src.read_bytes(), image)
+                    rows = list(csv.DictReader(io.StringIO(data)))
+                    if mode == "quoting":
+                        self.assertEqual(rows[0]["text"], 'A,"B"\nC')
+                    elif mode == "binary":
+                        self.assertEqual(rows[1]["raw"], "0xff00")
+                    elif mode == "null":
+                        self.assertEqual([json.loads(r["_null_columns"]) for r in rows[:2]], [[4], []])
+                    elif mode == "stdout":
+                        self.assertEqual(len(rows), 2)
+                        self.assertIn("rows salvaged: 2", notices)
+                    elif mode == "raw":
+                        self.assertEqual([(r["_origin"], r["_length"]) for r in rows],
+                                         [("260", "60"), ("160", "95")])
+
+
 if __name__ == "__main__":
     unittest.main()
