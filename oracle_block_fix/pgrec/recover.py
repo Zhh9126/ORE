@@ -18,7 +18,8 @@ from typing import Any, Dict, List, Optional
 
 from pgrec import types as T
 from pgrec.catalog import Catalog, Table
-from pgrec.pages import (BLOCKSZ, HEAP_HASEXTERNAL, PAGE_HEADER_SZ,
+from pgrec.pages import (BLOCKSZ, HEAP_HASEXTERNAL, HEAP_HASNULL, HEAP_HASOID_OLD,
+                         LP_NORMAL, PAGE_HEADER_SZ,
                          HeapTuple, Page, PageError, iter_pages)
 
 TOAST_MAX_CHUNK_DATA = 1996          # (8192 - 176) / 4 rounded per src
@@ -52,6 +53,13 @@ class RowDecoder:
         self.toast_loader = toast_loader
 
     def decode(self, tup, *, strict_inline=False, encoding="utf-8", column_errors=None) -> List[Any]:
+        header_end = 23
+        if tup.infomask & HEAP_HASNULL:
+            header_end += (tup.natts+7)//8
+        if tup.infomask & HEAP_HASOID_OLD:
+            header_end += 4
+        if not header_end <= tup.hoff <= len(tup.raw):
+            raise T.DecodeError("invalid tuple data offset")
         buf = tup.body()
         out: List[Any] = []
         off = 0
@@ -356,6 +364,11 @@ def decode_file(path: str, columns: List, include_deleted: bool = True,
     stats = {"pages": 0, "bad_pages": 0, "live": 0, "dead": 0, "residual": 0}
     stats["issues"] = issues
     previous = -1
+
+    def version_key(tup, values):
+        return (tup.xmin, tup.xmax, tup.cid, tup.ctid_block, tup.ctid_off,
+                tuple(map(str, values)))
+
     for segment, seg in sorted(segs.items()):
         if segment > previous+1:
             if not name.isdecimal():
@@ -402,6 +415,11 @@ def decode_file(path: str, columns: List, include_deleted: bool = True,
             stats["pages"] += 1
             n_before = len(rows)
             pointed = set()
+            versions = set()
+            for slot, (offset, length, flags) in enumerate(pg.items, 1):
+                if flags == LP_NORMAL and length and not pg.upper <= offset <= pg.special-length:
+                    issues.append(dict(segment=segment, page=i, slot=slot, offset=offset,
+                                       error="slot outside tuple area"))
             allocated = pg.tuples(include_deleted=True)
             for item in allocated:
                 pointed.add(item["offset"])
@@ -416,6 +434,7 @@ def decode_file(path: str, columns: List, include_deleted: bool = True,
                                        error=str(exc), raw_hex=tup.raw.hex()))
                     continue
                 stats["dead" if dead else "live"] += 1
+                versions.add(version_key(tup, vals))
                 rows.append({"segment": segment, "page": pno, "offset": item["offset"],
                              "state": "deleted" if dead else "live",
                              "xmin": tup.xmin, "xmax": tup.xmax,
@@ -427,12 +446,8 @@ def decode_file(path: str, columns: List, include_deleted: bool = True,
                 residues = pg.residual_tuples(expected_natts=len(columns))
                 residues += pg.brute_scan()
                 page_offsets = {r["offset"] for r in rows[n_before:]}
-                # PG page pruning may *move* live tuples toward the page tail
-                # and leave an unpointed copy behind in the freed area.  Such
-                # copies are evidence, not extra rows: de-duplicate by value
-                # so a damaged line-pointer array never produces duplicates.
-                page_values = {tuple(str(v) for v in r["values"])
-                               for r in rows[n_before:]}
+                # Page pruning can leave a copy of the same tuple version.
+                # Equal SQL values alone do not establish row identity.
                 for item in _unpointed(pg, allocated, residues):
                     tup = item["tuple"]
                     if tup.deleted and not include_deleted:
@@ -447,10 +462,10 @@ def decode_file(path: str, columns: List, include_deleted: bool = True,
                         continue
                     if not any(v is not None and v != '' for v in vals):
                         continue
-                    vkey = tuple(str(v) for v in vals)
-                    if vkey in page_values:
+                    key = version_key(tup, vals)
+                    if key in versions:
                         continue
-                    page_values.add(vkey)
+                    versions.add(key)
                     stats["residual"] += 1
                     page_offsets.add(item["offset"])
                     rows.append({"segment": segment, "page": pno, "offset": item["offset"],
@@ -459,7 +474,7 @@ def decode_file(path: str, columns: List, include_deleted: bool = True,
             # header intact/zeroed but zero tuples recovered while the page
             # holds data: the line-pointer area was destroyed -> carve
             if len(rows) == n_before and not pointed and any(blk):
-                for item in _carve_page(blk, columns):
+                for item in _carve_page(blk[:pg.special], columns):
                     tup = item["tuple"]
                     if not include_deleted and tup.deleted:
                         continue

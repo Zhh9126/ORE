@@ -694,6 +694,77 @@ class StreamStopTest(unittest.TestCase):
             self.assertEqual([(r["state"],r["values"][0]) for r in rows],
                              [("live",1),("residual",2)])
 
+    def test_kes_heap_identity_and_layout_cli(self):
+        import contextlib
+        import io
+        import json
+        import tempfile
+        from pathlib import Path
+        from cli.commands import CliRunner
+
+        def at(page):
+            return struct.unpack_from("<H", page, 14)[0]
+
+        def make_row(body, mask=0, hoff=24, extra=b"\x00"):
+            page = bytearray(self._page(20, 1))
+            raw = struct.pack("<IIIHHHHHB", 20, 0, 0, 0, 0, 1, 2, mask, hoff)+extra+body
+            pos = len(page)-len(raw)
+            page[28:] = bytes(len(page)-28)
+            page[pos:] = raw
+            struct.pack_into("<H", page, 14, pos)
+            struct.pack_into("<I", page, 24, pos | 0x8000 | len(raw)<<17)
+            return page
+
+        for case in ("shifted_header", "equal_values", "special_area", "bad_data_offset", "oid_bitmap"):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
+                cols = "id:int4,val:text"
+                page = bytearray(self._page(20, 7))
+                if case == "shifted_header":
+                    page = bytearray(WalLayoutTest._kes_security_page(
+                        struct.pack("<HHBx", 2, 2, 24)+struct.pack("<i", 7)+_mk_varlena(b"row7"))[0])
+                    struct.pack_into("<H", page, 18, 0x2004)
+                elif case == "equal_values":
+                    independent = self._page(35, 7)
+                    duplicate = self._page(20, 7)
+                    for offset, donor in ((128, independent), (256, duplicate)):
+                        raw = donor[at(donor):]
+                        page[offset:offset+len(raw)] = raw
+                elif case == "special_area":
+                    raw = bytes(page[at(page):])
+                    page[7800:7800+len(raw)] = raw
+                    struct.pack_into("<HHH", page, 12, 32, 7800, 8000)
+                    struct.pack_into("<II", page, 24, 7800 | 0x8000 | len(raw)<<17,
+                                     at(self._page(20, 7)) | 0x8000 | len(raw)<<17)
+                elif case == "bad_data_offset":
+                    cols = "id:int4,val:int4"
+                    page = make_row(struct.pack("<ii", 7, 11), hoff=0)
+                    page += make_row(struct.pack("<ii", 8, 12))
+                else:
+                    page = make_row(struct.pack("<i", 7), mask=9, hoff=32,
+                                    extra=b"\x01"+bytes(4)+struct.pack("<I", 444))
+
+                source, out = Path(tmp)/"42", Path(tmp)/"rows.json"
+                source.write_bytes(page)
+                status = io.StringIO()
+                with contextlib.redirect_stdout(status):
+                    code = CliRunner(["kbrecover", str(source), "--cols", cols,
+                                      "--format", "json", "--out", str(out)]).run()
+                self.assertEqual(source.read_bytes(), page)
+                self.assertEqual(code, int(case in ("special_area", "bad_data_offset")), status.getvalue())
+                rows = json.loads(out.read_text())
+                if case == "equal_values":
+                    self.assertEqual([(r["id"], r["_state"]) for r in rows],
+                                     [(7, "live"), (7, "residual")])
+                elif case == "bad_data_offset":
+                    self.assertEqual([(r["id"], r["val"]) for r in rows], [(8, 12)])
+                    self.assertIn("invalid tuple data offset", status.getvalue())
+                elif case == "special_area":
+                    self.assertEqual([(r["id"], r["_offset"]) for r in rows], [(7, 7800)])
+                    self.assertIn("slot outside tuple area", status.getvalue())
+                else:
+                    self.assertEqual([(r["id"], r["val"]) for r in rows],
+                                     [(7, None if case == "oid_bitmap" else "row7")])
+
     def test_kes_file_cli(self):
         import tempfile, contextlib, io, json
         from pathlib import Path
