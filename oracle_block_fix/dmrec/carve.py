@@ -124,7 +124,7 @@ def _mapped_page(spec, primary, data, streams, size):
     return bytes(page)
 
 
-def _verified_page(primary, streams, offset, size, digest, budget, spec=None, data_source=None):
+def _verified_page(primary, streams, offset, size, digest, budgets, spec=None, data_source=None):
     """Use the snapshot digest as the only admission test for repairs."""
     import hashlib
     from itertools import product
@@ -133,30 +133,43 @@ def _verified_page(primary, streams, offset, size, digest, budget, spec=None, da
         return len(data) == size and hashlib.sha256(data).hexdigest() == digest
 
     if matches(primary):
-        return primary, "primary", [0]
+        return primary, "primary", [0], {}
     copies = {0: primary} if len(primary) == size else {}
+    prefixes = {0: primary} if 0 < len(primary) < size else {}
     for i, stream in enumerate(streams, 1):
         stream.seek(offset)
         data = stream.read(size)
         if matches(data):
-            return data, "mirror", [i]
+            return data, "mirror", [i], {}
         if len(data) == size:
             copies[i] = data
+        elif data:
+            prefixes[i] = data
 
     if spec:
-        mapped = _mapped_page(spec, primary, data_source, streams, size)
-        if mapped is not None and matches(mapped):
-            inputs = {p[0] for p in spec["parts"]}
-            if spec["mode"] == "patch":
-                inputs.add(0)
-            return mapped, spec["mode"], sorted(inputs)
-    if 0 < len(primary) < size:
-        for idx, other in copies.items():
-            joined = primary + other[len(primary):]
+        is_patch = spec["mode"] == "patch"
+        bases = copies.items() if is_patch else [(0, primary)]
+        for base_index, base in bases:
+            mapped = _mapped_page(spec, base, data_source, streams, size)
+            if mapped is not None and matches(mapped):
+                inputs = {p[0] for p in spec["parts"]}
+                detail = {}
+                if is_patch:
+                    inputs.add(base_index)
+                    detail["base_copy"] = base_index
+                return mapped, spec["mode"], sorted(inputs), detail
+    for prefix_index, prefix in prefixes.items():
+        for suffix_index, other in copies.items():
+            joined = prefix + other[len(prefix):]
             if matches(joined):
-                return joined, "prefix", [0,idx]
+                return joined, "prefix", [prefix_index,suffix_index], {"prefix_bytes":len(prefix)}
+
+    sector_budget, splice_budget = budgets
+    limited = False
 
     def candidates():
+        from itertools import islice
+        nonlocal limited
         images = list(copies.values())
         if len(images) == 3:
             a,b,c = (int.from_bytes(x, "little") for x in images)
@@ -165,7 +178,10 @@ def _verified_page(primary, streams, offset, size, digest, budget, spec=None, da
             # Split at sector boundaries. Preserve source order for deterministic retries.
             choices = [list(dict.fromkeys(x[i:i+512] for x in images))
                        for i in range(0, size, 512)]
-            for parts in product(*choices):
+            limit = sector_budget[0]
+            if math.prod(map(len, choices)) > limit:
+                limited = True
+            for parts in islice(product(*choices), limit):
                 yield b"".join(parts), "sectors"
         if len(images) == 2:
             a,b = images
@@ -178,13 +194,14 @@ def _verified_page(primary, streams, offset, size, digest, budget, spec=None, da
                 else:
                     spans.append([i,i+1])
                     if len(spans) > 8:
-                        return
-            for mask in range(1, (1 << len(spans))-1):
-                patch = bytearray(a)
-                for bit,(start,end) in enumerate(spans):
-                    if mask & (1 << bit):
-                        patch[start:end] = b[start:end]
-                yield bytes(patch), "runs"
+                        break
+            else:
+                for mask in range(1, (1 << len(spans))-1):
+                    patch = bytearray(a)
+                    for bit,(start,end) in enumerate(spans):
+                        if mask & (1 << bit):
+                            patch[start:end] = b[start:end]
+                    yield bytes(patch), "runs"
         if len(images) == 1:
             raw = images[0]
             for cut in range(512, size, 512):
@@ -198,12 +215,40 @@ def _verified_page(primary, streams, offset, size, digest, budget, spec=None, da
                         sectors[i], sectors[j] = sectors[j], sectors[i]
 
     for candidate, method in candidates():
-        if not budget[0]:
-            return None, "limit", list(copies)
-        budget[0] -= 1
+        if method == "runs":
+            if splice_budget[0] < size:
+                limited = True
+                break
+            splice_budget[0] -= size
+        else:
+            if not sector_budget[0]:
+                limited = True
+                continue
+            sector_budget[0] -= 1
         if matches(candidate):
-            return bytes(candidate), method, list(copies)
-    return None, "failed", list(copies)
+            return bytes(candidate), method, list(copies), {}
+    for idx, raw in copies.items():
+        restored = bytearray(size)
+        for byte in range(4):
+            restored[byte::4] = raw[3-byte::4]
+        if matches(restored):
+            return bytes(restored), "dword_order", [idx], {}
+    # A continuous mismatch run can conceal the tear. Charge the separate
+    # byte budget only at distinct splice points.
+    if len(copies) == 2:
+        (first, a), (second, b) = copies.items()
+        for cut, (x, y) in enumerate(zip(a[:-1], b[:-1]), 1):
+            if x == y:
+                continue
+            if splice_budget[0] < 2*size:
+                limited = True
+                break
+            splice_budget[0] -= 2*size
+            for left, right, left_idx, right_idx in ((a,b,first,second), (b,a,second,first)):
+                joined = left[:cut]+right[cut:]
+                if matches(joined):
+                    return joined, "torn_join", [left_idx,right_idx], {"cut":cut}
+    return None, "limit" if limited else "failed", list(copies), {}
 
 
 def scan_file(path: str, cols: List[dict],
@@ -260,7 +305,7 @@ def scan_file(path: str, cols: List[dict],
     stack = ExitStack()
     checks = []
     hashes = None
-    budget = [4096]
+    budgets = ([4096], [128 << 20])
     try:
         if page_map is not None and not page_hashes:
             raise ValueError("page map requires page hashes")
@@ -319,15 +364,12 @@ def scan_file(path: str, cols: List[dict],
                 if hashes is not None:
                     digest = hashes[number].lower()
                     spec = plan.get(str(number))
-                    prefix = len(image)
-                    image, method, inputs = _verified_page(
-                        image, streams, pos, ps, digest, budget, spec, data)
+                    image, method, inputs, details = _verified_page(
+                        image, streams, pos, ps, digest, budgets, spec, data)
                     checks.append(dict(page=number, method=method, inputs=inputs,
-                                       verified=image is not None, expected_sha256=digest))
+                                       verified=image is not None, expected_sha256=digest, **details))
                     if spec and method == spec["mode"]:
                         checks[-1]["parts"] = spec["parts"]
-                    if method == "prefix":
-                        checks[-1]["prefix_bytes"] = prefix
                     if image is None:
                         continue
                 page = parse_page(image, 0, ps, protected, salvage=True,
