@@ -67,22 +67,23 @@ def _decode_field_descriptor(prefix: bytes, *, leaf: bool) -> dict:
             raise PageZipError("truncated Page-Zip field descriptor token")
         value = prefix[cursor]
         cursor += 1
-        if value & 0x80:
+        extended = bool(value & 0x80)
+        if extended:
             if cursor >= len(prefix):
                 raise PageZipError("truncated Page-Zip extended field descriptor")
             value = ((value & 0x7F) << 8) | prefix[cursor]
             cursor += 1
-        return value, cursor
+        return value, cursor, extended
 
     position = 0
     fields = []
     nullable_count = 0
     for _ in range(field_count):
-        value, position = read_token(position)
+        value, position, extended = read_token(position)
         not_null = bool(value & 1)
         if not not_null:
             nullable_count += 1
-        if value >= 0x100:
+        if extended:
             field = {"kind": "fixed", "length": value >> 1}
         elif value >= 126:
             field = {"kind": "variable", "max_length": 0x7FFF}
@@ -95,7 +96,7 @@ def _decode_field_descriptor(prefix: bytes, *, leaf: bool) -> dict:
         field["not_null"] = not_null
         fields.append(field)
 
-    final_value, position = read_token(position)
+    final_value, position, _ = read_token(position)
     if position != len(prefix):
         raise PageZipError("Page-Zip field descriptor has trailing bytes")
     if leaf:
