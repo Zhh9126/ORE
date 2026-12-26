@@ -166,11 +166,11 @@ class MySQLTransactionRecoveryTests(unittest.TestCase):
             "summary": {"executable_transactions": 1, "rejected_transactions": 0},
         }
         target = DBConn(kind="mysql", user="root", host="db", schema="db", table="t")
-        with tempfile.TemporaryDirectory() as out, \\
-             mock.patch("recovery.orchestrator._mysql_client", return_value="mysql"), \\
-             mock.patch("recovery.orchestrator._mysql_autobinlogs", return_value=["bin.000001"]), \\
-             mock.patch("recovery.orchestrator.time.time", return_value=1000), \\
-             mock.patch("mysqlrec.binlog.BinlogReader", return_value=reader), \\
+        with tempfile.TemporaryDirectory() as out, \
+             mock.patch("recovery.orchestrator._mysql_client", return_value="mysql"), \
+             mock.patch("recovery.orchestrator._mysql_autobinlogs", return_value=["bin.000001"]), \
+             mock.patch("recovery.orchestrator.time.time", return_value=1000), \
+             mock.patch("mysqlrec.binlog.BinlogReader", return_value=reader), \
              mock.patch("mysqlrec.binlog_transactions.build_committed_undo", return_value=report) as build:
             result = _exec_logical(target, "delete", out, "", {"minutes": 5, "table": "t"})
         self.assertEqual(result["rows"], 1)
