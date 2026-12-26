@@ -469,13 +469,15 @@ def _repair(parts, digest):
         cuts.update((start, start+len(data)))
     cuts = sorted(cuts)
     options = []
+    missing = 0
     for lo, hi in zip(cuts, cuts[1:]):
         choices = {}
         for idx, start, data in parts:
             if start <= lo and hi <= start+len(data):
                 choices.setdefault(data[lo-start:hi-start], idx)
         if not choices:
-            raise ValueError("uncovered_page_range")
+            missing += hi-lo
+            choices[bytes(hi-lo)] = None
         options.append(list(choices.items()))
     for trial, selection in enumerate(product(*options), 1):
         if trial > 4096:
@@ -488,8 +490,14 @@ def _repair(parts, digest):
                     spans[-1]["stop"] = hi
                 else:
                     spans.append(dict(copy=idx, start=lo, stop=hi))
+            if missing:
+                method = "zero_fill" if all(len(c) == 1 for c in options) else "sparse_slices"
+                return candidate, dict(method=method, missing_bytes=missing, spans=spans,
+                                       inputs=list(dict.fromkeys(idx for idx, _, _ in parts)), trials=trial)
             return candidate, dict(method="sectors" if len(full) == len(parts) else "slices",
                                    spans=spans, trials=trial)
+    if missing:
+        raise ValueError("uncovered_page_range")
     if len(full) == 2:
         # Two torn copies may both be wrong within one 512-byte sector.
         # Only splice at equal-byte boundaries. At most 254 new candidates.
@@ -514,6 +522,27 @@ def _repair(parts, digest):
                 if hashlib.sha256(candidate).hexdigest() == digest:
                     return candidate, dict(method="runs", inputs=[first, second],
                                            ranges_from_second=patches)
+    if len(full) >= 3:
+        runs = []
+        for pos, column in enumerate(zip(*(data for _, data in full))):
+            if not all(value == column[0] for value in column):
+                if runs and runs[-1][1] == pos:
+                    runs[-1][1] += 1
+                else:
+                    runs.append([pos, pos+1])
+                    if len(runs) > 8:
+                        break
+        else:
+            variants = [list({data[lo:hi]: idx for idx, data in full}.items()) for lo, hi in runs]
+            candidate = bytearray(full[0][1])
+            from itertools import islice
+            for selection in islice(product(*variants), 256):
+                spans = []
+                for (lo, hi), (data, idx) in zip(runs, selection):
+                    candidate[lo:hi] = data
+                    spans.append(dict(copy=idx, start=lo, stop=hi))
+                if hashlib.sha256(candidate).hexdigest() == digest:
+                    return candidate, dict(method="multi_copy_runs", spans=spans)
     if len(full) == 1:
         idx, raw = full[0]
         sectors = [raw[i:i+512] for i in range(0, PAGE, 512)]
@@ -536,6 +565,7 @@ def _repair(parts, digest):
 def _index_carve(stream, file_id, hashes):
     """Scan even across buffer boundaries. A signature alone never admits a page."""
     found = {}
+    exact = set()
     carry = b""
     while True:
         origin = stream.tell() - len(carry)
@@ -546,13 +576,18 @@ def _index_carve(stream, file_id, hashes):
         pos = data.find(b"\x01\x01")
         while 0 <= pos <= len(data)-PAGE:
             number, fid = struct.unpack_from("<IH", data, pos+32)
-            if fid == file_id and number not in found:
+            if fid == file_id and number not in exact:
                 digest = hashes.get(str(number))
-                if (isinstance(digest, str) and
-                        hashlib.sha256(data[pos:pos+PAGE]).hexdigest() == digest.lower()):
-                    found[number] = origin + pos
-                    if len(found) == len(hashes):
-                        return found
+                if isinstance(digest, str) and re.fullmatch("[0-9a-fA-F]{64}", digest):
+                    if hashlib.sha256(data[pos:pos+PAGE]).hexdigest() == digest.lower():
+                        found[number] = [origin + pos]
+                        exact.add(number)
+                        if len(exact) == len(hashes):
+                            return found
+                    elif not data[pos+3]:
+                        candidates = found.setdefault(number, [])
+                        if len(candidates) < 4:
+                            candidates.append(origin + pos)
             pos = data.find(b"\x01\x01", pos+1)
         carry = data[-(PAGE-1):]
 
@@ -590,6 +625,11 @@ def _structural_candidates(raw, number, file_id, fields):
         yield "page_kind", patch(0, "BB", 1, 1)
     if struct.unpack_from("<IH", raw, 32) != (number, file_id):
         yield "identity", patch(32,"IH",number,file_id)
+    identity = struct.unpack_from("<IH", raw, 32)
+    if (raw[:2] != b"\x01\x01" or raw[3]) and identity != (number, file_id):
+        candidate = patch(32, "IH", number, file_id)
+        candidate[:2], candidate[3] = b"\x01\x01", 0
+        yield "page_header_identity", candidate
     fixed = 4 + sum(width for _,width in fields)
     variables = [i for i,(kind,width) in enumerate(fields) if _variable(kind,width)]
     bitmap = fixed+2
@@ -847,23 +887,6 @@ def _layout_candidates(parts):
                 yield (data[:start]+bytes(512)+data[start+512:],
                        dict(method="zero_sector", inputs=[idx], sector=i))
 
-    # Try zero-fill only when the observed fragments agree where they overlap.
-    if not full:
-        work = bytearray(PAGE)
-        covered = bytearray(PAGE)
-        for _, start, data in parts:
-            stop = start + len(data)
-            if any(seen and old != new for seen, old, new in
-                   zip(covered[start:stop], work[start:stop], data)):
-                break
-            work[start:stop] = data
-            covered[start:stop] = b"\x01" * len(data)
-        else:
-            missing = covered.count(0)
-            if missing:
-                yield bytes(work), dict(method="zero_fill", missing_bytes=missing,
-                                        inputs=[idx for idx, _, _ in parts])
-
     # The seam can be inside the overlap of two truncated fragments.
     for (a, start, left), (b, origin, right) in permutations(parts, 2):
         if start or not origin or origin + len(right) != PAGE or origin >= len(left):
@@ -882,22 +905,38 @@ def _layout_candidates(parts):
                 yield left[:cut]+right[cut:], dict(method="torn_join", inputs=[a,b], cut=cut)
 
 
-def _read_page(sources, page, digest, attempts, file_id, fields):
-    parts = []
+def _page_locations(sources, page, attempts):
     for index, (stream, base, locations) in enumerate(sources):
         if stream is None:
             attempts.append(dict(copy=index, error="source_unavailable"))
             continue
-        start = max(0, base-page*PAGE)
-        offset = max(0, page*PAGE-base)
         if locations is not None:
-            offset = locations.get(page)
-            if offset is None:
+            offsets = locations.get(page, ())
+            if not offsets:
                 attempts.append(dict(copy=index, error="page_not_found"))
-                continue
+            for offset in offsets:
+                yield index, stream, 0, offset, True
+            continue
+        start = max(0, base-page*PAGE)
         if start >= PAGE:
             attempts.append(dict(copy=index, error="outside_slice"))
             continue
+        yield index, stream, start, max(0, page*PAGE-base), False
+
+
+def _sector_moves(full):
+    for index, raw in full:
+        sectors = [raw[i:i+512] for i in range(0, PAGE, 512)]
+        for source, sector in enumerate(sectors):
+            remaining = sectors[:source]+sectors[source+1:]
+            for dest in range(len(sectors)):
+                if dest != source:
+                    yield index, source, dest, b"".join(remaining[:dest]+[sector]+remaining[dest:])
+
+
+def _read_page(sources, page, digest, attempts, file_id, fields):
+    parts = []
+    for index, stream, start, offset, carved in _page_locations(sources, page, attempts):
         try:
             stream.seek(offset)
             data = stream.read(PAGE-start)
@@ -905,11 +944,11 @@ def _read_page(sources, page, digest, attempts, file_id, fields):
             attempts.append(dict(copy=index, error="io_error"))
             continue
         if len(data) == PAGE and (digest is None or hashlib.sha256(data).hexdigest() == digest):
-            detail = dict(method="carve", source_offset=offset) if locations is not None else None
+            detail = dict(method="carve", source_offset=offset) if carved else None
             return data, index, detail
         attempts.append(dict(copy=index, error="short_page" if len(data) < PAGE else "digest_mismatch",
                              source_offset=offset, page_offset=start, length=len(data)))
-        if data and digest is not None and locations is None:
+        if data and digest is not None and (not carved or len(data) == PAGE):
             parts.append((index, start, data))
     if not parts:
         raise ValueError(attempts[-1]["error"])
@@ -934,6 +973,10 @@ def _read_page(sources, page, digest, attempts, file_id, fields):
                     break
                 if hashlib.sha256(candidate).hexdigest() == digest:
                     return candidate, None, dict(method=method, inputs=[idx], trials=trials)
+        for trial, (idx, src, dst, candidate) in enumerate(islice(_sector_moves(full), 1024), 1):
+            if hashlib.sha256(candidate).hexdigest() == digest:
+                return candidate, None, dict(method="sector_move", inputs=[idx],
+                                             sector=src, destination=dst, trials=trial)
         if limit_reached:
             raise ValueError("structural_search_limit")
         raise
@@ -956,7 +999,7 @@ def main():
     parser.add_argument("--slice", nargs=2, action="append", default=[], metavar=("OFFSET","PATH"),
                         help="raw fragment at decimal byte offset in the original file")
     parser.add_argument("--carve", action="append", default=[],
-                        help="scan aligned and unaligned heap pages in a displaced page image by identity and hash")
+                        help="scan displaced heap pages by identity, including damaged candidates for hash-verified repair")
     parser.add_argument("--export-pages", type=Path,
                         help="new directory for hash-verified, identity-checked physical pages")
     parser.add_argument("--hashes",help="trusted JSON with file_id and pages mapping decimal page to SHA-256; enables bounded heap structure repair")
