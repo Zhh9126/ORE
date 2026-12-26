@@ -259,6 +259,69 @@ def pglz_decompress(src: bytes, expect: int, *, strict=False) -> bytes:
     return bytes(out[:expect])
 
 
+def _lz4_block(src: bytes, expect: int) -> bytes:
+    """Decode a bounded raw LZ4 block as stored in a compressed datum."""
+    out = bytearray()
+    offset = 0
+
+    def length(value):
+        nonlocal offset
+        if value == 15:
+            while True:
+                if offset == len(src):
+                    raise DecodeError("truncated LZ4 length")
+                extra = src[offset]
+                offset += 1
+                value += extra
+                if value > expect:
+                    raise DecodeError("LZ4 length exceeds datum size")
+                if extra != 255:
+                    break
+        return value
+
+    while offset < len(src):
+        token = src[offset]
+        offset += 1
+        literals = length(token >> 4)
+        if offset+literals > len(src) or len(out)+literals > expect:
+            raise DecodeError("invalid LZ4 literal range")
+        out.extend(src[offset:offset+literals])
+        offset += literals
+        if offset == len(src):
+            if len(out) == expect:
+                return bytes(out)
+            break
+        if offset+2 > len(src):
+            raise DecodeError("truncated LZ4 offset")
+        distance = int.from_bytes(src[offset:offset+2], "little")
+        offset += 2
+        match = length(token & 15)+4
+        if not 0 < distance <= len(out) or len(out)+match > expect:
+            raise DecodeError("invalid LZ4 match")
+        start = len(out)-distance
+        seed = bytes(out[start:start+min(distance, match)])
+        repeats, remainder = divmod(match, distance)
+        out.extend(seed*repeats + seed[:remainder])
+    raise DecodeError("LZ4 length mismatch")
+
+
+def decompress_varlena(payload: bytes, *, limit: int, expected=None, method=None) -> bytes:
+    """Validate the compression header and decode exactly one datum."""
+    if len(payload) < 5:
+        raise DecodeError("short compression header")
+    word, = struct.unpack_from("<I", payload)
+    size, codec = word & 0x3fffffff, word >> 30
+    if not 0 < size <= limit or (expected is not None and size != expected):
+        raise DecodeError("invalid compressed datum size")
+    if method is not None and codec != method:
+        raise DecodeError("TOAST compression header disagrees with pointer")
+    if codec == 0:
+        return pglz_decompress(payload[4:], size, strict=True)
+    if codec == 1:
+        return _lz4_block(payload[4:], size)
+    raise DecodeError("unsupported datum compression method")
+
+
 def decompress_datum(payload: bytes, compressed_id: int = 0) -> bytes:
     """Decompress an inline-compressed varlena payload (pglz by default)."""
     if payload and payload[0] == 0x03 and len(payload) >= 5:
