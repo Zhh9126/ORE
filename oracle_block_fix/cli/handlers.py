@@ -1903,6 +1903,12 @@ _MYSQL_RAW_COLUMNS = ("_page", "_origin", "_heap_no", "_deleted",
                       "_format", "_length", "_text", "_hex")
 
 
+def _myscan_output(path):
+    if not path:
+        return None
+    return open(path, "x", newline="", encoding="utf-8")
+
+
 def _myscan_raw(args, kw) -> int:
     """No SDI, no COLS: emit raw InnoDB record bytes as evidence.
 
@@ -1930,8 +1936,11 @@ def _myscan_raw(args, kw) -> int:
         print("Error: invalid RAW option: %s" % e)
         return C.EXIT_ARG
     out = kw.get("OUT")
-    fh = (open(out, "w", newline="", encoding="utf-8", errors="replace")
-          if out else None)
+    try:
+        fh = _myscan_output(out)
+    except OSError as exc:
+        print("Error: cannot create recovery output: %s" % exc, file=sys.stderr)
+        return C.EXIT_IO
     aout = fh if fh is not None else sys.stdout
     n = 0
     try:
@@ -1946,14 +1955,21 @@ def _myscan_raw(args, kw) -> int:
                 recs = scanner.records(pn)
             except Exception:
                 continue
-            for i, rec in enumerate(recs):
+            # The linked list is in key order, while record extents are
+            # bounded by adjacent physical origins.
+            origins = sorted({rec["origin"] for rec in recs})
+            neighbors = dict(zip(origins, origins[1:]))
+            heap_top, = struct.unpack_from(">H", pg, 40)
+            page_end = len(pg) - 8
+            if origins and origins[-1] < heap_top <= page_end:
+                page_end = heap_top
+            for rec in recs:
                 if rec["deleted"] and not include_deleted:
                     continue
                 start = rec["origin"]
                 hdr = 6 if rec["format"] == "redundant" else 5
-                end = (recs[i + 1]["origin"] - hdr
-                       if i + 1 < len(recs) else start + 512)
-                end = max(start, min(end, len(pg)))
+                end = neighbors[start] - hdr if start in neighbors else start + 512
+                end = max(start, min(end, page_end))
                 raw = pg[start:end]
                 text = "|".join(
                     m.group().decode("utf-8", "replace") for m in
@@ -1972,9 +1988,10 @@ def _myscan_raw(args, kw) -> int:
         if fh is not None:
             fh.close()
     print("index pages: %d, raw records: %d"
-          % (len(scanner.index_pages()), n))
+          % (len(scanner.index_pages()), n), file=sys.stdout if out else sys.stderr)
     print("note: no column decoding; _hex is evidence, _text is a finding "
-          "aid; the last record of each page uses a bounded window")
+          "aid; the last physical record uses a bounded window",
+          file=sys.stdout if out else sys.stderr)
     if out:
         print("written: %s" % out)
     from core.audit import record as _ar
@@ -1985,6 +2002,8 @@ def _myscan_raw(args, kw) -> int:
 
 def cmd_myscan(args) -> int:
     """Salvage rows straight from InnoDB pages (no dictionary, no backup)."""
+    import csv
+    import json
     from mysqlrec.innodb import InnodbScanner, parse_columns
 
     kw = parse_kwargs(getattr(args, "kwargs", None),
@@ -2002,7 +2021,7 @@ def cmd_myscan(args) -> int:
                 page_size=int(kw.get("PAGESIZE", "0") or 0) or 16384)
             cols, dict_pk = sd.columns_for()
             print("dictionary: %d column(s), pk=%d (from embedded SDI)"
-                  % (len(cols), dict_pk))
+                  % (len(cols), dict_pk), file=sys.stdout if kw.get("OUT") else sys.stderr)
         except Exception as e:
             print("Error: cannot read in-file dictionary: %s "
                   "(5.x .ibd? provide COLS=)" % e)
@@ -2032,7 +2051,12 @@ def cmd_myscan(args) -> int:
     include_deleted = str(kw.get("ALL", "0")).lower() in ("1", "yes", "true")
     uniq = str(kw.get("UNIQ", "0")).lower() in ("1", "yes", "true")
     limit = int(kw.get("LIMIT", "0") or 0)
-    names = [c.name for c in cols] + ["_page"]
+    user_names = [c.name for c in cols]
+    if len(set(user_names)) != len(user_names) or set(user_names) & {
+            "_page", "_deleted", "_null_columns"}:
+        print("Error: duplicate or reserved recovery column name", file=sys.stderr)
+        return C.EXIT_ARG
+    names = user_names + ["_page"]
     if include_deleted:
         names.append("_deleted")
     # Stream rows into the output: joining 1M rows x wide payload into one
@@ -2040,18 +2064,19 @@ def cmd_myscan(args) -> int:
     # big-table salvage test (the scan itself had already succeeded).
     write_header = str(kw.get("CSV", "1")).lower() not in ("0", "no", "off")
 
-    def _fmt(r):
-        return ",".join("" if r.get(n) is None else str(r.get(n))
-                        for n in names)
-
     out = kw.get("OUT")
     n_recs = 0
     seen = set()
-    fh = open(out, "w", encoding="utf-8", errors="replace") if out else None
+    try:
+        fh = _myscan_output(out)
+    except OSError as exc:
+        print("Error: cannot create recovery output: %s" % exc, file=sys.stderr)
+        return C.EXIT_IO
     aout = fh if fh is not None else sys.stdout
     try:
+        writer = csv.writer(aout, lineterminator="\r\n")
         if write_header:
-            aout.write(",".join(names) + "\n")
+            writer.writerow(names + ["_null_columns"])
         pk_n = int(kw["PK"]) if kw.get("PK") else max(1, dict_pk)
         for r in scanner.iter_rows(cols, pk_count=pk_n,
                                    include_deleted=include_deleted,
@@ -2064,13 +2089,16 @@ def cmd_myscan(args) -> int:
                 seen.add(key)
             if limit and n_recs >= limit:
                 break
-            aout.write(_fmt(r) + "\n")
+            values = [r.get(n) for n in names]
+            nulls = [i for i, value in enumerate(values[:len(user_names)], 1) if value is None]
+            writer.writerow([("0x" + value.hex()) if isinstance(value, (bytes, bytearray, memoryview))
+                             else value for value in values] + [json.dumps(nulls)])
             n_recs += 1
     finally:
         if fh is not None:
             fh.close()
     print("index pages: %d, rows salvaged: %d"
-          % (len(scanner.index_pages()), n_recs))
+          % (len(scanner.index_pages()), n_recs), file=sys.stdout if out else sys.stderr)
     if out:
         print("written: %s" % out)
     return C.EXIT_OK
