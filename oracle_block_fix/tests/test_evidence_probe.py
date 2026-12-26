@@ -19,7 +19,7 @@ class EvidenceProbeTests(unittest.TestCase):
     def test_probe_does_not_follow_symlinked_directories(self):
         with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as outside:
             with open(os.path.join(outside, "mysql-bin.000001"), "wb") as fh:
-                fh.write(b"\\xfebin" + b"0" * 128)
+                fh.write(bytes((0xFE, 0x62, 0x69, 0x6E)) + b"0" * 128)
             os.symlink(outside, os.path.join(root, "external"))
             result = probe_evidence("mysql", root)
             self.assertEqual(result["files_scanned"], 0)
@@ -29,7 +29,7 @@ class EvidenceProbeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             path = os.path.join(root, "mysql-bin.000001")
             with open(path, "wb") as fh:
-                fh.write(b"\\xfebin" + b"0" * 128)
+                fh.write(bytes((0xFE, 0x62, 0x69, 0x6E)) + b"0" * 128)
             with mock.patch("mysqlrec.binlog.BinlogReader") as reader:
                 instance = reader.return_value
                 instance.open.return_value = instance

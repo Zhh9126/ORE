@@ -192,7 +192,7 @@ def probe_evidence(engine: str, root: str, *, max_files: int = MAX_FILES_DEFAULT
                 prefix = fh.read(64)
             name = os.path.basename(path).lower()
             artifact = None
-            if canonical == "mysql" and prefix[:4] == b"\\xfebin":
+            if canonical == "mysql" and prefix[:4] == bytes((0xFE, 0x62, 0x69, 0x6E)):
                 report = _mysql_binlog(path)
                 findings.append({"kind": "mysql_binlog", **report})
                 if report["valid"]:
