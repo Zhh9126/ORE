@@ -3680,8 +3680,14 @@ def cmd_pgwal(args) -> int:
         return C.EXIT_OK
 
     if spec and out:
-        columns = _pg_columns_from_spec(
-            spec, kes=bool(pgdata) and detect_kingbase(pgdata))
+        kes = r.kes
+        columns = _pg_columns_from_spec(spec, kes=kes)
+        if (not 0 <= start_lsn < 2**64 or not 0 <= end_lsn < 2**64
+                or (end_lsn and end_lsn < start_lsn)
+                or any(value and parse_lsn(value) is None for value in
+                       (getattr(args, "start_lsn", ""), getattr(args, "end_lsn", "")))):
+            print("Error: invalid WAL LSN range")
+            return C.EXIT_ARG
         rnode_filter = str(getattr(args, "rnode", "") or "").strip()
         want_rnode = None
         if rnode_filter:
@@ -3691,27 +3697,18 @@ def cmd_pgwal(args) -> int:
                 print("Error: --rnode expects spc,db,rel")
                 return C.EXIT_ARG
         rows = []
-        seen_vals = set()
-        heap_rmids = (13, 14) if getattr(r, "kes", False) else (9, 10)
         for rec in r.records:
-            if rec.rmid not in heap_rmids:
+            if (xid_f and rec.xid != xid_f) or rec.lsn < start_lsn or (end_lsn and rec.lsn > end_lsn):
                 continue
             if want_rnode is not None:
                 rns = [b.get("rnode") for b in rec.blocks if b.get("rnode")]
                 if not rns or want_rnode not in rns:
                     continue
-            produced = 0
-            for wr in extract_rows(rec, columns,
-                                   kes=getattr(r, "kes", False)):
+            for wr in extract_rows(rec, columns, kes=kes):
                 # WAL rows carry op/xid/lsn, not page/state: adapt them to
                 # the write_csv shape (regression: this path crashed with
                 # KeyError before it ever produced output)
                 vals = wr.get("values")
-                key = tuple(str(v) for v in (vals or []))
-                if key in seen_vals:
-                    continue
-                seen_vals.add(key)
-                produced += 1
                 rows.append({
                     "values": vals if vals is not None else
                               [""] * len(columns),
@@ -3719,40 +3716,12 @@ def cmd_pgwal(args) -> int:
                     "state": "%s/xid=%s" % (wr.get("op", ""),
                                             wr.get("xid", "")),
                 })
-            if produced == 0:
-                # FPI fallback: heap2 batch records (e.g. COPY multi_insert)
-                # carry the rows inside their full-page image - decode the
-                # restored image directly so batch rows are not lost
-                from pgrec.pages import Page
-                from pgrec.recover import RowDecoder
-                dec2 = RowDecoder(columns)
-                for b in rec.blocks:
-                    fpi = b.get("fpi")
-                    if not fpi:
-                        continue
-                    if want_rnode is not None and \
-                            b.get("rnode") != want_rnode:
-                        continue
-                    try:
-                        items = Page(fpi).tuples(include_deleted=True)
-                    except Exception:
-                        continue
-                    for it in items:
-                        try:
-                            vals = dec2.decode(it["tuple"])
-                        except Exception:
-                            continue
-                        key = tuple(str(v) for v in (vals or []))
-                        if key in seen_vals:
-                            continue
-                        seen_vals.add(key)
-                        rows.append({
-                            "values": vals,
-                            "page": b.get("blkno", ""),
-                            "state": "FPI/xid=%s" % rec.xid,
-                        })
         from pgrec.recover import write_csv
-        write_csv(out, columns, rows)
+        try:
+            write_csv(out, columns, rows, exclusive=True)
+        except OSError as exc:
+            print("Error: cannot create WAL CSV output: %s" % exc)
+            return C.EXIT_IO
         print("rows: %d -> %s" % (len(rows), out))
         _ar(action="pgwal-extract", source="cli", user=_cli_user(),
             target=path, ok=True, detail={"rows": len(rows), "out": out})
