@@ -784,16 +784,35 @@ class StreamStopTest(unittest.TestCase):
         chunks = [(i//1996, plain[i:i+1996]) for i in range(0, len(plain), 1996)]
         pglz = struct.pack("<I", 32)+b"\x02A\x0f\x01\x0d"
         for mode in ("plain", "segments", "compressed", "gap", "duplicate", "wrong_relation",
-                     "wrong_length", "missing_source", "stream", "stream_gap"):
+                     "wrong_length", "missing_source", "stream", "stream_gap", "copy_overlap",
+                     "missing_middle_segment", "external_lz4", "inline_lz4", "broken_pglz",
+                     "broken_lz4", "codec_conflict"):
             with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
                 main, toast, suffix, out = (root/name for name in ("42", "84", "84.1", "out.json"))
                 expected = plain.decode()
                 raw_size, stored = len(plain)+4, len(plain)
+                # 1 literal, overlapping 64-byte match, then 5 final literals.
+                lz4 = b"\x1fA\x01\x00\x2d\x50tail!"
+                logical = "A"*65+"tail!"
+                compressed = struct.pack("<I", (1<<30)|len(logical))+lz4
                 if mode == "compressed":
                     raw_size, stored = 36, len(pglz)
                     expected = "A"*32
                     toast.write_bytes(toast_page([(0, pglz)]))
+                elif mode in ("external_lz4", "codec_conflict"):
+                    expected = logical
+                    raw_size, stored = len(logical)+4, (1<<30)|len(compressed)
+                    stored_chunk = (struct.pack("<I", len(logical))+lz4
+                                    if mode == "codec_conflict" else compressed)
+                    toast.write_bytes(toast_page([(0, stored_chunk)]))
+                elif mode == "copy_overlap":
+                    toast.write_bytes(toast_page(chunks[:2]))
+                    suffix.write_bytes(toast_page(chunks[1:]))
+                elif mode == "missing_middle_segment":
+                    toast.write_bytes(toast_page(chunks[:1]))
+                    suffix = root/"84.2"
+                    suffix.write_bytes(toast_page(chunks[1:]))
                 elif mode in ("segments", "stream"):
                     toast.write_bytes(toast_page([chunks[1]]))
                     suffix.write_bytes(toast_page([chunks[2], chunks[0]]))
@@ -807,8 +826,17 @@ class StreamStopTest(unittest.TestCase):
                 pointer = bytes([1, 18])+struct.pack("<IIII", raw_size,
                     stored-1 if mode == "wrong_length" else stored, 99, relation)
                 body = pointer+bytes(2)+struct.pack("<i", 73)
+                flags = 2 | HEAP_HASEXTERNAL
+                if mode in ("inline_lz4", "broken_lz4", "broken_pglz"):
+                    expected = logical
+                    packed = {"inline_lz4": compressed,
+                              "broken_lz4": compressed[:-1],
+                              "broken_pglz": struct.pack("<I", 32)+b"\x00A"}[mode]
+                    datum = struct.pack("<I", ((4+len(packed))<<2)|2)+packed
+                    body = datum+bytes(-len(datum)%4)+struct.pack("<i", 73)
+                    flags = 2
                 target, _, _ = WalLayoutTest._kes_security_page(
-                    struct.pack("<HHBx", 2, 2 | HEAP_HASEXTERNAL, 24)+body)
+                    struct.pack("<HHBx", 2, flags, 24)+body)
                 inline, _, _ = WalLayoutTest._kes_security_page(
                     struct.pack("<HHBx", 2, 2, 24)+_mk_varlena(b"ok")+b"\x00"+struct.pack("<i", 74))
                 main.write_bytes(target+inline)
@@ -827,7 +855,10 @@ class StreamStopTest(unittest.TestCase):
                 self.assertEqual({path:path.read_bytes() for path in before}, before)
                 reasons = {"gap":"missing TOAST chunk", "duplicate":"duplicate TOAST chunk",
                            "wrong_relation":"TOAST relation mismatch", "wrong_length":"length mismatch",
-                           "missing_source":"TOAST relation mismatch"}
+                           "missing_source":"TOAST relation mismatch",
+                           "broken_pglz":"pglz length mismatch",
+                           "broken_lz4":"invalid LZ4 literal range",
+                           "codec_conflict":"compression header disagrees"}
                 rows = (list(map(json.loads, out.read_text().splitlines())) if streamed
                         else json.loads(out.read_text()))
                 if mode == "stream_gap":
