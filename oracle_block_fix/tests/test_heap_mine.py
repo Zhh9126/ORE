@@ -314,6 +314,45 @@ class ChainTests(unittest.TestCase):
         self.assertEqual(self.extract(2)["raw"], ["42", "43"])
 
 class BatchTests(unittest.TestCase):
+    def test_verified_oracle_repairs(self):
+        import base64, hashlib
+        from core.oracle import OracleBlock
+        for order, endian in (("little","<"),("big",">")):
+            block = page(endian)
+            struct.pack_into(endian+"II",block,4,3<<22,0x12345678)
+            block[14] = 7
+            header = OracleBlock(bytes(block),8192,endian)
+            header.fix_tailchk()
+            header.fix_checksum()
+            good = header.data
+            for method, spans in (
+                ("tailchk",[(8188,4)]),
+                ("header_from_tail",[(0,1),(8 if order=="little" else 10,2),(14,1)]),
+                ("rdba",[(4 if order=="little" else 6,2)]),
+                ("checksum",[(16,2)]),
+                ("xor_word",[(8004,2)]),
+                ("short_tail",[]),
+            ):
+                with self.subTest(order=order,method=method):
+                    damaged = bytearray(good)
+                    for start, length in spans:
+                        damaged[start:start+length] = bytes([255])*length
+                    if not spans:
+                        del damaged[-3:]
+                    self.src.write_bytes(damaged)
+                    self.spec.write_text(json.dumps({"0":hashlib.sha256(good).hexdigest()}))
+                    args = ("--order",order,"--emit-block-base64")
+                    rc, results = self.recover(*args)
+                    self.assertEqual(rc,0,str(results)[:200])
+                    self.assertEqual(results[0]["selected_copy"],method)
+                    self.assertEqual(base64.b64decode(results[0]["block_base64"]),good)
+                    self.assertTrue(results[0]["rows"])
+                    self.spec.write_text(json.dumps({"0":"0"*64}))
+                    rc, results = self.recover(*args)
+                    self.assertEqual(rc,1)
+                    self.assertNotIn("block_base64",results[0])
+                    self.assertEqual(self.src.read_bytes(),damaged)
+
     def setUp(self):
         import hashlib
         tmp = tempfile.TemporaryDirectory()
