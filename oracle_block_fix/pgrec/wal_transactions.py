@@ -63,7 +63,9 @@ def transaction_outcomes(records: Iterable[Any]) -> Dict[str, Any]:
     aborted -= conflicts
     committed |= {sub for sub, top in subxid_to_top.items() if top in committed}
     aborted |= {sub for sub, top in subxid_to_top.items() if top in aborted}
+    prepared -= committed | aborted
     unresolved = observed_xids - committed - aborted - prepared
+    unresolved |= {sub for sub, top in subxid_to_top.items() if top in unresolved}
     return {
         "committed_xids": sorted(committed),
         "aborted_xids": sorted(aborted),
