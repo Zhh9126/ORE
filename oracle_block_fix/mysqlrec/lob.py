@@ -599,7 +599,7 @@ def _validate_trusted_manifest(trusted, page_size, max_pages):
         checked_copies = []
         for copy_no in copies:
             if (not isinstance(copy_no, int) or isinstance(copy_no, bool)
-                    or not 1 <= copy_no < UINT32_MAX or copy_no in seen):
+                    or not 0 <= copy_no < UINT32_MAX or copy_no in seen):
                 raise LobError("trusted LOB copies contain an invalid or duplicate page")
             seen.add(copy_no)
             checked_copies.append(copy_no)
@@ -619,7 +619,7 @@ def _validate_trusted_manifest(trusted, page_size, max_pages):
             clean["byte_offsets"] = checked_offsets
 
         spans = entry.get("spans", [])
-        if not isinstance(spans, list) or len(spans) > 64:
+        if not isinstance(spans, list) or not 1 <= len(spans) <= 32:
             raise LobError("trusted LOB spans must contain at most 64 ranges")
         checked_spans = []
         for span in spans:
@@ -627,17 +627,19 @@ def _validate_trusted_manifest(trusted, page_size, max_pages):
                 raise LobError("trusted LOB span must be [page, offset, length]")
             source, offset, length = span
             if (not isinstance(source, int) or isinstance(source, bool)
-                    or not 1 <= source < UINT32_MAX
+                    or not 0 <= source < UINT32_MAX
                     or not isinstance(offset, int) or isinstance(offset, bool)
                     or not isinstance(length, int) or isinstance(length, bool)
                     or offset < 0 or length <= 0 or offset + length > page_size):
                 raise LobError("trusted LOB span is outside page bounds")
             checked_spans.append([source, offset, length])
         if checked_spans:
+            if sum(span[2] for span in checked_spans) != page_size:
+                raise LobError("trusted LOB span coverage mismatch")
             clean["spans"] = checked_spans
 
         donors = entry.get("xor_pages", [])
-        if not isinstance(donors, list) or len(donors) not in (0, 2, 3):
+        if not isinstance(donors, list) or (donors and not 2 <= len(donors) <= 16):
             raise LobError("trusted LOB XOR repair requires two or three donor pages")
         if donors:
             if any(not isinstance(n, int) or isinstance(n, bool)
