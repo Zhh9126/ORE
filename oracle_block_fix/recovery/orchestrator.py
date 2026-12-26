@@ -117,6 +117,7 @@ class ProbeResult:
     file_type: str = ""             # oracle-datafile / mysql-ibd / ext4 / unknown
     detail: str = ""
     errors: List[str] = field(default_factory=list)
+    recovery_evidence: Dict[str, Any] = field(default_factory=dict)
 
 
 # ---------------------------------------------------------------------------
@@ -247,6 +248,16 @@ def _probe_oracle(t: DBConn, r: ProbeResult) -> ProbeResult:
                     r.db_version = line[:60]
                     break
             r.detail = "oracle online: %s" % (r.db_version or "unknown")
+            try:
+                from recovery.ora_online import probe_oracle_recovery_evidence
+                r.recovery_evidence = probe_oracle_recovery_evidence(
+                    t.user, t.password, t.oracle_dsn,
+                    as_sysdba=(t.user.upper() in ("SYS", "/")), timeout=45)
+                if r.recovery_evidence.get("warnings"):
+                    r.errors.extend("Oracle evidence: " + x
+                                    for x in r.recovery_evidence["warnings"][:3])
+            except Exception as exc:
+                r.errors.append("Oracle recovery evidence probe failed: %s" % str(exc)[:240])
         else:
             r.errors.append(txt.strip()[:200])
     except (subprocess.TimeoutExpired, FileNotFoundError) as e:
@@ -465,9 +476,20 @@ def _plan_logical(t: DBConn, s: str, pr: ProbeResult) -> RecoveryPlan:
     p = RecoveryPlan(strategy="logical", rationale="%s online -> logical path" % pr.db_kind)
     if s == SCENARIO_DELETE:
         if t.kind == KIND_MYSQL:
-            p.steps = ["myflash (binlog ROW flashback -> reverse INSERT)"]
+            p.steps = ["myflash (committed ROW transactions only; full row images required)"]
         else:
-            p.steps = ["logminer / flashback query (as of SCN)"]
+            ev = (pr.recovery_evidence or {}).get("evidence", {})
+            undo = (pr.recovery_evidence or {}).get("undo", {})
+            if ev.get("undo_activity_observed"):
+                p.steps = ["Flashback Query: probe requested target SCN against measured UNDO window",
+                           "extract deleted rowids and pre-delete images",
+                           "generate isolated-target INSERT SQL and verify rows"]
+            else:
+                p.steps = ["probe UNDO_RETENTION / V$UNDOSTAT and test the requested SCN",
+                           "do not generate inverse SQL until historical row versions are queryable"]
+                p.warnings.append("No positive recent UNDO activity evidence; Flashback Query may be unavailable for the requested time.")
+            if undo.get("tuned_retention_seconds"):
+                p.warnings.append("V$UNDOSTAT tuned retention is an estimate, not a guarantee for the requested SCN.")
         p.fallback = _plan_physical(t, s, pr)
     elif s in (SCENARIO_TRUNCATE, SCENARIO_DROP):
         p.steps = ["PITR: restore last full backup + replay archive/binlog to before-DML"]
@@ -1001,7 +1023,7 @@ def _probe_dict(r: ProbeResult) -> Dict[str, Any]:
     return {"reachable": r.reachable, "db_online": r.db_online,
             "db_kind": r.db_kind, "db_version": r.db_version,
             "file_exists": r.file_exists, "file_size": r.file_size,
-            "file_type": r.file_type, "detail": r.detail, "errors": r.errors}
+            "file_type": r.file_type, "detail": r.detail, "errors": r.errors,\n            "recovery_evidence": r.recovery_evidence}
 
 
 def _plan_dict(p: RecoveryPlan) -> Dict[str, Any]:
