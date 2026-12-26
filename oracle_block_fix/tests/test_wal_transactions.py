@@ -25,6 +25,22 @@ class WalTransactionOutcomeTests(unittest.TestCase):
         self.assertEqual(result["aborted_xids"], [11, 13])
         self.assertEqual(result["prepared_xids"], [])
 
+    def test_prepared_transaction_is_resolved_by_commit_prepared(self):
+        prepare = self.record(40, XACT_RMGR_ID, 0x50)
+        commit = self.record(40, XACT_RMGR_ID, XLOG_XACT_COMMIT_PREPARED)
+        result = transaction_outcomes([prepare, commit])
+        self.assertEqual(result["committed_xids"], [40])
+        self.assertEqual(result["prepared_xids"], [])
+
+    def test_assignment_main_data_block_marker_is_stripped(self):
+        import struct
+        assignment = self.record(50, XACT_RMGR_ID, 0x40)
+        payload = struct.pack("<II", 50, 1) + struct.pack("<I", 51)
+        assignment.main_data = bytes((255, len(payload))) + payload
+        commit = self.record(50, XACT_RMGR_ID, XLOG_XACT_COMMIT)
+        result = transaction_outcomes([assignment, commit])
+        self.assertEqual(result["committed_xids"], [50, 51])
+
     def test_conflicting_outcome_is_excluded(self):
         records = [
             self.record(10, XACT_RMGR_ID, XLOG_XACT_COMMIT),
