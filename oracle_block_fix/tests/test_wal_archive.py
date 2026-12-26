@@ -375,6 +375,12 @@ class ArchiveTests(unittest.TestCase):
         words = bytearray(page)
         words[::2], words[1::2] = page[1::2], page[::2]
         for method, copies in {
+            "byte_lanes": [page[::2]+page[1::2]],
+            "dword_order": [b"".join(page[i:i+4][::-1] for i in range(0,8192,4))],
+            "sector_reverse": [b"".join(reversed(sectors))],
+            "four_stripes": [b"".join(sectors[i] for lane in range(4) for i in range(lane,16,4))],
+            "sector_move": [b"".join(sectors[:2]+sectors[3:12]+sectors[2:3]+sectors[12:])],
+            "byte_rotation": [page[11:]+page[:11]],
             "sector_swap": [b"".join(swapped)],
             "stripe_merge": [b"".join(sectors[::2]+sectors[1::2])],
             "word_order": [words],
