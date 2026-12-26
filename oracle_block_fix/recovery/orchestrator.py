@@ -1023,7 +1023,8 @@ def _probe_dict(r: ProbeResult) -> Dict[str, Any]:
     return {"reachable": r.reachable, "db_online": r.db_online,
             "db_kind": r.db_kind, "db_version": r.db_version,
             "file_exists": r.file_exists, "file_size": r.file_size,
-            "file_type": r.file_type, "detail": r.detail, "errors": r.errors,\n            "recovery_evidence": r.recovery_evidence}
+            "file_type": r.file_type, "detail": r.detail, "errors": r.errors,
+            "recovery_evidence": r.recovery_evidence}
 
 
 def _plan_dict(p: RecoveryPlan) -> Dict[str, Any]:
