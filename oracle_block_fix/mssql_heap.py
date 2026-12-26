@@ -737,9 +737,17 @@ def _layout_candidates(parts):
         yield bytes(work), dict(method="byte_lanes", inputs=[idx])
         work[::2], work[1::2] = data[1::2], data[::2]
         yield bytes(work), dict(method="word_swap", inputs=[idx])
+        for lane in range(4):
+            work[lane::4] = data[3-lane::4]
+        yield bytes(work), dict(method="dword_swap", inputs=[idx])
+        for lane in range(4):
+            work[lane::4] = data[lane*(PAGE//4):(lane+1)*(PAGE//4)]
+        yield bytes(work), dict(method="four_byte_lanes", inputs=[idx])
 
         sectors = [data[i:i+512] for i in range(0, PAGE, 512)]
         yield b"".join(reversed(sectors)), dict(method="reverse_sectors", inputs=[idx])
+        yield b"".join(sectors[i ^ 1] for i in range(len(sectors))), dict(
+            method="adjacent_sectors", inputs=[idx])
         half = len(sectors)//2
         for parity in (0, 1):
             merged = sectors.copy()
@@ -751,6 +759,31 @@ def _layout_candidates(parts):
                 start = i*512
                 yield (data[:start]+bytes(512)+data[start+512:],
                        dict(method="zero_sector", inputs=[idx], sector=i))
+
+    # Try zero-fill only when the observed fragments agree where they overlap.
+    if not full:
+        work = bytearray(PAGE)
+        covered = bytearray(PAGE)
+        for _, start, data in parts:
+            stop = start + len(data)
+            if any(seen and old != new for seen, old, new in
+                   zip(covered[start:stop], work[start:stop], data)):
+                break
+            work[start:stop] = data
+            covered[start:stop] = b"\x01" * len(data)
+        else:
+            missing = covered.count(0)
+            if missing:
+                yield bytes(work), dict(method="zero_fill", missing_bytes=missing,
+                                        inputs=[idx for idx, _, _ in parts])
+
+    # The seam can be inside the overlap of two truncated fragments.
+    for (a, start, left), (b, origin, right) in permutations(parts, 2):
+        if start or not origin or origin + len(right) != PAGE or origin >= len(left):
+            continue
+        for cut in range(origin + 1, len(left)):
+            if left[cut-1] != right[cut-1-origin]:
+                yield left[:cut]+right[cut-origin:], dict(method="slice_seam", inputs=[a,b], cut=cut)
 
     # A continuous disagreement can hide a seam inside one sector.
     # Enumerate only distinct prefix/suffix combinations.
@@ -791,7 +824,7 @@ def _read_page(sources, page, digest, attempts, file_id, fields):
                              source_offset=offset, page_offset=start, length=len(data)))
         if data and digest is not None and locations is None:
             parts.append((index, start, data))
-    if not parts or (len(parts) == 1 and len(parts[0][2]) != PAGE):
+    if not parts:
         raise ValueError(attempts[-1]["error"])
     try:
         data, detail = _repair(parts, digest)
