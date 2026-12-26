@@ -701,10 +701,10 @@ def _exec_logical(t: DBConn, s: str, out: str, cols: str, kw) -> Optional[Dict]:
                                 "rejected_reasons": reasons,
                                 "stream_warnings": report.get("stream_warnings", []),
                                 "recovery_started": False}
-                    sql = "\\n".join(report["sql"])
+                    sql = "\n".join(report["sql"])
                     p = os.path.join(out, "undo.sql")
                     with open(p, "w", encoding="utf-8") as fh:
-                        fh.write(sql + ("\\n" if sql else ""))
+                        fh.write(sql + ("\n" if sql else ""))
                     dml_rows = sum(1 for line in report["sql"]
                                    if line.startswith(("INSERT INTO", "UPDATE ", "DELETE FROM")))
                     return {"path": p, "rows": dml_rows,
