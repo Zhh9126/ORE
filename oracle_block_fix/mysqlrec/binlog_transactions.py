@@ -40,6 +40,8 @@ def group_transactions(events: Iterable[Any]) -> Dict[str, Any]:
     rejected: List[BinlogTransaction] = []
     current: Optional[BinlogTransaction] = None
     sequence = 0
+    blocked_until_boundary = False
+    stream_warnings: List[str] = []
 
     def reject(reason: str) -> None:
         nonlocal current
@@ -62,10 +64,14 @@ def group_transactions(events: Iterable[Any]) -> Dict[str, Any]:
             if current is not None:
                 reject("event decode failure at position %s: %s" %
                        (getattr(ev, "start_pos", "?"), ev.decode_error))
+            blocked_until_boundary = True
+            stream_warnings.append("decode error at position %s; rows ignored until next transaction boundary"
+                                   % getattr(ev, "start_pos", "?"))
             continue
         if code in (GTID_LOG_EVENT, ANONYMOUS_GTID_LOG_EVENT):
             gtid = getattr(ev, "gtid", None)
             begin(_gtid_token(ev), gtid)
+            blocked_until_boundary = False
             continue
         if code == QUERY_EVENT:
             stmt = (getattr(ev, "statement", "") or "").strip().rstrip(";").upper()
@@ -74,9 +80,11 @@ def group_transactions(events: Iterable[Any]) -> Dict[str, Any]:
                     begin("begin:%s" % getattr(ev, "start_pos", "unknown"))
                 else:
                     current.events.append(ev)
+                blocked_until_boundary = False
                 continue
             if stmt in ("ROLLBACK", "ROLLBACK WORK"):
                 reject("transaction explicitly rolled back")
+                blocked_until_boundary = False
                 continue
             if stmt in ("COMMIT", "COMMIT WORK"):
                 if current is not None:
@@ -84,8 +92,12 @@ def group_transactions(events: Iterable[Any]) -> Dict[str, Any]:
                     current.commit_pos = getattr(ev, "end_pos", None)
                     committed.append(current)
                     current = None
+                blocked_until_boundary = False
                 continue
         if code == XID_EVENT:
+            if blocked_until_boundary:
+                blocked_until_boundary = False
+                continue
             if current is None:
                 begin("xid:%s" % getattr(ev, "xid", "unknown"))
             current.xid = getattr(ev, "xid", None)
@@ -96,6 +108,8 @@ def group_transactions(events: Iterable[Any]) -> Dict[str, Any]:
             current = None
             continue
         if getattr(ev, "is_row_event", lambda: False)():
+            if blocked_until_boundary:
+                continue
             if current is None:
                 begin("implicit:%s" % getattr(ev, "start_pos", "unknown"))
             current.events.append(ev)
@@ -107,6 +121,7 @@ def group_transactions(events: Iterable[Any]) -> Dict[str, Any]:
     return {
         "committed": committed,
         "rejected": rejected,
+        "stream_warnings": stream_warnings,
         "summary": {
             "committed_transactions": len(committed),
             "rejected_transactions": len(rejected),
