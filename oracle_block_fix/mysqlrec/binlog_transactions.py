@@ -12,7 +12,7 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 from mysqlrec.binlog import (
     ANONYMOUS_GTID_LOG_EVENT, GTID_LOG_EVENT, QUERY_EVENT, XID_EVENT,
 )
-from mysqlrec.flashback import undo_sql
+from mysqlrec.flashback import resolve_names, undo_sql
 
 
 @dataclass
@@ -147,6 +147,47 @@ def build_committed_undo(events: Iterable[Any], *, table: str = "",
     executable: List[Dict[str, Any]] = []
     rejected = list(grouped["rejected"])
     for tx in reversed(grouped["committed"]):
+        # Refuse MINIMAL/partial images: absent columns are None in decoded
+        # arrays and must never be mistaken for genuine SQL NULL values.
+        image_error = ""
+        for ev in tx.events:
+            if not getattr(ev, "is_row_event", lambda: False)():
+                continue
+            rows = getattr(ev, "rows", []) or []
+            ncol = len(getattr(ev, "column_types", []) or [])
+            if not ncol:
+                ncol = max((len(before or after or []) for before, after in rows), default=0)
+            names = resolve_names(ev, ncol, cols)
+            if not ncol or len(names) != ncol:
+                image_error = "column identity is incomplete; provide FULL row metadata or exact COLS"
+                break
+            presence = getattr(ev, "row_presence", []) or []
+            if presence and len(presence) != len(rows):
+                image_error = "row-image presence metadata does not match decoded rows"
+                break
+            for idx, (before, after) in enumerate(rows):
+                if presence:
+                    before_bits, after_bits = presence[idx]
+                    if ev.kind in ("delete", "update") and (len(before_bits) != ncol or not all(before_bits)):
+                        image_error = "partial before image at position %s" % getattr(ev, "start_pos", "?")
+                        break
+                    if ev.kind in ("insert", "update") and (len(after_bits) != ncol or not all(after_bits)):
+                        image_error = "partial after image at position %s" % getattr(ev, "start_pos", "?")
+                        break
+                else:
+                    if ev.kind in ("delete", "update") and len(before or []) != ncol:
+                        image_error = "before image width mismatch at position %s" % getattr(ev, "start_pos", "?")
+                        break
+                    if ev.kind in ("insert", "update") and len(after or []) != ncol:
+                        image_error = "after image width mismatch at position %s" % getattr(ev, "start_pos", "?")
+                        break
+            if image_error:
+                break
+        if image_error:
+            tx.state = "rejected"
+            tx.reason = image_error
+            rejected.append(tx)
+            continue
         body = undo_sql(tx.events, cols=cols, table=table, schema=schema,
                         header=False)
         body = [line for line in body if line.strip()]
