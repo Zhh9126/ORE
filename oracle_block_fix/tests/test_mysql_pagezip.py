@@ -149,6 +149,18 @@ class ClusteredTest(unittest.TestCase):
             with self.subTest(kwargs=kwargs), self.assertRaises(InnoDBError):
                 self.read(self.frame(**kwargs))
 
+    def test_rejects_sparse_directory_owned_slot_count_mismatch(self):
+        from mysqlrec.innodb import InnoDBError
+        raw = self.frame(page_dir_slots=3)
+        with self.assertRaisesRegex(InnoDBError, "sparse directory slot count"):
+            self.read(raw)
+
+    def test_rejects_free_list_head_that_disagrees_with_dense_directory(self):
+        from mysqlrec.innodb import InnoDBError
+        raw = self.frame(records=1, free_head=149, slots=(149, 125))
+        with self.assertRaisesRegex(InnoDBError, "free-list head"):
+            self.read(raw)
+
     def test_changed_trailer(self):
         raw = self.frame()
         changed = bytearray(raw)
