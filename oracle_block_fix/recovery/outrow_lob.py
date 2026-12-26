@@ -869,12 +869,15 @@ class LobResolver:
                                           gap="unmapped_index_range"))
                         output.extend(bytes(hole))
                     if not isinstance(child, dict):
-                        # The final sequential child has a known span when
-                        # its enclosing index range ends at a known offset.
-                        trailing_span = None
-                        if index == len(children)-1 and end is not None and end > len(output):
-                            trailing_span = end-len(output)
-                        visit(child, trailing_span)
+                        # The next positioned sibling can bound a sequential
+                        # child even when its own extent or length is damaged.
+                        successor = children[index+1] if index+1 < len(children) else None
+                        boundary = (successor.get("offset") if isinstance(successor, dict)
+                                    else end if index+1 == len(children) else None)
+                        if boundary is not None and len(output) < boundary <= (end or size):
+                            visit(child, boundary-len(output))
+                        else:
+                            visit(child)
                         continue
                     # A bounded edge can describe an unavailable subtree.
                     target = child.get("node")
@@ -924,17 +927,26 @@ class LobResolver:
                         if "sha256" in child:
                             if not valid_digest(child["sha256"]):
                                 raise ValueError("invalid subtree digest")
-                            has_gap = any("gap" in p for p in trace[first_piece:])
-                            if has_gap or hashlib.sha256(output[begin:]).hexdigest() != child["sha256"]:
-                                match = mine(span, child["sha256"])
+                            child_gaps = [p for p in trace[first_piece:] if "gap" in p]
+                            edge_matches = (all(p["gap"] == "unmapped_index_range" for p in child_gaps)
+                                            and hashlib.sha256(output[begin:]).hexdigest() == child["sha256"])
+                            if not edge_matches or child_gaps:
+                                alias = find_alias(child["sha256"], span, target)
+                                match = ((alias[1], dict(alias[2], catalog_alias=alias[0]))
+                                         if alias else mine(span, child["sha256"]))
                                 if match is None:
-                                    if has_gap:
-                                        continue  # never hash placeholders
+                                    if child_gaps:
+                                        if not edge_matches:
+                                            for part in child_gaps:
+                                                if part["gap"] == "unmapped_index_range":
+                                                    part["zero_conflicts_with_edge"] = True
+                                        continue
                                     raise ValueError("subtree digest mismatch")
                                 output[begin:] = match[0]
                                 trace[first_piece:] = [dict(
                                     node=target, parent=key, offset=begin, length=span,
-                                    mined_subtree=True, **match[1])]
+                                    **({"catalog_subtree": True} if alias else {"mined_subtree": True}),
+                                    **match[1])]
                 # Only explicitly positioned children establish a sparse
                 # range. Sequential short lists remain ambiguous.
                 if positioned and end is not None and len(output) < end:
@@ -965,10 +977,14 @@ class LobResolver:
             expected = item["block_sha256"]
             if not valid_digest(expected):
                 raise ValueError("invalid mapped block digest")
-            io = self.peers.get(addr >> 22, self).io
+            physical_file = item.get("physical_file", addr >> 22)
+            if ("physical_file" in item and
+                    (not repair or type(physical_file) is not int or physical_file not in self.peers)):
+                raise ValueError("unknown mapped physical file")
+            io = self.peers.get(physical_file, self).io
             logical_block = addr & 0x3fffff
             physical_block = item.get("physical_block", logical_block)
-            if ("physical_block" in item and
+            if (("physical_block" in item or "physical_file" in item) and
                     (not repair or type(physical_block) is not int
                      or not 2 <= physical_block < io.num_blocks())):
                 raise ValueError("invalid mapped physical block")
@@ -1002,6 +1018,8 @@ class LobResolver:
                 source["repaired_header_fields"] = changed
             if physical_block != logical_block:
                 source["physical_block"] = physical_block
+            if "physical_file" in item:
+                source["physical_file"] = physical_file
             return data[128+start:128+start+length], source
 
         def decode(node, blocks, limit):
@@ -1028,7 +1046,7 @@ class LobResolver:
 
             # Physical validity does not imply the right version. Retry a
             # bounded number of combinations against the logical digest.
-            from itertools import product, islice
+            from itertools import combinations, islice, product
             options = []
             for item in blocks:
                 copies = item.get("copies", [])
@@ -1063,7 +1081,20 @@ class LobResolver:
                             if rank < count:
                                 yield (0,)*i+(rank,)+(0,)*(len(options)-i-1)
                 for indexes in islice((item for item in alternatives() if item not in tried), 16):
+                    tried.add(indexes)
                     yield [extent[i] for extent, i in zip(options, indexes)]
+                # Some copies have independent damage in two earlier extents.
+                # Try pairs in logical order with first available alternates.
+                retryable = [i for i, count in enumerate(counts) if count > 1]
+                trials = 0
+                for first, second in combinations(retryable, 2):
+                    indexes = tuple(int(i in (first, second)) for i in range(len(options)))
+                    if indexes in tried:
+                        continue
+                    yield [extent[i] for extent, i in zip(options, indexes)]
+                    trials += 1
+                    if trials == 16:
+                        break
 
             for selection in selections():
                 if mode != "concat":
@@ -1159,13 +1190,22 @@ class LobResolver:
             trace.append(dict(node=root, offset=0, length=size, mined_subtree=True, **match[1]))
         else:
             visit(root)
-        if len(output) == size and any("gap" in part for part in trace):
+        gaps = [p for p in trace if "gap" in p]
+        if (len(output) == size and gaps
+                and all(p["gap"] == "unmapped_index_range" and not p.get("zero_conflicts_with_edge")
+                        for p in gaps)
+                and hashlib.sha256(output).hexdigest() == spec["sha256"]):
+            for part in gaps:
+                part.pop("gap")
+                part.update(zero=True, verified_by="whole_lob_sha256")
+            gaps = []
+        if len(output) == size and gaps:
             emitted = {part["node"] for part in trace if "gap" not in part}
             chunks = {key: data.hex() for key, (data, _) in cache.items()
                       if key in emitted and data is not None}
             recovered = sum(p["length"] for p in trace if "gap" not in p)
             for part in trace:
-                if part.get("mined_subtree"):
+                if part.get("mined_subtree") or part.get("catalog_subtree"):
                     start = part["offset"]
                     part["hex"] = output[start:start+part["length"]].hex()
             return dict(status="partial" if recovered else "unresolved", ordered=True,
