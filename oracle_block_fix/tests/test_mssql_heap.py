@@ -113,14 +113,37 @@ class HeapTest(unittest.TestCase):
         import hashlib
         good = fixture()
         digest = hashlib.sha256(good).hexdigest()
-        for mode in ("unaligned", "rotate", "swap", "runs", "bit_vote", "missing", "sectors", "vote", "slices", "carve", "gap", "wrong", "identity"):
+        layouts = ("byte_lanes", "word_swap", "stripe_merge", "reverse_sectors", "zero_sector", "torn_join")
+        for mode in (*layouts, "unaligned", "rotate", "swap", "runs", "bit_vote", "missing", "sectors", "vote", "slices", "carve", "gap", "wrong", "identity"):
             with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
                 src, mirror, extra, manifest = [root/n for n in ("a","b","c","hashes")]
                 manifest.write_text(json.dumps(dict(file_id=3,pages={"1":digest})))
                 export = root/"verified"
                 args = ["--hashes",str(manifest),"--export-pages",str(export)]
-                if mode == "identity":
+                if mode in layouts:
+                    original = bytearray(good)
+                    for i in range(1,15):
+                        if i != 8:
+                            original[i*512] = i
+                    manifest.write_text(json.dumps(dict(file_id=3,pages={
+                        "1":hashlib.sha256(original).hexdigest()})))
+                    sectors = [original[i:i+512] for i in range(0,PAGE,512)]
+                    words = bytearray(original)
+                    words[::2], words[1::2] = original[1::2], original[::2]
+                    damaged = {
+                        "byte_lanes": original[::2]+original[1::2],
+                        "word_swap": words,
+                        "stripe_merge": b"".join(sectors[::2]+sectors[1::2]),
+                        "reverse_sectors": b"".join(reversed(sectors)),
+                        "zero_sector": original[:4096]+bytes([255])*512+original[4608:],
+                        "torn_join": original[:115]+bytes([255])*21+original[136:],
+                    }[mode]
+                    src.write_bytes(bytes(PAGE)+damaged)
+                    if mode == "torn_join":
+                        mirror.write_bytes(bytes(PAGE)+original[:100]+bytes([254])*15+original[115:])
+                        args += ["--mirror",str(mirror)]
+                elif mode == "identity":
                     bad = bytearray(good)
                     struct.pack_into("<H",bad,36,4)
                     src.write_bytes(bytes(PAGE)+bad)
@@ -169,10 +192,11 @@ class HeapTest(unittest.TestCase):
                     self.assertNotIn("rows",page)
                     self.assertTrue(page["incomplete"])
                     continue
-                self.assertEqual(page["page_sha256"],digest)
+                expected = original if mode in layouts else good
+                self.assertEqual(page["page_sha256"],hashlib.sha256(expected).hexdigest())
                 dest = export/"3-1.page"
-                self.assertEqual(dest.read_bytes(),good)
-                if mode in ("runs", "bit_vote", "rotate", "swap", "unaligned"):
+                self.assertEqual(dest.read_bytes(),expected)
+                if mode in (*layouts, "runs", "bit_vote", "rotate", "swap", "unaligned"):
                     self.assertEqual(len(page["rows"]),2)
                     manifest.write_text(json.dumps(dict(file_id=3,pages={"1":"0"*64})))
                     rejected = root/"rejected"
