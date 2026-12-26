@@ -3604,6 +3604,13 @@ def cmd_pgwal(args) -> int:
     start_lsn = parse_lsn(getattr(args, "start_lsn", "") or "") or 0
     end_lsn = parse_lsn(getattr(args, "end_lsn", "") or "") or 0
     xid_f = int(getattr(args, "xid", 0) or 0)
+    if out and fmt in ("sql", "copy"):
+        if (not 0 <= start_lsn < 2**64 or not 0 <= end_lsn < 2**64
+                or (end_lsn and end_lsn < start_lsn)
+                or any(value and parse_lsn(value) is None for value in
+                       (getattr(args, "start_lsn", ""), getattr(args, "end_lsn", "")))):
+            print("Error: invalid WAL LSN range")
+            return C.EXIT_ARG
     from core.audit import record as _ar
     _ar(action="pgwal", source="cli", user=_cli_user(), target=path,
         ok=True, detail={"records": stats.get("records"),
@@ -3614,6 +3621,19 @@ def cmd_pgwal(args) -> int:
                          "warnings": len(r.warnings)})
     pgdata = getattr(args, "pgdata", "") or ""
     dbspec = getattr(args, "db", "") or ""
+
+    def committed_redo(tables):
+        ops, report = collect_committed_ops(
+            r.records, tables, kes=r.kes, start_lsn=start_lsn,
+            end_lsn=end_lsn, xid=xid_f)
+        print("redo ops    : %d (committed XIDs only)" % len(ops))
+        print("transaction outcomes: committed=%d aborted=%d prepared=%d excluded_records=%d"
+              % (len(report["committed_xids"]), len(report["aborted_xids"]),
+                 len(report["prepared_xids"]), report["excluded_record_count"]))
+        if report["conflicting_xids"] or report["malformed_xact_lsns"]:
+            print("WARNING: excluded conflicting XIDs=%d; malformed XACT records=%d"
+                  % (len(report["conflicting_xids"]), len(report["malformed_xact_lsns"])))
+        return ops
 
     # ---- catalog mode: resolve tables + columns from the data dictionary
     tables = {}
@@ -3638,15 +3658,13 @@ def cmd_pgwal(args) -> int:
         print("catalog mode : %d table(s)%s" % (
             len(tables), " (filtered: %s)" % table if table else ""))
         if out:
-            ops, tx_report = collect_committed_ops(
-                r.records, tables, kes=getattr(r, "kes", False),
-                start_lsn=start_lsn, end_lsn=end_lsn, xid=xid_f)
-            print("redo ops    : %d (committed XIDs only)" % len(ops))
-            print("transaction outcomes: committed=%d aborted=%d prepared=%d excluded_records=%d"
-                  % (len(tx_report["committed_xids"]), len(tx_report["aborted_xids"]),
-                     len(tx_report["prepared_xids"]), tx_report["excluded_record_count"]))
+            ops = committed_redo(tables) if fmt in ("sql", "copy") else []
             if fmt == "sql":
-                n = write_sql_redo(out, ops, dbname=dbname, tables=tables)
+                try:
+                    n = write_sql_redo(out, ops, dbname=dbname, tables=tables, exclusive=True)
+                except OSError as exc:
+                    print("Error: cannot create WAL SQL output: %s" % exc)
+                    return C.EXIT_IO
                 print("redo stmts  : %d -> %s" % (n, out))
             elif fmt == "copy":
                 d = write_copy_bundle(out, ops, tables, dbname=dbname)
@@ -3685,14 +3703,12 @@ def cmd_pgwal(args) -> int:
         for ev in cat.events[:8]:
             print("  [%s]" % ev)
         if fmt == "sql":
-            ops, tx_report = collect_committed_ops(
-                r.records, tables, kes=getattr(r, "kes", False),
-                start_lsn=start_lsn, end_lsn=end_lsn, xid=xid_f)
-            print("redo ops    : %d (committed XIDs only)" % len(ops))
-            print("transaction outcomes: committed=%d aborted=%d prepared=%d excluded_records=%d"
-                  % (len(tx_report["committed_xids"]), len(tx_report["aborted_xids"]),
-                     len(tx_report["prepared_xids"]), tx_report["excluded_record_count"]))
-            n = write_sql_redo(out, ops, tables=tables)
+            ops = committed_redo(tables)
+            try:
+                n = write_sql_redo(out, ops, tables=tables, exclusive=True)
+            except OSError as exc:
+                print("Error: cannot create WAL SQL output: %s" % exc)
+                return C.EXIT_IO
             print("redo stmts  : %d -> %s" % (n, out))
         else:
             print("Error: auto-catalog mode supports --format sql "
