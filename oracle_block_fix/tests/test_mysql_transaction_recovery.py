@@ -111,6 +111,18 @@ class MySQLTransactionRecoveryTests(unittest.TestCase):
         self.assertNotIn("INSERT IGNORE", sql)
         self.assertTrue(result["isolated_target_required"])
 
+    def test_minimal_row_image_is_quarantined_even_when_values_array_is_wide(self):
+        event = Event(0x20, kind="delete", rows=[([7, None], None)], pos=20,
+                      columns=("id", "name"))
+        event.column_types = [3, 15]
+        event.row_presence = [([True, False], [])]
+        events = [Event(GTID_LOG_EVENT, pos=4), event,
+                  Event(XID_EVENT, xid=11, pos=40)]
+        result = build_committed_undo(events, table="t", schema="db")
+        self.assertEqual(result["summary"]["executable_transactions"], 0)
+        self.assertIn("partial before image",
+                      result["rejected_transactions"][0]["reason"])
+
     def test_missing_column_identity_quarantines_transaction(self):
         events = [
             Event(GTID_LOG_EVENT, pos=4),
