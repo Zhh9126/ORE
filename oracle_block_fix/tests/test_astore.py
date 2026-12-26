@@ -25,6 +25,44 @@ def page(*items):
 
 
 class AstoreCLI(unittest.TestCase):
+    def test_variable_arrays(self):
+        for kind, oid, parts, expected in (
+            ("text",25,["恢复".encode("gbk"),b"NULL"],'{"恢复",NULL,"NULL"}'),
+            ("varchar",1043,[b'a,b',b'c"d'],r'{"a,b",NULL,"c\"d"}'),
+            ("bytea",17,[bytes([0,255]),b""],r'{"\\x00ff",NULL,"\\x"}'),
+            ("numeric",1700,[struct.pack("<HhHH",0x4002,0,123,4500),
+                             struct.pack("<H",0xc000)],"{-123.45,NULL,NaN}"),
+            ("inet",869,[bytes.fromhex("0218c0a80101"),bytes([3,128])+bytes(15)+b"\x01"],
+             "{192.168.1.1/24,NULL,::1}"),
+            ("cidr",650,[bytes.fromhex("0218c0a80100"),bytes([3,64])+bytes(16)],
+             "{192.168.1.0/24,NULL,::/64}"),
+            ("bit",1560,[struct.pack("<iB",3,160),struct.pack("<iB",3,64)],"{101,NULL,010}"),
+            ("varbit",1562,[bytes(4),struct.pack("<iB",2,64)],'{"",NULL,01}'),
+        ):
+            with self.subTest(kind=kind):
+                payload = struct.pack("<iiIiiB7x",1,32,oid,3,1,5)
+                for part in parts:
+                    payload += struct.pack("<I",(4+len(part))<<2)+part+bytes(-len(part)%4)
+                body = bytes([1,2*len(payload)+3])+payload
+                body += bytes(-len(body)%4)+struct.pack("<i",73)
+                image = page((4096,1,row(body,2,3)))
+                args = ["--cols",f"ok:bool,v:{kind}[],tail:int4"]
+                item, = self.run_scan(image,*args,"--encoding","gbk")
+                self.assertEqual(item["values"],["t",expected,73])
+                if kind == "text":
+                    item, = self.run_scan(image,*args,"--partial-columns",partial=True)
+                    self.assertEqual(item["partial_values"],{"ok":"t","tail":73})
+
+    def test_redirect_scan(self):
+        live = (4096,1,row(struct.pack("<i",73)))
+        data = page((3,2,b""),live,(2,2,b""))
+        item, = self.run_scan(data,"--cols","a:int4")
+        self.assertEqual(item["redirect_slots"],[1,3])
+        for target in (1,7):
+            with self.subTest(target=target):
+                item, = self.run_scan(page((target,2,b""),live),"--cols","a:int4",partial=True)
+                self.assertEqual(item["values"],[73])
+
     def test_inline_arrays(self):
         uid = "00010203-0405-0607-0809-0a0b0c0d0e0f"
         for kind, oid, raw, expected in (
