@@ -165,6 +165,46 @@ class AstoreCLI(unittest.TestCase):
                         self.assertEqual(item["page_repair"]["method"], method)
                         self.assertEqual(item["page_sha256"], digest)
 
+    def test_verified_slot_and_tuple_repairs_cli(self):
+        import hashlib
+
+        rows = [row(struct.pack("<i", value)) for value in (42, 73)]
+        original = page((4096, 1, rows[0]), (5000, 1, rows[1]), (2, 2, b""))
+        slot_word, = struct.unpack_from("<I", original, 44)
+        cases = (
+            ("directory_bounds", 12, bytes(4)),
+            ("slot_length", 44, struct.pack("<I", slot_word & 0x1ffff)),
+            ("slot_state", 44, struct.pack("<I", slot_word & ~(3<<15))),
+            ("redirect_target", 48, struct.pack("<I", (2<<15)|19999)),
+            ("tuple_header_size", 5022, b"\x00"),
+        )
+        for method, offset, replacement in cases:
+            with self.subTest(method=method), tempfile.TemporaryDirectory() as tmp:
+                src, manifest = (Path(tmp)/name for name in ("901", "hashes.json"))
+                damaged = original[:offset] + replacement + original[offset+len(replacement):]
+                src.write_bytes(damaged)
+                cmd = ["ogrecover", str(src), "--cols", "id:int4", "--page-hashes", str(manifest)]
+                if method == "redirect_target":
+                    cmd.extend(["--page", "0", "--slot", "3"])
+                for verified in (True, False):
+                    digest = hashlib.sha256(original).hexdigest() if verified else "0"*64
+                    manifest.write_text(json.dumps({"0":digest}))
+                    out, err = io.StringIO(), io.StringIO()
+                    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                        code = CliRunner(cmd).run()
+                    self.assertEqual(src.read_bytes(), damaged)
+                    self.assertEqual(code, int(not verified), (out.getvalue(), err.getvalue()))
+                    if not verified:
+                        self.assertFalse(out.getvalue())
+                        continue
+                    self.assertFalse(err.getvalue())
+                    restored = [json.loads(line) for line in out.getvalue().splitlines()]
+                    values, expected_rows = ([[73]], rows[1:]) if method == "redirect_target" else ([[42], [73]], rows)
+                    self.assertEqual([r["values"] for r in restored], values)
+                    self.assertEqual([r["raw_hex"] for r in restored], [r.hex() for r in expected_rows])
+                    self.assertEqual({r["page_sha256"] for r in restored}, {digest})
+                    self.assertEqual({r["page_repair"]["method"] for r in restored}, {method})
+
     def test_inline(self):
         raw = row(struct.pack("<i", -17) + b"\x07hi\x05\xff", 2, 3)
         data = page((4096, 1, raw))
