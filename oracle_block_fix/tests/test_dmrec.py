@@ -597,6 +597,78 @@ class DmOfflineCliTest(unittest.TestCase):
                 for i, data in enumerate([primary]+donors):
                     self.assertEqual((root/str(i)).read_bytes(),data)
 
+    def test_extended_page_maps_cli(self):
+        import hashlib
+        import json
+        import tempfile
+        from pathlib import Path
+
+        row = _mk_row((123, "中文", 8.5, "ok"))
+        good = _mk_page([row], 0)
+        block = 128
+        lanes = [b"".join(good[i:i+block] for i in range(lane*block, PS, 2*block))
+                 for lane in (0, 1)]
+        cut, end = 65, 130
+        mask = bytes([0xA3])*(end-cut)
+        parity = bytes(a^b for a,b in zip(good[cut:end], mask))
+        base = good[:cut] + bytes(end-cut) + good[end:]
+        cases = {
+            "recipe_fallback": (b"", [b"\xff"*150+good[:150], good[150:]], [
+                dict(mode="concat", parts=[[1,0,150],[2,0,PS-150]]),
+                dict(mode="concat", parts=[[1,150,150],[2,0,PS-150]])], "concat"),
+            "stripe_width": (b"", lanes,
+                dict(mode="stripe", stripe_bytes=block, parts=[[1,0,PS//2],[2,0,PS//2]]), "stripe"),
+            "xor_patch": (base, [mask,parity],
+                dict(mode="xor_patch", parts=[[1,0,end-cut,cut],[2,0,end-cut,cut]]), "xor_patch"),
+            "sparse_overlap": (b"", [good[:120],good[100:150]+good[-16:]],
+                dict(mode="sparse_overlap", parts=[[1,0,120,0],[2,0,50,100],[2,50,16,PS-16]]),
+                "sparse_overlap"),
+            "missing_mirror": (b"", [None,good], None, "mirror"),
+        }
+        for name, (primary, donors, recipe, method) in cases.items():
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                hashes, mapping = root/"hashes", root/"map"
+                args = ["dmrecover", str(root/"0"),
+                        "COLS=id:int4,name:varchar,salary:float8,note:varchar",
+                        "LAYOUT=dmdul","CHARSET=utf-8","--salvage","--page-size",str(PS),
+                        "--strict","--raw-rows","--page-hashes",str(hashes)]
+                for i, data in enumerate([primary]+donors):
+                    if data is not None:
+                        (root/str(i)).write_bytes(data)
+                    if i:
+                        args.extend(["--mirror",str(root/str(i))])
+                if recipe:
+                    mapping.write_text(json.dumps({"0":recipe}))
+                    args.extend(["--page-map",str(mapping)])
+                hashes.write_text(json.dumps([hashlib.sha256(good).hexdigest()]))
+                rc, output = self._run(args)
+                self.assertEqual(rc,0,output)
+                report = json.loads(output)
+                check, = report["page_checks"]
+                self.assertEqual(check["method"], method)
+                if name == "recipe_fallback":
+                    self.assertEqual(check["recipe_index"], 1)
+                if name == "missing_mirror":
+                    self.assertEqual(check["inputs"], [2])
+                    self.assertEqual(check["unavailable_mirrors"], [1])
+                item, = report["rows"]
+                self.assertEqual((item["raw_hex"],item["values"]),
+                                 (row.hex(), [123,"中文",8.5,"ok"]))
+                if name == "sparse_overlap":
+                    (root/"2").write_bytes(bytes([donors[1][0]^1])+donors[1][1:])
+                    rc, output = self._run(args)
+                    self.assertNotEqual(rc, 0, output)
+                    self.assertEqual(json.loads(output)["rows"], [])
+                    (root/"2").write_bytes(donors[1])
+                hashes.write_text(json.dumps(["0"*64]))
+                rc, output = self._run(args)
+                self.assertEqual(rc,1)
+                self.assertEqual(json.loads(output)["rows"],[])
+                for i, data in enumerate([primary]+donors):
+                    if data is not None:
+                        self.assertEqual((root/str(i)).read_bytes(),data)
+
     def test_verified_additional_sources_cli(self):
         import hashlib
         import json
