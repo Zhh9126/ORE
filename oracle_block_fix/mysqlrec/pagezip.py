@@ -406,8 +406,10 @@ def reconstruct_secondary_leaf_page(raw: bytes, frame: dict, *, index_is_cluster
         existing -= gap // stride
         record_stream += bytes(gap)
         gap = 0
-    if (gap > 0 and index_is_clustered and trailing[0]
-            and not any(f.get("max_length", 0) > 255 for f in descriptor["fields"])):
+    if gap > 0 and index_is_clustered and trailing[0]:
+        # _cluster_layout understands the native two-byte variable-length
+        # encoding (14-bit length plus external flag); do not reject long
+        # variable columns before the bounded parser can validate them.
         record_stream, existing = _append_inline(
             record_stream, trailing[:len(trailing)-13*n_dense], physical_offsets,
             descriptor, heap_top)
