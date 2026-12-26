@@ -130,8 +130,12 @@ def group_transactions(events: Iterable[Any]) -> Dict[str, Any]:
         "summary": {
             "committed_transactions": len(committed),
             "rejected_transactions": len(rejected),
-            "committed_row_events": sum(len(t.events) for t in committed),
-            "rejected_row_events": sum(len(t.events) for t in rejected),
+            "committed_row_events": sum(
+                sum(1 for e in t.events if getattr(e, "is_row_event", lambda: False)())
+                for t in committed),
+            "rejected_row_events": sum(
+                sum(1 for e in t.events if getattr(e, "is_row_event", lambda: False)())
+                for t in rejected),
         },
     }
 
