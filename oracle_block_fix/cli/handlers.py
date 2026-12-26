@@ -3383,7 +3383,16 @@ def cmd_pgrecover(args) -> int:
     if not path and tab is not None:
         path = tab.file(pgdata, dboid) or ""
     carve_src = str(getattr(args, "carve", "") or "")
+    explicit_toast = getattr(args, "toast_file", "") or ""
+    explicit_toast_oid = getattr(args, "toast_oid", None)
+    if bool(explicit_toast) != (explicit_toast_oid is not None) or (
+            explicit_toast_oid is not None and not 0 < explicit_toast_oid < 2**32):
+        print("Error: --toast-file requires a matching --toast-oid")
+        return C.EXIT_ARG
     if (not path or not os.path.exists(path)) and carve_src:
+        if explicit_toast:
+            print("Error: --toast-file requires a heap copy as input")
+            return C.EXIT_ARG
         # TRUNCATE/DROP unlink the heap file.  The only surviving rows are
         # residual 8K pages on the device / recovered image / tablespace.
         from pgrec.carve import carve
@@ -3406,8 +3415,12 @@ def cmd_pgrecover(args) -> int:
         else:
             print("Error: heap file not found: %s" % path)
         return C.EXIT_IO
-    tf = toast_file(cat, pgdata, dboid, tab) \
-        if (cat is not None and tab is not None and pgdata) else None
+    tf = explicit_toast or (toast_file(cat, pgdata, dboid, tab)
+                           if cat is not None and tab is not None and pgdata else None)
+    toast_relation = explicit_toast_oid if explicit_toast else (tab.toast_oid if tab else None)
+    if explicit_toast and not os.path.isfile(explicit_toast):
+        print("Error: TOAST heap file not found: %s" % explicit_toast)
+        return C.EXIT_IO
     stream = str(getattr(args, "stream", "") or "")
     if stream:
         # pgder-style real-time export: flat memory, rows land on disk
@@ -3430,7 +3443,8 @@ def cmd_pgrecover(args) -> int:
         try:
             res = stream_export(path, columns, stream, fmt=sfmt,
                                 include_deleted=deleted, toast_path=tf,
-                                table_qname=qname, progress=_prog)
+                                table_qname=qname, progress=_prog,
+                                toast_relation=toast_relation, exclusive=True)
         except KeyboardInterrupt:
             # mid-scan Ctrl+C: whatever rows already reached the file stay
             print("[STOP] interrupted; partial output kept: %s" % stream)
@@ -3440,24 +3454,33 @@ def cmd_pgrecover(args) -> int:
                                  "pgdata": pgdata or None, "stream": stream,
                                  "interrupted": True})
             return C.EXIT_OK
+        except OSError as exc:
+            print("Error: %s" % exc)
+            return C.EXIT_IO
         if res.get("interrupted"):
             print("[STOP] stopped after %d page(s); partial output kept: %s"
                   % (res["pages"], stream))
         print("pages=%(pages)d live=%(live)d deleted=%(dead)d "
               "residual=%(residual)d" % res)
-        print("[OK] streamed %d row(s) -> %s" % (res["written"], stream))
+        print("streamed %d row(s), rejected %d -> %s" %
+              (res["written"], res["rejected"], stream))
+        incomplete = bool(res["rejected"] or "error" in res)
         from core.audit import record as _ar
         _ar(action="pgrecover", source="cli", user=_cli_user(), target=path,
-            ok=True, detail={"db": dboid or None, "table": table or None,
+            ok=not incomplete,
+            detail={"db": dboid or None, "table": table or None,
                              "pgdata": pgdata or None, "stream": stream,
                              "live": res["live"], "dead": res["dead"],
                              "residual": res["residual"],
                              "rows_total": res["written"]})
-        return C.EXIT_OK
+        if "error" in res:
+            print("Error: %s" % res["error"])
+        return C.EXIT_IO if incomplete else C.EXIT_OK
     if os.path.lexists(out):
         print("Refusing to overwrite existing output: %s" % out)
         return C.EXIT_IO
-    res = decode_file(path, columns, include_deleted=deleted, toast_path=tf)
+    res = decode_file(path, columns, include_deleted=deleted, toast_path=tf,
+                      toast_relation=toast_relation)
     print("pages=%(pages)d live=%(live)d deleted=%(dead)d residual=%(residual)d"
           % res)
     import json
