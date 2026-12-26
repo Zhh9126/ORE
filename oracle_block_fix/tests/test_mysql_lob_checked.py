@@ -275,6 +275,61 @@ class CheckedLobReaderTests(unittest.TestCase):
             self.assertNotIn("hex",claim)
         self.assertEqual(last["hex"],b"end".hex())
 
+    def test_trusted_manifest_requires_lowercase_sha256(self):
+        for digest in ("0"*63, "G"*64, 7):
+            with self.subTest(digest=digest), self.assertRaisesRegex(
+                    LobError, "lowercase SHA-256"):
+                read_lob_checked(Scanner({}), reference(5, 1), 4096,
+                                 zip_space=9, trusted={5: {"sha256": digest}})
+
+    def test_trusted_manifest_rejects_boolean_or_invalid_page_keys(self):
+        for page in (True, 0, -1, 0xFFFFFFFF):
+            with self.subTest(page=page), self.assertRaisesRegex(
+                    LobError, "invalid page number"):
+                read_lob_checked(Scanner({}), reference(5, 1), 4096,
+                                 zip_space=9, trusted={page: {"sha256": "0"*64}})
+
+    def test_trusted_manifest_bounds_replica_copies(self):
+        digest = "0"*64
+        for copies in ([6, 6], [True], list(range(6, 16)), "6"):
+            with self.subTest(copies=copies), self.assertRaises(LobError):
+                read_lob_checked(Scanner({}), reference(5, 1), 4096,
+                                 zip_space=9, trusted={5: {"sha256": digest, "copies": copies}})
+
+    def test_trusted_manifest_bounds_byte_offsets(self):
+        digest = "0"*64
+        for offsets in ([True], [-1], [4096*3], list(range(9))):
+            with self.subTest(offsets=offsets), self.assertRaisesRegex(
+                    LobError, "byte offset"):
+                read_lob_checked(Scanner({}), reference(5, 1), 4096, max_pages=3,
+                                 zip_space=9, trusted={5: {"sha256": digest, "byte_offsets": offsets}})
+
+    def test_trusted_manifest_validates_span_page_ranges(self):
+        digest = "0"*64
+        for spans in ([[6, 4090, 10]], [[6, -1, 1]], [[True, 0, 1]],
+                      [[6, 0, 0]], [[6, 0, 1]]*65):
+            with self.subTest(spans=spans), self.assertRaises(LobError):
+                read_lob_checked(Scanner({}), reference(5, 1), 4096,
+                                 zip_space=9, trusted={5: {"sha256": digest, "spans": spans}})
+
+    def test_trusted_manifest_requires_two_or_three_xor_donors(self):
+        digest = "0"*64
+        for donors in ([6], [6, 7, 8, 9], [6, 6], [True, 7]):
+            with self.subTest(donors=donors), self.assertRaises(LobError):
+                read_lob_checked(Scanner({}), reference(5, 1), 4096,
+                                 zip_space=9, trusted={5: {"sha256": digest, "xor_pages": donors}})
+
+    def test_trusted_manifest_page_count_is_bounded_by_read_budget(self):
+        manifest = {n: {"sha256": "0"*64} for n in (5, 6, 7)}
+        with self.assertRaisesRegex(LobError, "exceeds page budget"):
+            read_lob_checked(Scanner({}), reference(5, 1), 4096, max_pages=2,
+                             zip_space=9, trusted=manifest)
+
+    def test_trace_sink_must_be_mutable_list(self):
+        with self.assertRaisesRegex(LobError, "trace must be a list"):
+            read_lob_checked(Scanner({}), reference(5, 1), 4096,
+                             zip_space=9, trace=())
+
     def test_alias(self):
         root,page,ref = self.shared()
         struct.pack_into(">HH",page,1012,200,4)
