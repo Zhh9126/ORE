@@ -1815,6 +1815,8 @@ def cmd_myflash(args) -> int:
         print("-- transaction report: %s" % report.get("summary", {}))
         for item in report.get("rejected_transactions", []):
             print("-- QUARANTINED %s: %s" % (item.get("token"), item.get("reason")))
+        for warning in report.get("stream_warnings", []):
+            print("-- STREAM WARNING: %s" % warning)
     from core.audit import record as _ar
     _ar(action="myflash", source="cli", user=_cli_user(), target=args.file,
         ok=True, detail={"table": kw.get("TABLE", "") or None,
