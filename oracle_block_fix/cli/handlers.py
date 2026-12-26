@@ -3481,6 +3481,7 @@ def cmd_pgwal(args) -> int:
     from pgrec.redo import (collect_ops, dump_records_json, parse_lsn,
                             table_map_from_catalog, write_copy_bundle,
                             write_sql_redo)
+    from pgrec.wal_transactions import collect_committed_ops
     path = getattr(args, "file", "")
     if getattr(args, "remote", ""):
         from recovery import remote as R
@@ -3551,11 +3552,13 @@ def cmd_pgwal(args) -> int:
         print("catalog mode : %d table(s)%s" % (
             len(tables), " (filtered: %s)" % table if table else ""))
         if out:
-            ops = collect_ops(r.records, tables, kes=getattr(r, "kes",
-                                                             False),
-                              start_lsn=start_lsn, end_lsn=end_lsn,
-                              xid=xid_f)
-            print("redo ops    : %d" % len(ops))
+            ops, tx_report = collect_committed_ops(
+                r.records, tables, kes=getattr(r, "kes", False),
+                start_lsn=start_lsn, end_lsn=end_lsn, xid=xid_f)
+            print("redo ops    : %d (committed XIDs only)" % len(ops))
+            print("transaction outcomes: committed=%d aborted=%d prepared=%d excluded_records=%d"
+                  % (len(tx_report["committed_xids"]), len(tx_report["aborted_xids"]),
+                     len(tx_report["prepared_xids"]), tx_report["excluded_record_count"]))
             if fmt == "sql":
                 n = write_sql_redo(out, ops, dbname=dbname, tables=tables)
                 print("redo stmts  : %d -> %s" % (n, out))
@@ -3596,11 +3599,13 @@ def cmd_pgwal(args) -> int:
         for ev in cat.events[:8]:
             print("  [%s]" % ev)
         if fmt == "sql":
-            ops = collect_ops(r.records, tables, kes=getattr(r, "kes",
-                                                             False),
-                              start_lsn=start_lsn, end_lsn=end_lsn,
-                              xid=xid_f)
-            print("redo ops    : %d" % len(ops))
+            ops, tx_report = collect_committed_ops(
+                r.records, tables, kes=getattr(r, "kes", False),
+                start_lsn=start_lsn, end_lsn=end_lsn, xid=xid_f)
+            print("redo ops    : %d (committed XIDs only)" % len(ops))
+            print("transaction outcomes: committed=%d aborted=%d prepared=%d excluded_records=%d"
+                  % (len(tx_report["committed_xids"]), len(tx_report["aborted_xids"]),
+                     len(tx_report["prepared_xids"]), tx_report["excluded_record_count"]))
             n = write_sql_redo(out, ops, tables=tables)
             print("redo stmts  : %d -> %s" % (n, out))
         else:
