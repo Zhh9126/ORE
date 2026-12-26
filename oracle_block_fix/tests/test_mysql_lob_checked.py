@@ -330,6 +330,17 @@ class CheckedLobReaderTests(unittest.TestCase):
             read_lob_checked(Scanner({}), reference(5, 1), 4096,
                              zip_space=9, trace=())
 
+    def test_zblob_page_size_rejects_boolean_and_unsupported_geometry(self):
+        for size in (True, False, 0, 3000, 131072):
+            with self.subTest(size=size), self.assertRaisesRegex(LobError, "unsupported page size"):
+                read_lob_checked(Scanner({}), reference(5, 1), size, zip_space=9)
+
+    def test_zblob_tablespace_id_is_uint32(self):
+        for space in (True, -1, 1 << 32, "9"):
+            with self.subTest(space=space), self.assertRaisesRegex(
+                    LobError, "tablespace id"):
+                read_lob_checked(Scanner({}), reference(5, 1), 4096, zip_space=space)
+
     def test_alias(self):
         root,page,ref = self.shared()
         struct.pack_into(">HH",page,1012,200,4)
