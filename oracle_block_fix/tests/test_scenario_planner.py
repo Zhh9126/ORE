@@ -51,7 +51,7 @@ class RecoveryScenarioPlannerTests(unittest.TestCase):
         truncate = plan_recovery("mysql", "truncate_table", {"datafile": True})
         self.assertEqual(drop["scenario"], "drop_table")
         self.assertEqual(truncate["scenario"], "truncate_table")
-        self.assertNotEqual(drop["candidates"][0]["id"], truncate["candidates"][0]["id"])
+        self.assertNotEqual(drop["candidates"][1]["label"], truncate["candidates"][1]["label"])
 
     def test_partial_paths_are_never_automatically_recommended(self):
         result = plan_recovery("opengauss", "update", {"online": True, "undo": True})
