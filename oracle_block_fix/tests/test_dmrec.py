@@ -724,6 +724,96 @@ class DmOfflineCliTest(unittest.TestCase):
                 self.assertEqual(json.loads(output)["rows"], [])
                 self.assertEqual([(root/str(i)).read_bytes() for i in range(len(images))], images)
 
+    def test_recover_incomplete_dm_captures_cli(self):
+        import gzip
+        import hashlib
+        import json
+        import tempfile
+        import zlib
+        from pathlib import Path
+
+        row = _mk_row((123, "中文", 8.5, "ok"))
+        good = _mk_page([row], 1)
+        digest = hashlib.sha256(good).hexdigest()
+        for mode in ("missing_primary", "sparse_digest", "patch", "sparse_choices", "gzip", "zlib"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                primary, mirror, hashes, mapping = [root/n for n in ("primary", "mirror", "hashes", "map")]
+                args = ["dmrecover", str(primary), "COLS=id:int4,name:varchar,salary:float8,note:varchar",
+                        "LAYOUT=dmdul", "CHARSET=utf-8", "--salvage", "--page-size", str(PS),
+                        "--strict", "--raw-rows", "--page-hashes", str(hashes)]
+                sources = {}
+                recipe = None
+                manifest = [digest]
+                if mode == "missing_primary":
+                    sources[mirror] = b"wrap"+good
+                    args += ["--mirror", str(mirror), "--base-offset", "4"]
+                elif mode == "sparse_digest":
+                    sources[primary] = _mk_page([_mk_row((999, "旧行", 0.0, "skip"))], 0)+good
+                    manifest = [None, digest]
+                    args += ["--pages", "1:2"]
+                elif mode == "patch":
+                    cut = PS//2
+                    sources.update({primary: good[:cut], mirror: b"x"*17+good[cut:]})
+                    recipe = dict(mode="patch", parts=[[1, 17, PS-cut, cut]])
+                elif mode == "sparse_choices":
+                    left = bytearray(good[:120])
+                    left[110] ^= 1
+                    sources.update({primary: bytes(left), mirror: good[100:180]+good[-16:]})
+                    recipe = dict(mode="sparse_choices", parts=[
+                        [0, 0, 120, 0], [1, 0, 80, 100], [1, 80, 16, PS-16]])
+                else:
+                    packed = (gzip.compress if mode == "gzip" else zlib.compress)(good)
+                    sources[primary] = b"wrapped"+packed
+                    recipe = dict(mode=mode, parts=[[0, 7, len(packed)]])
+
+                for path, data in sources.items():
+                    path.write_bytes(data)
+                if recipe:
+                    mapping.write_text(json.dumps({"0": recipe}))
+                    args += ["--page-map", str(mapping)]
+                    if mirror in sources:
+                        args += ["--mirror", str(mirror)]
+                hashes.write_text(json.dumps(manifest))
+                code, output = self._run(args)
+                self.assertEqual(code, 0, output[:500])
+                report = json.loads(output)
+                check, = report["page_checks"]
+                self.assertTrue(check["verified"])
+                item, = report["rows"]
+                self.assertEqual(item["values"], [123, "中文", 8.5, "ok"])
+                self.assertEqual(item["raw_hex"], row.hex())
+                if mode == "missing_primary":
+                    self.assertEqual(check["method"], "mirror")
+                    self.assertTrue(report["primary_unavailable"])
+                    self.assertFalse(primary.exists())
+                elif mode == "sparse_digest":
+                    self.assertEqual(item["page"], 1)
+                    code, output = self._run(args[:-2])
+                    self.assertEqual(code, 1, output[:500])
+                    report = json.loads(output)
+                    self.assertEqual(report["page_checks"][0]["method"], "missing_digest")
+                    self.assertEqual([r["values"][0] for r in report["rows"]], [123])
+                else:
+                    self.assertEqual(check["method"], mode)
+                    if mode == "patch":
+                        self.assertEqual(check["base_prefix_bytes"], cut)
+                    elif mode in ("gzip", "zlib"):
+                        recipe["parts"][0][2] -= 1
+                        mapping.write_text(json.dumps({"0": recipe}))
+                        code, output = self._run(args)
+                        self.assertEqual(code, 1, output[:500])
+                        self.assertEqual(json.loads(output)["rows"], [])
+                        recipe["parts"][0][2] += 1
+                        mapping.write_text(json.dumps({"0": recipe}))
+                manifest[-1] = "0"*64
+                hashes.write_text(json.dumps(manifest))
+                code, output = self._run(args)
+                self.assertEqual(code, 1, output[:500])
+                self.assertEqual(json.loads(output)["rows"], [])
+                for path, data in sources.items():
+                    self.assertEqual(path.read_bytes(), data)
+
     def test_mapped_range_validation(self):
         import hashlib, json, tempfile
         from pathlib import Path
