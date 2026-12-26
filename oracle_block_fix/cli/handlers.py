@@ -3504,7 +3504,23 @@ def cmd_pgwal(args) -> int:
                 local = os.path.join(wdir, cand[0]) if cand else local
             path = local
     r = WalReader(path)
-    stats = r.parse()
+    requested_out = getattr(args, "out", "") or ""
+    requested_fmt = getattr(args, "format", "csv")
+    if requested_out and requested_fmt in ("sql", "copy"):
+        try:
+            # Executable redo requires a complete, ordered, identified segment.
+            stats = r.parse_segments([path], verify_records=False,
+                                     verify_filenames=True)
+            if not getattr(r, "kes", False):
+                stats = r.parse_segments([path], verify_records=True,
+                                         verify_filenames=True)
+            else:
+                print("WARNING: Kingbase WAL record CRC verification is not validated; manual validation is required.")
+        except Exception as exc:
+            print("Error: executable WAL redo requires a complete verified segment: %s" % exc)
+            return C.EXIT_IO
+    else:
+        stats = r.parse()
     print("records: %(records)d" % stats)
     for k in ("insert", "delete", "update", "hot_update", "truncate",
               "multi_insert", "xact"):
