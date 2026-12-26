@@ -142,6 +142,19 @@ def cmd_recovery_plan(args) -> int:
     return C.EXIT_OK
 
 
+def cmd_recovery_probe(args) -> int:
+    """Discover local recovery artifacts without connecting or modifying data."""
+    import json
+    from recovery.evidence_probe import probe_evidence
+
+    try:
+        result = probe_evidence(args.engine, args.root)
+    except (OSError, TypeError, ValueError, RuntimeError) as exc:
+        raise C.ArgError("Error: %s" % exc)
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+    return C.EXIT_OK
+
+
 def cmd_recoveries(args) -> int:
     """Detailed recovery ledger - CLI mirror of ``POST /api/recoveries``.
 

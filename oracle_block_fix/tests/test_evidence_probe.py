@@ -87,5 +87,32 @@ class EvidenceProbeTests(unittest.TestCase):
                 probe_evidence("sqlite", root)
 
 
+class EvidenceProbeEntryPointTests(unittest.TestCase):
+    def test_web_probe_endpoint_uses_local_root_and_is_read_only(self):
+        from web.api import ApiHandler
+        with tempfile.TemporaryDirectory() as root:
+            response = ApiHandler().handle("/api/recovery/probe", {
+                "engine": ["mysql"], "root": [root],
+            })
+        self.assertTrue(response["ok"], response)
+        self.assertEqual(response["data"]["format"], "ore-evidence-inventory-v1")
+        self.assertFalse(response["data"]["database_connection_attempted"])
+        self.assertFalse(response["data"]["recovery_started"])
+
+    def test_cli_probe_command_is_registered(self):
+        import contextlib
+        import io
+        import json
+        from cli.commands import CliRunner
+        from core import constants as C
+        with tempfile.TemporaryDirectory() as root:
+            output = io.StringIO()
+            runner = CliRunner(argv=["recovery-probe", "mysql", root])
+            with contextlib.redirect_stdout(output):
+                code = runner.run()
+        self.assertEqual(code, C.EXIT_OK)
+        self.assertEqual(json.loads(output.getvalue())["engine"], "mysql")
+
+
 if __name__ == "__main__":
     unittest.main()

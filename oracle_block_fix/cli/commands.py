@@ -26,6 +26,7 @@ class CliRunner:
         "version": H.cmd_version,
         "capabilities": H.cmd_capabilities,
         "recovery-plan": H.cmd_recovery_plan,
+        "recovery-probe": H.cmd_recovery_probe,
         "mcp": H.cmd_mcp,
         "recoveries": H.cmd_recoveries,
         "info": H.cmd_info,
@@ -230,6 +231,10 @@ class CliRunner:
         rp.add_argument("scenario", help="delete|update|drop_table|truncate_table|drop_database|data_corruption|datafile_loss")
         rp.add_argument("evidence", nargs="*", metavar="KEY=BOOL",
                         help="online/undo/binlog/wal/redo/backup/snapshot/datafile/dictionary/catalog/recyclebin=true|false")
+        ep = sub.add_parser("recovery-probe",
+                             help="discover local database recovery evidence (read-only)")
+        ep.add_argument("engine", help="oracle|mysql|postgresql|dameng|kingbase|opengauss")
+        ep.add_argument("root", help="local evidence directory")
         sp = sub.add_parser("mcp",
                             help="start the MCP server (every capability as one "
                                  "MCP tool; stdio by default)")
