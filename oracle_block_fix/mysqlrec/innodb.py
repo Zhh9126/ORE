@@ -784,7 +784,8 @@ class InnodbScanner:
                 from mysqlrec.lob import _BoundedScanner, LobError
                 trace = []
                 # Per leaf: original + 8 replicas + 16 offset reads + 32 spans + 16 XOR.
-                reader = _BoundedScanner(self, self.page_size, 73, trace, expected)
+                reader = _BoundedScanner(self, self.page_size, 73, trace, expected,
+                                         leaf_identity=(space_id, index_id))
                 try:
                     pg = reader.page(n)
                 except LobError:
