@@ -573,6 +573,12 @@ class CliRunner:
         og.add_argument("--page", type=int, help="only this zero-based block in each file")
         og.add_argument("--slot", type=int, help="only this one-based line pointer")
         og.add_argument("--page-hashes", help="trusted page to SHA-256 JSON map for one segment")
+        og.add_argument("--mirror", action="append", default=[], help="same-snapshot segment copy")
+        og.add_argument("--slice", action="append", nargs=2, default=[], metavar=("OFFSET", "FILE"),
+                        help="captured fragment and its logical byte offset")
+        og.add_argument("--page-image", action="append", default=[],
+                        help="search a raw image for displaced Astore pages")
+        og.add_argument("--export-pages", help="new directory for SHA-256 verified binary pages")
 
         pr = sub.add_parser("pgrecover", help="offline PG heap recovery")
         pr.add_argument("file", nargs="?", default="", help="heap file")
