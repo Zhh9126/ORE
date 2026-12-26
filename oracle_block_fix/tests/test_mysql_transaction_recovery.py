@@ -6,7 +6,7 @@ from mysqlrec.binlog import GTID_LOG_EVENT, XID_EVENT, QUERY_EVENT
 
 class Event:
     def __init__(self, code, *, kind="", rows=(), statement="", xid=None,
-                 pos=0, columns=("id",), table="`db`.`t`", schema="db",
+                 pos=0, timestamp=0, columns=("id",), table="`db`.`t`", schema="db",
                  decode_error=None, integrity_error=None, gtid=None, type_name=""):
         self.type_code = code
         self.kind = kind
@@ -14,6 +14,7 @@ class Event:
         self.statement = statement
         self.xid = xid
         self.start_pos = pos
+        self.timestamp = timestamp
         self.end_pos = pos + 10
         self.columns = list(columns)
         self.table = table
@@ -97,6 +98,21 @@ class MySQLTransactionRecoveryTests(unittest.TestCase):
         self.assertEqual(len(result["rejected"]), 1)
         self.assertIn("CRC mismatch", result["rejected"][0].reason)
 
+    def test_recovery_window_filters_by_commit_time_not_row_time(self):
+        events = [
+            Event(GTID_LOG_EVENT, pos=4, timestamp=80, gtid="old"),
+            Event(0x20, kind="delete", rows=[([1], None)], pos=20, timestamp=90),
+            Event(XID_EVENT, xid=1, pos=40, timestamp=95),
+            Event(GTID_LOG_EVENT, pos=60, timestamp=110, gtid="new"),
+            Event(0x20, kind="delete", rows=[([2], None)], pos=80, timestamp=120),
+            Event(XID_EVENT, xid=2, pos=100, timestamp=130),
+        ]
+        result = build_committed_undo(events, table="t", schema="db",
+                                      since_timestamp=100)
+        self.assertEqual(result["summary"]["executable_transactions"], 1)
+        self.assertEqual(result["executable_transactions"][0]["xid"], 2)
+        self.assertEqual(result["executable_transactions"][0]["commit_timestamp"], 130)
+
     def test_undo_is_strict_and_wrapped_per_transaction(self):
         events = [
             Event(GTID_LOG_EVENT, pos=4, gtid="tx1"),
@@ -134,6 +150,33 @@ class MySQLTransactionRecoveryTests(unittest.TestCase):
         self.assertEqual(result["summary"]["executable_transactions"], 0)
         self.assertEqual(result["summary"]["rejected_transactions"], 1)
 
+
+    def test_recover_any_uses_committed_undo_gate_with_window(self):
+        import tempfile
+        from unittest import mock
+        from recovery.orchestrator import DBConn, _exec_logical
+        event = Event(0x20, kind="delete", rows=[([3], None)], pos=20, timestamp=900)
+        reader = mock.MagicMock()
+        reader.open.return_value = reader
+        reader.events.return_value = iter([event])
+        report = {
+            "sql": ["START TRANSACTION;", "INSERT INTO `db`.`t` VALUES (3);", "COMMIT;"],
+            "executable_transactions": [{"xid": 7}],
+            "rejected_transactions": [], "stream_warnings": [],
+            "summary": {"executable_transactions": 1, "rejected_transactions": 0},
+        }
+        target = DBConn(kind="mysql", user="root", host="db", schema="db", table="t")
+        with tempfile.TemporaryDirectory() as out, \
+             mock.patch("recovery.orchestrator._mysql_client", return_value="mysql"), \
+             mock.patch("recovery.orchestrator._mysql_autobinlogs", return_value=["bin.000001"]), \
+             mock.patch("recovery.orchestrator.time.time", return_value=1000), \
+             mock.patch("mysqlrec.binlog.BinlogReader", return_value=reader), \
+             mock.patch("mysqlrec.binlog_transactions.build_committed_undo", return_value=report) as build:
+            result = _exec_logical(target, "delete", out, "", {"minutes": 5, "table": "t"})
+        self.assertEqual(result["rows"], 1)
+        self.assertTrue(result["isolated_target_required"])
+        self.assertEqual(build.call_args.kwargs["since_timestamp"], 700)
+        self.assertEqual(build.call_args.kwargs["table"], "t")
 
 if __name__ == "__main__":
     unittest.main()
