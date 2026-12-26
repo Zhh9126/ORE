@@ -700,6 +700,27 @@ class LobResolver:
             limited = True
             return None
 
+        def find_alias(digest, span, exclude=None):
+            nonlocal alias_trials, visits, limited
+            for alias in by_hash.get(digest, []):
+                visits += 1
+                if visits > 4096:
+                    raise ValueError("index traversal limit")
+                if alias == exclude or nodes[alias].get("length", span) != span:
+                    continue
+                if alias not in cache:
+                    if not alias_trials:
+                        limited = True
+                        continue
+                    alias_trials -= 1
+                try:
+                    data, detail, _ = load_leaf(alias, nodes[alias], span, recover=False)
+                except (KeyError, TypeError, ValueError):
+                    continue
+                if data is not None and len(data) == span:
+                    return alias, data, detail
+            return None
+
         def load_leaf(key, node, bound, *, recover=True):
             if not valid_digest(node["sha256"]):
                 raise ValueError("invalid chunk digest")
@@ -719,7 +740,7 @@ class LobResolver:
                 if not isinstance(replicas, list) or len(replicas) > 8:
                     raise ValueError("invalid replica list")
                 primary = node.get("blocks")
-                if primary is None and not replicas:
+                if primary is None and not replicas and not (enabled and declared):
                     raise ValueError("no chunk blocks or replicas")
                 failures = []
                 for copy, replica in enumerate([primary, *replicas]):
@@ -750,7 +771,13 @@ class LobResolver:
                 else:
                     if not declared:
                         raise ValueError(failures[0])
-                    match = mine(declared, node["sha256"]) if recover else None
+                    match = None
+                    if recover and enabled:
+                        alias = find_alias(node["sha256"], declared, key)
+                        if alias:
+                            match = alias[1], dict(alias[2], catalog_alias=alias[0])
+                        else:
+                            match = mine(declared, node["sha256"])
                     if match:
                         match[1]["failures"] = failures
                         cache[key] = match
@@ -763,7 +790,7 @@ class LobResolver:
             return payload, detail, declared
 
         def visit(key, bound=None):
-            nonlocal visits, alias_trials, limited
+            nonlocal visits
             visits += 1
             if (not isinstance(key, str) or key in active or visits > 4096
                     or len(active) >= 32 or key not in nodes):
@@ -789,14 +816,16 @@ class LobResolver:
                     if not isinstance(edge, dict):
                         children.append(edge)
                         continue
-                    if type(edge.get("length")) is not int or edge["length"] <= 0:
+                    infer_span = (enabled and "length" not in edge and count == 1
+                                  and "offset" in edge and valid_digest(edge.get("sha256")))
+                    if not infer_span and (type(edge.get("length")) is not int or edge["length"] <= 0):
                         raise ValueError("invalid edge length")
                     if type(edge.get("offset", 0)) is not int or edge.get("offset", 0) < 0:
                         raise ValueError("invalid edge offset")
                     for i in range(count):
                         child = edge.copy()
                         if "offset" in edge:
-                            child["offset"] += (base if relative else 0) + i*edge["length"]
+                            child["offset"] += (base if relative else 0) + i*edge.get("length", 0)
                         children.append(child)
                 # Only absolute, explicitly positioned siblings can be reordered.
                 positioned = all(isinstance(c, dict) and type(c.get("offset")) is int
@@ -822,32 +851,21 @@ class LobResolver:
                     target = child.get("node")
                     span = child.get("length")
                     begin = len(output)
+                    if span is None and positioned:
+                        next_offset = children[index+1]["offset"] if index+1 < len(children) else end
+                        if next_offset is not None and (end is None or next_offset <= end):
+                            span = next_offset - begin
                     if (not isinstance(target, str) or type(span) is not int
-                            or span <= 0 or begin + span > size
+                            or span <= 0 or begin + span > (end if end is not None else size)
                             or type(child.get("offset", begin)) is not int
                             or child.get("offset", begin) != begin):
                         raise ValueError("invalid subtree extent")
                     if target not in nodes and valid_digest(child.get("sha256")):
                         # Duplicate catalog entries can describe different
                         # physical copies of the same authenticated bytes.
-                        for alias in by_hash.get(child["sha256"], []):
-                            visits += 1
-                            if visits > 4096:
-                                raise ValueError("index traversal limit")
-                            if nodes[alias].get("length", span) != span:
-                                continue
-                            if alias not in cache:
-                                if not alias_trials:
-                                    limited = True
-                                    continue
-                                alias_trials -= 1
-                            try:
-                                data, _, _ = load_leaf(alias, nodes[alias], span, recover=False)
-                            except (KeyError, TypeError, ValueError):
-                                continue
-                            if data is not None and len(data) == span:
-                                target = alias
-                                break
+                        alias = find_alias(child["sha256"], span)
+                        if alias:
+                            target = alias[0]
                     if target not in nodes:
                         visits += 1
                         if visits > 4096:
@@ -877,16 +895,17 @@ class LobResolver:
                         if "sha256" in child:
                             if not valid_digest(child["sha256"]):
                                 raise ValueError("invalid subtree digest")
-                            if any("gap" in p for p in trace[first_piece:]):
+                            has_gap = any("gap" in p for p in trace[first_piece:])
+                            if has_gap or hashlib.sha256(output[begin:]).hexdigest() != child["sha256"]:
                                 match = mine(span, child["sha256"])
                                 if match is None:
-                                    continue  # never hash placeholders
+                                    if has_gap:
+                                        continue  # never hash placeholders
+                                    raise ValueError("subtree digest mismatch")
                                 output[begin:] = match[0]
                                 trace[first_piece:] = [dict(
                                     node=target, parent=key, offset=begin, length=span,
                                     mined_subtree=True, **match[1])]
-                            if hashlib.sha256(output[begin:]).hexdigest() != child["sha256"]:
-                                raise ValueError("subtree digest mismatch")
                 # Only explicitly positioned children establish a sparse
                 # range. Sequential short lists remain ambiguous.
                 if positioned and end is not None and len(output) < end:
@@ -1082,7 +1101,15 @@ class LobResolver:
                 raise ValueError("logical chunk digest mismatch")
             return bytes(packed)
 
-        visit(spec["root"])
+        root = spec["root"]
+        if enabled and isinstance(root, str) and root not in nodes:
+            match = mine(size, spec["sha256"])
+            if not match:
+                raise ValueError("missing root and no verified donor")
+            output.extend(match[0])
+            trace.append(dict(node=root, offset=0, length=size, mined_subtree=True, **match[1]))
+        else:
+            visit(root)
         if len(output) == size and any("gap" in part for part in trace):
             emitted = {part["node"] for part in trace if "gap" not in part}
             chunks = {key: data.hex() for key, (data, _) in cache.items()
