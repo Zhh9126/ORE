@@ -613,6 +613,11 @@ class ClusteredTest(unittest.TestCase):
             ("data_payload_length", 6, ((39, b"\x00"*4),)),
             ("data_end_link", 6, ((12, b"\x00"*4),)),
             ("fragment_suffix_extent", 8, ((204, b"\x00"*2),)),
+            ("index_logical_length", 5, ((190, b"\x00"*4),)),
+            ("chain_identity", 6, ((4, b"\x99"*4), (24, b"\x00\x00"), (34, b"\x99"*4))),
+            ("data_next_link", 6, ((12, b"\x00"*4),)),
+            ("data_intermediate_length", 6, ((39, b"\x00"*4),)),
+            ("fragment_slot_header", 8, ((204, b"\x00\x00\xff\xff"),)),
         )
         for method, target, overwrites in scenarios:
             for verified in (False, True):
@@ -622,6 +627,7 @@ class ClusteredTest(unittest.TestCase):
                     struct.pack_into(">I", root, 34, 0)
                     packed = zlib.compress(b"sample")
                     pages = [bytes(1024)]*5 + [root, bytes(1024)]
+                    uses_fragment = target == 8 or method in ("data_next_link", "data_intermediate_length")
                     if target != 5:
                         root[900:900+len(packed)] = bytes(len(packed))
                         struct.pack_into(">I", root, 54, 0)
@@ -629,8 +635,8 @@ class ClusteredTest(unittest.TestCase):
                         data = bytearray(1024)
                         pages[6] = data
                         data[25] = PT_ZLOB_DATA
-                        split = 5 if target == 8 else len(packed)
-                        for offset, value in ((4, 6), (12, 8 if target == 8 else 0xffffffff),
+                        split = 5 if uses_fragment else len(packed)
+                        for offset, value in ((4, 6), (12, 8 if uses_fragment else 0xffffffff),
                                               (39, split)):
                             struct.pack_into(">I", data, offset, value)
                         data[49:49+split] = packed[:split]
@@ -640,7 +646,7 @@ class ClusteredTest(unittest.TestCase):
                     leaf[-35:-15] = struct.pack(">IIIQ", 0, 5, 1, 6)
                     pages.append(leaf)
                     lob_pages = [5] if target == 5 else [5, 6]
-                    if target == 8:
+                    if uses_fragment:
                         struct.pack_into(">H", root, 188, 0)
                         frag = bytearray(1024)
                         frag[25] = PT_ZLOB_FRAG
