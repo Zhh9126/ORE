@@ -6,7 +6,7 @@ from mysqlrec.binlog import GTID_LOG_EVENT, XID_EVENT, QUERY_EVENT
 
 class Event:
     def __init__(self, code, *, kind="", rows=(), statement="", xid=None,
-                 pos=0, columns=("id",), table="`db`.`t`", schema="db",
+                 pos=0, timestamp=0, columns=("id",), table="`db`.`t`", schema="db",
                  decode_error=None, integrity_error=None, gtid=None, type_name=""):
         self.type_code = code
         self.kind = kind
