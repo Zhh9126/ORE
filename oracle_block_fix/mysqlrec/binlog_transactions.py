@@ -22,6 +22,7 @@ class BinlogTransaction:
     xid: Optional[int] = None
     gtid: Optional[str] = None
     commit_pos: Optional[int] = None
+    commit_timestamp: Optional[int] = None
     state: str = "open"
     reason: str = ""
 
@@ -93,6 +94,7 @@ def group_transactions(events: Iterable[Any]) -> Dict[str, Any]:
                 if current is not None:
                     current.state = "committed"
                     current.commit_pos = getattr(ev, "end_pos", None)
+                    current.commit_timestamp = getattr(ev, "timestamp", None)
                     committed.append(current)
                     current = None
                 blocked_until_boundary = False
@@ -106,6 +108,7 @@ def group_transactions(events: Iterable[Any]) -> Dict[str, Any]:
             current.events.append(ev)
             current.state = "committed"
             current.commit_pos = getattr(ev, "end_pos", None)
+            current.commit_timestamp = getattr(ev, "timestamp", None)
             committed.append(current)
             current = None
             continue
@@ -135,6 +138,7 @@ def group_transactions(events: Iterable[Any]) -> Dict[str, Any]:
 
 def build_committed_undo(events: Iterable[Any], *, table: str = "",
                          schema: str = "", cols: Optional[Sequence[str]] = None
+                         since_timestamp: Optional[int] = None
                          ) -> Dict[str, Any]:
     """Build transaction-scoped inverse SQL; never emits partial transactions.
 
@@ -147,6 +151,14 @@ def build_committed_undo(events: Iterable[Any], *, table: str = "",
     executable: List[Dict[str, Any]] = []
     rejected = list(grouped["rejected"])
     for tx in reversed(grouped["committed"]):
+        if since_timestamp is not None:
+            if tx.commit_timestamp is None:
+                tx.state = "rejected"
+                tx.reason = "commit timestamp unavailable; cannot enforce recovery window"
+                rejected.append(tx)
+                continue
+            if int(tx.commit_timestamp) < int(since_timestamp):
+                continue
         # Refuse MINIMAL/partial images: absent columns are None in decoded
         # arrays and must never be mistaken for genuine SQL NULL values.
         image_error = ""
@@ -208,6 +220,7 @@ def build_committed_undo(events: Iterable[Any], *, table: str = "",
         statements.append("COMMIT;")
         executable.append({
             "token": tx.token, "xid": tx.xid, "commit_pos": tx.commit_pos,
+            "commit_timestamp": tx.commit_timestamp,
             "row_event_count": sum(1 for e in tx.events
                                    if getattr(e, "is_row_event", lambda: False)()),
         })
