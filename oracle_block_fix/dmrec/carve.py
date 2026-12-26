@@ -55,43 +55,65 @@ def probe_page_size(data: bytes) -> Optional[int]:
 
 
 def _page_plan(path, count, size, sources):
-    """Map absolute physical source ranges to zero-based DBF pages."""
+    """Map zero-based DBF page numbers to one recipe or an ordered list.
+
+    Each part specifies source index, physical byte offset and length.
+    Recipes that place bytes add a target offset within the page.
+    """
     with open(path, encoding="utf-8") as stream:
         plan = json.load(stream)
     if not isinstance(plan, dict) or not plan:
         raise ValueError("invalid page map")
-    for key, spec in plan.items():
+    for key, value in plan.items():
         if (not key.isascii() or not key.isdecimal() or str(int(key)) != key
-                or int(key) >= count or not isinstance(spec, dict)
-                or set(spec) != {"mode","parts"}):
+                or int(key) >= count):
             raise ValueError("invalid mapped page")
-        mode, parts = spec["mode"], spec["parts"]
-        if (mode not in ("concat","xor","stripe","sparse","patch")
-                or not isinstance(parts, list) or not 1 <= len(parts) <= 256):
-            raise ValueError("invalid page map recipe")
-        placed = mode in ("sparse","patch")
-        end = 0
-        for part in parts:
-            if (not isinstance(part,list) or len(part) != 3+placed
-                    or any(type(n) is not int or n < 0 for n in part)
-                    or part[0] >= sources or part[1]+part[2] >= 2**63
-                    or not 1 <= part[2] <= size):
-                raise ValueError("invalid page map extent")
-            if placed:
-                if part[3] < end:
-                    raise ValueError("unordered or overlapping page map")
-                end = part[3]
-            end += part[2]
-        if mode == "xor":
-            if not 2 <= len(parts) <= 16 or any(p[2] != size for p in parts):
-                raise ValueError("xor requires full page operands")
-        elif placed:
-            if end > size:
-                raise ValueError("page map outside page")
-        elif end != size or (mode == "stripe" and
-                (len(parts) < 2 or any(p[2]%512 or p[2]!=parts[0][2] for p in parts))):
-            raise ValueError("invalid mapped page dimensions")
+        recipes = value if isinstance(value, list) else [value]
+        if not 1 <= len(recipes) <= 8:
+            raise ValueError("invalid mapped recipe count")
+        for spec in recipes:
+            _validate_recipe(spec, size, sources)
+        plan[key] = recipes
     return plan
+
+
+def _validate_recipe(spec, size, sources):
+    if not isinstance(spec, dict) or not {"mode", "parts"} <= spec.keys():
+        raise ValueError("invalid mapped page")
+    mode, parts = spec["mode"], spec["parts"]
+    stripe_bytes = spec.get("stripe_bytes", 512)
+    allowed = {"mode", "parts", "stripe_bytes"} if mode == "stripe" else {"mode", "parts"}
+    if (spec.keys() - allowed
+            or mode not in ("concat", "xor", "stripe", "sparse", "patch", "xor_patch", "sparse_overlap")
+            or not isinstance(parts, list) or not 1 <= len(parts) <= 256):
+        raise ValueError("invalid page map recipe")
+    placed = mode in ("sparse", "patch", "xor_patch", "sparse_overlap")
+    end = 0
+    for part in parts:
+        if (not isinstance(part,list) or len(part) != 3+placed
+                or any(type(n) is not int or n < 0 for n in part)
+                or part[0] >= sources or part[1]+part[2] >= 2**63
+                or not 1 <= part[2] <= size):
+            raise ValueError("invalid page map extent")
+        if placed:
+            if part[3]+part[2] > size:
+                raise ValueError("page map outside page")
+            if mode in ("sparse", "patch") and part[3] < end:
+                raise ValueError("unordered or overlapping page map")
+            end = part[3]
+        end += part[2]
+    if mode == "xor":
+        if not 2 <= len(parts) <= 16 or any(p[2] != size for p in parts):
+            raise ValueError("xor requires full page operands")
+    elif mode == "xor_patch":
+        if not 2 <= len(parts) <= 16 or any(p[2:] != parts[0][2:] for p in parts):
+            raise ValueError("xor patch requires a shared target range")
+    elif mode == "sparse_overlap" and sum(part[2] for part in parts) > 2*size:
+        raise ValueError("overlapping extents exceed page map budget")
+    elif not placed and (end != size or (mode == "stripe" and (
+            type(stripe_bytes) is not int or not 1 <= stripe_bytes <= size or
+            len(parts) < 2 or any(p[2]%stripe_bytes or p[2]!=parts[0][2] for p in parts)))):
+        raise ValueError("invalid mapped page dimensions")
 
 
 def _mapped_page(spec, primary, data, streams, size):
@@ -100,8 +122,13 @@ def _mapped_page(spec, primary, data, streams, size):
     for source, start, length, *_ in parts:
         if source:
             stream = streams[source-1]
-            stream.seek(start)
-            chunk = stream.read(length)
+            if stream is None:
+                return None
+            try:
+                stream.seek(start)
+                chunk = stream.read(length)
+            except OSError:
+                return None
         else:
             chunk = data[start:start+length]
         if len(chunk) != length:
@@ -110,21 +137,33 @@ def _mapped_page(spec, primary, data, streams, size):
     if mode == "concat":
         return b"".join(chunks)
     if mode == "stripe":
-        return b"".join(c[i:i+512] for i in range(0,len(chunks[0]),512) for c in chunks)
-    if mode == "xor":
+        width = spec.get("stripe_bytes", 512)
+        return b"".join(c[i:i+width] for i in range(0, len(chunks[0]), width) for c in chunks)
+    if mode in ("xor", "xor_patch"):
         value = 0
         for chunk in chunks:
             value ^= int.from_bytes(chunk,"little")
-        return value.to_bytes(size,"little")
+        value = value.to_bytes(len(chunks[0]), "little")
+        if mode == "xor":
+            return value
+        start = parts[0][3]
+        return primary[:start] + value + primary[start+len(value):]
     if mode == "patch" and len(primary) != size:
         return None
     page = bytearray(primary if mode == "patch" else size)
+    covered = bytearray(size) if mode == "sparse_overlap" else None
     for part, chunk in zip(parts,chunks):
-        page[part[3]:part[3]+len(chunk)] = chunk
+        start, stop = part[3], part[3]+len(chunk)
+        if covered is not None:
+            if any(seen and old != new for seen, old, new in
+                   zip(covered[start:stop], page[start:stop], chunk)):
+                return None
+            covered[start:stop] = b"\x01"*len(chunk)
+        page[start:stop] = chunk
     return bytes(page)
 
 
-def _verified_page(primary, streams, offset, size, digest, budgets, spec=None, data_source=None):
+def _verified_page(primary, streams, offset, size, digest, budgets, recipes=(), data_source=None):
     """Use the snapshot digest as the only admission test for repairs."""
     import hashlib
     from itertools import product
@@ -137,8 +176,13 @@ def _verified_page(primary, streams, offset, size, digest, budgets, spec=None, d
     copies = {0: primary} if len(primary) == size else {}
     prefixes = {0: primary} if 0 < len(primary) < size else {}
     for i, stream in enumerate(streams, 1):
-        stream.seek(offset)
-        data = stream.read(size)
+        if stream is None:
+            continue
+        try:
+            stream.seek(offset)
+            data = stream.read(size)
+        except OSError:
+            continue
         if matches(data):
             return data, "mirror", [i], {}
         if len(data) == size:
@@ -146,14 +190,18 @@ def _verified_page(primary, streams, offset, size, digest, budgets, spec=None, d
         elif data:
             prefixes[i] = data
 
-    if spec:
-        is_patch = spec["mode"] == "patch"
+    for recipe_index, spec in enumerate(recipes):
+        is_patch = spec["mode"] in ("patch", "xor_patch")
         bases = copies.items() if is_patch else [(0, primary)]
         for base_index, base in bases:
             mapped = _mapped_page(spec, base, data_source, streams, size)
             if mapped is not None and matches(mapped):
                 inputs = {p[0] for p in spec["parts"]}
-                detail = {}
+                detail = {"parts": spec["parts"]}
+                if len(recipes) > 1:
+                    detail["recipe_index"] = recipe_index
+                if "stripe_bytes" in spec:
+                    detail["stripe_bytes"] = spec["stripe_bytes"]
                 if is_patch:
                     inputs.add(base_index)
                     detail["base_copy"] = base_index
@@ -319,7 +367,13 @@ def scan_file(path: str, cols: List[dict],
             if not isinstance(hashes, list) or not hashes or not all(
                     isinstance(h, str) and re.fullmatch("[a-fA-F0-9]{64}", h) for h in hashes):
                 raise ValueError("expected a nonempty JSON array of SHA-256 digests")
-            streams = [stack.enter_context(open(p, "rb")) for p in mirror or ()]
+            streams = []
+            for p in mirror or ():
+                try:
+                    streams.append(stack.enter_context(open(p, "rb")))
+                except OSError:
+                    streams.append(None)
+            unavailable_mirrors = [i for i, stream in enumerate(streams, 1) if stream is None]
         if page_size is not None and (type(page_size) is not int or page_size not in VALID_PAGE_SIZES):
             raise ValueError("unsupported DM page size")
         if not 0 <= base <= len(data):
@@ -363,13 +417,12 @@ def scan_file(path: str, cols: List[dict],
                 image = data[pos:pos+ps]
                 if hashes is not None:
                     digest = hashes[number].lower()
-                    spec = plan.get(str(number))
                     image, method, inputs, details = _verified_page(
-                        image, streams, pos, ps, digest, budgets, spec, data)
+                        image, streams, pos, ps, digest, budgets, plan.get(str(number), ()), data)
                     checks.append(dict(page=number, method=method, inputs=inputs,
                                        verified=image is not None, expected_sha256=digest, **details))
-                    if spec and method == spec["mode"]:
-                        checks[-1]["parts"] = spec["parts"]
+                    if unavailable_mirrors:
+                        checks[-1]["unavailable_mirrors"] = unavailable_mirrors
                     if image is None:
                         continue
                 page = parse_page(image, 0, ps, protected, salvage=True,
