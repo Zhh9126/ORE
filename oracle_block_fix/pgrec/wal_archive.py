@@ -184,12 +184,46 @@ def _physical_candidates(full):
                     sectors[i], sectors[j] = sectors[j], sectors[i]
 
 
-def _repair_pages(entry, out, sources, offsets, hashes):
+def _layout_candidates(full, address):
+    """Undo page-local acquisition errors without inventing payload bytes."""
+    for data in full:
+        # The LSN itself can straddle the wrap point.
+        wrapped = data + data[:16]
+        for match in _MAGIC.finditer(wrapped):
+            pos = match.start()
+            if (pos < BLOCKSZ and pos % 512 and
+                    int.from_bytes(wrapped[pos+8:pos+16], "little") == address):
+                yield "byte_rotation", data[pos:]+data[:pos]
+        fixed = bytearray(BLOCKSZ)
+        fixed[::2], fixed[1::2] = data[:BLOCKSZ//2], data[BLOCKSZ//2:]
+        yield "byte_lanes", bytes(fixed)
+        for lane in range(4):
+            fixed[lane::4] = data[3-lane::4]
+        yield "dword_order", bytes(fixed)
+        sectors = [data[i:i+512] for i in range(0, BLOCKSZ, 512)]
+        yield "sector_reverse", b"".join(reversed(sectors))
+        width = len(sectors)//4
+        yield "four_stripes", b"".join(sectors[lane*width+i]
+                                      for i in range(width) for lane in range(4))
+
+    # A displaced sector shifts the intervening run. Adjacent exchanges
+    # are already handled by sector_swap. Try cheap layouts on all copies first.
+    for data in full:
+        sectors = [data[i:i+512] for i in range(0, BLOCKSZ, 512)]
+        for src in range(len(sectors)):
+            rest = sectors[:src]+sectors[src+1:]
+            for dst in range(len(sectors)):
+                if abs(src-dst) > 1:
+                    yield "sector_move", b"".join(rest[:dst]+[sectors[src]]+rest[dst:])
+
+
+def _repair_pages(entry, out, sources, offsets, hashes, segment_base):
     """Bound raw copy fan-in and search work. No guessed bytes are published."""
     budget = 4096
     # Separate 32 MiB of digest trials so new probes cannot starve the
     # existing sector assembly on subsequent pages.
     physical_budget = 4096
+    layout_budget = 4096  # independent 32 MiB per segment
     with ExitStack() as stack:
         inputs = []
         for attempt in entry["attempts"]:
@@ -342,6 +376,15 @@ def _repair_pages(entry, out, sources, offsets, hashes):
                         if hashlib.sha256(candidate).hexdigest() == digest:
                             page = candidate
                             break
+                if page is None and full:
+                    for method, candidate in _layout_candidates(full, segment_base+start):
+                        if not layout_budget:
+                            entry["search_exhausted"] = True
+                            break
+                        layout_budget -= 1
+                        if hashlib.sha256(candidate).hexdigest() == digest:
+                            page = candidate
+                            break
                 if page is None and not budget:
                     entry["search_exhausted"] = True
                 if page is not None:
@@ -393,7 +436,7 @@ def _assemble(entry, stage, size, digest, hashes, base):
             if not left:
                 break
         if left:
-            _repair_pages(entry, out, sources, offsets, hashes)
+            _repair_pages(entry, out, sources, offsets, hashes, base)
             left = sources.count(None)
     runs = entry["page_runs"] = []
     for i, source in enumerate(sources):
