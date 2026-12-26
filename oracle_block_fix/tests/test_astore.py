@@ -165,6 +165,85 @@ class AstoreCLI(unittest.TestCase):
                         self.assertEqual(item["page_repair"]["method"], method)
                         self.assertEqual(item["page_sha256"], digest)
 
+    def test_verified_capture_sources_cli(self):
+        import hashlib
+
+        original = bytes(page((4096, 1, row(struct.pack("<i", 42))),
+                              (5000, 1, row(struct.pack("<i", 73)))))
+        block = len(original)
+        cases = ("mirror", "fragments", "conflicting_copies", "displaced_capture", "export")
+        for case in cases:
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                src, a, b, manifest = [root/name for name in ("main", "a", "b", "hashes.json")]
+                source_files = {}
+                extra = []
+                if case == "mirror":
+                    source_files.update({src: bytes(block*2), a: bytes(block)+original})
+                    extra += ["--mirror", str(a)]
+                elif case == "fragments":
+                    split = 4231
+                    source_files.update({src: bytes(block)+original[:split], a: original[split:]})
+                    extra += ["--slice", str(block+split), str(a)]
+                elif case == "conflicting_copies":
+                    first, second = bytearray(original), bytearray(original)
+                    first[4120] ^= 1
+                    second[5024] ^= 1
+                    source_files.update({src: bytes(block)+first, a: bytes(block)+second})
+                    extra += ["--mirror", str(a)]
+                elif case == "displaced_capture":
+                    source_files.update({src: bytes(block*2), a: b"x"*65509+original,
+                                         b: bytes(block)})
+                    extra += ["--page-image", str(b), "--page-image", str(a)]
+                else:
+                    source_files[src] = bytes(block)+original
+                for path, data in source_files.items():
+                    path.write_bytes(data)
+
+                cmd = ["ogrecover", str(src), "--cols", "id:int4", "--page", "1",
+                       "--page-hashes", str(manifest), *extra]
+
+                def run(args):
+                    stdout, stderr = io.StringIO(), io.StringIO()
+                    with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                        status = CliRunner(args).run()
+                    return status, stdout.getvalue(), stderr.getvalue()
+
+                for verified in (True, False):
+                    digest = hashlib.sha256(original).hexdigest() if verified else "0"*64
+                    manifest.write_text(json.dumps({"1": digest}))
+                    dest = root/str(verified)
+                    args = cmd + (["--export-pages", str(dest)] if case == "export" else [])
+                    code, output, errors = run(args)
+                    self.assertEqual(code, int(not verified), (output, errors))
+                    for path, data in source_files.items():
+                        self.assertEqual(path.read_bytes(), data)
+                    if not verified:
+                        self.assertEqual(output, "")
+                        self.assertIn("digest mismatch", errors)
+                        if case == "export":
+                            self.assertEqual(list(dest.iterdir()), [])
+                        continue
+                    self.assertEqual(errors, "")
+                    rows = list(map(json.loads, output.splitlines()))
+                    self.assertEqual([r["values"] for r in rows], [[42], [73]])
+                    self.assertTrue(all(r["page_sha256"] == digest for r in rows))
+                    detail = rows[0]["page_repair"]
+                    if case in ("fragments", "conflicting_copies"):
+                        self.assertEqual(detail["method"], "capture_fragments")
+                        self.assertEqual(set(detail["sources"]), {str(src), str(a)})
+                    elif case == "displaced_capture":
+                        self.assertEqual(detail, dict(method=case, source=str(a), source_offset=65509))
+                    elif case == "mirror":
+                        self.assertEqual(detail["method"], case)
+                        self.assertEqual(detail["source"], str(a))
+                    else:
+                        target = dest/"1.page"
+                        self.assertEqual(rows[0]["page_export"], str(target))
+                        self.assertEqual(target.read_bytes(), original)
+                        self.assertNotEqual(run(args)[0], 0)
+                        self.assertEqual(target.read_bytes(), original)
+
     def test_verified_slot_and_tuple_repairs_cli(self):
         import hashlib
 
