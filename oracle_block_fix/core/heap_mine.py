@@ -401,7 +401,9 @@ def _blocks(tokens, retry):
 
 
 class _Sources:
-    def __init__(self, files, size):
+    def __init__(self, files, size, order="little"):
+        self.order = order
+        self.word_budget = 64 << 20
         self.files = files
         self.fragments = []
         self.pack = {}
@@ -486,6 +488,53 @@ def _assemble(parts, size, expected, attempts):
             return data, "sectors"
 
 
+def _oracle_candidates(raw, size, number, order, readers):
+    """Use KCBH redundancy to propose bytes, never to authenticate them."""
+    from core.constants import KCBHF_CKV
+    if not size-4 <= len(raw) <= size:
+        return
+    endian = "<" if order == "little" else ">"
+    block = OracleBlock(raw, size, endian)
+    tail = block.tailchk_value().to_bytes(4, order)
+    if len(raw) < size:
+        yield "short_tail", raw[:size-4]+tail, size-4
+        return
+    if raw[-4:] != tail:
+        yield "tailchk", raw[:-4]+tail, size-4
+        # Tail duplicates the sequence, type and low SCN half-word.
+        stored = int.from_bytes(raw[-4:], order)
+        fixed = bytearray(raw)
+        fixed[14] = stored & 255
+        fixed[0] = (stored >> 8) & 255
+        pos = 8 if order == "little" else 10
+        fixed[pos:pos+2] = (stored >> 16).to_bytes(2, order)
+        yield "header_from_tail", bytes(fixed), None
+    if 0 <= number < 1 << 22 and block.rdba & 0x3fffff != number:
+        address = block.expected_rdba(block.rdba >> 22, number)
+        yield "rdba", raw[:4]+address.to_bytes(4, order)+raw[8:], 4
+    if not block.flg & KCBHF_CKV:
+        return
+    computed = block.compute_checksum()
+    delta = computed ^ block.chkval
+    if not delta:
+        return
+    yield "checksum", raw[:16]+computed.to_bytes(2, order)+raw[18:], 16
+    # For one damaged aligned word, the XOR difference is independent of
+    # its location. Search from the row area down, bounded across the file.
+    fixed = bytearray(raw)
+    for pos in range(size-2, -1, -2):
+        if pos == 16:
+            continue
+        if readers.word_budget < size:
+            readers.word_limited = True
+            return
+        readers.word_budget -= size
+        word = int.from_bytes(raw[pos:pos+2], order) ^ delta
+        fixed[pos:pos+2] = word.to_bytes(2, order)
+        yield "xor_word", bytes(fixed), pos
+        fixed[pos:pos+2] = raw[pos:pos+2]
+
+
 def _select_block(readers, number, size, hashes, attempts):
     expected = hashes.get(str(number)) if hashes is not None else None
     if hashes is not None and (not isinstance(expected, str) or len(expected) != 64):
@@ -562,6 +611,18 @@ def _select_block(readers, number, size, hashes, attempts):
             return result
         if attempts[-1]["reason"] not in ("combination_limit", "fragment_limit", "uncovered_range"):
             attempts.append(dict(reason="digest_mismatch"))
+    if expected:
+        readers.word_limited = False
+        for index, start, raw in parts:
+            if start:
+                continue
+            for method, candidate, offset in _oracle_candidates(
+                    raw, size, number, readers.order, readers):
+                if hashlib.sha256(candidate).hexdigest() == expected:
+                    attempts.append(dict(method=method, copy=index, offset=offset))
+                    return candidate, method
+        if readers.word_limited:
+            attempts.append(dict(reason="word_search_limit"))
     raise ValueError(attempts[-1]["reason"])
 
 
@@ -680,7 +741,7 @@ def main():
     with ExitStack() as stack:
         f = stack.enter_context(open(args.file, "rb", buffering=0))
         readers = [f] + [stack.enter_context(open(p, "rb", buffering=0)) for p in args.mirror]
-        readers = _Sources(readers, args.size)
+        readers = _Sources(readers, args.size, args.order)
         original_end = readers.end
         for spec in args.fragment:
             offset, _, path = spec.partition("=")
@@ -732,7 +793,7 @@ def main():
             for ident, digest_map in manifests.items():
                 sources = [files[ident].fh] + [
                     stack.enter_context(open(path, "rb", buffering=0)) for path in copies[ident]]
-                files[ident] = _VerifiedBlocks(_Sources(sources, args.size), digest_map, args.size, source.endian,
+                files[ident] = _VerifiedBlocks(_Sources(sources, args.size, args.order), digest_map, args.size, source.endian,
                                                ident, events)
         if args.lob:
             from recovery.outrow_lob import LobResolver
