@@ -30,10 +30,13 @@ def transaction_outcomes(records: Iterable[Any]) -> Dict[str, Any]:
     prepared: Set[int] = set()
     assignments: List[int] = []
     subxid_to_top: Dict[int, int] = {}
+    observed_xids: Set[int] = set()
     for rec in records:
         if getattr(rec, "rmid", None) != XACT_RMGR_ID:
             continue
         xid = getattr(rec, "xid", 0)
+        if xid:
+            observed_xids.add(xid)
         op = getattr(rec, "op", 0)
         if not xid:
             continue
@@ -47,6 +50,14 @@ def transaction_outcomes(records: Iterable[Any]) -> Dict[str, Any]:
         elif op == XLOG_XACT_ASSIGNMENT:
             assignments.append(xid)
             payload = getattr(rec, "main_data", b"") or b""
+            # Generic WAL records retain the main-data block marker in this
+            # parser path. Strip its length prefix before decoding XACT payload.
+            if payload[:1] == bytes((255,)) and len(payload) >= 2:
+                payload = payload[2:2 + payload[1]]
+            elif payload[:1] == bytes((254,)) and len(payload) >= 5:
+                import struct
+                n = struct.unpack_from("<I", payload, 1)[0]
+                payload = payload[5:5 + n]
             # xl_xact_assignment: top_xid:u32, nsubxacts:u32, subxids:u32[].
             if len(payload) >= 8:
                 import struct
@@ -62,6 +73,7 @@ def transaction_outcomes(records: Iterable[Any]) -> Dict[str, Any]:
     aborted -= conflicts
     committed |= {sub for sub, top in subxid_to_top.items() if top in committed}
     aborted |= {sub for sub, top in subxid_to_top.items() if top in aborted}
+    unresolved = observed_xids - committed - aborted - prepared
     return {
         "committed_xids": sorted(committed),
         "aborted_xids": sorted(aborted),
@@ -69,6 +81,7 @@ def transaction_outcomes(records: Iterable[Any]) -> Dict[str, Any]:
         "conflicting_xids": sorted(conflicts),
         "assignment_records": len(assignments),
         "assigned_subxids": sorted(subxid_to_top),
+        "unresolved_xids": sorted(unresolved),
     }
 
 
