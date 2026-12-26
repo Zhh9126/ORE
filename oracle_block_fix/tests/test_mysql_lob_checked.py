@@ -30,6 +30,97 @@ def reference(page_no, length):
 
 
 class CheckedLobReaderTests(unittest.TestCase):
+    def test_zlob_damaged_index_and_fragment_cli(self):
+        import contextlib
+        import hashlib
+        import io
+        import json
+        import tempfile
+        import zlib
+        from pathlib import Path
+        from cli.commands import CliRunner
+        from test_mysql_pagezip import ClusteredTest
+
+        scenarios = (
+            ("first_next_link", 5, 12, 4),
+            ("index_start_page", 5, 184, 4),
+            ("index_chunk_revision", 5, 198, 4),
+            ("index_packed_length", 5, 194, 4),
+            ("fragment_directory_offset", 8, 1012, 2),
+        )
+        for method, target, off, width in scenarios:
+            with self.subTest(method=method), tempfile.TemporaryDirectory() as tmp:
+                root, _ = self.indexed()
+                root = root[:1024]
+                struct.pack_into(">I", root, 34, 0)
+                packed = zlib.compress(b"sample")
+                pages = {5:root}
+                if method in ("first_next_link", "index_start_page", "fragment_directory_offset"):
+                    data = bytearray(1024)
+                    data[25] = 26
+                    pages[6] = data
+                    if method == "first_next_link":
+                        split = 5
+                        struct.pack_into(">I", root, 12, 6)
+                        struct.pack_into(">I", root, 54, split)
+                        root[900+split:900+len(packed)] = bytes(len(packed)-split)
+                        payload, following = packed[split:], 0xffffffff
+                    else:
+                        struct.pack_into(">I", root, 54, 0)
+                        struct.pack_into(">I", root, 184, 6)
+                        root[900:900+len(packed)] = bytes(len(packed))
+                        payload, following = packed, 0xffffffff
+                    if method == "fragment_directory_offset":
+                        frag = bytearray(1024)
+                        frag[25] = 27
+                        pages[8] = frag
+                        struct.pack_into(">I", frag, 4, 8)
+                        struct.pack_into(">HH", frag, 1012, 200, 1)
+                        struct.pack_into(">HH", frag, 204, 8+len(packed)-5, 0)
+                        frag[208:208+len(packed)-5] = packed[5:]
+                        struct.pack_into(">H", root, 188, 0)
+                        payload, following = packed[:5], 8
+                    for at, value in ((4,6),(12,following),(39,len(payload))):
+                        struct.pack_into(">I", data, at, value)
+                    data[49:49+len(payload)] = payload
+                leaf = bytearray(ClusteredTest().frame(
+                    slots=(127,), records=1, heap_top=166, descriptor=bytes([9,27,127,1]),
+                    stream=bytes([22,192])+b"key1AB"))
+                leaf[-35:-15] = struct.pack(">IIIQ",0,5,1,6)
+                manifest = dict(page_size=1024, space_id=0, index_id=1234,
+                    pages=[dict(page=7, records=1, sha256=hashlib.sha256(leaf).hexdigest())],
+                    lob_pages=[dict(page=n, sha256=hashlib.sha256(data).hexdigest())
+                               for n,data in pages.items()])
+                pages[target][off:off+width] = b"\xff"*width if method == "index_chunk_revision" else bytes(width)
+                if method == "fragment_directory_offset":
+                    pages[target][204:206] = b"\xff\xff"
+                pages[7] = leaf
+                src, mf = (Path(tmp)/name for name in ("db.ibd", "manifest.json"))
+                image = b"".join(pages.get(i, bytes(1024)) for i in range(max(pages)+1))
+                src.write_bytes(image)
+                for verified in (True, False):
+                    dest = Path(tmp)/str(verified)
+                    if not verified:
+                        next(e for e in manifest["lob_pages"] if e["page"] == target)["sha256"] = "0"*64
+                    mf.write_text(json.dumps(manifest))
+                    output = io.StringIO()
+                    with contextlib.redirect_stdout(output):
+                        rc = CliRunner(["mysql-recover","recover",str(src),"PAGEZIP=1",
+                            "PAGESIZE=1024","INDEX_ID=1234","SPACE_ID=0","BLOB=1",
+                            "COLS=id:int4!,v:blob!","LEAF_MANIFEST="+str(mf),
+                            "LOB_DIR="+str(dest)]).run()
+                    self.assertEqual(src.read_bytes(), image)
+                    row, _ = map(json.loads, output.getvalue().splitlines())
+                    if verified:
+                        self.assertEqual(rc,0,row)
+                        page = next(p for p in row["lobs"][0]["pages"] if p["page"] == target)
+                        self.assertEqual(page["repair"]["method"], method)
+                        self.assertEqual([p.read_bytes() for p in dest.glob("*.bin")],[b"ABsample"])
+                    else:
+                        self.assertNotEqual(rc,0,row)
+                        self.assertNotIn("values",row)
+                        self.assertFalse(list(dest.glob("*.bin")))
+
     def indexed(self):
         import zlib
         raw = bytearray(4096)
