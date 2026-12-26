@@ -388,6 +388,51 @@ def _zlob_candidates(raw, number):
     yield "adler", fixed
 
 
+def _zlob_link_candidates(raw, number, *, space, version=None,
+                          remaining=None, fragment=None):
+    """Propose repairs from the locator or the already accepted index entry."""
+    kind = _page_type(raw)
+    if version is not None:
+        if version:
+            fixed = bytearray(raw)
+            struct.pack_into(">I", fixed, 4, number)
+            struct.pack_into(">H", fixed, 24, PT_ZLOB_FIRST)
+            struct.pack_into(">I", fixed, 34, space)
+            struct.pack_into(">I", fixed, 40, version)
+            yield "first_locator", fixed
+        if kind == PT_ZLOB_FIRST and struct.unpack_from(">I", raw, 12)[0] == UINT32_MAX:
+            # An inline chunk with no fragment and no next page must fit
+            # entirely in FIRST. Match its index entry by the start page.
+            for off in range(136, len(raw)-66+1, 66):
+                start, slot, _, packed, revision = struct.unpack_from(">IHIII", raw, off+48)
+                if (start == number and slot == 65535 and 0 < revision <= version
+                        and 0 < packed <= len(raw)-off-66):
+                    yield "first_payload_length", raw[:54]+struct.pack(">I", packed)+raw[58:]
+        return
+
+    if kind == PT_ZLOB_DATA and fragment is None and 0 < remaining <= len(raw)-49:
+        next_page, = struct.unpack_from(">I", raw, 12)
+        stored, = struct.unpack_from(">I", raw, 39)
+        if next_page == UINT32_MAX:
+            # The last DATA page owns the as-yet unread compressed bytes.
+            yield "data_payload_length", raw[:39]+struct.pack(">I", remaining)+raw[43:]
+        elif stored == remaining:
+            yield "data_end_link", raw[:12]+struct.pack(">I", UINT32_MAX)+raw[16:]
+    elif kind == PT_ZLOB_FRAG and fragment is not None:
+        end = len(raw)-10
+        count, = struct.unpack_from(">H", raw, end)
+        boundary = end - 2*count
+        if fragment < count and boundary >= 64:
+            pos, = struct.unpack_from(">H", raw, end-2*(fragment+1))
+            if 64 <= pos and 0 < remaining <= boundary-pos-8:
+                identity, = struct.unpack_from(">H", raw, pos+6)
+                if identity == fragment:
+                    # The remaining bytes include only the suffix, so this
+                    # also works when FRAG has no zlib header of its own.
+                    yield ("fragment_suffix_extent",
+                           raw[:pos+4]+struct.pack(">H", remaining+8)+raw[pos+6:])
+
+
 def _physical_candidates(images, number, kinds=(PT_ZLOB_FIRST, PT_ZLOB_DATA, PT_ZLOB_FRAG)):
     """Yield complete page hypotheses, with offsets in the repaired image."""
     from itertools import permutations
@@ -444,7 +489,7 @@ class _BoundedScanner:
         self.read_count = 0
         self._physical_budget = 16 << 20
 
-    def page(self, page_no: int) -> bytes:
+    def page(self, page_no: int, *, zlob=None) -> bytes:
         if (not isinstance(page_no, int) or isinstance(page_no, bool)
                 or page_no < 0 or page_no > UINT32_MAX):
             raise LobError("invalid LOB page number")
@@ -476,14 +521,14 @@ class _BoundedScanner:
                     evidence.update(verified=True, source_page=source)
                     break
             else:
-                raw = self._reconstruct(entry, images, evidence)
+                raw = self._reconstruct(entry, images, evidence, zlob=zlob)
                 if raw is None:
                     raise LobError("no matching copy for LOB page %d" % page_no)
         if self.trace is not None:
             evidence.update(sha256=hashlib.sha256(raw).hexdigest(), page_type=_page_type(raw))
         return raw
 
-    def _reconstruct(self, entry, images, evidence):
+    def _reconstruct(self, entry, images, evidence, *, zlob=None):
         """Try bounded physical repairs. Only the trusted full-page hash admits bytes."""
         from collections import Counter
         from itertools import product
@@ -586,6 +631,10 @@ class _BoundedScanner:
                 if accept(fixed, "rotate", [source]):
                     evidence["repair"]["left_bytes"] = shift
                     return fixed
+            if zlob is not None:
+                for method, fixed in _zlob_link_candidates(data, number, **zlob):
+                    if fixed != data and accept(fixed, method, [source]):
+                        return bytes(fixed)
             if self.leaf_identity is not None:
                 from mysqlrec.pagezip import leaf_candidates
                 candidates = leaf_candidates(data, entry, *self.leaf_identity)
@@ -736,7 +785,9 @@ def _indexed_zlob(reader, root, number, space, version, length):
             else:
                 cached = num in shared
                 try:
-                    page = shared[num] if cached else reader.page(num)
+                    page = shared[num] if cached else reader.page(
+                        num, zlob=dict(space=space, remaining=packed-root_len-len(chunks),
+                                       fragment=frag if needs_slot else None))
                 except LobError as exc:
                     # A failed read cannot establish exclusive DATA ownership.
                     # Keep the original cause for every dependent fragment.
@@ -887,7 +938,7 @@ def read_lob_checked(scanner, ref: bytes, page_size: int = 16384,
         if _space != zip_space or not real_size:
             raise LobError("unsupported ZBLOB reference")
         bounded = _BoundedScanner(scanner, page_size, max_pages, trace, trusted)
-        root = bounded.page(page_no)
+        root = bounded.page(page_no, zlob=dict(space=_space, version=_hdr))
         if _page_type(root) == PT_ZLOB_FIRST:
             return _indexed_zlob(bounded, root, page_no, _space, _hdr, real_size)
         if _hdr not in (12, 38):
