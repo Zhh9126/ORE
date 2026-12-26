@@ -19,12 +19,9 @@ XLOG_XACT_PREPARE = 0x50
 
 
 def transaction_outcomes(records: Iterable[Any]) -> Dict[str, Any]:
-    """Return commit/abort xid sets based on PostgreSQL XACT WAL records.
-
-    Prepared transactions are not treated as committed: their final decision
-    may live outside the supplied WAL range. XACT assignment/subtransaction
-    expansion is reported as unresolved until its payload is decoded.
-    """
+    """Return commit/abort outcomes and unresolved XIDs for a WAL window."""
+    import struct
+    records = list(records)
     committed: Set[int] = set()
     aborted: Set[int] = set()
     prepared: Set[int] = set()
@@ -32,42 +29,35 @@ def transaction_outcomes(records: Iterable[Any]) -> Dict[str, Any]:
     subxid_to_top: Dict[int, int] = {}
     observed_xids: Set[int] = set()
     for rec in records:
-        if getattr(rec, "rmid", None) != XACT_RMGR_ID:
-            continue
         xid = getattr(rec, "xid", 0)
         if xid:
             observed_xids.add(xid)
+        if getattr(rec, "rmid", None) != XACT_RMGR_ID:
+            continue
         op = getattr(rec, "op", 0)
-        if not xid:
+        if not xid and op != XLOG_XACT_ASSIGNMENT:
             continue
         if op == XLOG_XACT_COMMIT:
             committed.add(xid)
         elif op == XLOG_XACT_ABORT:
             aborted.add(xid)
-        elif op in (XLOG_XACT_COMMIT_PREPARED, XLOG_XACT_ABORT_PREPARED,
-                    XLOG_XACT_PREPARE):
+        elif op in (XLOG_XACT_COMMIT_PREPARED, XLOG_XACT_ABORT_PREPARED, XLOG_XACT_PREPARE):
             prepared.add(xid)
         elif op == XLOG_XACT_ASSIGNMENT:
             assignments.append(xid)
             payload = getattr(rec, "main_data", b"") or b""
-            # Generic WAL records retain the main-data block marker in this
-            # parser path. Strip its length prefix before decoding XACT payload.
             if payload[:1] == bytes((255,)) and len(payload) >= 2:
                 payload = payload[2:2 + payload[1]]
             elif payload[:1] == bytes((254,)) and len(payload) >= 5:
-                import struct
                 n = struct.unpack_from("<I", payload, 1)[0]
                 payload = payload[5:5 + n]
-            # xl_xact_assignment: top_xid:u32, nsubxacts:u32, subxids:u32[].
             if len(payload) >= 8:
-                import struct
                 top_xid, count = struct.unpack_from("<II", payload, 0)
-                if count <= 65535 and len(payload) == 8 + count * 4:
+                if top_xid and count <= 65535 and len(payload) == 8 + count * 4:
                     for i in range(count):
                         subxid = struct.unpack_from("<I", payload, 8 + i * 4)[0]
-                        if top_xid and subxid:
+                        if subxid:
                             subxid_to_top[subxid] = top_xid
-    # A contradictory status is not safe to resolve by record order here.
     conflicts = committed & aborted
     committed -= conflicts
     aborted -= conflicts
@@ -83,7 +73,6 @@ def transaction_outcomes(records: Iterable[Any]) -> Dict[str, Any]:
         "assigned_subxids": sorted(subxid_to_top),
         "unresolved_xids": sorted(unresolved),
     }
-
 
 def collect_committed_ops(records: Iterable[Any], tables: Dict[tuple, Any],
                           *, kes: bool = False, start_lsn: int = 0,
