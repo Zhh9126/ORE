@@ -37,11 +37,11 @@ def transaction_outcomes(records: Iterable[Any]) -> Dict[str, Any]:
         op = getattr(rec, "op", 0)
         if not xid and op != XLOG_XACT_ASSIGNMENT:
             continue
-        if op == XLOG_XACT_COMMIT:
+        if op in (XLOG_XACT_COMMIT, XLOG_XACT_COMMIT_PREPARED):
             committed.add(xid)
-        elif op == XLOG_XACT_ABORT:
+        elif op in (XLOG_XACT_ABORT, XLOG_XACT_ABORT_PREPARED):
             aborted.add(xid)
-        elif op in (XLOG_XACT_COMMIT_PREPARED, XLOG_XACT_ABORT_PREPARED, XLOG_XACT_PREPARE):
+        elif op == XLOG_XACT_PREPARE:
             prepared.add(xid)
         elif op == XLOG_XACT_ASSIGNMENT:
             assignments.append(xid)
