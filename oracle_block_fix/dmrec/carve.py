@@ -54,7 +54,7 @@ def probe_page_size(data: bytes) -> Optional[int]:
     return best
 
 
-def _page_plan(path, count, size, sources):
+def _page_plan(path, hashes, size, sources):
     """Map zero-based DBF page numbers to one recipe or an ordered list.
 
     Each part specifies source index, physical byte offset and length.
@@ -66,7 +66,7 @@ def _page_plan(path, count, size, sources):
         raise ValueError("invalid page map")
     for key, value in plan.items():
         if (not key.isascii() or not key.isdecimal() or str(int(key)) != key
-                or int(key) >= count):
+                or int(key) >= len(hashes) or hashes[int(key)] is None):
             raise ValueError("invalid mapped page")
         recipes = value if isinstance(value, list) else [value]
         if not 1 <= len(recipes) <= 8:
@@ -81,19 +81,21 @@ def _validate_recipe(spec, size, sources):
     if not isinstance(spec, dict) or not {"mode", "parts"} <= spec.keys():
         raise ValueError("invalid mapped page")
     mode, parts = spec["mode"], spec["parts"]
+    compressed = mode in ("zlib", "gzip")
     stripe_bytes = spec.get("stripe_bytes", 512)
     allowed = {"mode", "parts", "stripe_bytes"} if mode == "stripe" else {"mode", "parts"}
     if (spec.keys() - allowed
-            or mode not in ("concat", "xor", "stripe", "sparse", "patch", "xor_patch", "sparse_overlap")
+            or mode not in ("concat", "xor", "stripe", "sparse", "patch", "xor_patch",
+                            "sparse_overlap", "sparse_choices", "zlib", "gzip")
             or not isinstance(parts, list) or not 1 <= len(parts) <= 256):
         raise ValueError("invalid page map recipe")
-    placed = mode in ("sparse", "patch", "xor_patch", "sparse_overlap")
+    placed = mode in ("sparse", "patch", "xor_patch", "sparse_overlap", "sparse_choices")
     end = 0
     for part in parts:
         if (not isinstance(part,list) or len(part) != 3+placed
                 or any(type(n) is not int or n < 0 for n in part)
                 or part[0] >= sources or part[1]+part[2] >= 2**63
-                or not 1 <= part[2] <= size):
+                or not 1 <= part[2] <= size + (1024 if compressed else 0)):
             raise ValueError("invalid page map extent")
         if placed:
             if part[3]+part[2] > size:
@@ -102,13 +104,16 @@ def _validate_recipe(spec, size, sources):
                 raise ValueError("unordered or overlapping page map")
             end = part[3]
         end += part[2]
-    if mode == "xor":
+    if compressed:
+        if len(parts) != 1:
+            raise ValueError("compressed page requires one extent")
+    elif mode == "xor":
         if not 2 <= len(parts) <= 16 or any(p[2] != size for p in parts):
             raise ValueError("xor requires full page operands")
     elif mode == "xor_patch":
         if not 2 <= len(parts) <= 16 or any(p[2:] != parts[0][2:] for p in parts):
             raise ValueError("xor patch requires a shared target range")
-    elif mode == "sparse_overlap" and sum(part[2] for part in parts) > 2*size:
+    elif mode in ("sparse_overlap", "sparse_choices") and sum(part[2] for part in parts) > 2*size:
         raise ValueError("overlapping extents exceed page map budget")
     elif not placed and (end != size or (mode == "stripe" and (
             type(stripe_bytes) is not int or not 1 <= stripe_bytes <= size or
@@ -116,7 +121,27 @@ def _validate_recipe(spec, size, sources):
         raise ValueError("invalid mapped page dimensions")
 
 
-def _mapped_page(spec, primary, data, streams, size):
+def _mapped_choices(parts, chunks, size, matches, budget):
+    from itertools import product
+
+    spans = [(part[3], part[3]+len(chunk), chunk) for part, chunk in zip(parts, chunks)]
+    cuts = sorted({0, size, *(pos for left, right, _ in spans for pos in (left, right))})
+    options = []
+    for lo, hi in zip(cuts, cuts[1:]):
+        choices = dict.fromkeys(chunk[lo-left:hi-left] for left, right, chunk in spans
+                                if left <= lo and hi <= right)
+        options.append(choices or (bytes(hi-lo),))
+    for pieces in product(*options):
+        if not budget[0]:
+            break
+        budget[0] -= 1
+        page = b"".join(pieces)
+        if matches(page):
+            return page
+    return None
+
+
+def _mapped_page(spec, primary, data, streams, size, matches, choice_budget):
     mode, parts = spec["mode"], spec["parts"]
     chunks = []
     for source, start, length, *_ in parts:
@@ -136,6 +161,16 @@ def _mapped_page(spec, primary, data, streams, size):
         chunks.append(chunk)
     if mode == "concat":
         return b"".join(chunks)
+    if mode in ("zlib", "gzip"):
+        import zlib
+        try:
+            decoder = zlib.decompressobj(15 if mode == "zlib" else 31)
+            payload = decoder.decompress(chunks[0], size+1)
+        except zlib.error:
+            return None
+        return payload if decoder.eof and not decoder.unused_data and len(payload) == size else None
+    if mode == "sparse_choices":
+        return _mapped_choices(parts, chunks, size, matches, choice_budget)
     if mode == "stripe":
         width = spec.get("stripe_bytes", 512)
         return b"".join(c[i:i+width] for i in range(0, len(chunks[0]), width) for c in chunks)
@@ -148,9 +183,17 @@ def _mapped_page(spec, primary, data, streams, size):
             return value
         start = parts[0][3]
         return primary[:start] + value + primary[start+len(value):]
-    if mode == "patch" and len(primary) != size:
-        return None
-    page = bytearray(primary if mode == "patch" else size)
+    if mode == "patch":
+        covered_end = len(primary)
+        for part in parts:
+            if part[3] > covered_end:
+                return None
+            covered_end = max(covered_end, part[3]+part[2])
+        if covered_end != size:
+            return None
+    page = bytearray(size)
+    if mode == "patch":
+        page[:len(primary)] = primary
     covered = bytearray(size) if mode == "sparse_overlap" else None
     for part, chunk in zip(parts,chunks):
         start, stop = part[3], part[3]+len(chunk)
@@ -190,11 +233,14 @@ def _verified_page(primary, streams, offset, size, digest, budgets, recipes=(), 
         elif data:
             prefixes[i] = data
 
+    choice_budget = [256]
     for recipe_index, spec in enumerate(recipes):
         is_patch = spec["mode"] in ("patch", "xor_patch")
         bases = copies.items() if is_patch else [(0, primary)]
+        if spec["mode"] == "patch":
+            bases = [*bases, *prefixes.items()]
         for base_index, base in bases:
-            mapped = _mapped_page(spec, base, data_source, streams, size)
+            mapped = _mapped_page(spec, base, data_source, streams, size, matches, choice_budget)
             if mapped is not None and matches(mapped):
                 inputs = {p[0] for p in spec["parts"]}
                 detail = {"parts": spec["parts"]}
@@ -205,6 +251,8 @@ def _verified_page(primary, streams, offset, size, digest, budgets, recipes=(), 
                 if is_patch:
                     inputs.add(base_index)
                     detail["base_copy"] = base_index
+                    if len(base) != size:
+                        detail["base_prefix_bytes"] = len(base)
                 return mapped, spec["mode"], sorted(inputs), detail
     for prefix_index, prefix in prefixes.items():
         for suffix_index, other in copies.items():
@@ -342,14 +390,21 @@ def scan_file(path: str, cols: List[dict],
     is_cython = "cyfunction" in repr(
         _carve_mod.parse_stream) or "built-in" in repr(
             _carve_mod.parse_stream)
-    with open(path, "rb") as fh:
-        if is_cython and not salvage:
-            data = fh.read()          # C parser: fast, memory-efficient
-        else:
-            try:
-                data = mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ)
-            except ValueError:
-                data = fh.read()      # empty file
+    primary_missing = False
+    try:
+        with open(path, "rb") as fh:
+            if is_cython and not salvage:
+                data = fh.read()      # C parser: fast, memory-efficient
+            else:
+                try:
+                    data = mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ)
+                except ValueError:
+                    data = fh.read()  # empty file
+    except FileNotFoundError:
+        if not (salvage and page_hashes and page_size and mirror):
+            raise
+        data = b""
+        primary_missing = True
     stack = ExitStack()
     checks = []
     hashes = None
@@ -364,9 +419,10 @@ def scan_file(path: str, cols: List[dict],
                 raise ValueError("page hashes require salvage and explicit page size")
             with open(page_hashes, encoding="utf-8") as f:
                 hashes = json.load(f)
-            if not isinstance(hashes, list) or not hashes or not all(
-                    isinstance(h, str) and re.fullmatch("[a-fA-F0-9]{64}", h) for h in hashes):
-                raise ValueError("expected a nonempty JSON array of SHA-256 digests")
+            if (not isinstance(hashes, list) or not any(h is not None for h in hashes)
+                    or not all(h is None or (isinstance(h, str)
+                                            and re.fullmatch("[a-fA-F0-9]{64}", h)) for h in hashes)):
+                raise ValueError("expected SHA-256 array with null for unknown pages")
             streams = []
             for p in mirror or ():
                 try:
@@ -376,7 +432,7 @@ def scan_file(path: str, cols: List[dict],
             unavailable_mirrors = [i for i, stream in enumerate(streams, 1) if stream is None]
         if page_size is not None and (type(page_size) is not int or page_size not in VALID_PAGE_SIZES):
             raise ValueError("unsupported DM page size")
-        if not 0 <= base <= len(data):
+        if not 0 <= base < 2**63 or (base > len(data) and not primary_missing):
             raise ValueError("invalid image offset")
         ps = page_size or probe_page_size(data[base:base+PROBE_WINDOW])
         damaged_pages = []
@@ -388,12 +444,13 @@ def scan_file(path: str, cols: List[dict],
                              % path)
         rows: List[dict] = []
         pages_hit = 0
-        total, tail = divmod(len(data)-base, ps)
+        primary_bytes = max(0, len(data)-base)
+        total, tail = divmod(primary_bytes, ps)
         if hashes is not None:
-            if len(data)-base > len(hashes)*ps:
+            if primary_bytes > len(hashes)*ps:
                 raise ValueError("manifest does not cover source")
             total, tail = len(hashes), 0
-            plan = _page_plan(page_map, total, ps, 1+len(streams)) if page_map is not None else {}
+            plan = _page_plan(page_map, hashes, ps, 1+len(streams)) if page_map is not None else {}
         begin, stop = pair(pages) if pages is not None else (0, total)
         if pages is not None and not 0 <= begin < stop <= total:
             raise ValueError("page range outside complete pages")
@@ -415,6 +472,10 @@ def scan_file(path: str, cols: List[dict],
                 pos = base + number*ps
                 image = data[pos:pos+ps]
                 if hashes is not None:
+                    if hashes[number] is None:
+                        checks.append(dict(page=number, method="missing_digest",
+                                           inputs=[], verified=False, expected_sha256=None))
+                        continue
                     digest = hashes[number].lower()
                     image, method, inputs, details = _verified_page(
                         image, streams, pos, ps, digest, budgets, plan.get(str(number), ()), data)
@@ -547,7 +608,9 @@ def scan_file(path: str, cols: List[dict],
         if salvage:
             if hashes is not None:
                 res.update(page_checks=checks, source_paths=[path, *(mirror or [])],
-                           source_trailing_bytes=(len(data)-base)%ps)
+                           source_trailing_bytes=primary_bytes%ps)
+                if primary_missing:
+                    res["primary_unavailable"] = True
             res.update(damaged_pages=damaged_pages, trailing_bytes=tail,
                        base_offset=base, page_range=[begin, stop],
                        ambiguous_address=bool(target and matches > 1),
