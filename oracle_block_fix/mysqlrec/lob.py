@@ -414,6 +414,8 @@ def _zlob_link_candidates(raw, number, *, space, version=None,
                           remaining=None, fragment=None, logical_length=None,
                           next_pages=()):
     """Propose repairs from the locator or the already accepted index entry."""
+    from itertools import islice
+
     kind = _page_type(raw)
     if version is not None:
         if version:
@@ -436,6 +438,28 @@ def _zlob_link_candidates(raw, number, *, space, version=None,
                 offsets = _local_zlob_offsets(raw, number)
             except LobError:
                 return
+            successor, = struct.unpack_from(">I", raw, 12)
+            first_bytes, = struct.unpack_from(">I", raw, 54)
+            available = len(raw) - max(offsets) - 66
+            for off in offsets:
+                start, slot, plain, packed, revision = struct.unpack_from(">IHIII", raw, off+48)
+                if not 0 < plain <= 131072:
+                    continue
+                if version and not 0 < revision <= version:
+                    yield "index_chunk_revision", raw[:off+62]+struct.pack(">I", version)+raw[off+66:]
+                if start == number and 0 < first_bytes <= available:
+                    if slot == 65535 and successor == UINT32_MAX and packed != first_bytes:
+                        yield ("index_packed_length",
+                               raw[:off+58]+struct.pack(">I", first_bytes)+raw[off+62:])
+                    if first_bytes < packed <= 262144 and successor not in next_pages:
+                        for candidate in islice(next_pages, 256):
+                            if candidate not in (0, number, UINT32_MAX):
+                                yield "first_next_link", raw[:12]+struct.pack(">I", candidate)+raw[16:]
+                elif start not in next_pages and 0 < packed <= 262144:
+                    for candidate in islice(next_pages, 256):
+                        if candidate not in (0, UINT32_MAX):
+                            yield ("index_start_page",
+                                   raw[:off+48]+struct.pack(">I", candidate)+raw[off+52:])
             lengths = [struct.unpack_from(">I", raw, off+54)[0] for off in offsets]
             invalid = [i for i, length in enumerate(lengths) if not 0 < length <= 131072]
             if len(invalid) == 1:
@@ -468,7 +492,6 @@ def _zlob_link_candidates(raw, number, *, space, version=None,
             elif stored == remaining:
                 yield "data_end_link", raw[:12]+struct.pack(">I", UINT32_MAX)+raw[16:]
         if 0 < stored <= len(raw)-49 and stored < remaining:
-            from itertools import islice
             for successor in islice(next_pages, 256):
                 if successor not in (0, number, next_page, UINT32_MAX):
                     yield "data_next_link", raw[:12]+struct.pack(">I", successor)+raw[16:]
@@ -482,7 +505,8 @@ def _zlob_link_candidates(raw, number, *, space, version=None,
         count, = struct.unpack_from(">H", raw, end)
         boundary = end - 2*count
         if fragment < count and boundary >= 64:
-            pos, = struct.unpack_from(">H", raw, end-2*(fragment+1))
+            location = end-2*(fragment+1)
+            pos, = struct.unpack_from(">H", raw, location)
             if 64 <= pos and 0 < remaining <= boundary-pos-8:
                 identity, = struct.unpack_from(">H", raw, pos+6)
                 if identity == fragment:
@@ -493,6 +517,16 @@ def _zlob_link_candidates(raw, number, *, space, version=None,
                 else:
                     yield ("fragment_slot_header",
                            raw[:pos+4]+struct.pack(">HH", remaining+8, fragment)+raw[pos+8:])
+            elif 0 < remaining <= boundary-72:
+                # A missing directory entry can hide the suffix header.
+                # Rebind only this index-selected slot and use its known extent.
+                for candidate in range(64, boundary-remaining-7):
+                    if struct.unpack_from(">H", raw, candidate+6)[0] != fragment:
+                        continue
+                    fixed = bytearray(raw)
+                    struct.pack_into(">H", fixed, location, candidate)
+                    struct.pack_into(">H", fixed, candidate+4, remaining+8)
+                    yield "fragment_directory_offset", fixed
 
 
 def _physical_candidates(images, number, kinds=(PT_ZLOB_FIRST, PT_ZLOB_DATA, PT_ZLOB_FRAG)):
