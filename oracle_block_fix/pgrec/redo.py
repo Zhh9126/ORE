@@ -385,29 +385,29 @@ def write_sql_redo(path: str, ops: List[Dict[str, Any]],
     specs = tables or {}
     with open(path, "w", encoding="utf-8") as fh:
         if dbname:
-            fh.write("\\connect %s\\n" % dbname)
+            fh.write("\\connect %s\n" % dbname)
         n = 0
         for xid, tx_ops in grouped.items():
-            fh.write("-- xid=%s lsn=0x%x..0x%x\\n" %
+            fh.write("-- xid=%s lsn=0x%x..0x%x\n" %
                      (xid, min(o["lsn"] for o in tx_ops),
                       max(o["lsn"] for o in tx_ops)))
-            fh.write("BEGIN;\\n")
+            fh.write("BEGIN;\n")
             for op in tx_ops:
                 qname = op["qname"]
                 if op["op"] == "DELETE":
                     if op["values"] is None:
-                        fh.write("-- DELETE lost (slot unknown at lsn 0x%x)\\n" % op["lsn"])
+                        fh.write("-- DELETE lost (slot unknown at lsn 0x%x)\n" % op["lsn"])
                         continue
                     conds = " AND ".join(
                         "%s IS NOT DISTINCT FROM %s" % (c, sql_literal(v))
                         for c, v in op["values"].items())
-                    fh.write("DELETE FROM %s WHERE %s;\\n" % (qname, conds))
+                    fh.write("DELETE FROM %s WHERE %s;\n" % (qname, conds))
                 elif op["op"] == "UPDATE":
                     if op["values"] is None:
-                        fh.write("-- UPDATE at lsn 0x%x skipped (new tuple not reconstructable)\\n" % op["lsn"])
+                        fh.write("-- UPDATE at lsn 0x%x skipped (new tuple not reconstructable)\n" % op["lsn"])
                         continue
                     if not op.get("where"):
-                        fh.write("-- UPDATE at lsn 0x%x skipped (old row unknown; new row: %s)\\n" %
+                        fh.write("-- UPDATE at lsn 0x%x skipped (old row unknown; new row: %s)\n" %
                                  (op["lsn"], op["values"]))
                         continue
                     sets = ", ".join("%s = %s" % (c, sql_literal(v))
@@ -415,13 +415,13 @@ def write_sql_redo(path: str, ops: List[Dict[str, Any]],
                     conds = " AND ".join(
                         "%s IS NOT DISTINCT FROM %s" % (c, sql_literal(v))
                         for c, v in op["where"].items())
-                    fh.write("UPDATE %s SET %s WHERE %s;\\n" % (qname, sets, conds))
+                    fh.write("UPDATE %s SET %s WHERE %s;\n" % (qname, sets, conds))
                 else:
                     cols = ", ".join(op["values"].keys())
                     vals = ", ".join(sql_literal(v) for v in op["values"].values())
-                    fh.write("INSERT INTO %s (%s) VALUES (%s);\\n" % (qname, cols, vals))
+                    fh.write("INSERT INTO %s (%s) VALUES (%s);\n" % (qname, cols, vals))
                 n += 1
-            fh.write("COMMIT;\\n\\n")
+            fh.write("COMMIT;\n\n")
     return n
 
 def _copy_cell(v: Any) -> str:
@@ -430,7 +430,7 @@ def _copy_cell(v: Any) -> str:
     if isinstance(v, (bytes, bytearray)):
         return "\\x" + v.hex()
     s = str(v)
-    return s.replace("\\", "\\\\").replace("\t", "\\t").replace("\n", "\\n")
+    return s.replace("\\", "\\\\").replace("\t", "\\t").replace("\n", "\n")
 
 
 def write_copy_bundle(outdir: str, ops: List[Dict[str, Any]],
