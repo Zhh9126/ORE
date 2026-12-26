@@ -769,6 +769,112 @@ class FragmentTest(unittest.TestCase):
                 spec["sha256"] = "0"*64
                 self.assertNotIn("hex", recover())
 
+    def test_securefile_catalog_and_capture_recovery_cli(self):
+        import hashlib
+        import json
+        import subprocess
+        import sys
+        from test_heap_mine import page
+
+        def digest(data):
+            return hashlib.sha256(data).hexdigest()
+
+        cases = ("missing_length", "zero_gap", "stale_subtree_alias",
+                 "two_bad_primaries", "displaced_cross_file")
+        for case in cases:
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
+                resolver, spec, expected = self.mapped()
+                blocks = resolver.io.blocks
+                nodes = spec["nodes"]
+                value = expected[5:3005]
+
+                def append(payload):
+                    number = len(blocks)
+                    block = self.secure_page(payload, number)
+                    blocks.append(block)
+                    return dict(rdba=0x800000+number, block_sha256=digest(block))
+
+                if case == "missing_length":
+                    spec["mine_missing"] = True
+                    nodes["raw"].pop("blocks")
+                    append(b"start")
+                    nodes["root"]["children"][1] = dict(node="branch", offset=5, length=6000)
+                elif case == "zero_gap":
+                    expected = bytes(5)+expected[5:]
+                    spec["sha256"] = digest(expected)
+                    nodes["root"]["children"] = [dict(node="branch", offset=5, length=6000)]
+                elif case == "stale_subtree_alias":
+                    nodes["old"] = dict(codec="raw", blocks=[append(b"x"*6000)], sha256=digest(b"x"*6000))
+                    nodes["branch"]["children"] = ["old"]
+                    nodes["catalog_copy"] = dict(codec="raw", blocks=[append(expected[5:])],
+                                                sha256=digest(expected[5:]))
+                    nodes["root"]["children"][1] = dict(node="branch", length=6000,
+                                                       sha256=digest(expected[5:]))
+                elif case == "two_bad_primaries":
+                    extents = []
+                    for index in range(6):
+                        part = value[index*500:(index+1)*500]
+                        stale = b"x"*len(part)
+                        primary, alternate = (stale, part) if index < 2 else (part, stale)
+                        extents.append(dict(append(primary), copies=[append(alternate)]))
+                    nodes["z"].update(codec="raw", blocks=extents)
+                else:
+                    spec.update(mine_missing=True, mine_repair=True)
+                    moved = bytes(blocks[2])
+                    blocks[2] = bytes(BS)
+                    nodes["z"]["blocks"][0].update(physical_file=3, physical_block=3)
+
+                root = Path(tmp)
+                heap = page()
+                row = bytes([44, 0, 2, len(self.locator)])+self.locator+b"\xff"
+                heap[8006:8006+len(row)] = row
+                db, mapping = root/"copy.dbf", root/"map.json"
+                db.write_bytes(bytes(heap)+bytes(BS)+b"".join(blocks[2:]))
+                sources = {db: db.read_bytes()}
+                cmd = [sys.executable, "-m", "core.heap_mine", str(db), "0",
+                       "--columns", "2", "--lob", "--secure-map", str(mapping)]
+                if case == "displaced_cross_file":
+                    peer = root/"spill.dbf"
+                    peer.write_bytes(bytes(3*BS)+moved)
+                    sources[peer] = peer.read_bytes()
+                    cmd += ["--chain-file", f"3={peer}"]
+
+                def recover():
+                    mapping.write_text(json.dumps(resolver.secure_maps))
+                    run = subprocess.run(cmd, capture_output=True,
+                                         cwd=Path(__file__).resolve().parents[1])
+                    self.assertEqual(run.returncode, 0, run.stderr)
+                    for source, initial in sources.items():
+                        self.assertEqual(source.read_bytes(), initial)
+                    return json.loads(run.stdout)["rows"][1]["lobs"]["1"]
+
+                result = recover()
+                self.assertEqual(result["status"], "mapped_verified", result.get("error"))
+                self.assertEqual(bytes.fromhex(result["hex"]), expected)
+                trace = result["trace"]
+                if case == "missing_length":
+                    self.assertEqual(trace[0]["length"], 5)
+                    self.assertTrue(trace[0]["mined_sources"])
+                elif case == "zero_gap":
+                    self.assertEqual(trace[0]["verified_by"], "whole_lob_sha256")
+                    nodes["root"]["children"] = [dict(node="nested", offset=0, length=len(expected),
+                                                      sha256="0"*64)]
+                    nodes["nested"] = dict(children=[dict(node="branch", offset=5, length=6000)])
+                    self.assertNotIn("hex", recover())
+                elif case == "stale_subtree_alias":
+                    self.assertTrue(trace[1]["catalog_subtree"])
+                    self.assertEqual(trace[1]["catalog_alias"], "catalog_copy")
+                elif case == "two_bad_primaries":
+                    self.assertEqual([src["extent_copy"] for src in trace[1]["sources"]],
+                                     [1, 1, 0, 0, 0, 0])
+                else:
+                    self.assertEqual(trace[1]["sources"][0]["physical_file"], 3)
+                    self.assertEqual(trace[1]["sources"][0]["rdba"], 0x800002)
+                    nodes["z"]["blocks"][0]["physical_file"] = 4
+                    self.assertNotIn("hex", recover())
+                spec["sha256"] = "0"*64
+                self.assertNotIn("hex", recover())
+
     def test_securefile_extent_headers_and_displaced_blocks_cli(self):
         import json
         import subprocess
