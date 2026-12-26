@@ -76,6 +76,9 @@ TYPE_NAMES = {
 # Inline ArrayType, -1 denotes a variable-width element. The array datum itself uses
 # int alignment unless the element requires double alignment.
 ARRAY_ELEMENTS = {
+    1183:(T_TIME,8), 1270:(T_TIMETZ,12), 1115:(T_TIMESTAMP,8), 1185:(T_TIMESTAMPTZ,8),
+    1040:(T_MACADDR,6), 775:(T_MACADDR8,8), 3221:(T_PG_LSN,8),
+    1011:(T_XID,4), 1012:(T_CID,4),
     1009:(T_TEXT,-1), 1015:(T_VARCHAR,-1), 1001:(T_BYTEA,-1), 1231:(T_NUMERIC,-1),
     1041:(T_INET,-1), 651:(T_CIDR,-1), 1561:(T_BIT,-1), 1563:(T_VARBIT,-1),
     1017:(T_POINT,16), 1018:(T_LSEG,32), 1020:(T_BOX,32),
@@ -111,7 +114,8 @@ KES_TYPE_NAMES = {
 # KES 专属类型的物理规格 (typlen, typalign)。--cols 显式声明时按此解析，
 # 避免用 PG 的同名类型规格（如 PG date 是 4B/align i）去切 KES 的定长列。
 KES_TYPE_PHYS = {
-    **{oid: (-1, "d" if elem in (T_INT8,T_FLOAT8,T_INTERVAL) or elem in GEOMETRY_WIDTH else "i")
+    **{oid: (-1, "d" if elem in (T_INT8,T_FLOAT8,T_INTERVAL,T_TIME,T_TIMETZ,
+                                T_TIMESTAMP,T_TIMESTAMPTZ,T_PG_LSN) or elem in GEOMETRY_WIDTH else "i")
        for oid,(elem,_) in ARRAY_ELEMENTS.items()},
     # Shared PG/KES --cols overrides for double-aligned geometric types.
     **{oid: (width, "d") for oid, width in GEOMETRY_WIDTH.items()},
@@ -317,7 +321,7 @@ def _fmt_ts(us: int, tz: str = "") -> str:
     if us == -0x8000000000000000:
         return "-infinity"
     dt = _EPOCH + datetime.timedelta(microseconds=us)
-    return dt.strftime("%Y-%m-%d %H:%M:%S") + \
+    return dt.isoformat(sep=" ", timespec="seconds") + \
         (".%06d" % (dt.microsecond) if dt.microsecond else "") + tz
 
 
@@ -507,15 +511,21 @@ def _array_text(oid, data):
                 raise DecodeError("array text expansion limit")
             items.append(value)
             continue
-        if pos+width > len(data):
+        # TimeTzADT stores 12 bytes but each non-NULL array item
+        # occupies a double-aligned slot, including the last one.
+        stride = 16 if elem == T_TIMETZ else width
+        if pos+stride > len(data):
             raise DecodeError("truncated array element")
-        value = decode_by_oid(elem, data[pos:pos+width])
-        pos += width
+        try:
+            value = decode_by_oid(elem, data[pos:pos+width])
+        except OverflowError as exc:
+            raise DecodeError("array element out of range") from exc
+        pos += stride
         if isinstance(value, float) and not math.isfinite(value):
             value = "NaN" if math.isnan(value) else ("Infinity" if value > 0 else "-Infinity")
         # Geometry and TID include delimiters. Interval includes spaces.
         # These scalar encoders emit only numeric components and fixed syntax.
-        if elem in GEOMETRY_WIDTH or elem in (T_TID, T_INTERVAL):
+        if elem in GEOMETRY_WIDTH or elem in (T_TID, T_INTERVAL, T_TIMESTAMP, T_TIMESTAMPTZ):
             value = f'"{value}"'
         items.append(str(value))
     if pos != len(data):
