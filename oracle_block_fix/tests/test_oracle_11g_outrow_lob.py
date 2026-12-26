@@ -494,6 +494,103 @@ class FragmentTest(unittest.TestCase):
                     self.assertEqual(lob["hex"],out.hex())
                     self.assertEqual([p["offset"] for p in lob["trace"]],[0,5,3005])
 
+    def test_secure_map_recovery_cli(self):
+        import gzip
+        import hashlib
+        import json
+        import subprocess
+        import sys
+        import zlib
+        from test_heap_mine import page
+
+        def digest(data):
+            return hashlib.sha256(data).hexdigest()
+
+        for mode in ("zero", "overlap", "alternate_encoding", "deduplicated_alias", "tail_gap"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as directory:
+                resolver, spec, expected = self.mapped()
+                nodes = spec["nodes"]
+                data = expected[5:3005]
+
+                def put(number, payload):
+                    block = self.secure_page(payload, number)
+                    if number == len(resolver.io.blocks):
+                        resolver.io.blocks.append(block)
+                    else:
+                        resolver.io.blocks[number] = block
+                    return dict(rdba=0x800000+number, block_sha256=digest(block))
+
+                if mode == "zero":
+                    expected = bytes(5)+expected[5:]
+                    nodes["raw"] = dict(zero=True, length=5, sha256=digest(bytes(5)))
+                    spec["sha256"] = digest(expected)
+                elif mode == "overlap":
+                    packed = zlib.compress(data)
+                    nodes["z"].update(packed_overlap=True, blocks=[
+                        dict(put(2, packed[:12]), packed_offset=0),
+                        dict(put(3, packed[7:]), packed_offset=7),
+                    ])
+                elif mode == "alternate_encoding":
+                    nodes["z"]["replicas"] = [dict(codec="gzip", blocks=[put(5, gzip.compress(data))])]
+                    resolver.io.blocks[2][128] ^= 1
+                elif mode == "deduplicated_alias":
+                    nodes["bad_alias"] = dict(nodes.pop("z"), blocks=nodes["raw"]["blocks"])
+                    nodes["good_alias"] = dict(codec="zlib", sha256=digest(data),
+                                               blocks=[put(5, zlib.compress(data))])
+                    nodes["branch"]["children"] = [dict(node="lost", length=3000,
+                                                        sha256=digest(data))]*2
+                else:
+                    nodes["root"]["children"] = [
+                        "raw", dict(node="branch", length=6000, sha256=digest(expected[5:]))]
+                    nodes["branch"]["children"] = ["good", "bad"]
+                    nodes["good"] = nodes.pop("z")
+                    nodes["bad"] = dict(nodes["good"], blocks=nodes["raw"]["blocks"])
+
+                heap = page()
+                row = bytes([44,0,2,len(self.locator)])+self.locator+b"\xff"
+                heap[8006:8006+len(row)] = row
+                db, mapping = Path(directory)/"copy.dbf", Path(directory)/"map.json"
+
+                def recover():
+                    image = bytes(heap)+bytes(BS)+b"".join(resolver.io.blocks[2:])
+                    db.write_bytes(image)
+                    mapping.write_text(json.dumps(resolver.secure_maps))
+                    run = subprocess.run([sys.executable, "-m", "core.heap_mine", str(db), "0",
+                        "--columns", "2", "--lob", "--secure-map", str(mapping), "--summary"],
+                        capture_output=True, cwd=Path(__file__).resolve().parents[1])
+                    self.assertEqual(run.returncode, 0, run.stderr)
+                    self.assertEqual(db.read_bytes(), image)
+                    return json.loads(run.stdout.splitlines()[0])["rows"][1]["lobs"]["1"]
+
+                lob = recover()
+                if mode == "tail_gap":
+                    self.assertEqual(lob["status"], "partial")
+                    self.assertEqual(lob["chunks"], {"raw": b"start".hex(), "good": data.hex()})
+                    self.assertEqual(lob["recovered_bytes"], 3005)
+                    self.assertEqual(lob["pieces"][-1]["offset"], 3005)
+                    self.assertEqual(lob["pieces"][-1]["length"], 3000)
+                    self.assertNotIn("hex", lob)
+                    continue
+                self.assertEqual(lob["status"], "mapped_verified")
+                self.assertEqual(bytes.fromhex(lob["hex"]), expected)
+                if mode == "zero":
+                    self.assertTrue(lob["trace"][0]["zero"])
+                    nodes["raw"]["sha256"] = digest(b"wrong")
+                elif mode == "overlap":
+                    packed = bytearray(packed)
+                    packed[7] ^= 1
+                    nodes["z"]["blocks"][1] = dict(put(3, packed[7:]), packed_offset=7)
+                elif mode == "alternate_encoding":
+                    self.assertEqual(lob["trace"][1]["selected_copy"], 1)
+                    nodes["z"]["replicas"][0]["codec"] = "raw"
+                else:
+                    self.assertEqual([piece["substitute_for"] for piece in lob["trace"][1:]],
+                                     ["lost", "lost"])
+                    resolver.io.blocks[5][128] ^= 1
+                rejected = recover()
+                self.assertIn(rejected["status"], ("unresolved", "partial"))
+                self.assertNotIn("hex", rejected)
+
     def test_reject_inconsistent_packed_evidence(self):
         for mode in ("overlap", "dictionary", "digest"):
             resolver, spec, _ = self.mapped()
