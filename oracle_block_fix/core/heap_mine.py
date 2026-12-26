@@ -816,7 +816,8 @@ def main():
                         "sector and word swaps, two-lane stripes, zero holes and single-bit repair "
                         "(32 payloads, 8192 trials, 64 MiB per locator). For mapped extents, "
                         "also verify repaired block headers or an explicit physical_block "
-                        "against block_sha256")
+                        "against block_sha256. Set physical_file to a supplied --chain-file "
+                        "number if the block was captured in a different datafile")
     parser.add_argument("--strict", action="store_true",
                         help="exit 2 for incomplete evidence, retaining candidate output")
     args = parser.parse_args()
