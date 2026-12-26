@@ -360,6 +360,14 @@ def decode(data, fields, *, evidence=None, ghosts=False, opaque_complex=False,
     return values, cursor
 
 
+def _slot_offsets(data):
+    count = u16(data, 22)
+    boundary = PAGE - count*2
+    if boundary < HEADER or count > (PAGE-HEADER)//9:
+        raise ValueError("invalid_slot_count")
+    return [u16(data, PAGE-2*i-2) for i in range(count)], boundary
+
+
 def inspect_page(data, number, file_id, fields, *, ghosts=False, opaque_complex=False, allow_short_layout=False):
     if len(data) != PAGE:
         raise ValueError("short_page")
@@ -367,11 +375,7 @@ def inspect_page(data, number, file_id, fields, *, ghosts=False, opaque_complex=
         raise ValueError("unsupported_page")
     if struct.unpack_from("<IH", data, 32) != (number, file_id):
         raise ValueError("identity_mismatch")
-    count = u16(data, 22)
-    boundary = PAGE - count*2
-    if boundary < HEADER or count > (PAGE-HEADER)//9:
-        raise ValueError("invalid_slot_count")
-    offsets = [u16(data, PAGE-2*i-2) for i in range(count)]
+    offsets, boundary = _slot_offsets(data)
     counts = Counter(offsets)
     valid = sorted(off for off in counts if HEADER <= off < boundary)
     limits = dict(zip(valid, valid[1:] + [boundary]))
@@ -727,6 +731,89 @@ def _structural_candidates(raw, number, file_id, fields):
                     yield "variable_split", patch(address, "H", flags | end)
 
 
+def _metadata_candidates(raw, number, file_id, fields):
+    """Try slot and row metadata which can look valid after corruption."""
+    from itertools import islice
+
+    if (raw[:2] != b"\x01\x01" or raw[3]
+            or struct.unpack_from("<IH", raw, 32) != (number, file_id)):
+        return
+    try:
+        offsets, boundary = _slot_offsets(raw)
+    except ValueError:
+        return
+    if len(set(offsets)) != len(offsets) or any(not HEADER <= off < boundary for off in offsets):
+        return
+
+    ordered = sorted(offsets)
+    rows = list(zip(ordered, ordered[1:]+[boundary]))
+    bitmap_bytes = []
+    variable_ends = []
+    statuses = []
+    occupied = []
+    for pos, stop in rows:
+        data = raw[pos:stop]
+        if len(data) < 7 or data[0] & ~0x40 not in (0x10, 0x30, 0x1c, 0x3c) or data[1]:
+            continue
+        fixed = u16(data, 2)
+        if not 4 <= fixed <= len(data)-3:
+            continue
+        stored = u16(data, fixed)
+        if not 1 <= stored <= len(fields) or fixed != 4+sum(w for _, w in fields[:stored]):
+            continue
+        bitmap = fixed+2
+        directory = bitmap+(stored+7)//8
+        if directory > len(data):
+            continue
+        statuses.append(pos)
+        bitmap_bytes.extend((pos+bitmap+i, min(8, stored-8*i))
+                            for i in range((stored+7)//8))
+        if data[0] & 0x20 and directory+2 <= len(data):
+            count = u16(data, directory)
+            if (count <= sum(_variable(k, w) for k, w in fields[:stored])
+                    and directory+2+2*count <= len(data)):
+                variable_ends.extend(pos+directory+2+2*i for i in range(count))
+        try:
+            _, length = decode(data, fields, ghosts=True, opaque_complex=True,
+                               allow_short_layout=True)
+        except ValueError:
+            continue
+        occupied.append((pos, length))
+
+    def patch(offset, fmt, *values):
+        candidate = bytearray(raw)
+        struct.pack_into("<"+fmt, candidate, offset, *values)
+        return candidate
+
+    if len(occupied) == len(rows):
+        # Allocation metadata is inferred only when each slot's extent is known.
+        free_data = max((pos+length for pos, length in occupied), default=HEADER)
+        free_count = boundary-HEADER-sum(length for _, length in occupied)
+        old_count, old_data = struct.unpack_from("<HH", raw, 28)
+        if old_data != free_data:
+            yield "free_data", patch(30, "H", free_data)
+        if old_count != free_count:
+            yield "free_count", patch(28, "H", free_count)
+        if old_count != free_count and old_data != free_data:
+            yield "free_space", patch(28, "HH", free_count, free_data)
+
+    # Separate quotas keep each kind of evidence available on a dense page.
+    splits = ((i, i+gap) for gap in range(1, len(offsets))
+              for i in range(len(offsets)-gap))
+    for left, right in islice(splits, 512):
+        candidate = patch(PAGE-2*left-2, "H", offsets[right])
+        struct.pack_into("<H", candidate, PAGE-2*right-2, offsets[left])
+        yield "slot_transposition", candidate
+    for off in islice(statuses, 128):
+        for flag in (0x40, 0x20, 0x0c):
+            yield "row_status_flag", patch(off, "B", raw[off] ^ flag)
+    for off in islice(variable_ends, 256):
+        yield "variable_storage_flag", patch(off, "H", u16(raw, off) ^ 0x8000)
+    bits = ((off, bit) for off, count in bitmap_bytes for bit in range(count))
+    for off, bit in islice(bits, 256):
+        yield "row_null_flag", patch(off, "B", raw[off] ^ (1 << bit))
+
+
 def _layout_candidates(parts):
     """Try physical rearrangements before interpreting damaged row offsets."""
     from itertools import permutations
@@ -835,16 +922,20 @@ def _read_page(sources, page, digest, attempts, file_id, fields):
             if hashlib.sha256(candidate).hexdigest() == digest:
                 detail["trials"] = trial
                 return candidate, None, detail
-        trials = 0
-        for idx, start, raw in parts:
-            if start or len(raw) != PAGE:
-                continue
-            for method, candidate in _structural_candidates(raw,page,file_id,fields):
-                trials += 1
-                if trials > 1024:
-                    raise ValueError("structural_search_limit")
+        # Existing recovery candidates retain their budget and precedence.
+        limit_reached = False
+        full = [(idx, raw) for idx, start, raw in parts if not start and len(raw) == PAGE]
+        for generator, limit in ((_structural_candidates, 1024), (_metadata_candidates, 2048)):
+            candidates = ((idx, method, candidate) for idx, raw in full
+                          for method, candidate in generator(raw, page, file_id, fields))
+            for trials, (idx, method, candidate) in enumerate(candidates, 1):
+                if trials > limit:
+                    limit_reached = True
+                    break
                 if hashlib.sha256(candidate).hexdigest() == digest:
                     return candidate, None, dict(method=method, inputs=[idx], trials=trials)
+        if limit_reached:
+            raise ValueError("structural_search_limit")
         raise
     return data, None, detail
 
