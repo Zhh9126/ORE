@@ -931,16 +931,15 @@ def extract_rows(rec: WalRecord, columns: List,
             out.append({"op": "DELETE", "xid": rec.xid, "lsn": rec.lsn,
                         "blkno": blk["blkno"] if blk else None,
                         "values": None})
-    elif rec.rmid == heap2_id and \
-            rec.op in (0x40, 0x50, 0xD0):   # multi_insert (COPY)
+    elif rec.rmid == heap2_id and (rec.op & 0x70) == 0x50:  # multi_insert (COPY)
         main = rec.main_data or b""
         if len(main) >= 4:
             # main = flags u8, pad u8, ntuples u16 @2, offsets[] @4; block
             # data (pg_walex-verified): per tuple, 2-byte aligned,
             # [datalen u16][im2 u16][infm u16][hoff u8][body]
             ntuples = struct.unpack_from("<H", main, 2)[0]
-            blk = next((b for b in rec.blocks if b.get("has_data")), None)
-            if blk and ntuples:
+            blk = next((b for b in rec.blocks if b.get("id") == 0 and b.get("fork") == 0), None)
+            if blk and ntuples and blk.get("has_data"):
                 data = blk["data"]
                 from pgrec.pages import HeapTuple
                 # PG14+/KES: the block payload opens with a 2-byte prefix
@@ -970,6 +969,25 @@ def extract_rows(rec: WalRecord, columns: List,
                                     "values": dec.decode(tup)})
                     except Exception:
                         pass
+            elif blk and blk.get("fpi") and 0 < ntuples <= (BLOCKSZ - 24) // 4:
+                # The page image can include older rows. The WAL record,
+                # rather than the image, identifies the inserted slots.
+                if rec.op & 0x80:
+                    if len(main) != 4:
+                        return out
+                    offsets = range(1, ntuples+1)
+                else:
+                    if len(main) != 4 + 2*ntuples:
+                        return out
+                    offsets = struct.unpack_from("<%dH" % ntuples, main, 4)
+                    if not all(offsets) or len(set(offsets)) != ntuples:
+                        return out
+                from pgrec.redo import _values_from_fpi
+                for offnum in offsets:
+                    vals = _values_from_fpi(blk["fpi"], columns, offnum)
+                    if vals is not None:
+                        out.append({"op": "INSERT", "xid": rec.xid, "lsn": rec.lsn,
+                                    "blkno": blk["blkno"], "values": vals})
     return out
 
 
