@@ -151,5 +151,32 @@ class MySQLTransactionRecoveryTests(unittest.TestCase):
         self.assertEqual(result["summary"]["rejected_transactions"], 1)
 
 
+    def test_recover_any_uses_committed_undo_gate_with_window(self):
+        import tempfile
+        from unittest import mock
+        from recovery.orchestrator import DBConn, _exec_logical
+        event = Event(0x20, kind="delete", rows=[([3], None)], pos=20, timestamp=900)
+        reader = mock.MagicMock()
+        reader.open.return_value = reader
+        reader.events.return_value = iter([event])
+        report = {
+            "sql": ["START TRANSACTION;", "INSERT INTO `db`.`t` VALUES (3);", "COMMIT;"],
+            "executable_transactions": [{"xid": 7}],
+            "rejected_transactions": [], "stream_warnings": [],
+            "summary": {"executable_transactions": 1, "rejected_transactions": 0},
+        }
+        target = DBConn(kind="mysql", user="root", host="db", schema="db", table="t")
+        with tempfile.TemporaryDirectory() as out, \\
+             mock.patch("recovery.orchestrator._mysql_client", return_value="mysql"), \\
+             mock.patch("recovery.orchestrator._mysql_autobinlogs", return_value=["bin.000001"]), \\
+             mock.patch("recovery.orchestrator.time.time", return_value=1000), \\
+             mock.patch("mysqlrec.binlog.BinlogReader", return_value=reader), \\
+             mock.patch("mysqlrec.binlog_transactions.build_committed_undo", return_value=report) as build:
+            result = _exec_logical(target, "delete", out, "", {"minutes": 5, "table": "t"})
+        self.assertEqual(result["rows"], 1)
+        self.assertTrue(result["isolated_target_required"])
+        self.assertEqual(build.call_args.kwargs["since_timestamp"], 700)
+        self.assertEqual(build.call_args.kwargs["table"], "t")
+
 if __name__ == "__main__":
     unittest.main()
