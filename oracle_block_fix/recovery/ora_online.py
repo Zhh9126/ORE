@@ -140,7 +140,12 @@ def probe_oracle_recovery_evidence(user: str, password: str, dsn: str,
     suppress evidence available from other views. Flags are observations,
     not a guarantee that a requested target SCN can be reconstructed.
     """
-    cmd, conn_line = _sqlplus_cmd(user, password, dsn, as_sysdba)
+    if as_sysdba and not password:
+        from recovery.orchestrator import _sqlplus
+        cmd = [_sqlplus() or "sqlplus", "-S", "/ as sysdba"]
+        conn_line = ""
+    else:
+        cmd, conn_line = _sqlplus_cmd(user, password, dsn, as_sysdba)
     sep = "~|~"
     warnings: List[str] = []
     errors: Dict[str, str] = {}
@@ -240,7 +245,8 @@ SELECT 'FLASHARCHIVE' || '~|~' || TO_CHAR(COUNT(*))
         "name": db[0] if len(db) > 0 else "",
         "dbid": number(db[1]) if len(db) > 1 else 0,
         "current_scn": number(db[2]) if len(db) > 2 else 0,
-        "flashback_database_on": db[3].upper() == "YES" if len(db) > 3 else False,
+        "flashback_database_state": db[3].upper() if len(db) > 3 else "UNKNOWN",
+        "flashback_database_on": db[3].upper() in ("YES", "RESTORE POINT ONLY") if len(db) > 3 else False,
     }
     undo_info = {
         "configured_retention_seconds": number(undo[0]) if undo else 0,
