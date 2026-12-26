@@ -7,7 +7,7 @@ from mysqlrec.binlog import GTID_LOG_EVENT, XID_EVENT, QUERY_EVENT
 class Event:
     def __init__(self, code, *, kind="", rows=(), statement="", xid=None,
                  pos=0, columns=("id",), table="`db`.`t`", schema="db",
-                 decode_error=None, gtid=None, type_name=""):
+                 decode_error=None, integrity_error=None, gtid=None, type_name=""):
         self.type_code = code
         self.kind = kind
         self.rows = list(rows)
@@ -21,6 +21,7 @@ class Event:
         self.when = "2026-12-26 00:00:00"
         self.server_id = 1
         self.decode_error = decode_error
+        self.integrity_error = integrity_error
         self.gtid = gtid
         self.type_name = type_name
 
@@ -83,6 +84,18 @@ class MySQLTransactionRecoveryTests(unittest.TestCase):
         self.assertEqual([tx.xid for tx in result["committed"]], [3])
         self.assertEqual(len(result["rejected"]), 1)
         self.assertTrue(result["stream_warnings"])
+
+    def test_crc_failure_quarantines_transaction(self):
+        events = [
+            Event(GTID_LOG_EVENT, pos=4, gtid="tx-crc"),
+            Event(0x20, kind="delete", rows=[([7], None)], pos=20,
+                  integrity_error="CRC mismatch at position 20"),
+            Event(XID_EVENT, xid=9, pos=40),
+        ]
+        result = group_transactions(events)
+        self.assertEqual(result["committed"], [])
+        self.assertEqual(len(result["rejected"]), 1)
+        self.assertIn("CRC mismatch", result["rejected"][0].reason)
 
     def test_undo_is_strict_and_wrapped_per_transaction(self):
         events = [
