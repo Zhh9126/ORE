@@ -769,6 +769,69 @@ class FragmentTest(unittest.TestCase):
                 spec["sha256"] = "0"*64
                 self.assertNotIn("hex", recover())
 
+    def test_securefile_extent_headers_and_displaced_blocks_cli(self):
+        import json
+        import subprocess
+        import sys
+        from test_heap_mine import page
+
+        cases = (
+            ("rdba", ((4, bytes(4)),)),
+            ("mirrored_rdba", ((72, bytes(4)),)),
+            ("chunk_signature", ((0, b"\x00"), (20, b"\x00"), (76, bytes(2)))),
+            ("high_water_mark", ((124, b"\x01\x00"),)),
+            ("physical_block", ()),
+            ("combined", ((4, bytes(4)), (72, bytes(4)), (124, bytes(2)))),
+        )
+        for name, patches in cases:
+            with self.subTest(case=name), tempfile.TemporaryDirectory() as tmp:
+                resolver, spec, expected = self.mapped()
+                spec.update(mine_missing=True, mine_repair=True)
+                ref = spec["nodes"]["z"]["blocks"][0]
+                original_digest = ref["block_sha256"]
+                blocks = resolver.io.blocks[2:]
+                damaged = blocks[0]
+                for offset, replacement in patches:
+                    damaged[offset:offset+len(replacement)] = replacement
+                if name == "physical_block":
+                    blocks[0] = bytes(BS)
+                    blocks.append(damaged)
+                    ref["physical_block"] = 5
+                heap = page()
+                row = bytes([44, 0, 2, len(self.locator)])+self.locator+b"\xff"
+                heap[8006:8006+len(row)] = row
+                db, mapping = Path(tmp)/"copy.dbf", Path(tmp)/"map.json"
+
+                def recover():
+                    image = bytes(heap)+bytes(BS)+b"".join(blocks)
+                    db.write_bytes(image)
+                    mapping.write_text(json.dumps(resolver.secure_maps))
+                    run = subprocess.run([sys.executable, "-m", "core.heap_mine", str(db), "0",
+                        "--columns", "2", "--lob", "--secure-map", str(mapping)],
+                        capture_output=True, cwd=Path(__file__).resolve().parents[1])
+                    self.assertEqual(run.returncode, 0, run.stderr)
+                    self.assertEqual(db.read_bytes(), image)
+                    return json.loads(run.stdout)["rows"][1]["lobs"]["1"]
+
+                result = recover()
+                self.assertEqual(result["status"], "mapped_verified", result.get("error"))
+                self.assertEqual(bytes.fromhex(result["hex"]), expected)
+                source = result["trace"][1]["sources"][0]
+                self.assertEqual(source["rdba"], 0x800002)
+                if name == "physical_block":
+                    self.assertEqual(source["physical_block"], 5)
+                elif name == "combined":
+                    self.assertEqual(set(source["repaired_header_fields"]),
+                                     {"rdba", "mirrored_rdba", "high_water_mark"})
+                else:
+                    self.assertIn(name, source["repaired_header_fields"])
+                ref["block_sha256"] = "0"*64
+                self.assertNotIn("hex", recover())
+                # Even a valid header repair cannot authenticate damaged payload.
+                damaged[128] ^= 1
+                ref["block_sha256"] = original_digest
+                self.assertNotIn("hex", recover())
+
     def test_reject_inconsistent_packed_evidence(self):
         for mode in ("overlap", "dictionary", "digest"):
             resolver, spec, _ = self.mapped()

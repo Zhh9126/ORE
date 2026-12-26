@@ -773,7 +773,10 @@ def main():
                         "(up to six pieces, 4096 combinations per locator). Add mine_repair=true "
                         "for stored payload repeats, overlaps, bit voting, disjoint tears, "
                         "raw DEFLATE, slices, lost gzip footer or zlib header, "
-                        "sector and word swaps, two-lane stripes, zero holes and single-bit repair (32 payloads, 8192 trials, 64 MiB per locator)")
+                        "sector and word swaps, two-lane stripes, zero holes and single-bit repair "
+                        "(32 payloads, 8192 trials, 64 MiB per locator). For mapped extents, "
+                        "also verify repaired block headers or an explicit physical_block "
+                        "against block_sha256")
     parser.add_argument("--strict", action="store_true",
                         help="exit 2 for incomplete evidence, retaining candidate output")
     args = parser.parse_args()
