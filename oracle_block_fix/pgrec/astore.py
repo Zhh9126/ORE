@@ -126,15 +126,90 @@ def _page_repairs(raw):
     yield from directory_ends()
 
 
-def _verify_page(raw, expected, budget):
+def _metadata_repairs(raw, expected_columns):
+    """Propose corrections to metadata which is still structurally plausible."""
+    from collections import Counter
+    from itertools import islice
+
+    if len(raw) != BLOCKSZ:
+        return
+    lower, upper, special, version = struct.unpack_from("<4H", raw, 12)
+    if (special, version) != (BLOCKSZ, 0x2005) or lower % 4 or not HEADER <= lower <= upper <= special:
+        return
+
+    def patch(offset, fmt, value):
+        data = bytearray(raw)
+        struct.pack_into("<"+fmt, data, offset, value)
+        return data
+
+    slots = [((word & 32767), (word >> 15) & 3, word >> 17)
+             for word, in struct.iter_unpack("<I", raw[HEADER:lower])]
+
+    def plausible(pos, length):
+        if pos % 8 or not upper <= pos <= special-length or length < 24:
+            return False
+        natts, flags = struct.unpack_from("<HH", raw, pos+18)
+        natts &= 2047
+        bitmap = (natts+7)//8 if flags & HEAP_HASNULL else 0
+        header = raw[pos+22]
+        return bool(natts and 23+bitmap <= header <= length and not header % 8)
+
+    physical = {i: (pos, state, size) for i, (pos, state, size) in enumerate(slots, 1)
+                if state in (LP_NORMAL, LP_DEAD) and plausible(pos, size)}
+    offsets = Counter(pos for pos, _, _ in physical.values())
+    referenced = {pos for pos, state, _ in slots if state in (LP_NORMAL, LP_DEAD)}
+
+    def redirect_proposals():
+        for i, (target, state, length) in enumerate(slots, 1):
+            if state == LP_REDIRECT and not length and target in physical:
+                for alternate in physical:
+                    if alternate not in (i, target):
+                        yield "redirect_retarget", i, HEADER+4*(i-1), "I", (LP_REDIRECT<<15)|alternate
+
+    def alias_proposals():
+        for i, (pos, state, size) in physical.items():
+            if offsets[pos] > 1:
+                for alternate in range((upper+7)&~7, special-size+1, 8):
+                    if alternate not in referenced and plausible(alternate, size):
+                        yield "slot_unalias", i, HEADER+4*(i-1), "I", alternate|(state<<15)|(size<<17)
+
+    def flag_proposals():
+        for i, (pos, state, size) in physical.items():
+            alternate = LP_DEAD if state == LP_NORMAL else LP_NORMAL
+            yield "slot_visibility", i, HEADER+4*(i-1), "I", pos|(alternate<<15)|(size<<17)
+
+    def width_proposals():
+        if not expected_columns:
+            return
+        for i, (pos, _, _) in physical.items():
+            word, = struct.unpack_from("<H", raw, pos+18)
+            if (word & 2047) != expected_columns:
+                yield "tuple_attribute_count", i, pos+18, "H", (word & ~2047)|expected_columns
+
+    def null_proposals():
+        for i, (pos, _, _) in physical.items():
+            natts, flags = struct.unpack_from("<HH", raw, pos+18)
+            if flags & HEAP_HASNULL:
+                for bit in range(natts & 2047):
+                    offset = pos+23+bit//8
+                    yield "tuple_null_bitmap", i, offset, "B", raw[offset] ^ (1 << (bit%8))
+
+    for family in (redirect_proposals, alias_proposals, flag_proposals, width_proposals, null_proposals):
+        for method, slot, offset, fmt, value in islice(family(), 256):
+            yield method, patch(offset, fmt, value), {"slot": slot}
+
+
+def _verify_page(raw, expected, budgets, expected_columns):
     if len(raw) == BLOCKSZ and hashlib.sha256(raw).hexdigest() == expected:
         return raw, {"method":"original"}
-    for method, candidate, detail in _page_repairs(raw):
-        if not budget[0]:
-            break
-        budget[0] -= 1
-        if hashlib.sha256(candidate).hexdigest() == expected:
-            return candidate, dict(method=method, **detail)
+    candidates = (_page_repairs(raw), _metadata_repairs(raw, expected_columns))
+    for family, budget in zip(candidates, budgets):
+        for method, candidate, detail in family:
+            if not budget[0]:
+                break
+            budget[0] -= 1
+            if hashlib.sha256(candidate).hexdigest() == expected:
+                return candidate, dict(method=method, **detail)
     return None, None
 
 
@@ -293,7 +368,8 @@ def scan(path, columns=None, dead=False, page=None, slot=None, *,
     try:
         with open(path, "rb") as src:
             if hashes is not None:
-                budget = [8192]
+                budgets = ([8192], [4096])
+                count = len(decoder.cols) if decoder and len(decoder.cols) <= 2047 else None
                 numbers = sorted(hashes) if page is None else [page]
                 for number in numbers:
                     loc = dict(file=path, page=number)
@@ -301,9 +377,9 @@ def scan(path, columns=None, dead=False, page=None, slot=None, *,
                         yield dict(loc, error="missing trusted page digest")
                         continue
                     src.seek(number*BLOCKSZ)
-                    buf, repair = _verify_page(src.read(BLOCKSZ), hashes[number], budget)
+                    buf, repair = _verify_page(src.read(BLOCKSZ), hashes[number], budgets, count)
                     if buf is None:
-                        yield dict(loc, error="page digest mismatch" if budget[0]
+                        yield dict(loc, error="page digest mismatch" if all(b[0] for b in budgets)
                                    else "page repair search limit")
                         continue
                     loc.update(page_sha256=hashes[number], page_repair=repair)
