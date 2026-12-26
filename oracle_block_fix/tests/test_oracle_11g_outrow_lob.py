@@ -681,6 +681,94 @@ class FragmentTest(unittest.TestCase):
                 spec["sha256"] = "0"*64
                 self.assertNotIn("hex", recover())
 
+    def test_securefile_damaged_catalog_cli(self):
+        import hashlib
+        import json
+        import subprocess
+        import sys
+        from test_heap_mine import page
+
+        def digest(data):
+            return hashlib.sha256(data).hexdigest()
+
+        for mode in ("root_missing", "extent_missing", "stale_branch",
+                     "damaged_leaf_alias", "range_length_missing"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
+                resolver, spec, expected = self.mapped()
+                spec["mine_missing"] = True
+                nodes = spec["nodes"]
+                value = expected[5:3005]
+                payload = {
+                    "root_missing": expected, "extent_missing": value,
+                    "stale_branch": expected[5:], "damaged_leaf_alias": value,
+                    "range_length_missing": value,
+                }[mode]
+                donor = self.secure_page(payload, 5)
+                if mode == "damaged_leaf_alias":
+                    # Only the authenticated catalog can locate this copy.
+                    donor[84] ^= 1
+                resolver.io.blocks.append(donor)
+                if mode == "root_missing":
+                    del nodes["root"]
+                elif mode == "extent_missing":
+                    nodes["z"].pop("blocks")
+                    nodes["z"]["length"] = 3000
+                elif mode == "stale_branch":
+                    old = self.secure_page(b"x"*6000, 6)
+                    resolver.io.blocks.append(old)
+                    nodes["stale"] = dict(codec="raw", sha256=digest(b"x"*6000), blocks=[
+                        dict(rdba=0x800006, block_sha256=digest(old))])
+                    nodes["branch"]["children"] = ["stale"]
+                    nodes["root"]["children"][1] = dict(
+                        node="branch", length=6000, sha256=digest(payload))
+                elif mode == "damaged_leaf_alias":
+                    nodes["alias"] = dict(codec="raw", sha256=digest(value), length=3000, blocks=[
+                        dict(rdba=0x800005, block_sha256=digest(donor))])
+                    resolver.io.blocks[2][128] ^= 1
+                    nodes["z"]["length"] = 3000
+                else:
+                    nodes["root"]["children"] = [dict(node="raw", offset=0, length=5),
+                        dict(node="missing", offset=5, sha256=digest(value)),
+                        dict(node="z", offset=3005, length=3000)]
+
+                heap = page()
+                row = bytes([44,0,2,len(self.locator)])+self.locator+b"\xff"
+                heap[8006:8006+len(row)] = row
+                db, mapping = Path(tmp)/"copy.dbf", Path(tmp)/"map.json"
+                image = bytes(heap)+bytes(BS)+b"".join(resolver.io.blocks[2:])
+                db.write_bytes(image)
+
+                def recover():
+                    mapping.write_text(json.dumps(resolver.secure_maps))
+                    run = subprocess.run([sys.executable,"-m","core.heap_mine",str(db),"0",
+                        "--columns","2","--lob","--secure-map",str(mapping)],
+                        capture_output=True,cwd=Path(__file__).resolve().parents[1])
+                    self.assertEqual(run.returncode,0,run.stderr)
+                    self.assertEqual(db.read_bytes(),image)
+                    return json.loads(run.stdout)["rows"][1]["lobs"]["1"]
+
+                result = recover()
+                self.assertEqual(result["status"], "mapped_verified", result.get("error"))
+                self.assertEqual(bytes.fromhex(result["hex"]), expected)
+                piece = result["trace"][0 if mode == "root_missing" else 1]
+                if mode in ("root_missing", "stale_branch"):
+                    self.assertTrue(piece["mined_subtree"])
+                elif mode == "damaged_leaf_alias":
+                    self.assertEqual(piece["catalog_alias"], "alias")
+                elif mode == "range_length_missing":
+                    self.assertEqual(piece["substitute_for"], "missing")
+                    self.assertEqual((piece["offset"], piece["length"]), (5, 3000))
+                else:
+                    self.assertEqual(piece["length"], 3000)
+                    self.assertTrue(piece["mined_sources"])
+                if mode == "stale_branch":
+                    edge = nodes["root"]["children"][1]
+                    edge["sha256"] = digest(b"irrelevant")
+                    self.assertNotIn("hex", recover())
+                    edge["sha256"] = digest(payload)
+                spec["sha256"] = "0"*64
+                self.assertNotIn("hex", recover())
+
     def test_reject_inconsistent_packed_evidence(self):
         for mode in ("overlap", "dictionary", "digest"):
             resolver, spec, _ = self.mapped()
