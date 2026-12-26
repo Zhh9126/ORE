@@ -3,7 +3,7 @@ import struct
 import unittest
 import zlib
 
-from mysqlrec.pagezip import PageZipError, _decode_field_descriptor, decode_page_zip_frame
+from mysqlrec.pagezip import (PageZipError, _append_inline, _decode_field_descriptor, decode_page_zip_frame)
 
 
 def make_frame(*, descriptor=b"\x03\x03\x00", stream=b"record", log=b"\x00"):
@@ -80,6 +80,21 @@ class NativeDescriptorValidationTests(unittest.TestCase):
         raw[100] ^= 0x80
         with self.assertRaises(PageZipError):
             decode_page_zip_frame(bytes(raw))
+
+    def test_replays_two_byte_variable_length_heap_insert(self):
+        descriptor = _decode_field_descriptor(bytes((127, 27, 1)), leaf=True)
+        payload = b"V" * 300
+        # Heap number 2; 0x81 0x2c encodes a 300-byte variable field.
+        log = bytes((2, 0x81, 0x2c)) + payload + b"\\x00"
+        rebuilt, first = _append_inline(
+            b"prefix", log, [133], descriptor, 446)
+        self.assertEqual(first, 0)
+        self.assertEqual(rebuilt, b"prefix" + bytes((0x2c, 0x81)) + payload)
+
+    def test_rejects_truncated_two_byte_variable_length_insert(self):
+        descriptor = _decode_field_descriptor(bytes((127, 27, 1)), leaf=True)
+        with self.assertRaisesRegex(PageZipError, "incomplete variable heap allocation"):
+            _append_inline(b"prefix", bytes((2, 0x81)), [133], descriptor, 446)
 
 
 if __name__ == "__main__":
