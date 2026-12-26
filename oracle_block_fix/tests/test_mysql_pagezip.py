@@ -525,7 +525,8 @@ class ClusteredTest(unittest.TestCase):
             copy = bytearray(data)
             copy[offset] ^= 1
             return bytes(copy)
-        for mode in ("sectors", "vote", "xor", "spans", "revision", "size", "wrong_hash"):
+        for mode in ("sectors", "vote", "xor", "spans", "revision", "size", "wrong_hash",
+                     "word_swap", "byte_lanes", "byte_rotate", "zero_span", "single_bit", "torn_join"):
             with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
                 root, page, ref = CheckedLobReaderTests().shared()
                 leaf = bytearray(self.frame(slots=(127,),records=1,heap_top=166,
@@ -533,7 +534,22 @@ class ClusteredTest(unittest.TestCase):
                 leaf[-35:-15] = ref
                 pages = [bytes(1024)]*5 + [root, torn(page,290), leaf]
                 target = dict(page=6, sha256=digest(page))
-                if mode in ("sectors","wrong_hash"):
+                if mode == "word_swap":
+                    pages[6] = bytearray(page)
+                    pages[6][::2], pages[6][1::2] = page[1::2], page[::2]
+                elif mode == "byte_lanes":
+                    pages[6] = page[::2]+page[1::2]
+                elif mode == "byte_rotate":
+                    pages[6] = page[6:]+page[:6]
+                elif mode == "zero_span":
+                    pages[6] = page[:512]+bytes([255])*256+page[768:]
+                elif mode == "single_bit":
+                    pages[6] = torn(page,294)
+                elif mode == "torn_join":
+                    pages[6] = page[:297]+bytes([255])*23+page[320:]
+                    pages.append(page[:280]+bytes([254])*17+page[297:])
+                    target.update(copies=[8])
+                elif mode in ("sectors","wrong_hash"):
                     pages.append(torn(page,800))
                     target.update(copies=[8])
                     if mode == "wrong_hash":
