@@ -137,7 +137,7 @@ def group_transactions(events: Iterable[Any]) -> Dict[str, Any]:
 
 
 def build_committed_undo(events: Iterable[Any], *, table: str = "",
-                         schema: str = "", cols: Optional[Sequence[str]] = None
+                         schema: str = "", cols: Optional[Sequence[str]] = None,
                          since_timestamp: Optional[int] = None
                          ) -> Dict[str, Any]:
     """Build transaction-scoped inverse SQL; never emits partial transactions.
