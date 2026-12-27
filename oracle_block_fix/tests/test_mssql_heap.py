@@ -925,6 +925,83 @@ class HeapTest(unittest.TestCase):
                         self.assertNotIn("rows", report)
                 self.assertEqual({path: path.read_bytes() for path in inputs}, inputs)
 
+    def test_recover_displaced_and_torn_pages_cli(self):
+        import hashlib
+
+        good = bytes(fixture())
+        digest = hashlib.sha256(good).hexdigest()
+        for case in ("lost_signature", "identity_collision", "short_carve", "sector_identity",
+                     "retry_affected_slots"):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                source, donor, tail, hashes, prior = [root/name for name in
+                                                       ("source", "donor", "tail", "hashes", "prior")]
+                spec = "i32,nvarchar,var,raw:2,var"
+                inputs = {source: bytes(2*PAGE)}
+                target = ["1"]
+                arguments = []
+                expected = {"lost_signature": "page_kind", "identity_collision": "identity",
+                            "short_carve": "slices", "sector_identity": "sectors_identity"}
+                changed = bytearray(good)
+                mapping = {"1": digest}
+                if case == "lost_signature":
+                    changed[:2] = bytes(2)
+                    inputs[donor] = bytes(65530) + changed
+                    arguments = ["--carve", str(donor)]
+                elif case == "identity_collision":
+                    struct.pack_into("<IH", changed, 32, 2, 4)
+                    # Page 2 is independently in scope. Its expected digest
+                    # cannot certify the relocated bytes for page 1.
+                    page2 = bytearray(good)
+                    struct.pack_into("<I", page2, 32, 2)
+                    page2[600] = 8
+                    mapping["2"] = hashlib.sha256(page2).hexdigest()
+                    inputs[donor] = b"raw" + changed + page2
+                    arguments = ["--carve", str(donor)]
+                    target = ["1:3"]
+                elif case == "short_carve":
+                    cut = 4077
+                    inputs[donor] = bytes(65532) + good[:cut]
+                    inputs[tail] = good[cut:]
+                    arguments = ["--carve", str(donor), "--slice", str(PAGE + cut), str(tail)]
+                elif case == "sector_identity":
+                    left, right = bytearray(good), bytearray(good)
+                    struct.pack_into("<H", left, 36, 4)
+                    struct.pack_into("<H", right, 36, 4)
+                    left[700] ^= 1
+                    right[1500] ^= 2
+                    inputs.update({source: bytes(PAGE) + left, donor: bytes(PAGE) + right})
+                    arguments = ["--mirror", str(donor)]
+                else:
+                    inputs[source] = bytes(PAGE) + good
+                    prior.write_text(json.dumps(dict(page=1, file_id=3, layout=spec,
+                                                     rejected=[dict(slot=0)],
+                                                     warnings=[dict(slot=0, column=2)])))
+                    target = ["--retry", str(prior), "--retry-affected-slots"]
+                for path, data in inputs.items():
+                    path.write_bytes(data)
+                command = [sys.executable, "-m", "mssql_heap", str(source), *target,
+                           "--file-id", "3", "--layout", spec, "--hashes", str(hashes), *arguments]
+                for valid in (True, False) if case in expected else (True,):
+                    hashes.write_text(json.dumps(dict(file_id=3, pages={
+                        **mapping, "1": digest if valid else "0"*64})))
+                    run = subprocess.run(command, capture_output=True)
+                    self.assertEqual(run.returncode, int(not valid), (run.stdout, run.stderr))
+                    report, *extra = map(json.loads, run.stdout.splitlines())
+                    if valid:
+                        self.assertEqual(report["page_sha256"], digest)
+                        self.assertEqual([row["slot"] for row in report["rows"]],
+                                         [0] if case == "retry_affected_slots" else [0, 1])
+                        if case in expected:
+                            self.assertEqual(report["repair"]["method"], expected[case])
+                        else:
+                            self.assertEqual(report["requested_slots"], [0])
+                    else:
+                        self.assertNotIn("rows", report)
+                    if case == "identity_collision":
+                        self.assertEqual(extra[0]["page_sha256"], mapping["2"])
+                self.assertEqual({path: path.read_bytes() for path in inputs}, inputs)
+
     def test_verified_plausible_metadata_cli(self):
         import hashlib
 
