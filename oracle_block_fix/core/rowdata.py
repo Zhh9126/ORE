@@ -555,7 +555,7 @@ class RowPiece:
     """One row piece (a full single-piece row is one piece)."""
 
     __slots__ = ("slot", "offset", "length", "fb", "lb", "cc", "cols",
-                 "corrupt", "trailing_nulls", "nrid", "cki", "is_key")
+                 "corrupt", "trailing_nulls", "nrid", "nrid_rfile", "cki", "is_key")
 
     def __init__(self) -> None:
         self.slot = 0
@@ -568,6 +568,7 @@ class RowPiece:
         self.corrupt = False
         self.trailing_nulls = False
         self.nrid = None          # (block, slot) of the next row piece
+        self.nrid_rfile = None    # relative file number carried by the NRID
         self.cki = None           # cluster key instance (cluster data rows)
         self.is_key = False       # cluster key row (tab 0, K bit)
 
@@ -971,6 +972,7 @@ class TableDataBlock:
             if row_end_hint and not (p.fb & ROW_FLAG_LAST):
                 if col_off + 6 <= off + p.length:
                     dba = int.from_bytes(self.data[col_off:col_off + 4], "big")
+                    p.nrid_rfile = dba >> 22
                     p.nrid = (dba & 0x3FFFFF,
                               int.from_bytes(self.data[col_off + 4:col_off + 6],
                                              "big"))
