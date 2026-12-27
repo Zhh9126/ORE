@@ -310,6 +310,75 @@ class AstoreCLI(unittest.TestCase):
                         self.assertEqual(detail["source_offset"], block*3)
                 self.assertEqual({path: path.read_bytes() for path in inputs}, inputs)
 
+    def test_verified_capture_gaps_and_independent_damage_cli(self):
+        import hashlib
+
+        good = bytes(page((4096, 1, row(struct.pack("<i", 42))),
+                          (5000, 1, row(struct.pack("<i", 73)))))
+        for case, method in (
+            ("zero_gap", "capture_zero_gaps"),
+            ("majority", "capture_majority"),
+            ("mixed_profile", "capture_fragments_profile"),
+            ("displaced_profile", "displaced_capture_profile"),
+            ("same_sector_splice", "capture_splice"),
+        ):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                main, donor, third, manifest = map(root.joinpath, ("main", "donor", "third", "manifest"))
+                first, second, other = bytearray(good), bytearray(good), bytearray(good)
+                args = ["--mirror", str(donor)]
+                if case == "zero_gap":
+                    first, second = good[:3300], good[3500:]
+                    args = ["--slice", "3500", str(donor)]
+                elif case == "majority":
+                    for i in range(10):
+                        first[4140+i*3] ^= 0x80
+                        second[4141+i*3] ^= 0x80
+                        other[4142+i*3] ^= 0x80
+                    third.write_bytes(other)
+                    args += ["--mirror", str(third)]
+                elif case == "mixed_profile":
+                    first[16:20] = second[16:20] = bytes(4)
+                    first[4120] ^= 0x80
+                    second[5024] ^= 0x80
+                elif case == "displaced_profile":
+                    first = bytes(len(good))
+                    second[16:18] = bytes(2)
+                    second = b"offset-prefix" + second
+                    args = ["--page-image", str(donor)]
+                else:
+                    for pos in range(4160, 4224):
+                        second[pos] ^= 0x80
+                    for pos in range(4224, 4288):
+                        first[pos] ^= 0x80
+                main.write_bytes(first)
+                donor.write_bytes(second)
+                cmd = ["ogrecover", str(main), "--cols", "id:int4",
+                       "--page-hashes", str(manifest), *args]
+                for verified in (True, False):
+                    expected = hashlib.sha256(good).hexdigest() if verified else "0"*64
+                    manifest.write_text(json.dumps({"0": expected}))
+                    stdout, stderr = io.StringIO(), io.StringIO()
+                    with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                        code = CliRunner(cmd).run()
+                    self.assertEqual(code, int(not verified), (stdout.getvalue(), stderr.getvalue()))
+                    rows = [json.loads(line) for line in stdout.getvalue().splitlines()]
+                    self.assertEqual([r["values"] for r in rows], [[42], [73]] if verified else [])
+                    if verified:
+                        repair = rows[0]["page_repair"]
+                        self.assertEqual(repair["method"], method)
+                        self.assertEqual(rows[0]["page_sha256"], expected)
+                        if case == "zero_gap":
+                            self.assertEqual(repair["zero_gaps"], [[3300, 3500]])
+                        elif case == "displaced_profile":
+                            self.assertEqual(repair["source_offset"], len(b"offset-prefix"))
+                        elif case == "same_sector_splice":
+                            self.assertEqual(repair["cut"], 4224)
+                self.assertEqual(main.read_bytes(), first)
+                self.assertEqual(donor.read_bytes(), second)
+                if case == "majority":
+                    self.assertEqual(third.read_bytes(), other)
+
     def test_verified_slot_and_tuple_repairs_cli(self):
         import hashlib
 
