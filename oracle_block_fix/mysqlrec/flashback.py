@@ -118,27 +118,28 @@ def build_insert(target: str, vals: Sequence[Any],
 
 
 def build_delete(target: str, vals: Sequence[Any],
-                 names: Sequence[str]) -> str:
+                 names: Sequence[str], *, single_row=False) -> str:
     if not (names and len(names) == len(vals)):
         return _skip(target, "DELETE")
-    return "DELETE FROM %s WHERE %s;" % (target, _where(names, vals))
+    return "DELETE FROM %s WHERE %s%s;" % (target, _where(names, vals),
+                                         " LIMIT 1" if single_row else "")
 
 
 def build_update(target: str, before: Sequence[Any], after: Sequence[Any],
-                 names: Sequence[str]) -> str:
+                 names: Sequence[str], *, single_row=False) -> str:
     if not (names and len(names) == len(after) and len(names) == len(before)):
         return _skip(target, "UPDATE")
     sets = ", ".join("%s = %s" % (_identifier(n), sql_literal(v))
                      for n, v in zip(names, after))
-    return "UPDATE %s SET %s WHERE %s;" % (target, sets,
-                                           _where(names, before))
+    return "UPDATE %s SET %s WHERE %s%s;" % (target, sets, _where(names, before),
+                                            " LIMIT 1" if single_row else "")
 
 
 # ---------------------------------------------------------------------------
 # main entry point
 # ---------------------------------------------------------------------------
 def undo_sql(events: Iterable[Any], cols: Optional[Sequence[str]] = None,
-             table: str = "", schema: str = "", header: bool = True
+             table: str = "", schema: str = "", header: bool = True, *, single_row=False
              ) -> List[str]:
     """Generate the SQL that rolls the given row events back.
 
@@ -166,12 +167,12 @@ def undo_sql(events: Iterable[Any], cols: Optional[Sequence[str]] = None,
             if ev.kind == "delete":
                 out.append(build_insert(ev.table, before or [], names))
             elif ev.kind == "insert":
-                out.append(build_delete(ev.table, after or [], names))
+                out.append(build_delete(ev.table, after or [], names, single_row=single_row))
             else:
                 # undo an UPDATE: restore BEFORE image matched by AFTER
                 # (AIDBM-BUG8: was SET(after) WHERE(before) - inverted)
                 out.append(build_update(ev.table, after or [],
-                                        before or [], names))
+                                        before or [], names, single_row=single_row))
     return out
 
 
