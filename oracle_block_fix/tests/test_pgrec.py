@@ -1292,6 +1292,65 @@ class StreamStopTest(unittest.TestCase):
                     row = json.loads(out.read_text())[0]
                     self.assertEqual((row["v"],row["id"]),(want,73))
 
+    def test_kb_slot_and_torn_page_recovery_cli(self):
+        import contextlib
+        import io
+        import json
+        import tempfile
+        from pathlib import Path
+        from cli.commands import CliRunner
+
+        def tuple_bytes(key):
+            intact = self._page(20, key)
+            return intact[struct.unpack_from("<H", intact, 14)[0]:]
+
+        a, b, c = map(tuple_bytes, (1, 2, 3))
+        for case, status, expected, reason in (
+            ("overlap", 1, [3], "overlapping tuple slots"),
+            ("alias", 1, [1, 3], "aliased tuple slots"),
+            ("short_dead", 1, [3], "short tuple slot"),
+            ("torn_tail", 1, [1], "tail_bytes"),
+            ("equal_carved", 0, [1, 1], None),
+        ):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                src = root/"42"
+                page = bytearray(8192)
+                if case == "equal_carved":
+                    page[512:512+len(a)] = page[1024:1024+len(a)] = a
+                else:
+                    entries = [(512, 1, len(a)), (1024, 1, len(b)), (1536, 1, len(c))]
+                    page[512:512+len(a)], page[1024:1024+len(b)], page[1536:1536+len(c)] = a, b, c
+                    if case == "overlap":
+                        entries[0] = (512, 1, 600)
+                    elif case == "alias":
+                        entries[1] = entries[0]
+                        page[1024:1024+len(b)] = bytes(len(b))
+                    elif case == "short_dead":
+                        entries = [(512, 3, 10), entries[2]]
+                        page[512:512+len(a)] = bytes(len(a))
+                        page[1024:1024+len(b)] = bytes(len(b))
+                    struct.pack_into("<4H", page, 12, 24 + 4*len(entries), 512, 8192, 0x2004)
+                    for slot, (pos, flag, size) in enumerate(entries):
+                        struct.pack_into("<I", page, 24+4*slot, pos | flag<<15 | size<<17)
+                    if case == "torn_tail":
+                        page = page[:1030]
+                src.write_bytes(page)
+                for stream in (False, True):
+                    out = root/("out.jsonl" if stream else "out.json")
+                    args = (["--stream", str(out)] if stream else ["--format", "json", "--out", str(out)])
+                    console = io.StringIO()
+                    with contextlib.redirect_stdout(console):
+                        result = CliRunner(["kbrecover", str(src), "--cols", "id:int4,name:text", *args]).run()
+                    self.assertEqual(result, status, console.getvalue())
+                    rows = list(map(json.loads, out.read_text().splitlines())) if stream else json.loads(out.read_text())
+                    self.assertEqual(sorted(row["id"] for row in rows), expected)
+                    if reason:
+                        self.assertIn(reason, console.getvalue())
+                    if case == "torn_tail":
+                        self.assertEqual(rows[0]["_state"], "partial_page")
+                    self.assertEqual(src.read_bytes(), page)
+
     def test_kb_stream_physical_recovery_cli(self):
         import contextlib
         import io
