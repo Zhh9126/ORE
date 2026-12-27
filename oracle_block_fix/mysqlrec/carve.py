@@ -40,6 +40,7 @@ from typing import Any, Dict, Iterable, Iterator, List, Optional, Sequence, Tupl
 from core.constants import LOG
 from mysqlrec.innodb import (FIL_PAGE_INDEX, FIL_PAGE_SDI, InnodbScanner,
                              Column, page_report, parse_record_bytes)
+from mysqlrec.pagereader import FIL_PAGE_COMPRESSED, PageError, decompress_page, logical_page_type
 
 DEFAULT_STEP = 512
 
@@ -118,6 +119,8 @@ def iter_pages(path: str, page_size: int = 16384, step: int = DEFAULT_STEP,
     and its own validation gates the output.
     """
     step = max(1, int(step))
+    if page_size not in (1024, 2048, 4096, 8192, 16384, 32768, 65536) or chunk <= 0:
+        raise ValueError("invalid carving page size or chunk size")
     try:
         fh = open(path, "rb")
     except OSError as e:
@@ -125,15 +128,24 @@ def iter_pages(path: str, page_size: int = 16384, step: int = DEFAULT_STEP,
     with fh:
         pos = int(start or 0)
         while True:
-            if end is not None and pos >= end:
+            if end is not None and end - pos < page_size:
                 return
             fh.seek(pos)
-            blob = fh.read(chunk + page_size)
+            window = chunk + page_size
+            blob = fh.read(min(window, end - pos) if end is not None else window)
             if len(blob) < page_size:
                 return
             limit = min(chunk, len(blob) - page_size + 1)
             for i in range(0, limit, step):
                 page = blob[i:i + page_size]
+                compressed = int.from_bytes(page[24:26], "big") == FIL_PAGE_COMPRESSED
+                if compressed:
+                    if types and logical_page_type(page) not in types:
+                        continue
+                    try:
+                        page = decompress_page(page, page_size)
+                    except PageError:
+                        continue
                 rep = page_report(page, page_size)
                 if rep["empty"]:
                     continue
@@ -146,15 +158,17 @@ def iter_pages(path: str, page_size: int = 16384, step: int = DEFAULT_STEP,
                     yield pos + i, page, rep
                     continue
                 if not rep["ok"]:
-                    if not include_damaged or not _fil_header_plausible(page):
+                    if compressed or not include_damaged or not _fil_header_plausible(page):
                         continue
                     rep = dict(rep)
                     rep["damaged"] = True
                 rep["offset"] = pos + i
+                if compressed:
+                    rep["transparent_compression"] = True
                 yield pos + i, page, rep
-            if len(blob) < chunk + page_size:
+            if len(blob) < window:
                 return
-            pos += chunk
+            pos += ((limit + step - 1) // step) * step
 
 
 def carve(path: str, page_size: int = 16384, step: int = DEFAULT_STEP,
@@ -184,7 +198,7 @@ def carve(path: str, page_size: int = 16384, step: int = DEFAULT_STEP,
 def recover_rows(result: CarveResult, cols: Sequence[Column],
                  pk_count: int = 1, index_id: Optional[int] = None,
                  include_deleted: bool = False, limit: int = 0,
-                 include_damaged: bool = True, deep: bool = False
+                 include_damaged: bool = True, deep: bool = False, on_rejected=None
                  ) -> List[Dict[str, Any]]:
     """Decode rows out of carved pages (works without any data dictionary).
 
@@ -219,19 +233,19 @@ def recover_rows(result: CarveResult, cols: Sequence[Column],
         if rep.get("type") != FIL_PAGE_INDEX:
             continue
         sc = InnodbScanner.from_bytes(page, result.page_size)
-        if sc.page_info(0)["level"] != 0:
-            continue                      # skip non-leaf pages
-        for rec in sc.records(0):
-            if rec["deleted"] and not include_deleted:
-                continue
-            parsed = sc.parse_record(0, rec["origin"], cols, pk_count)
-            if parsed is None:
-                continue
+
+        def reject(_page, origin, reason):
+            if on_rejected is not None:
+                on_rejected(off, origin, reason)
+
+        for parsed in sc.iter_rows(cols, pk_count=pk_count, include_deleted=include_deleted,
+                                   pages=[0], skip_corrupt=False, on_rejected=reject):
+            parsed.pop("_page")
             parsed["_offset"] = off
             parsed["_index_id"] = rep.get("index_id", -1)
             parsed["_damaged"] = bool(rep.get("damaged"))
-            if include_deleted:
-                parsed["_deleted"] = rec["deleted"]
+            if not include_deleted:
+                parsed.pop("_deleted")
             rows.append(parsed)
             if limit and len(rows) >= limit:
                 return rows
