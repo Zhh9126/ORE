@@ -130,6 +130,13 @@ def _page_repairs(raw):
                 for header_size in range((23+bitmap+7) & ~7, min(130, length)+1, 8):
                     yield "tuple_header_size", patch(pos+22, "B", header_size), detail
     yield from directory_ends()
+    # A fragmented heap can have unreferenced space below its first live
+    # tuple. The earliest live offset is only an upper bound for pd_upper.
+    if placed:
+        first = min(placed)
+        if not lower <= upper <= first:
+            for start in range(first-8, lower-1, -8):
+                yield "tuple_area_start", patch(14, "H", start), {}
 
 
 def _metadata_repairs(raw, expected_columns):
@@ -167,7 +174,7 @@ def _metadata_repairs(raw, expected_columns):
 
     def redirect_proposals():
         for i, (target, state, length) in enumerate(slots, 1):
-            if state == LP_REDIRECT and not length and target in physical:
+            if state == LP_REDIRECT and not length:
                 for alternate in physical:
                     if alternate not in (i, target):
                         yield "redirect_retarget", i, HEADER+4*(i-1), "I", (LP_REDIRECT<<15)|alternate
@@ -200,7 +207,18 @@ def _metadata_repairs(raw, expected_columns):
                     offset = pos+23+bit//8
                     yield "tuple_null_bitmap", i, offset, "B", raw[offset] ^ (1 << (bit%8))
 
-    for family in (redirect_proposals, alias_proposals, flag_proposals, width_proposals, null_proposals):
+    def length_proposals():
+        starts = sorted(offsets)
+        stops = dict(zip(starts, starts[1:] + [special]))
+        for i, (pos, state, size) in physical.items():
+            for bit in range(13):
+                corrected = size ^ (1 << bit)
+                if raw[pos+22] <= corrected <= stops[pos]-pos:
+                    yield ("slot_length_bit", i, HEADER+4*(i-1), "I",
+                           pos | (state<<15) | (corrected<<17))
+
+    for family in (redirect_proposals, alias_proposals, flag_proposals, width_proposals,
+                   null_proposals, length_proposals):
         for method, slot, offset, fmt, value in islice(family(), 256):
             yield method, patch(offset, fmt, value), {"slot": slot}
 
@@ -219,8 +237,39 @@ def _verify_page(raw, expected, budgets, expected_columns):
     return None, None
 
 
-def _assemble_capture(parts, expected, budgets, expected_columns):
+def _difference_spans(first, second):
+    """Return up to eight contiguous conflict ranges, or None if too many."""
+    spans = []
+    for i, (a, b) in enumerate(zip(first, second)):
+        if a == b:
+            continue
+        if spans and spans[-1][1] == i:
+            spans[-1][1] += 1
+        else:
+            spans.append([i, i+1])
+            if len(spans) > 8:
+                return None
+    return spans
+
+
+def _fragment_conflict_edges(parts):
+    edges = set()
+    for (_, start, first), (_, other, second) in combinations(parts, 2):
+        lo, hi = max(start, other), min(start+len(first), other+len(second))
+        if lo >= hi or hi-lo == BLOCKSZ:
+            continue
+        spans = _difference_spans(first[lo-start:hi-start], second[lo-other:hi-other])
+        if spans is None:
+            continue
+        edges.update(lo + boundary for span in spans for boundary in span)
+        if len(edges) > 16:
+            return ()
+    return edges
+
+
+def _assemble_capture(parts, expected, budgets, expected_columns, conflict_edges=()):
     edges = set(range(0, BLOCKSZ+1, 512))
+    edges.update(conflict_edges)
     for _, start, data in parts:
         edges.update((start, start+len(data)))
     edges = sorted(edges)
@@ -327,18 +376,22 @@ def _capture_corrections(parts):
     for name, data in full:
         for cut in range(512, BLOCKSZ, 512):
             yield data[cut:] + data[:cut], dict(method="capture_rotation", source=name, cut=cut)
+    for name, data in full:
+        # The profile starts 16 bytes into the logical page. Search the
+        # circular buffer, including a signature split across its endpoints.
+        wrapped = data + data[:len(PAGE_PROFILE)-1]
+        pos = wrapped.find(PAGE_PROFILE)
+        while pos >= 0:
+            cut = (pos-16) % BLOCKSZ
+            if cut % 512:
+                candidate = data[cut:] + data[:cut]
+                lower, upper = struct.unpack_from("<HH", candidate, 12)
+                if lower % 4 == 0 and HEADER <= lower <= upper <= BLOCKSZ:
+                    yield candidate, dict(method="capture_rotation", source=name, cut=cut)
+            pos = wrapped.find(PAGE_PROFILE, pos+1)
     for (first_name, first), (second_name, second) in combinations(full, 2):
-        spans = []
-        for i, (a, b) in enumerate(zip(first, second)):
-            if a == b:
-                continue
-            if spans and spans[-1][1] == i:
-                spans[-1][1] += 1
-            else:
-                spans.append([i, i+1])
-                if len(spans) > 8:
-                    break
-        else:
+        spans = _difference_spans(first, second)
+        if spans is not None:
             # An entire sector can disagree at independent byte ranges.
             for mask in range(1, (1 << len(spans))-1):
                 selected = [span for i, span in enumerate(spans) if mask & (1 << i)]
@@ -400,6 +453,11 @@ def _recover_capture(primary, sources, images, offset, expected, budgets, expect
         if page is not None:
             if primary is None or name != primary.name:
                 detail["source"] = name
+            return page, detail
+    extra_edges = _fragment_conflict_edges(parts)
+    if extra_edges:
+        page, detail = _assemble_capture(parts, expected, budgets, expected_columns, extra_edges)
+        if page is not None:
             return page, detail
     for candidate, detail in islice(_capture_corrections(parts), min(512, capture_budget[0])):
         capture_budget[0] -= 1
