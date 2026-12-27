@@ -339,15 +339,10 @@ def _carve_page(blk: bytes, cols: Optional[List] = None
         pos -= 8
     return out
 
-def decode_file(path: str, columns: List, include_deleted: bool = True,
-                include_residual: bool = True, toast_path: Optional[str] = None,
-                toast_relation: Optional[int] = None
-                ) -> Dict[str, Any]:
-    """Unload one heap file: live + dead + residual rows."""
+def _heap_segments(path, issues):
     path = os.fspath(path)
     directory, name = os.path.split(path)
     segs = {0: path}
-    issues = []
     try:
         with os.scandir(directory or ".") as entries:
             for entry in entries:
@@ -358,136 +353,149 @@ def decode_file(path: str, columns: List, include_deleted: bool = True,
                     segs[int(suffix)] = entry.path
     except OSError as exc:
         issues.append(dict(directory=directory, error=str(exc)))
-    toast = ToastStore(toast_path, toast_relation)
-    dec = RowDecoder(columns, toast_loader=toast)
-    rows: List[Dict[str, Any]] = []
-    stats = {"pages": 0, "bad_pages": 0, "live": 0, "dead": 0, "residual": 0}
-    stats["issues"] = issues
     previous = -1
-
-    def version_key(tup, values):
-        return (tup.xmin, tup.xmax, tup.cid, tup.ctid_block, tup.ctid_off,
-                tuple(map(str, values)))
-
     for segment, seg in sorted(segs.items()):
         if segment > previous+1:
             if not name.isdecimal():
                 break  # avoid unrelated numbered copies of named files
             issues.append(dict(missing_segments=[previous+1, segment]))
         previous = segment
+        yield segment, seg
+
+
+def _decode_heap_page(blk, segment, i, columns, dec, include_deleted,
+                      include_residual, stats, issues):
+    rows = []
+
+    def version_key(tup, values):
+        return (tup.xmin, tup.xmax, tup.cid, tup.ctid_block, tup.ctid_off,
+                tuple(map(str, values)))
+
+    pno = i
+    try:
+        pg = Page(blk)
+    except PageError:
+        stats["pages"] += 1
+        if not any(blk):
+            return rows       # all-zero: nothing to recover
+        # header destroyed but data present -> carve
+        carved_any = False
+        for item in _carve_page(blk, columns):
+            tup = item["tuple"]
+            if not include_deleted and tup.deleted:
+                continue
+            try:
+                vals = dec.decode(tup)
+            except Exception:
+                continue
+            if not any(v is not None and v != '' for v in vals):
+                continue
+            stats["residual"] += 1
+            carved_any = True
+            rows.append({"segment": segment, "page": pno, "offset": item["offset"],
+                         "state": "carved", "xmin": tup.xmin,
+                         "xmax": tup.xmax, "values": vals})
+        if not carved_any:
+            stats["bad_pages"] += 1
+        return rows
+    stats["pages"] += 1
+    pointed = set()
+    versions = set()
+    for slot, (offset, length, flags) in enumerate(pg.items, 1):
+        if flags == LP_NORMAL and length and not pg.upper <= offset <= pg.special-length:
+            issues.append(dict(segment=segment, page=i, slot=slot, offset=offset,
+                               error="slot outside tuple area"))
+    allocated = pg.tuples(include_deleted=True)
+    for item in allocated:
+        pointed.add(item["offset"])
+        tup = item["tuple"]
+        dead = tup.deleted
+        if dead and not include_deleted:
+            continue
+        try:
+            vals = dec.decode(tup)
+        except Exception as exc:
+            issues.append(dict(segment=segment, page=i, offset=item["offset"],
+                               error=str(exc), raw_hex=tup.raw.hex()))
+            continue
+        stats["dead" if dead else "live"] += 1
+        versions.add(version_key(tup, vals))
+        rows.append({"segment": segment, "page": pno, "offset": item["offset"],
+                     "state": "deleted" if dead else "live",
+                     "xmin": tup.xmin, "xmax": tup.xmax,
+                     "values": vals})
+    if include_residual:
+        # Pruned HOT roots (UPDATE old versions) and deleted rows whose
+        # line pointer was zeroed live BELOW pd_upper.  brute_scan only
+        # covers [pd_upper, special), so add the unpointed residue.
+        residues = pg.residual_tuples(expected_natts=len(columns))
+        residues += pg.brute_scan()
+        page_offsets = {r["offset"] for r in rows}
+        # Page pruning can leave a copy of the same tuple version.
+        # Equal SQL values alone do not establish row identity.
+        for item in _unpointed(pg, allocated, residues):
+            tup = item["tuple"]
+            if tup.deleted and not include_deleted:
+                continue
+            # only residue not already found via line pointers
+            if item["offset"] in pointed or \
+                    item["offset"] in page_offsets:
+                continue
+            try:
+                vals = dec.decode(tup)
+            except Exception:
+                continue
+            if not any(v is not None and v != '' for v in vals):
+                continue
+            key = version_key(tup, vals)
+            if key in versions:
+                continue
+            versions.add(key)
+            stats["residual"] += 1
+            page_offsets.add(item["offset"])
+            rows.append({"segment": segment, "page": pno, "offset": item["offset"],
+                         "state": "residual", "xmin": tup.xmin,
+                         "xmax": tup.xmax, "values": vals})
+    # header intact/zeroed but zero tuples recovered while the page
+    # holds data: the line-pointer area was destroyed -> carve
+    if not rows and not pointed and any(blk):
+        for item in _carve_page(blk[:pg.special], columns):
+            tup = item["tuple"]
+            if not include_deleted and tup.deleted:
+                continue
+            try:
+                vals = dec.decode(tup)
+            except Exception:
+                continue
+            if not any(v is not None and v != '' for v in vals):
+                continue
+            stats["residual"] += 1
+            rows.append({"segment": segment, "page": pno, "offset": item["offset"],
+                         "state": "carved", "xmin": tup.xmin,
+                         "xmax": tup.xmax, "values": vals})
+    return rows
+
+
+def decode_file(path: str, columns: List, include_deleted: bool = True,
+                include_residual: bool = True, toast_path: Optional[str] = None,
+                toast_relation: Optional[int] = None
+                ) -> Dict[str, Any]:
+    """Unload one heap file: live + dead + residual rows."""
+    issues = []
+    dec = RowDecoder(columns, toast_loader=ToastStore(toast_path, toast_relation))
+    rows = []
+    stats = dict(pages=0, bad_pages=0, live=0, dead=0, residual=0, issues=issues)
+    for segment, seg in _heap_segments(path, issues):
         try:
             with open(seg, "rb") as fh:
-                data = fh.read()
-        except OSError as e:
-            issues.append(dict(segment=segment, error=str(e)))
-            continue
-        if len(data) % BLOCKSZ:
-            issues.append(dict(segment=segment, tail_bytes=len(data) % BLOCKSZ))
-        for i in range(len(data) // BLOCKSZ):
-            blk = data[i * BLOCKSZ:(i + 1) * BLOCKSZ]
-            pno = i
-            try:
-                pg = Page(blk)
-            except PageError:
-                stats["pages"] += 1
-                if not any(blk):
-                    continue          # all-zero: nothing to recover
-                # header destroyed but data present -> carve
-                carved_any = False
-                for item in _carve_page(blk, columns):
-                    tup = item["tuple"]
-                    if not include_deleted and tup.deleted:
-                        continue
-                    try:
-                        vals = dec.decode(tup)
-                    except Exception:
-                        continue
-                    if not any(v is not None and v != '' for v in vals):
-                        continue
-                    stats["residual"] += 1
-                    carved_any = True
-                    rows.append({"segment": segment, "page": pno, "offset": item["offset"],
-                                 "state": "carved", "xmin": tup.xmin,
-                                 "xmax": tup.xmax, "values": vals})
-                if not carved_any:
-                    stats["bad_pages"] += 1
-                continue
-            stats["pages"] += 1
-            n_before = len(rows)
-            pointed = set()
-            versions = set()
-            for slot, (offset, length, flags) in enumerate(pg.items, 1):
-                if flags == LP_NORMAL and length and not pg.upper <= offset <= pg.special-length:
-                    issues.append(dict(segment=segment, page=i, slot=slot, offset=offset,
-                                       error="slot outside tuple area"))
-            allocated = pg.tuples(include_deleted=True)
-            for item in allocated:
-                pointed.add(item["offset"])
-                tup = item["tuple"]
-                dead = tup.deleted
-                if dead and not include_deleted:
-                    continue
-                try:
-                    vals = dec.decode(tup)
-                except Exception as exc:
-                    issues.append(dict(segment=segment, page=i, offset=item["offset"],
-                                       error=str(exc), raw_hex=tup.raw.hex()))
-                    continue
-                stats["dead" if dead else "live"] += 1
-                versions.add(version_key(tup, vals))
-                rows.append({"segment": segment, "page": pno, "offset": item["offset"],
-                             "state": "deleted" if dead else "live",
-                             "xmin": tup.xmin, "xmax": tup.xmax,
-                             "values": vals})
-            if include_residual:
-                # Pruned HOT roots (UPDATE old versions) and deleted rows whose
-                # line pointer was zeroed live BELOW pd_upper.  brute_scan only
-                # covers [pd_upper, special), so add the unpointed residue.
-                residues = pg.residual_tuples(expected_natts=len(columns))
-                residues += pg.brute_scan()
-                page_offsets = {r["offset"] for r in rows[n_before:]}
-                # Page pruning can leave a copy of the same tuple version.
-                # Equal SQL values alone do not establish row identity.
-                for item in _unpointed(pg, allocated, residues):
-                    tup = item["tuple"]
-                    if tup.deleted and not include_deleted:
-                        continue
-                    # only residue not already found via line pointers
-                    if item["offset"] in pointed or \
-                            item["offset"] in page_offsets:
-                        continue
-                    try:
-                        vals = dec.decode(tup)
-                    except Exception:
-                        continue
-                    if not any(v is not None and v != '' for v in vals):
-                        continue
-                    key = version_key(tup, vals)
-                    if key in versions:
-                        continue
-                    versions.add(key)
-                    stats["residual"] += 1
-                    page_offsets.add(item["offset"])
-                    rows.append({"segment": segment, "page": pno, "offset": item["offset"],
-                                 "state": "residual", "xmin": tup.xmin,
-                                 "xmax": tup.xmax, "values": vals})
-            # header intact/zeroed but zero tuples recovered while the page
-            # holds data: the line-pointer area was destroyed -> carve
-            if len(rows) == n_before and not pointed and any(blk):
-                for item in _carve_page(blk[:pg.special], columns):
-                    tup = item["tuple"]
-                    if not include_deleted and tup.deleted:
-                        continue
-                    try:
-                        vals = dec.decode(tup)
-                    except Exception:
-                        continue
-                    if not any(v is not None and v != '' for v in vals):
-                        continue
-                    stats["residual"] += 1
-                    rows.append({"segment": segment, "page": pno, "offset": item["offset"],
-                                 "state": "carved", "xmin": tup.xmin,
-                                 "xmax": tup.xmax, "values": vals})
+                for i, blk in enumerate(iter(lambda: fh.read(BLOCKSZ), b"")):
+                    if len(blk) != BLOCKSZ:
+                        issues.append(dict(segment=segment, tail_bytes=len(blk)))
+                        break
+                    rows.extend(_decode_heap_page(blk, segment, i, columns, dec,
+                                                 include_deleted, include_residual, stats, issues))
+        except OSError as exc:
+            issues.append(dict(segment=segment, error=str(exc)))
     return {"rows": rows, **stats}
 
 
@@ -534,8 +542,7 @@ def write_csv(path: str, columns: List, rows: List[Dict[str, Any]],
                             json.dumps([i for i, v in enumerate(r["values"], 1) if v is None])])
 
 
-def write_sql(path: str, table: Table, columns: List,
-              rows: List[Dict[str, Any]], *, exclusive=False, review=None) -> None:
+def _sql_writer(fh, table, columns, review):
     import math
     import re
 
@@ -559,21 +566,32 @@ def write_sql(path: str, table: Table, columns: List,
 
     active = [c for c in columns if not c.dropped]
     names = ", ".join(identifier(c.name) for c in active)
-    target = ".".join(identifier(part) for part in (table.schema, table.name)) if hasattr(table, "schema") else identifier(table.qname)
+    parts = (table.schema, table.name) if hasattr(table, "schema") else (table.qname,)
+    target = ".".join(identifier(part) for part in parts)
+
+    def write_row(row):
+        try:
+            if row["state"] != "live":
+                raise ValueError("historical row")
+            if len(row["values"]) != len(active):
+                raise ValueError("row width mismatch")
+            vals = ", ".join(literal(v, c) for v, c in zip(row["values"], active))
+        except ValueError as exc:
+            if review is not None:
+                review[str(exc)] = review.get(str(exc), 0) + 1
+            fh.write("-- %s: %s\n" % (exc, json.dumps(row, ensure_ascii=True, default=str)))
+            return
+        fh.write("INSERT INTO %s (%s) VALUES (%s);\n" % (target, names, vals))
+
+    return write_row
+
+
+def write_sql(path: str, table: Table, columns: List,
+              rows: List[Dict[str, Any]], *, exclusive=False, review=None) -> None:
     with open(path, "x" if exclusive else "w", encoding="utf-8") as fh:
-        for r in rows:
-            try:
-                if r["state"] != "live":
-                    raise ValueError("historical row")
-                if len(r["values"]) != len(active):
-                    raise ValueError("row width mismatch")
-                vals = ", ".join(literal(v, c) for v, c in zip(r["values"], active))
-            except ValueError as exc:
-                if review is not None:
-                    review[str(exc)] = review.get(str(exc), 0) + 1
-                fh.write("-- %s: %s\n" % (exc, json.dumps(r, ensure_ascii=True, default=str)))
-                continue
-            fh.write("INSERT INTO %s (%s) VALUES (%s);\n" % (target, names, vals))
+        write_row = _sql_writer(fh, table, columns, review)
+        for row in rows:
+            write_row(row)
 
 
 def write_json(path: str, columns: List, rows: List[Dict[str, Any]], *, exclusive=False) -> None:
@@ -590,130 +608,81 @@ def stream_export(path: str, columns: List, out_path: str, fmt: str = "csv",
                   include_deleted: bool = True, include_residual: bool = True,
                   toast_path: Optional[str] = None, table_qname: str = "table",
                   progress=None, stop=None, *, toast_relation: Optional[int] = None,
-                  exclusive: bool = False) -> Dict[str, Any]:
-    """pgder-style real-time export: rows are appended to ``out_path`` while
-    the heap file is scanned, so a multi-GB table never materialises in
-    memory.  Returns the same stats dict as decode_file (minus "rows"),
-    plus the output path.
+                  exclusive: bool = False, table=None) -> Dict[str, Any]:
+    """Export one heap page at a time and keep completed rows on partial scans."""
+    from types import SimpleNamespace
 
-    ``progress(pages, rows)`` is called every ~512 pages for progress display.
-    ``stop()`` is polled before every page; when it returns True the scan
-    stops early, everything already written is kept (file is closed cleanly)
-    and the stats dict carries ``interrupted: True``.
-    fmt: csv | sql | jsonl.
-    """
-    segs = [path]
-    i = 1
-    while os.path.exists("%s.%d" % (path, i)):
-        segs.append("%s.%d" % (path, i))
-        i += 1
-    toast = ToastStore(toast_path, toast_relation)
-    dec = RowDecoder(columns, toast_loader=toast)
-    stats = {"pages": 0, "bad_pages": 0, "live": 0, "dead": 0, "residual": 0,
-             "written": 0, "file": out_path, "interrupted": False, "rejected": 0}
+    dec = RowDecoder(columns, toast_loader=ToastStore(toast_path, toast_relation))
+    stats = dict(pages=0, bad_pages=0, live=0, dead=0, residual=0, written=0,
+                 file=out_path, interrupted=False, rejected=0, issue_count=0,
+                 issues=[], review={})
     names = [c.name for c in columns]
-    stopped = False
+    fields = ("_page", "_state", "_segment", "_offset")
+    meta = _metadata_names(names, fields + (("_null_columns",) if fmt == "csv" else ()))
+
+    def report(issues):
+        stats["issue_count"] += len(issues)
+        stats["issues"].extend(issues[:max(0, 128-len(stats["issues"]))])
+
     with open(out_path, "x" if exclusive else "w", newline="", encoding="utf-8") as fh:
-        w = csv.writer(fh) if fmt == "csv" else None
-        if fmt == "csv":
-            w.writerow(names + ["_page", "_state"])
-        for seg in segs:
-            if stopped:
-                break
+        if fmt == "sql":
+            if table is None:
+                schema, dot, name = table_qname.partition(".")
+                table = SimpleNamespace(schema=schema, name=name) if dot else SimpleNamespace(qname=schema)
+            write_row = _sql_writer(fh, table, columns, stats["review"])
+        elif fmt == "csv":
+            writer = csv.writer(fh)
+            writer.writerow(names + meta)
+
+            def write_row(row):
+                values = row["values"]
+                writer.writerow(["" if v is None else
+                                 json.dumps(v, ensure_ascii=False) if isinstance(v, (dict, list)) else v
+                                 for v in values] + [row[key] for key in ("page", "state", "segment", "offset")]
+                                + [json.dumps([i for i, v in enumerate(values, 1) if v is None])])
+        else:
+            def write_row(row):
+                output = dict(zip(names, row["values"]))
+                output.update(zip(meta, (row[key] for key in ("page", "state", "segment", "offset"))))
+                fh.write(json.dumps(output, ensure_ascii=False, default=str) + "\n")
+
+        segment_issues = []
+        for segment, seg in _heap_segments(path, segment_issues):
+            report(segment_issues)
+            segment_issues.clear()
             try:
-                with open(seg, "rb") as fhseg:
-                    data = fhseg.read()
-            except OSError as e:
-                return {"error": str(e), **stats}
-            for i in range(len(data) // BLOCKSZ):
-                if stop is not None and stop():
-                    stats["interrupted"] = True
-                    stopped = True
-                    break
-                blk = data[i * BLOCKSZ:(i + 1) * BLOCKSZ]
-                pno = i
-                try:
-                    pg = Page(blk)
-                except PageError:
-                    stats["pages"] += 1
-                    if not any(blk):
-                        continue
-                    for item in _carve_page(blk, columns):
-                        tup = item["tuple"]
-                        try:
-                            vals = dec.decode(tup)
-                        except Exception:
-                            continue
-                        if not any(v is not None and v != '' for v in vals):
-                            continue
-                        stats["residual"] += 1
-                        _stream_write(fh, w, fmt, table_qname, names,
-                                      pno, "carved", vals)
-                        stats["written"] += 1
-                    continue
-                stats["pages"] += 1
-                n_before = stats["written"]
-                allocated = pg.tuples(include_deleted=True)
-                for item in allocated:
-                    tup = item["tuple"]
-                    dead = tup.deleted
-                    if dead and not include_deleted:
-                        continue
+                source = open(seg, "rb")
+            except OSError as exc:
+                stats.setdefault("error", str(exc))
+                report([dict(segment=segment, error=str(exc))])
+                continue
+            with source:
+                i = 0
+                while True:
                     try:
-                        vals = dec.decode(tup)
-                    except (T.DecodeError, ValueError, OverflowError, struct.error):
-                        stats["rejected"] += 1
-                        continue
-                    stats["dead" if dead else "live"] += 1
-                    _stream_write(fh, w, fmt, table_qname, names, pno,
-                                  "deleted" if dead else "live", vals)
-                    stats["written"] += 1
-                if include_residual:
-                    for item in _unpointed(pg, allocated, pg.brute_scan()):
-                        tup = item["tuple"]
-                        if not include_deleted or not tup.deleted:
-                            continue
-                        try:
-                            vals = dec.decode(tup)
-                        except Exception:
-                            continue
-                        stats["residual"] += 1
-                        _stream_write(fh, w, fmt, table_qname, names, pno,
-                                      "residual", vals)
-                        stats["written"] += 1
-                if stats["written"] == n_before and any(blk):
-                    for item in _unpointed(pg, allocated, _carve_page(blk, columns)):
-                        tup = item["tuple"]
-                        if tup.deleted and not include_deleted:
-                            continue
-                        try:
-                            vals = dec.decode(tup)
-                        except Exception:
-                            continue
-                        if not any(v is not None and v != '' for v in vals):
-                            continue
-                        stats["residual"] += 1
-                        _stream_write(fh, w, fmt, table_qname, names,
-                                      pno, "carved", vals)
-                        stats["written"] += 1
-                if progress and stats["pages"] % 512 == 0:
-                    progress(stats["pages"], stats["written"])
+                        blk = source.read(BLOCKSZ)
+                    except OSError as exc:
+                        stats.setdefault("error", str(exc))
+                        report([dict(segment=segment, page=i, error=str(exc))])
+                        break
+                    if not blk:
+                        break
+                    if stop is not None and stop():
+                        stats["interrupted"] = True
+                        return stats
+                    if len(blk) != BLOCKSZ:
+                        report([dict(segment=segment, tail_bytes=len(blk))])
+                        break
+                    page_issues = []
+                    rows = _decode_heap_page(blk, segment, i, columns, dec,
+                                             include_deleted, include_residual, stats, page_issues)
+                    report(page_issues)
+                    stats["rejected"] += len(page_issues)
+                    for row in rows:
+                        write_row(row)
+                    stats["written"] += len(rows)
+                    if progress and stats["pages"] % 512 == 0:
+                        progress(stats["pages"], stats["written"])
+                    i += 1
+        report(segment_issues)
     return stats
-
-
-def _stream_write(fh, w, fmt: str, table_qname: str, names: List, page: int,
-                  state: str, vals: List) -> None:
-    if fmt == "csv":
-        w.writerow(["" if v is None else
-                    (v if not isinstance(v, (dict, list)) else
-                     json.dumps(v, ensure_ascii=False))
-                    for v in vals] + [page, state])
-        return
-    if fmt == "sql":
-        literals = ", ".join(_sql_literal(v) for v in vals)
-        fh.write("INSERT INTO %s VALUES (%s);\n" % (table_qname, literals))
-        return
-    rec = dict(zip(names, vals))
-    rec["_page"] = page
-    rec["_state"] = state
-    fh.write(json.dumps(rec, ensure_ascii=False, default=str) + "\n")

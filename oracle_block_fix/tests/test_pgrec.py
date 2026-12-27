@@ -1262,6 +1262,72 @@ class StreamStopTest(unittest.TestCase):
                     row = json.loads(out.read_text())[0]
                     self.assertEqual((row["v"],row["id"]),(want,73))
 
+    def test_kb_stream_physical_recovery_cli(self):
+        import contextlib
+        import io
+        import json
+        import tempfile
+        from pathlib import Path
+        from cli.commands import CliRunner
+
+        live = self._page(20, 1)
+        old = bytearray(self._page(21, 2))
+        pos, = struct.unpack_from("<H", old, 14)
+        struct.pack_into("<I", old, pos+4, 99)
+        struct.pack_into("<H", old, pos+20, 0x0402)
+        dead = bytes(old[pos:])
+        for mode in ("segment_gap", "partial_tail", "pruned_root", "filtered_carve", "review_sql"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                src = root/"42"
+                out = root/("out.sql" if mode == "review_sql" else "out.jsonl")
+                args = ["kbrecover", str(src), "--cols", "id:int4,name:text", "--stream", str(out)]
+                inputs = {src: live}
+                expected = 1
+                if mode == "segment_gap":
+                    inputs[root/"42.2"] = self._page(22, 3)
+                elif mode == "partial_tail":
+                    inputs[src] = live + b"torn tail"
+                elif mode == "pruned_root":
+                    modern = bytearray(live)
+                    modern[512:512+len(dead)] = dead
+                    inputs[src] = modern
+                    expected = 0
+                elif mode == "filtered_carve":
+                    damaged = bytearray(8192)
+                    damaged[512:512+len(dead)] = dead
+                    live_body = live[struct.unpack_from("<H", live, 14)[0]:]
+                    damaged[1024:1024+len(live_body)] = live_body
+                    inputs[src] = damaged
+                    args += ["--deleted", "0"]
+                    expected = 0
+                else:
+                    inputs[src] = live + old
+                for path, data in inputs.items():
+                    path.write_bytes(data)
+                log = io.StringIO()
+                with contextlib.redirect_stdout(log):
+                    code = CliRunner(args).run()
+                self.assertEqual(code, expected, log.getvalue())
+                payload = out.read_text()
+                if mode == "review_sql":
+                    self.assertIn('INSERT INTO "recovered_table" ("id", "name") VALUES (1,', payload)
+                    self.assertIn('-- historical row:', payload)
+                    self.assertEqual(payload.count("INSERT INTO"), 1)
+                else:
+                    rows = [json.loads(line) for line in payload.splitlines()]
+                    if mode == "segment_gap":
+                        self.assertEqual([(r["id"], r["_segment"]) for r in rows], [(1, 0), (3, 2)])
+                        self.assertIn("missing_segments", log.getvalue())
+                    elif mode == "partial_tail":
+                        self.assertEqual([r["id"] for r in rows], [1])
+                        self.assertIn('"tail_bytes": 9', log.getvalue())
+                    elif mode == "pruned_root":
+                        self.assertEqual([(r["id"], r["_state"]) for r in rows], [(1, "live"), (2, "residual")])
+                    else:
+                        self.assertEqual([(r["id"], r["_state"]) for r in rows], [(1, "carved")])
+                self.assertEqual({path: path.read_bytes() for path in inputs}, inputs)
+
     def test_stop_keeps_partial_file(self):
         import tempfile
         d = tempfile.mkdtemp(prefix="pgstream_")

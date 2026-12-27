@@ -3536,7 +3536,7 @@ def cmd_pgrecover(args) -> int:
         try:
             res = stream_export(path, columns, stream, fmt=sfmt,
                                 include_deleted=deleted, toast_path=tf,
-                                table_qname=qname, progress=_prog,
+                                table_qname=qname, progress=_prog, table=tab,
                                 toast_relation=toast_relation, exclusive=True)
         except KeyboardInterrupt:
             # mid-scan Ctrl+C: whatever rows already reached the file stay
@@ -3547,7 +3547,7 @@ def cmd_pgrecover(args) -> int:
                                  "pgdata": pgdata or None, "stream": stream,
                                  "interrupted": True})
             return C.EXIT_OK
-        except OSError as exc:
+        except (OSError, ValueError) as exc:
             print("Error: %s" % exc)
             return C.EXIT_IO
         if res.get("interrupted"):
@@ -3557,7 +3557,16 @@ def cmd_pgrecover(args) -> int:
               "residual=%(residual)d" % res)
         print("streamed %d row(s), rejected %d -> %s" %
               (res["written"], res["rejected"], stream))
-        incomplete = bool(res["rejected"] or "error" in res)
+        import json
+        for issue in res["issues"]:
+            print(json.dumps(issue, ensure_ascii=False))
+        if res["issue_count"] > len(res["issues"]):
+            print("Additional recovery issues: %d" % (res["issue_count"] - len(res["issues"])))
+        if res["bad_pages"]:
+            print("bad_pages=%d" % res["bad_pages"])
+        if res["review"]:
+            print("SQL review only: %s" % res["review"])
+        incomplete = bool(res["interrupted"] or res["issue_count"] or res["bad_pages"] or res["review"])
         from core.audit import record as _ar
         _ar(action="pgrecover", source="cli", user=_cli_user(), target=path,
             ok=not incomplete,
