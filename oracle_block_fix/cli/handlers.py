@@ -2206,6 +2206,8 @@ def cmd_mycheck(args) -> int:
 
 def cmd_mycarve(args) -> int:
     """Carve InnoDB pages out of a raw image / device / deleted-but-open file."""
+    import csv
+    import io
     from mysqlrec.carve import carve, describe, recover_rows
     from mysqlrec.innodb import parse_columns
 
@@ -2213,13 +2215,25 @@ def cmd_mycarve(args) -> int:
                       ("PAGESIZE", "STEP", "OFFSET", "END", "LIMIT", "COLS",
                        "PK", "INDEX", "ALL", "OUT", "CSV", "DEEP"))
     ps = int(kw.get("PAGESIZE", "16384"))
+    if ps not in (1024, 2048, 4096, 8192, 16384, 32768, 65536):
+        raise C.ArgError("unsupported carving page size")
     deep = str(kw.get("DEEP", "0")).lower() in ("1", "yes", "true")
     res = carve(args.file, page_size=ps,
                 step=int(kw.get("STEP", "512")),
                 start=int(kw.get("OFFSET", "0") or 0),
                 end=(int(kw["END"]) if kw.get("END") else None),
                 limit=int(kw.get("LIMIT", "0") or 0), deep=deep)
-    lines = [describe(res)]
+    report = io.StringIO(newline="")
+    print(describe(res), file=report)
+    rejected = 0
+
+    def reject_row(offset, origin, reason):
+        nonlocal rejected
+        rejected += 1
+        location = "page at byte %d" % offset if origin is None else (
+            "row at byte %d offset %d" % (offset, origin))
+        print("Rejected InnoDB %s: %s" % (location, reason), file=sys.stderr)
+
     cols = parse_columns(kw.get("COLS", "")) if kw.get("COLS") else []
     if cols:
         idx = int(kw["INDEX"]) if kw.get("INDEX") else None
@@ -2227,23 +2241,29 @@ def cmd_mycarve(args) -> int:
             res, cols, pk_count=int(kw.get("PK", "1") or 1), index_id=idx,
             include_deleted=str(kw.get("ALL", "0")).lower() in ("1", "yes",
                                                                 "true"),
-            deep=deep)
-        lines.append("rows recovered: %d" % len(rows))
+            deep=deep, on_rejected=reject_row)
+        print("rows recovered: %d" % len(rows), file=report)
         names = [c.name for c in cols] + ["_offset"]
+        writer = csv.writer(report)
         if str(kw.get("CSV", "1")).lower() not in ("0", "no", "off"):
-            lines.append(",".join(names))
+            writer.writerow(names)
         for r in rows:
-            lines.append(",".join("" if r.get(n) is None else str(r.get(n))
-                                  for n in names))
-    text = "\n".join(lines)
+            values = [r.get(n) for n in names]
+            writer.writerow(["0x"+value.hex() if isinstance(value, bytes) else value
+                             for value in values])
+    text = report.getvalue()
     out = kw.get("OUT")
     if out:
-        with open(out, "w") as fh:
-            fh.write(text + "\n")
+        try:
+            with _myscan_output(out) as fh:
+                fh.write(text)
+        except OSError as exc:
+            print("Error: cannot create recovery output: %s" % exc, file=sys.stderr)
+            return C.EXIT_IO
         print("written: %s" % out)
     else:
-        print(text)
-    return C.EXIT_OK
+        print(text, end="")
+    return C.EXIT_IO if rejected else C.EXIT_OK
 
 
 def cmd_myfix(args) -> int:
