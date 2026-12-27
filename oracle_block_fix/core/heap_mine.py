@@ -5,8 +5,8 @@ import hashlib
 import json
 import os
 import re
-from collections import Counter, defaultdict
-from itertools import product
+from collections import Counter, defaultdict, deque
+from itertools import combinations, product
 import base64
 
 from core.oracle import OracleBlock
@@ -460,7 +460,7 @@ class _Sources:
         markers = re.compile(b"[\x06\x28]\xa2")
         endian = "<" if self.order == "little" else ">"
         tail = b""
-        budget = 64 << 20
+        clean_budget = damaged_budget = 64 << 20
         while chunk := stream.read(65536):
             window = tail+chunk
             origin = stream.tell()-len(window)
@@ -473,13 +473,18 @@ class _Sources:
                 if not isinstance(expected, str) or number in self.image:
                     continue
                 candidate = window[start:start+self.size]
-                header = OracleBlock(candidate, self.size, endian)
-                if not header.check_tailchk():
-                    continue
-                if budget < self.size:
-                    self.image_limited = True
-                    return
-                budget -= self.size
+                # The manifest binds the complete image even if the supplied
+                # block was captured after its tail was damaged.
+                if OracleBlock(candidate, self.size, endian).check_tailchk():
+                    if clean_budget < self.size:
+                        self.image_limited = True
+                        return
+                    clean_budget -= self.size
+                else:
+                    if damaged_budget < self.size:
+                        self.image_limited = True
+                        continue
+                    damaged_budget -= self.size
                 if hashlib.sha256(candidate).hexdigest() == expected.lower():
                     self.image[number] = (stream, origin+start)
                     self.end = max(self.end, (number+1)*self.size)
@@ -613,6 +618,52 @@ def _capture_layout_candidates(raw):
             yield "capture_zero_sector", raw[:start]+zero+raw[start+512:], {"sector": i}
 
 
+def _fragment_overlay(parts):
+    """Merge non-conflicting captured ranges for an overlay on a full copy."""
+    ranges = []
+    for _, start, data in sorted(parts, key=lambda part: part[1]):
+        if ranges and start <= ranges[-1][0]+len(ranges[-1][1]):
+            old_start, previous = ranges[-1]
+            position = start-old_start
+            shared = min(len(previous)-position, len(data))
+            if previous[position:position+shared] != data[:shared]:
+                return None
+            ranges[-1] = old_start, previous + data[shared:]
+        else:
+            ranges.append((start, data))
+    return ranges
+
+
+def _torn_copies(copies, size, expected, readers, attempts):
+    distinct = {}
+    for index, data in copies:
+        distinct.setdefault(data, index)
+
+    def cuts(first, second):
+        return (cut for cut in range(1, size) if first[cut-1] != second[cut-1])
+
+    pairs = deque((first, second, i, j, cuts(first, second))
+                  for (first, i), (second, j) in combinations(distinct.items(), 2))
+    while pairs:
+        pair = pairs.popleft()
+        first, second, i, j, positions = pair
+        cut = next(positions, None)
+        if cut is None:
+            continue
+        if readers.splice_budget < 2*size:
+            attempts.append(dict(reason="splice_search_limit"))
+            return None
+        readers.splice_budget -= 2*size
+        for left, right, first_id, last_id in ((first, second, i, j), (second, first, j, i)):
+            candidate = left[:cut]+right[cut:]
+            if hashlib.sha256(candidate).hexdigest() == expected:
+                attempts.append(dict(method="torn_mirrors", split=cut,
+                                     sources=[first_id, last_id]))
+                return candidate
+        pairs.append(pair)
+    return None
+
+
 def _select_block(readers, number, size, hashes, attempts):
     expected = hashes.get(str(number)) if hashes is not None else None
     if hashes is not None and (not isinstance(expected, str) or len(expected) != 64):
@@ -690,17 +741,27 @@ def _select_block(readers, number, size, hashes, attempts):
             parts.append((label, left-base, data))
     # A contiguous patch can span more sectors than the combination budget.
     if expected and full and readers.fragments:
-        for label, start, patch in parts:
-            if isinstance(label, str) and len(patch) < size:
-                for original, _, copy in parts:
-                    if not isinstance(original, int) or len(copy) != size:
-                        continue
-                    candidate = copy[:start] + patch + copy[start+len(patch):]
-                    if hashlib.sha256(candidate).hexdigest() != expected:
-                        continue
-                    attempts.append(dict(method="overlay", base_copy=original, fragment=label,
-                                         start=start, end=start+len(patch)))
-                    return candidate, "overlay"
+        patches = [p for p in parts if isinstance(p[0], str) and len(p[2]) < size]
+        for label, start, patch in patches:
+            for original, copy in full_copies:
+                candidate = copy[:start] + patch + copy[start+len(patch):]
+                if hashlib.sha256(candidate).hexdigest() != expected:
+                    continue
+                attempts.append(dict(method="overlay", base_copy=original, fragment=label,
+                                     start=start, end=start+len(patch)))
+                return candidate, "overlay"
+        if len(patches) > 1:
+            merged = _fragment_overlay(patches)
+            if merged:
+                for original, copy in full_copies:
+                    candidate = bytearray(copy)
+                    for start, payload in merged:
+                        candidate[start:start+len(payload)] = payload
+                    if hashlib.sha256(candidate).hexdigest() == expected:
+                        attempts.append(dict(method="fragment_overlay", base_copy=original,
+                                             fragments=[p[0] for p in patches],
+                                             ranges=[[s, s+len(p)] for s, p in merged]))
+                        return bytes(candidate), "fragment_overlay"
     if expected and len(parts) >= 2:
         result = _assemble(parts, size, expected, attempts)
         if result:
@@ -709,24 +770,15 @@ def _select_block(readers, number, size, hashes, attempts):
             attempts.append(dict(reason="digest_mismatch"))
     # Two torn mirrors can meet within a physical sector. Equivalent
     # splices inside equal-byte runs only need one digest trial.
-    if expected and len(full) == 2 and full[0] != full[1]:
-        first, second = full
-        for cut, (a, b) in enumerate(zip(first[:-1], second[:-1]), 1):
-            if a == b:
-                continue
-            if readers.splice_budget < 2*size:
-                attempts.append(dict(reason="splice_search_limit"))
-                break
-            readers.splice_budget -= 2*size
-            for left, right in (full_copies, full_copies[::-1]):
-                candidate = left[1][:cut]+right[1][cut:]
-                if hashlib.sha256(candidate).hexdigest() == expected:
-                    attempts.append(dict(method="torn_mirrors", split=cut,
-                                         sources=[left[0], right[0]]))
-                    return candidate, "torn_mirrors"
+    if expected and len(full) >= 2:
+        candidate = _torn_copies(full_copies, size, expected, readers, attempts)
+        if candidate is not None:
+            return candidate, "torn_mirrors"
     if expected:
         if readers.layout_budget >= size:
-            for index, raw in full_copies:
+            for index, start, raw in parts:
+                if start or len(raw) != size:
+                    continue
                 for method, candidate, detail in _capture_layout_candidates(raw):
                     if readers.layout_budget < size:
                         break
@@ -878,13 +930,19 @@ def main():
         totals.update(lob_status={}, lob_gaps=0)
     failed = False
     with ExitStack() as stack:
+        def open_mirror(path):
+            try:
+                return stack.enter_context(open(path, "rb", buffering=0))
+            except OSError:
+                return None
+
         try:
             f = stack.enter_context(open(args.file, "rb", buffering=0))
         except FileNotFoundError as exc:
             if hashes is None or not (args.mirror or args.fragment or args.block_pack or args.block_image):
                 parser.error(str(exc))
             f = None
-        readers = [f] + [stack.enter_context(open(p, "rb", buffering=0)) for p in args.mirror]
+        readers = [f] + [open_mirror(p) for p in args.mirror]
         readers = _Sources(readers, args.size, args.order)
         original_end = readers.end
         for spec in args.fragment:
@@ -952,8 +1010,7 @@ def main():
             if (copies.keys() | packs.keys() | fragments.keys() | images.keys()) - manifests.keys():
                 parser.error("mapped copies, fragments, packs and images require matching --chain-hashes")
             for ident, digest_map in manifests.items():
-                sources = [files[ident].fh] + [
-                    stack.enter_context(open(path, "rb", buffering=0)) for path in copies[ident]]
+                sources = [files[ident].fh] + [open_mirror(path) for path in copies[ident]]
                 mapped = _Sources(sources, args.size, args.order)
                 original_end = mapped.end
                 for offset, path in fragments[ident]:
