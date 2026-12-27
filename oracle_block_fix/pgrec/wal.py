@@ -831,7 +831,8 @@ class WalReader:
         for r in self.records:
             if r.rmid == heap_id:
                 key = {0x00: "insert", 0x10: "delete", 0x20: "update",
-                       0x40: "hot_update", 0x50: "truncate"}.get(r.op, "heap")
+                       0x30: "heap" if self.kes else "truncate", 0x40: "hot_update",
+                       0x50: "truncate" if self.kes else "confirm"}.get(r.op & 0x70, "heap")
             elif r.rmid == heap2_id:
                 key = {0x00: "multi_insert"}.get(r.op, "heap2")
             elif r.rmid == RM_XACT_ID:
