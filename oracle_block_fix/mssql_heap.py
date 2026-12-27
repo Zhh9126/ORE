@@ -476,6 +476,21 @@ def _pages(args, slots):
                                 for slot in requested)):
                             raise ValueError("invalid_retry_slot_selection")
                         selection = set(requested)
+                    if args.retry_affected_slots and not slots and not (
+                            entry.get("error") or entry.get("export_error")):
+                        affected = set()
+                        for key in ("rejected", "warnings"):
+                            records = entry.get(key, [])
+                            if not isinstance(records, list):
+                                raise ValueError("invalid_retry_slot_evidence")
+                            for record in records:
+                                slot = record.get("slot") if isinstance(record, dict) else None
+                                if type(slot) is not int or not 0 <= slot < (PAGE-HEADER)//9:
+                                    raise ValueError("invalid_retry_slot_evidence")
+                                affected.add(slot)
+                        if affected and selection and not affected <= selection:
+                            raise ValueError("retry_slot_evidence_outside_selection")
+                        selection = affected or selection
                     if n in pending:
                         previous = pending[n]
                         selection = previous | selection if previous and selection else set()
@@ -544,11 +559,14 @@ def _repair(parts, digest, number, file_id):
         candidate = b"".join(data for data, _ in selection)
         matches = hashlib.sha256(candidate).hexdigest() == digest
         repaired_identity = False
-        if not matches and not missing and len(full) < len(parts):
+        if not matches and not missing:
             identity = struct.pack("<IH", number, file_id)
             if candidate[32:38] != identity and len({idx for _, idx in selection}) > 1:
-                candidate = candidate[:32]+identity+candidate[38:]
-                repaired_identity = hashlib.sha256(candidate).hexdigest() == digest
+                patched = candidate[:32]+identity+candidate[38:]
+                if hashlib.sha256(patched).hexdigest() == digest and not any(
+                        raw == candidate for _, raw in full):
+                    candidate = patched
+                    repaired_identity = True
         if matches or repaired_identity:
             spans = []
             for lo, hi, (_, idx) in zip(cuts, cuts[1:], selection):
@@ -562,7 +580,7 @@ def _repair(parts, digest, number, file_id):
                                        inputs=list(dict.fromkeys(idx for idx, _, _ in parts)), trials=trial)
             method = "sectors" if len(full) == len(parts) else "slices"
             if repaired_identity:
-                method = "slices_identity"
+                method += "_identity"
             return candidate, dict(method=method,
                                    spans=spans, trials=trial)
     if missing:
@@ -633,67 +651,77 @@ def _repair(parts, digest, number, file_id):
 
 def _index_carve(stream, file_id, hashes):
     """Scan even across buffer boundaries. A signature alone never admits a page."""
+    from itertools import chain
     found = {}
     exact = set()
     identity_budget = 8192
-    page_number_budget = 8192
     kind_budget = 8192
     targets = {int(key): value.lower() for key, value in hashes.items()
                if re.fullmatch(r"0|[1-9][0-9]{0,9}", key) and int(key) < 2**32
                and isinstance(value, str) and re.fullmatch("[0-9a-fA-F]{64}", value)}
+    file_bytes = struct.pack("<H", file_id)
+
+    def remember(number, offset, *, verified=False):
+        offsets = found.setdefault(number, [])
+        if verified:
+            found[number] = [offset, *(old for old in offsets if old != offset)][:4]
+        elif offset not in offsets and len(offsets) < 4:
+            offsets.append(offset)
+
     carry = b""
     while True:
         origin = stream.tell() - len(carry)
         chunk = stream.read(65536)
         if not chunk:
+            # The carry contains the only possible short fragment at EOF.
+            pos = carry.find(b"\x01\x01")
+            while 0 <= pos <= len(carry) - HEADER:
+                number, fid = struct.unpack_from("<IH", carry, pos+32)
+                if fid == file_id and number in targets and number not in exact and not carry[pos+3]:
+                    remember(number, origin+pos)
+                pos = carry.find(b"\x01\x01", pos+1)
             return found
         data = carry + chunk
         pos = data.find(b"\x01\x01")
         while 0 <= pos <= len(data)-PAGE:
             number, fid = struct.unpack_from("<IH", data, pos+32)
-            if number not in exact:
-                digest = hashes.get(str(number))
-                if isinstance(digest, str) and re.fullmatch("[0-9a-fA-F]{64}", digest):
-                    raw = data[pos:pos+PAGE]
-                    if fid == file_id and hashlib.sha256(raw).hexdigest() == digest.lower():
-                        found[number] = [origin + pos]
-                        exact.add(number)
-                        if len(exact) == len(hashes):
-                            return found
-                    elif fid == file_id and not data[pos+3]:
-                        candidates = found.setdefault(number, [])
-                        if len(candidates) < 4:
-                            candidates.append(origin + pos)
-                    elif fid != file_id and not data[pos+3] and identity_budget:
-                        identity_budget -= 1
-                        patched = raw[:36] + struct.pack("<H", file_id) + raw[38:]
-                        if hashlib.sha256(patched).hexdigest() == digest.lower():
-                            found[number] = [origin + pos, *found.get(number, [])[:3]]
-                elif fid == file_id and not data[pos+3] and page_number_budget and u16(data, pos+22):
-                    raw = data[pos:pos+PAGE]
-                    for expected, wanted in targets.items():
-                        if expected in exact:
-                            continue
-                        page_number_budget -= 1
-                        patched = raw[:32] + struct.pack("<I", expected) + raw[36:]
-                        if hashlib.sha256(patched).hexdigest() == wanted:
-                            found[expected] = [origin + pos, *found.get(expected, [])[:3]]
-                            break
-                        if not page_number_budget:
-                            break
+            raw = data[pos:pos+PAGE]
+            if fid == file_id and number in targets and number not in exact:
+                if hashlib.sha256(raw).hexdigest() == targets[number]:
+                    found[number] = [origin+pos]
+                    exact.add(number)
+                    if len(exact) == len(targets):
+                        return found
+                    pos = data.find(b"\x01\x01", pos+1)
+                    continue
+                if not raw[3]:
+                    remember(number, origin+pos)
+            if not raw[3] and u16(raw, 22) and identity_budget:
+                # Try the captured page number first, then other requested
+                # pages, even when the captured number belongs to the manifest.
+                for expected in chain((number,), targets):
+                    if expected not in targets or expected in exact or (expected == number and fid == file_id):
+                        continue
+                    identity_budget -= 1
+                    patched = raw[:32] + struct.pack("<I", expected) + file_bytes + raw[38:]
+                    if hashlib.sha256(patched).hexdigest() == targets[expected]:
+                        remember(expected, origin+pos, verified=True)
+                        break
+                    if not identity_budget:
+                        break
             pos = data.find(b"\x01\x01", pos+1)
-        # One surviving header byte anchors a damaged version/type pair.
-        for marker in re.finditer(rb"(?=\x01[^\x01]|[^\x01]\x01)", data):
-            pos = marker.start()
-            if pos > len(data)-PAGE or not kind_budget:
-                break
-            number, fid = struct.unpack_from("<IH", data, pos+32)
-            if (fid != file_id or number in exact or number not in targets or data[pos+3]):
-                continue
-            kind_budget -= 1
-            patched = b"\x01\x01"+data[pos+2:pos+PAGE]
-            if hashlib.sha256(patched).hexdigest() == targets[number]:
-                found[number] = [origin + pos, *found.get(number, [])[:3]]
+        # File/page identity anchors the search even if neither signature byte survived.
+        anchor = data.find(file_bytes, 36) if kind_budget else -1
+        while anchor >= 0 and anchor - 36 <= len(data)-PAGE and kind_budget:
+            pos = anchor - 36
+            if data[pos:pos+2] != b"\x01\x01" and not data[pos+3]:
+                number, = struct.unpack_from("<I", data, pos+32)
+                if number in targets and number not in exact:
+                    kind_budget -= 1
+                    patched = b"\x01\x01"+data[pos+2:pos+PAGE]
+                    if hashlib.sha256(patched).hexdigest() == targets[number]:
+                        remember(number, origin+pos, verified=True)
+            anchor = data.find(file_bytes, anchor+1)
         carry = data[-(PAGE-1):]
 
 
@@ -1056,7 +1084,7 @@ def _read_page(sources, page, digest, attempts, file_id, fields):
             return data, index, detail
         attempts.append(dict(copy=index, error="short_page" if len(data) < PAGE else "digest_mismatch",
                              source_offset=offset, page_offset=start, length=len(data)))
-        if data and digest is not None and (not carved or len(data) == PAGE):
+        if data and digest is not None:
             parts.append((index, start, data))
     if not parts:
         raise ValueError(attempts[-1]["error"])
@@ -1105,6 +1133,8 @@ def main():
                         help="recover only this zero-based slot on each selected page, repeatable")
     parser.add_argument("--summary",action="store_true")
     parser.add_argument("--retry",help="retry failed or incomplete pages from previous JSONL")
+    parser.add_argument("--retry-affected-slots", action="store_true",
+                        help="within --retry, select slots reported as rejected or warned")
     parser.add_argument("--mirror",action="append",default=[],help="same-snapshot MDF/NDF copy")
     parser.add_argument("--slice", nargs=2, action="append", default=[], metavar=("OFFSET","PATH"),
                         help="raw fragment at decimal byte offset in the original file")
@@ -1118,6 +1148,8 @@ def main():
         parser.error("expected valid file id and pages or --retry")
     if any(not 0 <= slot < (PAGE-HEADER)//9 for slot in args.slot):
         parser.error("invalid slot number")
+    if args.retry_affected_slots and not args.retry:
+        parser.error("--retry-affected-slots requires --retry")
     slots = set(args.slot)
     if (args.mirror or args.slice or args.carve or args.export_pages) and not args.hashes:
         parser.error("alternate sources and page export require --hashes")
