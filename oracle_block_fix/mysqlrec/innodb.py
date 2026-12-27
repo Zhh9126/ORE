@@ -982,7 +982,8 @@ yields parsed rows lazily so callers can write them out incrementally instead of
             cand = [p for p in cand if p in chained] + dangling
         for pn in cand:
             try:
-                pg = self.view_scan_page(pn, skip_corrupt, index_id)
+                pg = self.view_scan_page(pn, skip_corrupt, index_id,
+                                         report_checksum=on_rejected is not None)
             except InnoDBError as exc:
                 if on_rejected is not None:
                     on_rejected(pn, None, str(exc))
@@ -1039,7 +1040,7 @@ yields parsed rows lazily so callers can write them out incrementally instead of
                     return
 
     # ------------------------------------------------------------- records
-    def view_scan_page(self, number, skip_corrupt=True, index_id=None):
+    def view_scan_page(self, number, skip_corrupt=True, index_id=None, *, report_checksum=False):
         """Return a usable logical leaf page for the ordinary file scanner."""
         from mysqlrec.pagereader import FIL_PAGE_COMPRESSED
 
@@ -1055,6 +1056,8 @@ yields parsed rows lazily so callers can write them out incrementally instead of
         if (skip_corrupt or compressed) and not page_report(pg, self.page_size)["ok"]:
             if compressed:
                 raise InnoDBError("decompressed page checksum mismatch")
+            if report_checksum:
+                raise InnoDBError("checksum mismatch")
             LOG.warning("innodb: page %d failed checksum, skipped", number)
             return None
         return pg
