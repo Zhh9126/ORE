@@ -185,3 +185,56 @@ class OracleUnloadIntegrityTests(unittest.TestCase):
         stored = bytes([120, 124, 2, 29, 1, 1, 1]) + struct.pack(">IBB", 123456789, 25, 90)
         rows, _ = self.unload(image(heap(2, 91, plain(stored))), "TYPES=181")
         self.assertEqual(rows[0]["COL_0"], "0x"+stored.hex())
+
+    def test_shared_continuation_does_not_attach_to_either_head(self):
+        tail = b"\x04\0\1\1Z"
+        rows, out = self.unload(image(heap(2, 91, head(3, b"A"), head(3, b"B"), plain(b"C")),
+                                      heap(3, 91, tail)), end=3, code=1)
+        self.assertEqual([r["COL_0"] for r in rows], ["C"])
+        self.assertIn("shared_continuations=2", out)
+
+    def test_split_column_requires_matching_continuation_flags(self):
+        first = bytes([0x29]) + head(3)[1:]
+        matching = b"\x06\0\1\1Z"
+        ordinary = b"\x04\0\1\1Z"
+        good = heap(2, 91, first, plain(b"B"))
+        rows, _ = self.unload(image(good, heap(3, 91, matching)), "TYPES=1", end=3)
+        self.assertEqual([r["COL_0"] for r in rows], ["AZ", "B"])
+        rows, out = self.unload(image(good, heap(3, 91, ordinary)), "TYPES=1", end=3, code=1)
+        self.assertEqual([r["COL_0"] for r in rows], ["B"])
+        self.assertIn("split_column_mismatch=1", out)
+
+    def test_live_head_cannot_take_deleted_continuation(self):
+        deleted_tail = b"\x14\0\1\1Z"
+        rows, out = self.unload(image(heap(2, 91, head(3), plain(b"B")),
+                                      heap(3, 91, deleted_tail)), end=3, code=1)
+        self.assertEqual([r["COL_0"] for r in rows], ["B"])
+        self.assertIn("mixed_visibility_chains=1", out)
+        deleted_head = bytes([0x38])+head(3)[1:]
+        for tail in (deleted_tail, b"\x04\0\1\1Z"):
+            rows, _ = self.unload(image(heap(2, 91, deleted_head),
+                                        heap(3, 91, tail)), "DELETED=1", end=3)
+            self.assertEqual([(r["COL_0"], r["COL_1"]) for r in rows], [("A", "Z")])
+
+    def test_type_list_preserves_columns_with_trailing_nulls(self):
+        rows, _ = self.unload(image(heap(2, 91, plain(b"A"))), "TYPES=1,2,12")
+        self.assertEqual([(r["COL_0"], r["COL_1"], r["COL_2"], r["_OBJD"]) for r in rows],
+                         [("A", "", "", "91")])
+
+    def test_json_does_not_lose_rowid_or_duplicate_named_values(self):
+        import json
+
+        data = image(heap(2, 91, b"\x2c\0\5\1A\1B\1C\1D\1E"))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src, out = root/"source.dbf", root/"rows.json"
+            src.write_bytes(data)
+            code, log, err = self.run_cli(["unload", "block", str(src), "2", "2",
+                "OUTPUT="+str(out), "FORMAT=json", "COLS=ROWID,X,X,X_2,_OBJD"])
+            self.assertEqual(code, 0, (log, err))
+            got, = json.loads(out.read_text())
+            self.assertEqual((got["ROWID_2"], got["X"], got["X_3"], got["X_2"],
+                              got["_OBJD_2"], got["_OBJD"]),
+                             ("A", "B", "C", "D", "E", "91"))
+            self.assertNotEqual(got["ROWID"], "A")
+            self.assertEqual(src.read_bytes(), data)
