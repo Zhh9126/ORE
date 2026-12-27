@@ -724,6 +724,92 @@ class DmOfflineCliTest(unittest.TestCase):
                 self.assertEqual(json.loads(output)["rows"], [])
                 self.assertEqual([(root/str(i)).read_bytes() for i in range(len(images))], images)
 
+    def test_verified_dm_wrappers_and_donor_failures_cli(self):
+        import hashlib
+        import json
+        import tempfile
+        import zlib
+        from pathlib import Path
+
+        row = _mk_row((123, "中文", 8.5, "ok"))
+        good = _mk_page([row], 1)
+        digest = hashlib.sha256(good).hexdigest()
+        for mode in ("wrapper_tail", "missing_alternative", "split_stream",
+                     "rotated_mirror", "xor_tail"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                primary, mirror, second, hashes, mapping = [
+                    root/name for name in ("primary", "mirror", "second", "hashes", "mapping")]
+                args = ["dmrecover", str(primary),
+                        "COLS=id:int4,name:varchar,salary:float8,note:varchar",
+                        "LAYOUT=dmdul", "CHARSET=utf-8", "--salvage", "--strict",
+                        "--raw-rows", "--page-size", str(PS), "--page-hashes", str(hashes)]
+                sources = {primary: bytes(PS)}
+                spec = None
+                if mode == "wrapper_tail":
+                    sources[primary] = b"header" + good + b"archive footer"
+                    args += ["--base-offset", "6", "--pages", "0:1"]
+                    method = "primary"
+                elif mode == "missing_alternative":
+                    sources[mirror] = b"marker" + good
+                    args += ["--mirror", str(mirror), "--mirror", str(second)]
+                    spec = dict(mode="sparse_choices", parts=[[2, 0, PS, 0], [1, 6, PS, 0]])
+                    method = "sparse_choices"
+                elif mode == "split_stream":
+                    payload = zlib.compress(good)
+                    cut = len(payload)//2
+                    sources[primary] = payload[:cut]
+                    sources[mirror] = payload[cut:]
+                    args += ["--mirror", str(mirror)]
+                    spec = dict(mode="zlib", parts=[[0, 0, cut], [1, 0, len(payload)-cut]])
+                    method = "zlib"
+                elif mode == "rotated_mirror":
+                    sources[mirror] = good[512:] + good[:512]
+                    args += ["--mirror", str(mirror)]
+                    method = "rotate"
+                else:
+                    cut = 512
+                    tail = good[cut:]
+                    sources[primary] = good[:cut+17]
+                    sources[mirror] = bytes([231])*len(tail)
+                    sources[second] = bytes(x ^ 231 for x in tail)
+                    args += ["--mirror", str(mirror), "--mirror", str(second)]
+                    spec = dict(mode="xor_patch", parts=[
+                        [1, 0, len(tail), cut], [2, 0, len(tail), cut]])
+                    method = "xor_patch"
+                for path, data in sources.items():
+                    path.write_bytes(data)
+                if spec:
+                    mapping.write_text(json.dumps({"0": spec}))
+                    args += ["--page-map", str(mapping)]
+                hashes.write_text(json.dumps([digest]))
+                code, out = self._run(args)
+                self.assertEqual(code, 0, out)
+                result = json.loads(out)
+                item, = result["rows"]
+                self.assertEqual(item["raw_hex"], row.hex())
+                check, = result["page_checks"]
+                self.assertTrue(check["verified"])
+                self.assertEqual(check["method"], method)
+                if mode == "wrapper_tail":
+                    self.assertEqual(result["source_bytes_after_manifest"], len(b"archive footer"))
+                    code, out = self._run(args[:-2])
+                    self.assertEqual(code, 1, out)
+                    self.assertIn("manifest does not cover source", out)
+                elif mode == "missing_alternative":
+                    self.assertEqual(check["unavailable_parts"], [0])
+                    self.assertEqual(check["inputs"], [1])
+                elif mode == "rotated_mirror":
+                    self.assertEqual(check["inputs"], [1])
+                elif mode == "xor_tail":
+                    self.assertEqual(check["base_prefix_bytes"], cut+17)
+                hashes.write_text(json.dumps(["0"*64]))
+                code, out = self._run(args)
+                self.assertEqual(code, 1, out)
+                self.assertEqual(json.loads(out)["rows"], [])
+                for path, data in sources.items():
+                    self.assertEqual(path.read_bytes(), data)
+
     def test_recover_incomplete_dm_captures_cli(self):
         import gzip
         import hashlib
