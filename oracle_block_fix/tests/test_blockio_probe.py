@@ -6,6 +6,8 @@ from pathlib import Path
 
 from core import constants as C
 from core.blockio import BlockIO
+from core.header import DatafileHeader
+from core.oracle import OracleBlock
 
 
 def make_oracle_file(block_size=8192, endian="<", rfile=3,
@@ -68,6 +70,34 @@ class OracleDatafileProbeTests(unittest.TestCase):
     def test_rejects_invalid_relative_file_number(self):
         raw = make_oracle_file(8192, "<", rfile=0)
         self.assertNotEqual(self.probe(raw)[2], "oracle")
+
+
+    def test_real_datafile_header_requires_matching_block_size_format_and_rfile(self):
+        valid = make_oracle_file(8192, "<", rfile=3)
+        block = OracleBlock(valid[8192:16384], 8192, "<", "oracle")
+        self.assertTrue(DatafileHeader(block, "oracle").is_valid_header())
+
+        cases = (
+            ("block_size", make_oracle_file(8192, "<", header_size=4096)),
+            ("format", make_oracle_file(8192, "<", frmt=C.frmt_for_block_size(4096))),
+            ("rfile_zero", make_oracle_file(8192, "<", rfile=0)),
+            ("wrong_block", make_oracle_file(8192, "<", block2_rdba=0)),
+        )
+        for name, raw in cases:
+            with self.subTest(case=name):
+                # Corrupt the header's RDBA for the wrong-block case rather
+                # than using block 2 as a header-field proxy.
+                data = bytearray(raw)
+                if name == "wrong_block":
+                    struct.pack_into("<I", data, 8192 + 4, (3 << 22) | 2)
+                parsed = OracleBlock(bytes(data[8192:16384]), 8192, "<", "oracle")
+                self.assertFalse(DatafileHeader(parsed, "oracle").is_valid_header())
+
+    def test_real_datafile_header_rejects_wrong_type(self):
+        raw = bytearray(make_oracle_file(8192, "<"))
+        raw[8192] = 0x06
+        block = OracleBlock(bytes(raw[8192:16384]), 8192, "<", "oracle")
+        self.assertFalse(DatafileHeader(block, "oracle").is_valid_header())
 
     def test_rejects_truncated_kcvfh_header(self):
         raw = bytearray(make_oracle_file(8192, "<"))
