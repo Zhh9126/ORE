@@ -23,6 +23,7 @@ length markers are honoured.
 """
 from __future__ import annotations
 
+from calendar import monthrange
 import codecs
 import struct
 from typing import List, Optional
@@ -128,42 +129,34 @@ def resolve_charset(name) -> Optional[str]:
 # ---------------------------------------------------------------------------
 # value decoders
 # ---------------------------------------------------------------------------
-def decode_oracle_number_str(raw: bytes) -> str:
-    """Decode an Oracle NUMBER into an exact decimal string.
+def _number_groups(raw: bytes) -> Optional[List[int]]:
+    # Zero occupies one byte. The same exponent byte with a mantissa
+    # encodes positive numbers starting at 1e-130.
+    if raw == b"\x80":
+        return [0]
+    if not 2 <= len(raw) <= 22:
+        return None
+    positive = bool(raw[0] & 0x80)
+    terminator = 0x80 if positive else 0x66
+    end = -1 if raw[-1] == terminator else len(raw)
+    digits = raw[1:end]
+    if positive and digits and all(1 <= digit <= 100 for digit in digits):
+        return [digit-1 for digit in digits]
+    if not positive and digits and all(2 <= digit <= 101 for digit in digits):
+        return [101-digit for digit in digits]
+    return None
 
-    Internal format: exponent byte + 100-base digit bytes.
-      positive: exp byte = 0xC1 + exp, digit byte = digit + 1, 0x80 terminator
-      negative: exp byte = 0x3F - exp, digit byte = 101 - digit, 0x66 terminator
-    Returns "" for a NULL/empty input.
-    """
+
+def decode_oracle_number_str(raw: bytes) -> str:
+    """Decode an Oracle NUMBER's biased exponent and base-100 digits exactly."""
     if not raw:
         return ""
-    b0 = raw[0]
-    if b0 == 0x80:
-        return "0"
-    if b0 & 0x80:                      # positive
-        exp = b0 - 0xC1
-        digits: List[int] = []
-        for d in raw[1:]:
-            if d == 0x80:
-                break
-            if not 1 <= d <= 100:
-                break                  # not a digit byte (raw-offset guard)
-            digits.append(d - 1)
-        sign = ""
-    else:                              # negative
-        exp = 0x3E - b0                # exponent group = 62 - first byte
-        digits = []
-        for d in raw[1:]:
-            if d == 0x66:
-                break
-            if not 2 <= d <= 101:
-                break                  # not a complemented digit byte
-            digits.append(101 - d)
-        sign = "-"
-    if not digits or any(d < 0 or d > 99 for d in digits):
-        return "0x" + raw.hex()        # not a valid number - show raw bytes
-    return _format_digits(digits, exp, sign)
+    digits = _number_groups(raw)
+    if digits is None:
+        return "0x" + raw.hex()
+    positive = bool(raw[0] & 0x80)
+    exp = raw[0]-0xC1 if positive else 0x3E-raw[0]
+    return _format_digits(digits, exp, "" if positive else "-")
 
 
 def _format_digits(digits: List[int], exp: int, sign: str) -> str:
@@ -184,46 +177,48 @@ def _format_digits(digits: List[int], exp: int, sign: str) -> str:
         s = s.rstrip("0").rstrip(".")
     int_part = s.split(".")[0]
     if len(int_part) > 1 and int_part.startswith("0"):
-        s = int_part.lstrip("0") + s[len(int_part):]
+        s = (int_part.lstrip("0") or "0") + s[len(int_part):]
     if sign and s != "0":
         s = sign + s
     return s
 
 
 def decode_oracle_date(raw: bytes) -> str:
-    """Decode the 7-byte Oracle DATE: century+100, yy+100, mon, day, h+1, m+1, s+1."""
-    if len(raw) < 7:
+    """Decode the 7-byte Oracle DATE, preserving malformed columns as hex."""
+    if len(raw) != 7:
         return "0x" + raw.hex()
-    year = (raw[0] - 100) * 100 + (raw[1] - 100)
+    century, yr, month, day, hour, minute, second = raw
+    year = (century - 100) * 100 + (yr - 100)
+    if not (1 <= month <= 12 and 1 <= hour <= 24 and
+            1 <= minute <= 60 and 1 <= second <= 60):
+        return "0x" + raw.hex()
+    # Apply Gregorian leap-year rules to modern dates. Older Oracle
+    # calendars can admit a different February 29.
+    if not 1 <= day <= monthrange(year if year >= 1583 else 2000, month)[1]:
+        return "0x" + raw.hex()
     return "%04d-%02d-%02d %02d:%02d:%02d" % (
-        year, raw[2], raw[3], raw[4] - 1, raw[5] - 1, raw[6] - 1)
+        year, month, day, hour-1, minute-1, second-1)
+
+
+def _render_nanos(ns: int) -> str:
+    return f"{ns // 1000:06d}" if ns % 1000 == 0 else f"{ns:09d}"
 
 
 def decode_oracle_timestamp(raw: bytes, endian: str = ">") -> str:
-    """Decode TIMESTAMP: 7-byte DATE + 4 fraction bytes.
-
-    The fraction is an unsigned BIG-endian 32-bit *nanosecond* count (verified
-    against "alter system dump": 28 77 35 08 -> 678901000 ns -> .678901).
-    The old code read it little-endian and treated it as a fraction of 2**32,
-    so ".678901" came out as ".032066" on every timestamp.
-
-    Oracle trims trailing zero bytes of the fraction, so 7..10 bytes are valid
-    and the stored bytes are the HIGH bytes of the 32-bit value.
-    """
+    """Read the DATE prefix and the optional high bytes of a nanosecond count."""
+    if not 7 <= len(raw) <= 11:
+        return "0x" + raw.hex()
     base = decode_oracle_date(raw[:7])
-    if len(raw) < 8:
-        return base
-    frac_bytes = raw[7:11]
+    if base.startswith("0x"):
+        return "0x" + raw.hex()
+    frac_bytes = raw[7:]
     if not frac_bytes:
         return base
-    # honour the file byte order: in a byte-swapped image the whole 4-byte
-    # fraction field is reversed, so it must be read little-endian there
     bo = "little" if endian == "<" else "big"
-    ns = int.from_bytes(frac_bytes, bo)
-    ns <<= 8 * (4 - len(frac_bytes))          # left-align trimmed bytes
+    ns = int.from_bytes(frac_bytes, bo) << (8 * (4 - len(frac_bytes)))
     if ns > 999999999:
-        return base
-    return "%s.%06d" % (base, ns // 1000)
+        return "0x" + raw.hex()
+    return f"{base}.{_render_nanos(ns)}"
 
 
 def _ieee_from_oracle(raw: bytes, width: int,
@@ -285,6 +280,8 @@ def decode_interval_ym(raw: bytes, endian: str = ">") -> str:
     bo = "little" if endian == "<" else "big"
     year = int.from_bytes(raw[:4], bo) - 0x80000000
     month = raw[4] - 60
+    if abs(month) > 11 or year * month < 0:
+        return "0x" + raw.hex()
     sign = "-" if year < 0 or month < 0 else "+"
     return "%s%02d-%02d" % (sign, abs(year), abs(month))
 
@@ -303,9 +300,13 @@ def decode_interval_ds(raw: bytes, endian: str = ">") -> str:
     day = int.from_bytes(raw[:4], bo) - 0x80000000
     hh, mi, ss = (b - 60 for b in raw[4:7])
     ns = int.from_bytes(raw[7:11], bo) - 0x80000000
-    sign = "-" if min(day, hh, mi, ss, ns) < 0 else "+"
-    return "%s%02d %02d:%02d:%02d.%06d" % (
-        sign, abs(day), abs(hh), abs(mi), abs(ss), abs(ns) // 1000)
+    lo, hi = min(day, hh, mi, ss, ns), max(day, hh, mi, ss, ns)
+    if (abs(hh) > 23 or abs(mi) > 59 or abs(ss) > 59 or
+            abs(ns) > 999999999 or lo < 0 < hi):
+        return "0x" + raw.hex()
+    sign = "-" if lo < 0 else "+"
+    return "%s%02d %02d:%02d:%02d.%s" % (
+        sign, abs(day), abs(hh), abs(mi), abs(ss), _render_nanos(abs(ns)))
 
 
 def decode_inline_lob(raw: bytes, type_code: int, endian: str = ">",
@@ -399,18 +400,7 @@ def decode_outrow_lob(raw: bytes, type_code: int, resolver,
 
 def looks_like_number(raw: bytes) -> bool:
     """Cheap structural test for Oracle NUMBER internal bytes."""
-    if not raw:
-        return False
-    b0 = raw[0]
-    if b0 == 0x80:
-        return len(raw) == 1
-    if b0 & 0x80:                      # positive: digit bytes 1..100 or 0x80 end
-        rest = raw[1:]
-        return all(1 <= d <= 100 or d == 0x80 for d in rest)
-    if b0 <= 0x3F:                     # negative: complemented digits or 0x66 end
-        rest = raw[1:]
-        return all(2 <= d <= 101 or d == 0x66 for d in rest)
-    return False
+    return _number_groups(raw) is not None
 
 
 def looks_like_date(raw: bytes) -> bool:
@@ -508,7 +498,9 @@ def decode_column_value(raw: Optional[bytes], type_code: int = 0,
     # caller-supplied endian.  decode_oracle_timestamp() keeps its own endian
     # argument for explicitly byte-swapped images, but a column read must not
     # inherit the file header's byte order.
-    if type_code in (TYPE_TIMESTAMP, TYPE_TIMESTAMP_TZ, TYPE_TIMESTAMP_LTZ):
+    if type_code == TYPE_TIMESTAMP_TZ:
+        return "0x" + raw.hex()
+    if type_code in (TYPE_TIMESTAMP, TYPE_TIMESTAMP_LTZ):
         return decode_oracle_timestamp(raw, ">")
     if type_code == TYPE_BINARY_FLOAT:
         return decode_binary_float(raw, ">")

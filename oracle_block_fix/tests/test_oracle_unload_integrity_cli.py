@@ -134,3 +134,54 @@ class OracleUnloadIntegrityTests(unittest.TestCase):
             self.assertEqual(rc, 1)
             self.assertIn("File exists", err)
             self.assertFalse(ctl.with_suffix(".dat").exists())
+
+    def test_number_minimum_exponent_and_invalid_digits(self):
+        values = (b"\x80\x02", b"\x80", b"\xc1\x02\xff", b"\x3e\x63\x66")
+        rows, _ = self.unload(image(heap(2, 91, *(plain(v) for v in values))), "TYPES=2")
+        self.assertEqual([r["COL_0"] for r in rows],
+                         ["0." + "0"*129 + "1", "0", "0xc102ff", "-2"])
+
+    def test_date_exports_only_real_calendar_and_clock_fields(self):
+        good = bytes([120, 124, 2, 29, 24, 60, 60])
+        bad_day = bytes([120, 123, 2, 29, 24, 60, 60])
+        bad_clock = good[:4]+bytes([25, 60, 0])
+        too_long = good+b"\x01"
+        rows, _ = self.unload(image(heap(2, 91, *(plain(v) for v in
+                                               (good, bad_day, bad_clock, too_long)))), "TYPES=12")
+        self.assertEqual([r["COL_0"] for r in rows], [
+            "2024-02-29 23:59:59", *("0x"+v.hex() for v in (bad_day, bad_clock, too_long))])
+
+    def test_timestamp_retains_nanoseconds_and_invalid_fraction_bytes(self):
+        date = bytes([120, 124, 2, 29, 1, 1, 1])
+        precise = date+struct.pack(">I", 123456789)
+        corrupt = date+struct.pack(">I", 1000000000)
+        trimmed = date+struct.pack(">I", 65536)[:3]
+        micro = date+struct.pack(">I", 123456000)
+        rows, _ = self.unload(image(heap(2, 91, *(plain(v) for v in
+                                               (precise, corrupt, trimmed, micro)))), "TYPES=180")
+        self.assertEqual([r["COL_0"] for r in rows], [
+            "2024-02-29 00:00:00.123456789", "0x"+corrupt.hex(),
+            "2024-02-29 00:00:00.000065536", "2024-02-29 00:00:00.123456"])
+
+    def test_interval_day_second_keeps_signed_nanoseconds(self):
+        positive = struct.pack(">IBBBI", 0x80000001, 62, 63, 64, 0x80000000+123456789)
+        negative = struct.pack(">IBBBI", 0x80000000, 60, 60, 60, 0x80000000-1)
+        corrupt = struct.pack(">IBBBI", 0x80000001, 59, 63, 64, 0x80000000+123456789)
+        rows, _ = self.unload(image(heap(2, 91, *(plain(v) for v in
+                                               (positive, negative, corrupt)))), "TYPES=183")
+        self.assertEqual([r["COL_0"] for r in rows],
+                         ["+01 02:03:04.123456789", "-00 00:00:00.000000001", "0x"+corrupt.hex()])
+
+    def test_interval_year_month_preserves_impossible_components_as_raw(self):
+        negative = struct.pack(">IB", 0x80000000, 53)
+        overflow = struct.pack(">IB", 0x80000001, 72)
+        mixed_sign = struct.pack(">IB", 0x80000001, 59)
+        rows, _ = self.unload(image(heap(2, 91, *(plain(v) for v in
+                                               (negative, overflow, mixed_sign)))), "TYPES=182")
+        self.assertEqual([r["COL_0"] for r in rows],
+                         ["-00-07", "0x"+overflow.hex(), "0x"+mixed_sign.hex()])
+
+    def test_zoned_timestamp_preserves_bytes_until_zone_can_be_decoded(self):
+        stored = bytes([120, 124, 2, 29, 1, 1, 1]) + struct.pack(">IBB", 123456789, 25, 90)
+        rows, _ = self.unload(image(heap(2, 91, plain(stored))), "TYPES=181")
+        self.assertEqual(rows[0]["COL_0"], "0x"+stored.hex())
