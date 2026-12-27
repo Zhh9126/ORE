@@ -25,6 +25,13 @@ from typing import Any, Dict, Iterable, List, Optional
 
 RM_HEAP_ID = 10
 RM_HEAP2_ID = 9
+HEAP_TRUNCATE = 0x30
+HEAP_CONFIRM = 0x50
+INSERT_SPECULATIVE = 1 << 2
+DELETE_OLD_TUPLE = 1 << 1
+DELETE_SPECULATIVE_ABORT = 1 << 3
+UPDATE_OLD_TUPLE = 1 << 2
+UPDATE_OLD_KEY = 1 << 3
 
 
 class TableSpec:
@@ -108,14 +115,35 @@ def _compose_img(body: bytes, natts: int) -> bytes:
     return head + body
 
 
+def _update_header_offset(main: bytes) -> int:
+    # Keep the observed 16-byte variant. Native WAL carrying a replica
+    # image appends bytes after its 14-byte header.
+    if len(main) == 16 and not main[7] & (UPDATE_OLD_TUPLE | UPDATE_OLD_KEY):
+        return 2
+    return 0
+
+
 def offnum_hint(main: bytes) -> Optional[int]:
-    """New-slot offnum of an UPDATE main (14/16-byte xl_heap_(hot_)update):
-    u16 at offset 12 (14B) / 14 (16B)."""
-    if len(main) >= 16:
-        return struct.unpack_from("<H", main, 14)[0]
-    if len(main) >= 14:
-        return struct.unpack_from("<H", main, 12)[0]
-    return None
+    pos = _update_header_offset(main) + 12
+    return struct.unpack_from("<H", main, pos)[0] if len(main) >= pos+2 else None
+
+
+def _logged_old_tuple(raw, columns):
+    """Read a WAL replica-identity FULL tuple, requiring its exact layout."""
+    from pgrec.pages import HeapTuple
+    from pgrec.recover import RowDecoder
+    from pgrec.types import DecodeError
+
+    image = _decode_img(raw, 18)
+    if image is None:
+        return None
+    try:
+        tup = HeapTuple(image)
+        if tup.natts != len(columns):
+            return None
+        return RowDecoder(columns).decode(tup, strict_inline=True), raw, True
+    except (DecodeError, ValueError, OverflowError, struct.error):
+        return None
 
 
 def _tuple_body(img: bytes) -> bytes:
@@ -184,8 +212,7 @@ def _multi_insert_payloads(data, count):
     return matches[0] if len(matches) == 1 else None
 
 
-def _decode_update_new(blk_data: bytes, main: bytes, old_payload: bytes,
-                       natts: int) -> Optional[bytes]:
+def _decode_update_new(blk_data: bytes, flags: int, old_payload: bytes) -> Optional[bytes]:
     """Rebuild the new tuple payload of a PG14+ UPDATE (prefix/suffix
     compression), pg_walex pwe_reconstruct_update semantics.
 
@@ -196,11 +223,11 @@ def _decode_update_new(blk_data: bytes, main: bytes, old_payload: bytes,
 
     Returns the merged payload (tuple[18:] of the new row) or None.
     """
-    if len(main) < 8 or not old_payload or len(old_payload) < 5:
+    if not flags & 0x60:
+        return blk_data if len(blk_data) >= 5 else None
+    if not old_payload or len(old_payload) < 5:
         return None
-    mo = 2 if len(main) >= 16 else 0      # 16B mains carry 2 lead bytes
     u16 = lambda b, o: struct.unpack_from("<H", b, o)[0]
-    flags = main[mo + 7] if len(main) >= mo + 8 else 0
     p = 0
     prefix = suffix = 0
     if flags & 0x20:
@@ -251,8 +278,10 @@ def collect_ops(records: List, tables: Dict[tuple, TableSpec],
 
     heap_id = RM_HEAP_ID_KES if kes else RM_HEAP_ID
     heap2_id = RM_HEAP2_ID_KES if kes else RM_HEAP2_ID
-    page_rows: Dict[tuple, dict] = {}  # (rnode, blkno) -> slot -> (values, payload)
+    page_rows: Dict[tuple, dict] = {}  # (rnode, blkno) -> slot -> (values, payload, match_single)
     ops: List[Dict[str, Any]] = []
+    speculative = {}
+    cancelled = set()
 
     def resolve(rnode):
         # WAL block refs carry the default-tablespace oid (1663) while the
@@ -269,8 +298,10 @@ def collect_ops(records: List, tables: Dict[tuple, TableSpec],
         spec = tables[rnode]
         if values is not None and not isinstance(values, dict):
             values = dict(zip(spec.col_names, values))
-        ops.append({"lsn": rec.lsn, "xid": rec.xid, "rnode": rnode,
-                    "qname": spec.qname, "op": op, "values": values})
+        item = {"lsn": rec.lsn, "xid": rec.xid, "rnode": rnode,
+                "qname": spec.qname, "op": op, "values": values}
+        ops.append(item)
+        return item
 
     for rec in records:
         if rec.lsn < start_lsn or (end_lsn and rec.lsn > end_lsn):
@@ -281,6 +312,21 @@ def collect_ops(records: List, tables: Dict[tuple, TableSpec],
         init_page = bool(rec.op & 0x80)
         if rec.rmid != heap_id and (rec.rmid != heap2_id or base_op != 0x50):
             continue
+        main = rec.main_data or b""
+        if not kes and rec.rmid == heap_id and base_op == HEAP_TRUNCATE:
+            # TRUNCATE identifies table OIDs, whereas this path is keyed
+            # by relfilenodes. Quarantine on database scope and drop its
+            # cached physical identities to avoid reuse across truncation.
+            dbid = struct.unpack_from("<I", main)[0] if len(main) >= 9 else None
+            anchor = next((node for node in tables if dbid is None or node[1] == dbid), None)
+            if anchor is not None:
+                emit(rec, anchor, "TRUNCATE", None)["quarantine_reason"] = (
+                    "TRUNCATE cannot be mapped to verified relation files")
+                for cache in (page_rows, speculative):
+                    for key in tuple(cache):
+                        if dbid is None or key[0][1] == dbid:
+                            del cache[key]
+            continue
         blk = next((b for b in rec.blocks if b.get("id") == 0 and b.get("fork") == 0), None)
         if blk is None or not blk.get("rnode"):
             continue
@@ -288,13 +334,24 @@ def collect_ops(records: List, tables: Dict[tuple, TableSpec],
         if rnode is None:
             continue
         blkno = blk.get("blkno", 0)
-        main = rec.main_data or b""
         page_key = (rnode, blkno)
         if init_page:
             page_rows.pop(page_key, None)
+            speculative.pop(page_key, None)
         slot_rows = page_rows.setdefault(page_key, {})
         if rec.rmid == heap_id:
-            if base_op in (0x00, 0x20, 0x30, 0x40):   # insert / update / HOT update
+            if not kes and base_op == HEAP_CONFIRM:
+                if len(main) == 2:
+                    slot, = struct.unpack("<H", main)
+                    pending = speculative.get(page_key, {})
+                    entry = pending.get(slot)
+                    if entry and entry[0]["xid"] == rec.xid:
+                        op, saved = pending.pop(slot)
+                        del op["quarantine_reason"]
+                        if saved[0] is not None:
+                            slot_rows[slot] = saved
+                continue
+            if base_op in ((0x00, 0x20, 0x30, 0x40) if kes else (0x00, 0x20, 0x40)):   # insert / update / HOT update
                 payload = blk.get("data") or b""
                 offnum = struct.unpack_from("<H", main, 0)[0] \
                     if (base_op == 0x00 and len(main) >= 2) else 0
@@ -305,14 +362,19 @@ def collect_ops(records: List, tables: Dict[tuple, TableSpec],
                     img = _decode_img(payload, 18) if payload and offnum else None
                     values = _decode_vals(img, spec.columns) if img is not None else None
                     slot_rows.pop(offnum, None)
-                    if values is not None:
-                        slot_rows[offnum] = (values, payload)
-                    emit(rec, rnode, "INSERT", values)
+                    speculative.get(page_key, {}).pop(offnum, None)
+                    op = emit(rec, rnode, "INSERT", values)
+                    if not kes and len(main) >= 3 and main[2] & INSERT_SPECULATIVE:
+                        op["quarantine_reason"] = "speculative INSERT lacks heap confirmation"
+                        speculative.setdefault(page_key, {})[offnum] = (op, (values, payload, False))
+                    elif values is not None:
+                        slot_rows[offnum] = (values, payload, False)
                 else:
                     # PG16 UPDATE: main = 14..16B xl_heap_(hot_)update
                     # {old_xmax u32, old_offnum u16@4(6), old_infobits,
                     #  old_flags, [pad], new_offnum u16@12(14)}
-                    mo = 2 if len(main) >= 16 else 0
+                    mo = _update_header_offset(main)
+                    flags = main[mo+7] if len(main) >= mo+8 else 0
                     old_off = struct.unpack_from("<H", main, mo + 4)[0] \
                         if len(main) >= mo + 6 else 0
                     old_ref = next((b for b in rec.blocks if b.get("id") == 1), blk)
@@ -320,12 +382,13 @@ def collect_ops(records: List, tables: Dict[tuple, TableSpec],
                     if (old_ref.get("fork") == 0 and old_ref.get("rnode")
                             and resolve(old_ref["rnode"]) == rnode):
                         old_slots = page_rows.get((rnode, old_ref.get("blkno", 0)), {})
-                        old = old_slots.get(old_off)
+                        old = old_slots.pop(old_off, None)
+                        if not kes and flags & UPDATE_OLD_TUPLE:
+                            old = _logged_old_tuple(main[mo+14:], spec.columns)
                     values = None
                     merged = None
-                    if old is not None and payload:
-                        merged = _decode_update_new(payload, main, old[1],
-                                                    len(spec.columns))
+                    if payload:
+                        merged = _decode_update_new(payload, flags, old[1] if old else b"")
                         if merged is not None:
                             img = _decode_img(merged, 18)
                             if img is not None:
@@ -348,17 +411,31 @@ def collect_ops(records: List, tables: Dict[tuple, TableSpec],
                     op = {"lsn": rec.lsn, "xid": rec.xid, "rnode": rnode,
                           "qname": spec.qname, "op": "UPDATE",
                           "values": values, "where": where}
+                    match_single = bool(old and old[2])
+                    if match_single:
+                        op["match_single"] = True
                     ops.append(op)
                     if new_off:
                         slot_rows.pop(new_off, None)
-                        if values is not None:
-                            slot_rows[new_off] = (values, merged)
+                        speculative.get(page_key, {}).pop(new_off, None)
+                        if where is not None and values is not None:
+                            slot_rows[new_off] = (values, merged, match_single)
             elif base_op == 0x10:                  # delete: no tuple bytes
                 mo = 4 if len(main) >= 8 else 0    # PG16: 8B, offnum@4
                 offnum = struct.unpack_from("<H", main, mo)[0] \
                     if len(main) >= mo + 2 else None
                 old = slot_rows.pop(offnum, None)
-                emit(rec, rnode, "DELETE", old[0] if old else None)
+                flags = main[7] if len(main) >= 8 else 0
+                pending = speculative.get(page_key, {})
+                entry = pending.pop(offnum, None)
+                if not kes and flags & DELETE_SPECULATIVE_ABORT and entry and entry[0]["xid"] == rec.xid:
+                    cancelled.add(id(entry[0]))
+                    continue
+                if not kes and flags & DELETE_OLD_TUPLE:
+                    old = _logged_old_tuple(main[8:], tables[rnode].columns) if offnum else None
+                op = emit(rec, rnode, "DELETE", old[0] if old else None)
+                if old and old[2]:
+                    op["match_single"] = True
         else:
             slots = _multi_insert_slots(main, init_page)
             if not slots:
@@ -380,9 +457,9 @@ def collect_ops(records: List, tables: Dict[tuple, TableSpec],
                 image = _decode_img(payload, 18) if payload else None
                 values = _decode_vals(image, tables[rnode].columns) if image is not None else None
                 if values is not None:
-                    slot_rows[slot] = (values, payload)
+                    slot_rows[slot] = (values, payload, False)
                 emit(rec, rnode, "INSERT", values)
-    return ops
+    return [op for op in ops if id(op) not in cancelled]
 
 
 def sql_literal(v: Any) -> str:
@@ -418,6 +495,18 @@ def _quarantine_note(xid, ops):
     return "-- QUARANTINED xid=%s: %s" % (xid, reason)
 
 
+def _redo_predicate(op, identity):
+    conditions = " AND ".join(
+        "%s IS NOT DISTINCT FROM %s" % (col, sql_literal(value))
+        for col, value in identity.items())
+    if op.get("match_single"):
+        # A full old image may come from a table without a unique key.
+        # Apply one WAL row change to at most one matching physical tuple.
+        return ("(tableoid, ctid) IN (SELECT tableoid, ctid FROM %s WHERE %s "
+                "LIMIT 1 FOR UPDATE)" % (op["qname"], conditions))
+    return conditions
+
+
 def write_sql_redo(path: str, ops: List[Dict[str, Any]],
                    dbname: str = "", tables: Optional[Dict] = None, *,
                    exclusive: bool = False) -> int:
@@ -439,16 +528,12 @@ def write_sql_redo(path: str, ops: List[Dict[str, Any]],
             for op in tx_ops:
                 qname = op["qname"]
                 if op["op"] == "DELETE":
-                    conds = " AND ".join(
-                        "%s IS NOT DISTINCT FROM %s" % (c, sql_literal(v))
-                        for c, v in op["values"].items())
+                    conds = _redo_predicate(op, op["values"])
                     fh.write("DELETE FROM %s WHERE %s;\n" % (qname, conds))
                 elif op["op"] == "UPDATE":
                     sets = ", ".join("%s = %s" % (c, sql_literal(v))
                                      for c, v in op["values"].items())
-                    conds = " AND ".join(
-                        "%s IS NOT DISTINCT FROM %s" % (c, sql_literal(v))
-                        for c, v in op["where"].items())
+                    conds = _redo_predicate(op, op["where"])
                     fh.write("UPDATE %s SET %s WHERE %s;\n" % (qname, sets, conds))
                 else:
                     cols = ", ".join(op["values"].keys())
