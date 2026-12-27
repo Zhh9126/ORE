@@ -536,32 +536,13 @@ def scan_file(path: str, cols: List[dict],
             for r in (pg.rows if spec else ()):
                 try:
                     if layout == "real":
-                        decoded = decode_row_real(r["body"], spec, charset)
-                        # deleted flag (calibrated on a real DM8 MAIN.DBF):
-                        # live rows carry an all-0xFF roll pointer in the trx
-                        # tail; deleted rows show their undo chain there
-                        # (alice: ff*7; 张三/李四: 4f010000/6a00eb...)
-                        # decode_row_real may omit "trx" on fallback paths
-                        # (clu-only / short-tail rows) - fall back to the slot
-                        # flag instead of raising KeyError on a whole page.
-                        trx_raw = decoded.get("trx")
-                        if trx_raw is None:
-                            trx_id = ""
-                            deleted = bool(r.get("deleted"))
-                        else:
-                            trx_id = trx_raw
-                            if isinstance(trx_raw, str):
-                                deleted = "ffffffff7fffff" not in trx_raw
-                            else:
-                                deleted = (b"\xff\xff\xff\xff\x7f\xff\xff"
-                                           not in bytes(trx_raw))
+                        decoded = decode_row_real(r["body"], spec, charset, salvage=salvage)
                     else:
                         # Same CHARSET= as the "real" branch: the legacy
                         # dmdul layout must not silently fall back to utf-8.
                         decoded = decode_row(r["body"], spec, charset, salvage=salvage)
-                        trx_id = decoded.get("trx", {}).get("trx_id", "") \
-                            if isinstance(decoded.get("trx"), dict) else ""
-                        deleted = r["deleted"]
+                    trx_id = decoded.get("trx", {}).get("trx_id", "")
+                    deleted = r["deleted"]
                 except DmRowError as exc:
                     if salvage:
                         off = base + i*ps + r["offset"]

@@ -470,12 +470,25 @@ def calibrate_layout(bodies: Sequence[bytes], cols: List[dict],
 
 
 def decode_row_real(body: bytes, cols: List[dict],
-                    charset: str = "gbk") -> dict:
+                    charset: str = "gbk", *, salvage=False) -> dict:
     """Decode one row body in the REAL DM8 layout (auto-fit).
 
-    The layout is searched (bitmap size, column start, column order) and
-    the candidate whose columns end with a plausible transaction tail wins.
+    Prefer the typed decoder when the calibrated rollback sentinel anchors
+    the transaction tail. Other layouts remain available as review evidence.
     """
+    if len(body) >= TRX_TAIL_SIZE and body[-13:-6] == b"\xff\xff\xff\xff\x7f\xff\xff":
+        try:
+            decoded = decode_row(body, cols, charset, salvage=salvage)
+        except DmRowError:
+            # A row may have a cluster prefix or a different column layout.
+            # Keep the heuristic result separate from a fully closed layout.
+            pass
+        else:
+            meta_size = (len(cols) + 3) // 4
+            decoded.update(tail=body[-TRX_TAIL_SIZE:].hex(), tail_len=TRX_TAIL_SIZE,
+                           layout=dict(meta_bytes=meta_size, off0=meta_size,
+                                       off=len(body)-TRX_TAIL_SIZE, viol=0))
+            return decoded
     best = None
     for order in physical_orders(cols):
         for meta, off0, states in _layout_candidates(order):
@@ -499,6 +512,7 @@ def decode_row_real(body: bytes, cols: List[dict],
     logical = {id(col): i for i,col in enumerate(cols,1)}
     out["warnings"] = [dict(w, column=logical[id(order[w["column"]-1])])
                        for w in dec.get("warnings", [])]
+    out["warnings"].append({"error": "layout_not_verified"})
     out["layout"] = {"meta_bytes": meta, "off": dec["layout"]["off"],
                      "viol": key[0], "off0": off0}
     return out
