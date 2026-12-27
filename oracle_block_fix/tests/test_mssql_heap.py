@@ -1158,3 +1158,61 @@ class HeapTest(unittest.TestCase):
                                  (run.stdout, run.stderr))
                 self.assertEqual(json.loads(run.stdout)["rows"][0]["values"], [42, value, "ok"])
                 self.assertEqual(src.read_bytes(), image)
+
+    def test_recover_compound_page_header_damage_cli(self):
+        import hashlib
+
+        good = bytes(fixture())
+        digest = hashlib.sha256(good).hexdigest()
+        cases = {
+            "displaced_type_and_file": ((1, 36), "page_header_identity"),
+            "displaced_type_and_number": ((0, 1, 32), "page_header_identity"),
+            "displaced_reserved_and_address": ((3, 32, 36), "page_header_identity"),
+            "displaced_short_header": ((0, 1, 3), "slices_page_header"),
+            "split_header_and_address": ((0, 1, 3, 32, 36), "slices_page_header_identity"),
+        }
+        for case, (damaged, method) in cases.items():
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                src, donor, tail, manifest = [root/name for name in ("src", "donor", "tail", "manifest")]
+                altered = bytearray(good)
+                for pos in damaged:
+                    altered[pos] = 0xf1
+                offset = 65534
+                cut = 4077
+                inputs = {src: bytes(2*PAGE)}
+                if case == "split_header_and_address":
+                    inputs[donor] = altered[:cut]
+                    args = ["--slice", str(PAGE), str(donor)]
+                else:
+                    inputs[donor] = bytes(offset) + (altered[:cut] if case == "displaced_short_header" else altered)
+                    args = ["--carve", str(donor)]
+                if case in ("displaced_short_header", "split_header_and_address"):
+                    inputs[tail] = good[cut:]
+                    args += ["--slice", str(PAGE+cut), str(tail)]
+                for path, raw in inputs.items():
+                    path.write_bytes(raw)
+                for trusted in (True, False):
+                    manifest.write_text(json.dumps({"file_id": 3, "pages": {
+                        "1": digest if trusted else "0"*64,
+                        "241": "f"*64,
+                    }}))
+                    dest = root / str(trusted)
+                    run = subprocess.run([sys.executable, "-m", "mssql_heap", str(src), "1",
+                        "--file-id", "3", "--layout", "i32,nvarchar,var,raw:2,var", "--strict",
+                        "--hashes", str(manifest), "--export-pages", str(dest), *args],
+                        capture_output=True)
+                    self.assertEqual(run.returncode, int(not trusted), (run.stdout, run.stderr))
+                    report = json.loads(run.stdout)
+                    if trusted:
+                        self.assertEqual(report["repair"]["method"], method)
+                        self.assertEqual(report["integrity"], "sha256_matched")
+                        self.assertEqual([row["slot"] for row in report["rows"]], [0, 1])
+                        self.assertEqual([row["values"] for row in report["rows"]],
+                                         [[-77, "数据库", "", "4142", None]] * 2)
+                        self.assertEqual((dest/"3-1.page").read_bytes(), good)
+                    else:
+                        self.assertNotIn("rows", report)
+                        self.assertEqual(list(dest.iterdir()), [])
+                for path, raw in inputs.items():
+                    self.assertEqual(path.read_bytes(), raw)

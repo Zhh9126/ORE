@@ -519,6 +519,13 @@ def _pages(args, slots):
         yield from pending.items()
 
 
+def _normalized_page_header(raw, identity=None):
+    header = b"\x01\x01" + raw[2:3] + b"\x00"
+    if identity is None:
+        return header + raw[4:]
+    return header + raw[4:32] + identity + raw[38:]
+
+
 def _repair(parts, digest, number, file_id):
     """Combine independent reads only when the trusted full-page hash agrees."""
     from itertools import product
@@ -574,6 +581,8 @@ def _repair(parts, digest, number, file_id):
             missing += hi-lo
             choices[bytes(hi-lo)] = None
         options.append(list(choices.items()))
+    identity = struct.pack("<IH", number, file_id)
+    header_covered = any(start == 0 and len(data) >= 38 for _, start, data in parts)
     for trial, selection in enumerate(product(*options), 1):
         if trial > 4096:
             raise ValueError("repair_search_limit")
@@ -581,7 +590,6 @@ def _repair(parts, digest, number, file_id):
         matches = hashlib.sha256(candidate).hexdigest() == digest
         repaired_header = ""
         if not matches and not missing:
-            identity = struct.pack("<IH", number, file_id)
             if candidate[32:38] != identity and len({idx for _, idx in selection}) > 1:
                 patched = candidate[:32]+identity+candidate[38:]
                 if hashlib.sha256(patched).hexdigest() == digest and not any(
@@ -589,12 +597,15 @@ def _repair(parts, digest, number, file_id):
                     candidate = patched
                     repaired_header = "_identity"
         if not (matches or repaired_header) and len({idx for _, idx in selection if idx is not None}) > 1:
-            if candidate[:2] != b"\x01\x01" and candidate[32:38] == struct.pack("<IH", number, file_id):
-                patched = b"\x01\x01" + candidate[2:]
-                if hashlib.sha256(patched).hexdigest() == digest and not any(
-                        raw == candidate for _, raw in full):
-                    candidate = patched
-                    repaired_header = "_page_kind"
+            if candidate[:2] != b"\x01\x01" or candidate[3]:
+                same_identity = candidate[32:38] == identity
+                if (same_identity and not candidate[3]) or (header_covered and (same_identity or not missing)):
+                    patched = _normalized_page_header(candidate, None if same_identity else identity)
+                    if hashlib.sha256(patched).hexdigest() == digest and not any(
+                            raw == candidate for _, raw in full):
+                        repaired_header = ("_page_header_identity" if not same_identity else
+                                           "_page_header" if candidate[3] else "_page_kind")
+                        candidate = patched
         if matches or repaired_header:
             spans = []
             for lo, hi, (_, idx) in zip(cuts, cuts[1:], selection):
@@ -682,6 +693,8 @@ def _index_carve(stream, file_id, hashes):
     exact = set()
     identity_budget = 8192
     kind_budget = 8192
+    compound_budget = 8192
+    file_budget = 8192
     targets = {int(key): value.lower() for key, value in hashes.items()
                if re.fullmatch(r"0|[1-9][0-9]{0,9}", key) and int(key) < 2**32
                and isinstance(value, str) and re.fullmatch("[0-9a-fA-F]{64}", value)}
@@ -694,6 +707,11 @@ def _index_carve(stream, file_id, hashes):
         elif offset not in offsets and len(offsets) < 4:
             offsets.append(offset)
 
+    def has_heap_directory(data, pos):
+        count = u16(data, pos+22)
+        return (0 < count <= (PAGE-HEADER)//9
+                and HEADER <= u16(data, pos+PAGE-2) < PAGE-2*count)
+
     carry = b""
     while True:
         origin = stream.tell() - len(carry)
@@ -703,14 +721,14 @@ def _index_carve(stream, file_id, hashes):
             pos = carry.find(b"\x01\x01")
             while 0 <= pos <= len(carry) - HEADER:
                 number, fid = struct.unpack_from("<IH", carry, pos+32)
-                if fid == file_id and number in targets and number not in exact and not carry[pos+3]:
+                if fid == file_id and number in targets and number not in exact:
                     remember(number, origin+pos)
                 pos = carry.find(b"\x01\x01", pos+1)
             anchor = carry.find(file_bytes, 36)
             while 0 <= anchor <= len(carry) - HEADER + 36:
                 pos = anchor - 36
                 number, = struct.unpack_from("<I", carry, pos+32)
-                if (number in targets and number not in exact and not carry[pos+3]
+                if (number in targets and number not in exact
                         and carry[pos:pos+2] != b"\x01\x01"):
                     remember(number, origin+pos)
                 anchor = carry.find(file_bytes, anchor+1)
@@ -732,32 +750,64 @@ def _index_carve(stream, file_id, hashes):
                     remember(number, origin+pos)
                 elif hashlib.sha256(raw[:3] + b"\x00" + raw[4:]).hexdigest() == targets[number]:
                     remember(number, origin+pos, verified=True)
-            if not raw[3] and u16(raw, 22) and identity_budget:
+            if ((not raw[3] and u16(raw, 22) and identity_budget)
+                    or (raw[3] and compound_budget and has_heap_directory(data, pos))):
                 # Try the captured page number first, then other requested
                 # pages, even when the captured number belongs to the manifest.
                 for expected in chain((number,), targets):
                     if expected not in targets or expected in exact or (expected == number and fid == file_id):
                         continue
-                    identity_budget -= 1
-                    patched = raw[:32] + struct.pack("<I", expected) + file_bytes + raw[38:]
+                    identity = struct.pack("<I", expected) + file_bytes
+                    if raw[3]:
+                        compound_budget -= 1
+                        patched = _normalized_page_header(raw, identity)
+                    else:
+                        identity_budget -= 1
+                        patched = raw[:32] + identity + raw[38:]
                     if hashlib.sha256(patched).hexdigest() == targets[expected]:
                         remember(expected, origin+pos, verified=True)
                         break
-                    if not identity_budget:
+                    if not (compound_budget if raw[3] else identity_budget):
                         break
             pos = data.find(b"\x01\x01", pos+1)
         # File/page identity anchors the search even if neither signature byte survived.
-        anchor = data.find(file_bytes, 36) if kind_budget else -1
-        while anchor >= 0 and anchor - 36 <= len(data)-PAGE and kind_budget:
+        anchor = data.find(file_bytes, 36) if kind_budget or compound_budget else -1
+        while anchor >= 0 and anchor - 36 <= len(data)-PAGE and (kind_budget or compound_budget):
             pos = anchor - 36
             if data[pos:pos+2] != b"\x01\x01":
                 number, = struct.unpack_from("<I", data, pos+32)
-                if number in targets and number not in exact:
+                if kind_budget and number in targets and number not in exact:
                     kind_budget -= 1
-                    patched = b"\x01\x01"+data[pos+2:pos+3]+b"\x00"+data[pos+4:pos+PAGE]
+                    patched = _normalized_page_header(data[pos:pos+PAGE])
                     if hashlib.sha256(patched).hexdigest() == targets[number]:
                         remember(number, origin+pos, verified=True)
+                        anchor = data.find(file_bytes, anchor+1)
+                        continue
+                if compound_budget and has_heap_directory(data, pos):
+                    raw = data[pos:pos+PAGE]
+                    for expected, digest in targets.items():
+                        if expected == number or expected in exact:
+                            continue
+                        compound_budget -= 1
+                        patched = _normalized_page_header(raw, struct.pack("<IH", expected, file_id))
+                        if hashlib.sha256(patched).hexdigest() == digest:
+                            remember(expected, origin+pos, verified=True)
+                            break
+                        if not compound_budget:
+                            break
             anchor = data.find(file_bytes, anchor+1)
+        # Header version and page number can survive even when type and file ID do not.
+        pos = data.find(b"\x01") if file_budget else -1
+        while 0 <= pos <= len(data)-PAGE and file_budget:
+            if data[pos+1] != 1:
+                number, fid = struct.unpack_from("<IH", data, pos+32)
+                if (number in targets and number not in exact and fid != file_id
+                        and has_heap_directory(data, pos)):
+                    file_budget -= 1
+                    patched = _normalized_page_header(data[pos:pos+PAGE], struct.pack("<IH", number, file_id))
+                    if hashlib.sha256(patched).hexdigest() == targets[number]:
+                        remember(number, origin+pos, verified=True)
+            pos = data.find(b"\x01", pos+1)
         carry = data[-(PAGE-1):]
 
 
