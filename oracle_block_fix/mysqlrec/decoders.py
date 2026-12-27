@@ -267,12 +267,12 @@ def decode_geometry(raw: bytes) -> str:
 # ---------------------------------------------------------------------------
 # MySQL binary JSON  (distilled from ibd2sql jsonob)
 # ---------------------------------------------------------------------------
-def decode_json(raw: bytes, *, strict=False) -> Any:
+def decode_json(raw: bytes, *, strict=False, allow_opaque=True) -> Any:
     """Decode InnoDB binary JSON. Keep legacy text fallback outside strict scans."""
     try:
         if not raw:
             raise ValueError("empty binary JSON")
-        value, end = _json_value(raw, raw[0], 1, len(raw), 0)
+        value, end = _json_value(raw, raw[0], 1, len(raw), 0, allow_opaque)
         if end != len(raw):
             raise ValueError("trailing binary JSON bytes")
         return value
@@ -312,7 +312,7 @@ def _json_opaque(kind, data):
     return result
 
 
-def _json_value(buf, tag, start, limit, depth):
+def _json_value(buf, tag, start, limit, depth, allow_opaque):
     """Offsets are relative to the container body. Entries already carry the tag."""
     if depth > 100:
         raise ValueError("JSON depth exceeded")
@@ -352,6 +352,8 @@ def _json_value(buf, tag, start, limit, depth):
         require(pos, length)
         data = buf[pos:pos+length]
         if tag == 15:
+            if not allow_opaque:
+                raise ValueError("opaque JSON value cannot be replayed losslessly")
             return _json_opaque(buf[start], data), pos+length
         return data.decode("utf-8"), pos+length
     if tag not in (0, 1, 2, 3):
@@ -385,7 +387,7 @@ def _json_value(buf, tag, start, limit, depth):
         entry = entries + i*(width+1)
         kind = buf[entry]
         if kind in (4, 5, 6) or (width == 4 and kind in (7, 8)):
-            values[i], _ = _json_value(buf, kind, entry+1, entry+1+width, depth+1)
+            values[i], _ = _json_value(buf, kind, entry+1, entry+1+width, depth+1, allow_opaque)
         else:
             refs.append((start + uint(entry+1, width), i, kind))
     refs.sort()
@@ -393,7 +395,7 @@ def _json_value(buf, tag, start, limit, depth):
         stop = refs[j+1][0] if j+1 < len(refs) else end
         if not body <= offset < stop <= end:
             raise ValueError("invalid JSON value offset")
-        values[i], _ = _json_value(buf, kind, offset, stop, depth+1)
+        values[i], _ = _json_value(buf, kind, offset, stop, depth+1, allow_opaque)
     if not obj:
         return values, end
     result = dict(zip(labels, values))

@@ -23,13 +23,17 @@ mysqlrec.innodb).
 from __future__ import annotations
 
 import datetime
+import json
 import re
 import struct
 import zlib
 from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
 
 from core.constants import LOG
-from mysqlrec.decoders import decode_text, decode_text_strict
+from mysqlrec.decoders import (
+    decode_datetime2, decode_json, decode_text_strict, decode_time2,
+    decode_timestamp2,
+)
 
 MAGIC = b"\xfebin"
 
@@ -277,77 +281,24 @@ def _unpack_datetime(v: int) -> Optional[str]:
         timepart % 100)
 
 
-def _json_scalar(raw: bytes, charset: str = "utf-8"):
-    """Decode a *top-level* MySQL binary-JSON scalar (last-resort path)."""
-    if not raw:
-        return None
-    t = raw[0]
-    if t == 0x0C:                                   # string: varint len + bytes
-        ln, p = _read_lenenc(raw, 1)
-        if ln is None:
-            return None
-        return decode_text(raw[p:p + ln], charset)
-    if t == 0x04:                                   # literal null/true/false
-        return {0: None, 1: True, 2: False}.get(raw[1] if len(raw) > 1 else 0)
-    if t in (0x05, 0x06):
-        return int.from_bytes(raw[1:3], "little", signed=(t == 0x05))
-    if t in (0x07, 0x08):
-        return int.from_bytes(raw[1:5], "little", signed=(t == 0x07))
-    if t == 0x0B:
-        import struct as _struct
-        return _struct.unpack("<d", raw[1:9])[0]
-    return None
+_TEMPORAL2 = {
+    TYPE_TIMESTAMP2: (4, decode_timestamp2),
+    TYPE_DATETIME2: (5, decode_datetime2),
+    TYPE_TIME2: (3, decode_time2),
+}
 
 
-def _frac(buf: bytes, pos: int, fsp: int) -> Tuple[int, int]:
-    if fsp <= 0:
-        return 0, pos
-    n = (fsp + 1) // 2
-    return int.from_bytes(buf[pos:pos + n], "big"), pos + n
-
-
-def _datetime2(buf: bytes, pos: int, fsp: int) -> Tuple[Optional[str], int]:
-    # 5-byte big-endian "packed" value, offset by DATETIMEF_INT_OFS.
-    # Layout (verified against MySQL 8.0.46): ymdhms = ymd << 17 | hms with
-    # ymd = (year * 13 + month) << 5 | day  (note: base-13 month encoding).
-    packed = int.from_bytes(buf[pos:pos + 5], "big") - DATETIMEF_INT_OFS
-    frac, pos = _frac(buf, pos + 5, fsp)
-    ymd = packed >> 17
-    hms = packed & 0x1FFFF
-    ym = ymd >> 5
-    day = ymd & 31
-    year = ym // 13
-    month = ym % 13
-    out = None
-    if year and month and day:
-        out = "%04d-%02d-%02d %02d:%02d:%02d" % (
-            year, month, day, hms >> 12, (hms >> 6) & 63, hms & 63)
-        if fsp:
-            out += ".%0*d" % (fsp, frac)
-    return out, pos
-
-
-def _timestamp2(buf: bytes, pos: int, fsp: int) -> Tuple[Optional[str], int]:
-    secs = int.from_bytes(buf[pos:pos + 4], "big")
-    frac, pos = _frac(buf, pos + 4, fsp)
+def _decode_temporal2(ctype, meta, buf, pos):
+    fsp = meta[0] if meta else 0
+    width, decoder = _TEMPORAL2[ctype]
+    end = pos + width + (fsp + 1) // 2
     try:
-        # TIMESTAMP2 has the same UTC-epoch storage; format in local time.
-        out = datetime.datetime.fromtimestamp(secs).strftime(
-            "%Y-%m-%d %H:%M:%S")
-    except (OverflowError, ValueError, OSError):
-        out = None
-    if out and fsp:
-        out += ".%0*d" % (fsp, frac)
-    return out, pos
-
-
-def _time2(buf: bytes, pos: int, fsp: int) -> Tuple[str, int]:
-    v = int.from_bytes(buf[pos:pos + 3], "big") - TIMEF_INT_OFS
-    frac, pos = _frac(buf, pos + 3, fsp)
-    out = _unpack_time(v)
-    if fsp:
-        out += ".%0*d" % (fsp, frac)
-    return out, pos
+        value = decoder(buf[pos:end], fsp, strict=True)
+    except (OSError, ValueError) as exc:
+        raise BinlogError(str(exc)) from exc
+    if value is None:
+        raise BinlogError("invalid packed temporal value")
+    return value, end
 
 
 def decode_decimal(raw: bytes, precision: int, scale: int) -> str:
@@ -429,15 +380,17 @@ def decode_value(ctype: int, meta: bytes, buf: bytes, pos: int,
     if ctype == TYPE_DATE:
         return _unpack_date(_u24(buf, pos)), pos + 3
     if ctype == TYPE_TIME:
-        return _unpack_time(_u24(buf, pos)), pos + 3
+        end = pos + 3
+        v = int.from_bytes(buf[pos:end], "little", signed=True)
+        hours, rest = divmod(abs(v), 10000)
+        minutes, seconds = divmod(rest, 100)
+        if end > n or hours > 838 or minutes > 59 or seconds > 59:
+            raise BinlogError("invalid legacy TIME value")
+        return _unpack_time(v), end
     if ctype == TYPE_DATETIME:
         return _unpack_datetime(struct.unpack_from("<Q", buf, pos)[0]), pos + 8
-    if ctype == TYPE_TIMESTAMP2:
-        return _timestamp2(buf, pos, meta[0] if meta else 0)
-    if ctype == TYPE_DATETIME2:
-        return _datetime2(buf, pos, meta[0] if meta else 0)
-    if ctype == TYPE_TIME2:
-        return _time2(buf, pos, meta[0] if meta else 0)
+    if ctype in _TEMPORAL2:
+        return _decode_temporal2(ctype, meta, buf, pos)
     if ctype == TYPE_NEWDECIMAL:
         size = _decimal_size(meta[0], meta[1]) if len(meta) >= 2 else 0
         try:
@@ -451,31 +404,18 @@ def decode_value(ctype: int, meta: bytes, buf: bytes, pos: int,
         except Exception:                                    # pragma: no cover
             return "0x" + buf[pos:pos + size].hex(), pos + size
     if ctype == TYPE_JSON:
-        # meta[0] = width of the length prefix (1..4).  Treating 245 as
-        # "unknown" used to consume nothing here, desynchronising every
-        # column AFTER the JSON one and finally dropping whole row events
-        # with "index out of range" - silently, with rows: N>0 still reported.
-        nbytes = min(max(int(meta[0]) if meta else 4, 1), 4)
-        ln = int.from_bytes(buf[pos:pos + nbytes], "little")
-        pos += nbytes
-        raw = buf[pos:pos + ln]
+        nbytes = meta[0] if meta else 4
+        start = pos + nbytes
+        if not 1 <= nbytes <= 4 or start > n:
+            raise BinlogError("invalid JSON length prefix")
+        end = start + int.from_bytes(buf[pos:start], "little")
+        if end > n:
+            raise BinlogError("truncated binary JSON")
         try:
-            from mysqlrec.decoders import decode_json as _dec_json
-            val = _dec_json(raw)
-        except Exception:                                    # pragma: no cover
-            val = None
-        if isinstance(val, str) and val.startswith("0x"):
-            # decoders._json_value only understands objects/arrays; fall back
-            # to a top-level scalar (string / literal / int / double).
-            scalar = _json_scalar(raw, charset)
-            if scalar is not None or raw[:1] in (b"\x04", b"\x0c"):
-                val = scalar
-        import json as _json
-        try:
-            txt = _json.dumps(val, ensure_ascii=False, separators=(",", ":"))
-        except Exception:                                    # pragma: no cover
-            txt = "0x" + raw.hex()
-        return JsonText(txt), pos + ln
+            value = decode_json(buf[start:end], strict=True, allow_opaque=False)
+        except ValueError as exc:
+            raise BinlogError(str(exc)) from exc
+        return JsonText(json.dumps(value, ensure_ascii=False, separators=(",", ":"))), end
     if ctype in (TYPE_VARCHAR, TYPE_VAR_STRING):
         maxlen = _u16(meta) if len(meta) >= 2 else 255
         nbytes = 2 if maxlen > 255 else 1
@@ -498,14 +438,19 @@ def decode_value(ctype: int, meta: bytes, buf: bytes, pos: int,
         if real in (TYPE_ENUM, TYPE_SET):
             size = min(max(int(meta[1]) if len(meta) >= 2 else 1, 1), 8)
             return int.from_bytes(buf[pos:pos + size], "little"), pos + size
-        maxlen = meta[1] if len(meta) >= 2 else 255
+        # The first metadata byte carries the inverted high bits of the
+        # maximum length. Wide CHAR columns have a two-byte row prefix
+        # even when a particular value is short.
+        maxlen = meta[1] | (((real & 0x30) ^ 0x30) << 4) if len(meta) >= 2 else 255
         nbytes = 2 if maxlen > 255 else 1
-        ln = _u16(buf, pos) if nbytes == 2 else buf[pos]
-        if ln > n - pos - nbytes:
-            nbytes = 1 if nbytes == 2 else 2
-            ln = _u16(buf, pos) if nbytes == 2 else buf[pos]
-        pos += nbytes
-        return _as_text(buf[pos:pos + ln], charset), pos + ln
+        start = pos + nbytes
+        if start > n:
+            raise BinlogError("truncated CHAR length prefix")
+        length = int.from_bytes(buf[pos:start], "little")
+        end = start + length
+        if length > maxlen or end > n:
+            raise BinlogError("invalid CHAR payload length")
+        return _as_text(buf[start:end], charset), end
     if ctype in (TYPE_ENUM, TYPE_SET):
         size = meta[1] if len(meta) >= 2 else 1
         v = int.from_bytes(buf[pos:pos + size], "little")
