@@ -95,3 +95,54 @@ class TypedFlashbackCliTests(unittest.TestCase):
         self.assertIn("invalid CHAR payload length", result)
         self.assertIn("VALUES ('ok', 73);", result)
         self.assertEqual(result.count("INSERT INTO"), 1)
+
+    def test_zero_year_preserves_mysql_sentinel(self):
+        result = self.flashback((B.TYPE_YEAR, b"", b"\0"), (B.TYPE_YEAR, b"", b"\x7c"))
+        self.assertIn("VALUES (0, 73);", result)
+        self.assertIn("VALUES (2024, 73);", result)
+
+    def test_date_keeps_zero_components_and_rejects_invalid_month(self):
+        def packed(year, month, day):
+            return ((year << 9) | (month << 5) | day).to_bytes(3, "little")
+
+        result = self.flashback((B.TYPE_DATE, b"", packed(0, 0, 0)),
+                                (B.TYPE_DATE, b"", packed(2024, 3, 0)),
+                                (B.TYPE_DATE, b"", packed(2024, 15, 1)))
+        self.assertIn("VALUES ('0000-00-00', 73);", result)
+        self.assertIn("VALUES ('2024-03-00', 73);", result)
+        self.assertIn("invalid legacy DATE fields", result)
+        self.assertEqual(result.count("INSERT INTO"), 2)
+
+    def test_legacy_datetime_keeps_zero_date_and_rejects_invalid_clock(self):
+        result = self.flashback((B.TYPE_DATETIME, b"", bytes(8)),
+                                (B.TYPE_DATETIME, b"", struct.pack("<Q", 20240300125959)),
+                                (B.TYPE_DATETIME, b"", struct.pack("<Q", 20240301250000)))
+        self.assertIn("VALUES ('0000-00-00 00:00:00', 73);", result)
+        self.assertIn("VALUES ('2024-03-00 12:59:59', 73);", result)
+        self.assertIn("invalid legacy DATETIME fields", result)
+        self.assertEqual(result.count("INSERT INTO"), 2)
+
+    def test_legacy_timestamp_zero_is_not_unix_epoch(self):
+        result = self.flashback((B.TYPE_TIMESTAMP, b"", bytes(4)),
+                                (B.TYPE_TIMESTAMP, b"", struct.pack("<I", 0xffffffff)))
+        self.assertIn("VALUES ('0000-00-00 00:00:00', 73);", result)
+        self.assertIn("legacy TIMESTAMP outside MySQL range", result)
+        self.assertEqual(result.count("INSERT INTO"), 1)
+
+    def test_decimal_rejects_invalid_digit_group_and_keeps_scale(self):
+        result = self.flashback((B.TYPE_NEWDECIMAL, b"\x03\x02", b"\x81\x64"),
+                                (B.TYPE_NEWDECIMAL, b"\x03\x02", b"\x81\x14"))
+        self.assertIn("invalid DECIMAL digit group", result)
+        self.assertIn("VALUES ('1.20', 73);", result)
+        self.assertEqual(result.count("INSERT INTO"), 1)
+
+    def test_varchar_declared_limit_blocks_corrupt_row_for_both_prefix_widths(self):
+        for size, width in ((2, 1), (256, 2)):
+            with self.subTest(width=width):
+                result = self.flashback(
+                    (B.TYPE_VARCHAR, struct.pack("<H", size),
+                     (size+1).to_bytes(width, "little") + b"x"*(size+1)),
+                    (B.TYPE_VARCHAR, struct.pack("<H", size), (2).to_bytes(width, "little") + b"ok"))
+                self.assertIn("invalid VARCHAR payload length", result)
+                self.assertIn("VALUES ('ok', 73);", result)
+                self.assertEqual(result.count("INSERT INTO"), 1)
