@@ -7,11 +7,12 @@ but never emitted as executable recovery statements.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from collections import Counter
 import re
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from mysqlrec.binlog import (
-    ANONYMOUS_GTID_LOG_EVENT, GTID_LOG_EVENT, QUERY_EVENT, XID_EVENT,
+    ANONYMOUS_GTID_LOG_EVENT, GTID_LOG_EVENT, QUERY_EVENT, XID_EVENT, transaction_completion,
 )
 from mysqlrec.flashback import resolve_names, undo_sql
 
@@ -110,14 +111,17 @@ def group_transactions(events: Iterable[Any]) -> Dict[str, Any]:
                 opened_with_begin = True
                 blocked_until_boundary = False
                 continue
-            if stmt in ("ROLLBACK", "ROLLBACK WORK"):
-                reject("transaction explicitly rolled back")
-                blocked_until_boundary = False
-                continue
-            if stmt in ("COMMIT", "COMMIT WORK"):
-                if not blocked_until_boundary:
+            completion = transaction_completion(raw_statement)
+            if completion:
+                verb, chained = completion
+                if verb == "ROLLBACK":
+                    reject("transaction explicitly rolled back")
+                elif not blocked_until_boundary:
                     commit(ev)
                 blocked_until_boundary = False
+                if chained:
+                    begin("chain:%s" % getattr(ev, "start_pos", "unknown"))
+                    opened_with_begin = True
                 continue
             if stmt.startswith("XA "):
                 reason = "XA transaction boundary is unsupported"
@@ -171,6 +175,16 @@ def group_transactions(events: Iterable[Any]) -> Dict[str, Any]:
             blocked_until_boundary = True
     if current is not None:
         reject("end of input before a commit marker")
+    gtid_counts = Counter(tx.gtid for tx in committed if tx.gtid)
+    unique = []
+    for tx in committed:
+        if gtid_counts[tx.gtid] > 1:
+            tx.state = "rejected"
+            tx.reason = "duplicate committed GTID"
+            rejected.append(tx)
+        else:
+            unique.append(tx)
+    committed = unique
     return {
         "committed": committed,
         "rejected": rejected,
@@ -225,6 +239,9 @@ def build_committed_undo(events: Iterable[Any], *, table: str = "",
             if not ncol or len(names) != ncol:
                 image_error = "column identity is incomplete; provide FULL row metadata or exact COLS"
                 break
+            if len({name.casefold() for name in names}) != ncol:
+                image_error = "duplicate column identity"
+                break
             presence = getattr(ev, "row_presence", []) or []
             if presence and len(presence) != len(rows):
                 image_error = "row-image presence metadata does not match decoded rows"
@@ -253,7 +270,7 @@ def build_committed_undo(events: Iterable[Any], *, table: str = "",
             rejected.append(tx)
             continue
         body = undo_sql(tx.events, cols=cols, table=table, schema=schema,
-                        header=False)
+                        header=False, single_row=True)
         body = [line for line in body if line.strip()]
         if not body:
             continue
