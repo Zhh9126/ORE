@@ -31,8 +31,8 @@ from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
 
 from core.constants import LOG
 from mysqlrec.decoders import (
-    decode_datetime2, decode_json, decode_text_strict, decode_time2,
-    decode_timestamp2,
+    decimal_storage_size, decode_datetime2, decode_decimal as _decode_packed_decimal,
+    decode_json, decode_text_strict, decode_time2, decode_timestamp2, decode_year,
 )
 
 MAGIC = b"\xfebin"
@@ -250,16 +250,17 @@ def _bitmap(buf: bytes, nbits: int) -> List[bool]:
 # ---------------------------------------------------------------------------
 # packed temporal / decimal decoding
 # ---------------------------------------------------------------------------
-def _unpack_date(v: int) -> Optional[datetime.date]:
+def _unpack_date(v: int) -> datetime.date | str:
     day = v & 31
     month = (v >> 5) & 15
     year = v >> 9
-    if year == 0 or month == 0 or day == 0:
-        return None
+    if year > 9999 or month > 12:
+        raise BinlogError("invalid legacy DATE fields")
     try:
         return datetime.date(year, month, day)
     except ValueError:
-        return None
+        # SQL mode can permit zero components and non-calendar combinations.
+        return "%04d-%02d-%02d" % (year, month, day)
 
 
 def _unpack_time(v: int) -> str:
@@ -268,17 +269,15 @@ def _unpack_time(v: int) -> str:
     return "%s%02d:%02d:%02d" % (neg, v // 10000, (v // 100) % 100, v % 100)
 
 
-def _unpack_datetime(v: int) -> Optional[str]:
-    datepart = v // 1000000
-    timepart = v % 1000000
-    year = datepart // 10000
-    month = (datepart // 100) % 100
-    day = datepart % 100
-    if year == 0 or month == 0 or day == 0:
-        return None
-    return "%04d-%02d-%02d %02d:%02d:%02d" % (
-        year, month, day, timepart // 10000, (timepart // 100) % 100,
-        timepart % 100)
+def _unpack_datetime(v: int) -> str:
+    datepart, timepart = divmod(v, 1000000)
+    year, monthday = divmod(datepart, 10000)
+    month, day = divmod(monthday, 100)
+    hour, minsec = divmod(timepart, 10000)
+    minute, second = divmod(minsec, 100)
+    if year > 9999 or month > 12 or day > 31 or hour > 23 or minute > 59 or second > 59:
+        raise BinlogError("invalid legacy DATETIME fields")
+    return "%04d-%02d-%02d %02d:%02d:%02d" % (year, month, day, hour, minute, second)
 
 
 _TEMPORAL2 = {
@@ -307,12 +306,6 @@ def decode_decimal(raw: bytes, precision: int, scale: int) -> str:
 
 
 _DIG2BYTES = (0, 1, 1, 2, 2, 3, 3, 4, 4, 4)
-
-
-def _decimal_size(precision: int, scale: int) -> int:
-    intg0, intg0x = divmod(precision - scale, 9)
-    frac0, frac0x = divmod(scale, 9)
-    return (intg0 * 4 + _DIG2BYTES[intg0x] + frac0 * 4 + _DIG2BYTES[frac0x])
 
 
 def _decimal(raw: bytes, precision: int, scale: int) -> str:
@@ -366,6 +359,10 @@ def decode_value(ctype: int, meta: bytes, buf: bytes, pos: int,
         return struct.unpack_from("<d", buf, pos)[0], pos + 8
     if ctype == TYPE_TIMESTAMP:
         v = _u32(buf, pos)
+        if not v:
+            return "0000-00-00 00:00:00", pos + 4
+        if v > 0x7fffffff:
+            raise BinlogError("legacy TIMESTAMP outside MySQL range")
         try:
             # The binlog stores UTC seconds while the server displays
             # TIMESTAMP in the session timezone: formatting the epoch as UTC
@@ -373,10 +370,10 @@ def decode_value(ctype: int, meta: bytes, buf: bytes, pos: int,
             # seen as 2019-12-31 16:00:01 for a stored 2020-01-01 00:00:01).
             return datetime.datetime.fromtimestamp(v).strftime(
                 "%Y-%m-%d %H:%M:%S"), pos + 4
-        except (OverflowError, ValueError, OSError):
-            return None, pos + 4
+        except (OverflowError, ValueError, OSError) as exc:
+            raise BinlogError("invalid legacy TIMESTAMP value") from exc
     if ctype == TYPE_YEAR:
-        return buf[pos] + 1900, pos + 1
+        return decode_year(buf[pos:pos+1]), pos + 1
     if ctype == TYPE_DATE:
         return _unpack_date(_u24(buf, pos)), pos + 3
     if ctype == TYPE_TIME:
@@ -392,17 +389,16 @@ def decode_value(ctype: int, meta: bytes, buf: bytes, pos: int,
     if ctype in _TEMPORAL2:
         return _decode_temporal2(ctype, meta, buf, pos)
     if ctype == TYPE_NEWDECIMAL:
-        size = _decimal_size(meta[0], meta[1]) if len(meta) >= 2 else 0
+        if len(meta) != 2:
+            raise BinlogError("invalid DECIMAL layout")
+        precision, scale = meta
+        if not 1 <= precision <= 65 or scale > min(precision, 30):
+            raise BinlogError("invalid DECIMAL layout")
+        end = pos + decimal_storage_size(precision, scale)
         try:
-            # mysqlrec.decoders.decode_decimal is the verified implementation
-            # (negative values are stored 1's-complemented); the local copy
-            # below read the complemented bytes directly and turned e.g.
-            # -0.0000000001 into -12742949672954294967295.42949...
-            from mysqlrec.decoders import decode_decimal as _dec_dec
-            return (_dec_dec(buf[pos:pos + size], meta[0], meta[1]),
-                    pos + size)
-        except Exception:                                    # pragma: no cover
-            return "0x" + buf[pos:pos + size].hex(), pos + size
+            return _decode_packed_decimal(buf[pos:end], precision, scale, strict=True), end
+        except ValueError as exc:
+            raise BinlogError(str(exc)) from exc
     if ctype == TYPE_JSON:
         nbytes = meta[0] if meta else 4
         start = pos + nbytes
@@ -419,9 +415,14 @@ def decode_value(ctype: int, meta: bytes, buf: bytes, pos: int,
     if ctype in (TYPE_VARCHAR, TYPE_VAR_STRING):
         maxlen = _u16(meta) if len(meta) >= 2 else 255
         nbytes = 2 if maxlen > 255 else 1
-        ln = _u16(buf, pos) if nbytes == 2 else buf[pos]
-        pos += nbytes
-        return _as_text(buf[pos:pos + ln], charset), pos + ln
+        start = pos + nbytes
+        if start > n:
+            raise BinlogError("truncated VARCHAR length prefix")
+        length = int.from_bytes(buf[pos:start], "little")
+        end = start + length
+        if length > maxlen or end > n:
+            raise BinlogError("invalid VARCHAR payload length")
+        return _as_text(buf[start:end], charset), end
     if ctype in (TYPE_TINY_BLOB, TYPE_MEDIUM_BLOB, TYPE_LONG_BLOB, TYPE_BLOB,
                  TYPE_GEOMETRY):
         nbytes = meta[0] if meta else 1
