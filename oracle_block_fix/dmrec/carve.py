@@ -105,8 +105,8 @@ def _validate_recipe(spec, size, sources):
             end = part[3]
         end += part[2]
     if compressed:
-        if len(parts) != 1:
-            raise ValueError("compressed page requires one extent")
+        if end > size + 1024:
+            raise ValueError("compressed page exceeds input budget")
     elif mode == "xor":
         if not 2 <= len(parts) <= 16 or any(p[2] != size for p in parts):
             raise ValueError("xor requires full page operands")
@@ -141,23 +141,29 @@ def _mapped_choices(parts, chunks, size, matches, budget):
     return None
 
 
-def _mapped_page(spec, primary, data, streams, size, matches, choice_budget):
+def _mapped_page(spec, primary, data, streams, size, matches, choice_budget, unavailable):
     mode, parts = spec["mode"], spec["parts"]
     chunks = []
-    for source, start, length, *_ in parts:
+    available_parts = []
+    for index, part in enumerate(parts):
+        source, start, length, *_ = part
         if source:
             stream = streams[source-1]
-            if stream is None:
-                return None
+            chunk = b""
             try:
-                stream.seek(start)
-                chunk = stream.read(length)
+                if stream is not None:
+                    stream.seek(start)
+                    chunk = stream.read(length)
             except OSError:
-                return None
+                pass
         else:
             chunk = data[start:start+length]
         if len(chunk) != length:
+            if mode == "sparse_choices":
+                unavailable.append(index)
+                continue
             return None
+        available_parts.append(part)
         chunks.append(chunk)
     if mode == "concat":
         return b"".join(chunks)
@@ -165,12 +171,14 @@ def _mapped_page(spec, primary, data, streams, size, matches, choice_budget):
         import zlib
         try:
             decoder = zlib.decompressobj(15 if mode == "zlib" else 31)
-            payload = decoder.decompress(chunks[0], size+1)
+            payload = decoder.decompress(b"".join(chunks), size+1)
         except zlib.error:
             return None
         return payload if decoder.eof and not decoder.unused_data and len(payload) == size else None
     if mode == "sparse_choices":
-        return _mapped_choices(parts, chunks, size, matches, choice_budget)
+        if not chunks:
+            return None
+        return _mapped_choices(available_parts, chunks, size, matches, choice_budget)
     if mode == "stripe":
         width = spec.get("stripe_bytes", 512)
         return b"".join(c[i:i+width] for i in range(0, len(chunks[0]), width) for c in chunks)
@@ -182,6 +190,8 @@ def _mapped_page(spec, primary, data, streams, size, matches, choice_budget):
         if mode == "xor":
             return value
         start = parts[0][3]
+        if start > len(primary) or (len(primary) < size and start+len(value) != size):
+            return None
         return primary[:start] + value + primary[start+len(value):]
     if mode == "patch":
         covered_end = len(primary)
@@ -237,13 +247,18 @@ def _verified_page(primary, streams, offset, size, digest, budgets, recipes=(), 
     for recipe_index, spec in enumerate(recipes):
         is_patch = spec["mode"] in ("patch", "xor_patch")
         bases = copies.items() if is_patch else [(0, primary)]
-        if spec["mode"] == "patch":
+        if is_patch:
             bases = [*bases, *prefixes.items()]
         for base_index, base in bases:
-            mapped = _mapped_page(spec, base, data_source, streams, size, matches, choice_budget)
+            unavailable = []
+            mapped = _mapped_page(spec, base, data_source, streams, size, matches,
+                                  choice_budget, unavailable)
             if mapped is not None and matches(mapped):
-                inputs = {p[0] for p in spec["parts"]}
+                unavailable_set = set(unavailable)
+                inputs = {p[0] for i, p in enumerate(spec["parts"]) if i not in unavailable_set}
                 detail = {"parts": spec["parts"]}
+                if unavailable:
+                    detail["unavailable_parts"] = unavailable
                 if len(recipes) > 1:
                     detail["recipe_index"] = recipe_index
                 if "stripe_bytes" in spec:
@@ -260,8 +275,17 @@ def _verified_page(primary, streams, offset, size, digest, budgets, recipes=(), 
             if matches(joined):
                 return joined, "prefix", [prefix_index,suffix_index], {"prefix_bytes":len(prefix)}
 
-    sector_budget, splice_budget = budgets
+    sector_budget, splice_budget, rotation_budget = budgets
     limited = False
+    for index, raw in copies.items():
+        for cut in range(512, size, 512):
+            if rotation_budget[0] < size:
+                limited = True
+                break
+            rotation_budget[0] -= size
+            candidate = raw[cut:]+raw[:cut]
+            if matches(candidate):
+                return candidate, "rotate", [index], {"cut": cut}
 
     def candidates():
         from itertools import islice
@@ -300,8 +324,6 @@ def _verified_page(primary, streams, offset, size, digest, budgets, recipes=(), 
                     yield bytes(patch), "runs"
         if len(images) == 1:
             raw = images[0]
-            for cut in range(512, size, 512):
-                yield raw[cut:]+raw[:cut], "rotate"
             sectors = [raw[i:i+512] for i in range(0,size,512)]
             for i in range(len(sectors)):
                 for j in range(i):
@@ -408,7 +430,7 @@ def scan_file(path: str, cols: List[dict],
     stack = ExitStack()
     checks = []
     hashes = None
-    budgets = ([4096], [128 << 20])
+    budgets = ([4096], [128 << 20], [128 << 20])
     try:
         if page_map is not None and not page_hashes:
             raise ValueError("page map requires page hashes")
@@ -446,8 +468,10 @@ def scan_file(path: str, cols: List[dict],
         pages_hit = 0
         primary_bytes = max(0, len(data)-base)
         total, tail = divmod(primary_bytes, ps)
+        beyond_manifest = 0
         if hashes is not None:
-            if primary_bytes > len(hashes)*ps:
+            beyond_manifest = max(0, primary_bytes - len(hashes)*ps)
+            if beyond_manifest and pages is None:
                 raise ValueError("manifest does not cover source")
             total, tail = len(hashes), 0
             plan = _page_plan(page_map, hashes, ps, 1+len(streams)) if page_map is not None else {}
@@ -609,6 +633,8 @@ def scan_file(path: str, cols: List[dict],
             if hashes is not None:
                 res.update(page_checks=checks, source_paths=[path, *(mirror or [])],
                            source_trailing_bytes=primary_bytes%ps)
+                if beyond_manifest:
+                    res["source_bytes_after_manifest"] = beyond_manifest
                 if primary_missing:
                     res["primary_unavailable"] = True
             res.update(damaged_pages=damaged_pages, trailing_bytes=tail,
