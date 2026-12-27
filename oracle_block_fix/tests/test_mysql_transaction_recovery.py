@@ -298,6 +298,80 @@ class MySQLTransactionRecoveryTests(unittest.TestCase):
                     self.assertIn(message, report)
                     self.assertIn("VALUES (99);", out.read_text())
 
+    def test_flashback_commits_and_row_identity_cli(self):
+        import contextlib
+        import io
+        import re
+        import struct
+        import tempfile
+        import zlib
+        from pathlib import Path
+        from cli.commands import CliRunner
+        from mysqlrec.binlog import (DELETE_ROWS_EVENT, FORMAT_DESCRIPTION_EVENT,
+                                     TABLE_MAP_EVENT, WRITE_ROWS_EVENT, UPDATE_ROWS_EVENT)
+
+        table_id = b"\x01" + bytes(7)
+        fde = bytearray(98)
+        fde[:2], fde[56], fde[-1] = b"\x04\x00", 19, 1
+        xid = XID_EVENT, struct.pack("<Q", 7)
+        def query(statement):
+            return QUERY_EVENT, bytes(8) + b"\x02" + bytes(4) + b"db\0" + statement.encode("ascii")
+
+        def table_map(count=1):
+            return TABLE_MAP_EVENT, (table_id+b"\x02db\x00\x01t\x00"+bytes([count])
+                                     + b"\x03"*count + bytes(2))
+
+        def rows(*values, code=DELETE_ROWS_EVENT, columns=1):
+            full = bytes([(1 << columns)-1])
+            presence = full*2 if code == UPDATE_ROWS_EVENT else full
+            data = b"".join(b"\0" + struct.pack("<"+"i"*columns, *v) for v in values)
+            return code, table_id + b"\x02\x00" + bytes([columns]) + presence + data
+
+        begin, mapping = query("BEGIN"), table_map()
+        gtid = GTID_LOG_EVENT, b"\0"+bytes(range(16))+struct.pack("<Q", 77)
+        cases = (
+            ("duplicate_gtid", [gtid, begin, mapping, rows((11,)), xid,
+                                gtid, begin, mapping, rows((22,)), xid],
+             "COLS=id", [99], "duplicate committed GTID"),
+            ("chain", [begin, mapping, rows((11,)), query("COMMIT WORK AND CHAIN"),
+                       mapping, rows((22,)), query("ROLLBACK AND CHAIN"),
+                       mapping, rows((33,)), query("COMMIT AND NO CHAIN NO RELEASE")],
+             "COLS=id", [99, 33, 11], "transaction explicitly rolled back"),
+            ("bounded_inverse", [begin, mapping, rows((11,), code=WRITE_ROWS_EVENT),
+                                 rows((12,), (13,), code=UPDATE_ROWS_EVENT), xid],
+             "COLS=id", [99], None),
+            ("duplicate_columns", [begin, table_map(2), rows((11, 22), columns=2), xid],
+             "COLS=id,ID", [], "duplicate column identity"),
+            ("malformed_xid", [begin, mapping, rows((11,)), (XID_EVENT, xid[1]+b"x")],
+             "COLS=id", [99], "invalid XID event size"),
+        )
+        for case, events, cols, expected, reason in cases:
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as folder:
+                path = Path(folder)/"bin.000001"
+                data = bytearray(b"\xfebin")
+                tail = [begin, mapping, rows((99,)), xid] if case != "duplicate_columns" else []
+                for code, body in [(FORMAT_DESCRIPTION_EVENT, fde), *events, *tail]:
+                    size = 19+len(body)+4
+                    frame = struct.pack("<IBIIIH", 100, code, 1, size, len(data)+size, 0)+body
+                    data.extend(frame+struct.pack("<I", zlib.crc32(frame)))
+                path.write_bytes(data)
+                output = io.StringIO()
+                with contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
+                    rc = CliRunner(["myflash", str(path), cols]).run()
+                sql = output.getvalue()
+                self.assertEqual(rc, 0, sql)
+                self.assertEqual([int(v) for v in re.findall(r"VALUES \((\d+)\);", sql)], expected, sql)
+                if reason:
+                    self.assertIn(reason, sql)
+                    self.assertIn("-- QUARANTINED", sql)
+                if case == "duplicate_columns":
+                    self.assertNotIn("INSERT INTO", sql)
+                if case == "bounded_inverse":
+                    commands = [line for line in sql.splitlines() if line.startswith(("DELETE ", "UPDATE "))]
+                    self.assertEqual(len(commands), 2, sql)
+                    self.assertTrue(all(line.endswith(" LIMIT 1;") for line in commands), sql)
+                self.assertEqual(path.read_bytes(), data)
+
     def test_recover_any_uses_committed_undo_gate_with_window(self):
         import tempfile
         from unittest import mock
@@ -393,7 +467,7 @@ class MySQLTransactionRecoveryTests(unittest.TestCase):
             ("inverse_row_order", "myflash",
              [table_map(b"\x03"), rows(1, integer(1) + integer(2) + integer(2) + integer(3),
                                         b"\x01\x01", UPDATE_ROWS_EVENT)],
-             ("COLS=id",), "SET `id` = 2 WHERE `id` <=> 3;\nUPDATE `db`.`t` SET `id` = 1", ""),
+             ("COLS=id",), "SET `id` = 2 WHERE `id` <=> 3 LIMIT 1;\nUPDATE `db`.`t` SET `id` = 1", ""),
         )
         for name, command, events, args, expected, forbidden in cases:
             with self.subTest(name=name), tempfile.TemporaryDirectory() as tmp:
