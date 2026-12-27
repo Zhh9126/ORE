@@ -397,9 +397,9 @@ class CheckedLobReaderTests(unittest.TestCase):
 
     def test_enforces_page_read_budget(self):
         scanner = Scanner({
-            5: blob_page(b"a" * 10, next_page=6),
-            6: blob_page(b"b" * 10, next_page=7),
-            7: blob_page(b"c" * 10),
+            5: blob_page(b"a" * 10, next_page=6, page_no=5),
+            6: blob_page(b"b" * 10, next_page=7, page_no=6),
+            7: blob_page(b"c" * 10, page_no=7),
         })
         with self.assertRaisesRegex(LobError, "read budget"):
             read_lob_checked(scanner, reference(5, 30),
