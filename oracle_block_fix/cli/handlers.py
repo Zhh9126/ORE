@@ -3550,9 +3550,19 @@ def cmd_pgrecover(args) -> int:
         # TRUNCATE/DROP unlink the heap file.  The only surviving rows are
         # residual 8K pages on the device / recovered image / tablespace.
         from pgrec.carve import carve
-        res = carve(carve_src, columns, out,
-                    align=int(getattr(args, "align", 512) or 512),
-                    include_deleted=deleted)
+        if getattr(args, "stream", ""):
+            print("Error: --carve requires --out for CSV or JSON export")
+            return C.EXIT_ARG
+        try:
+            res = carve(carve_src, columns, out,
+                        align=int(getattr(args, "align", 512) or 512),
+                        include_deleted=deleted, output_format=fmt)
+        except ValueError as exc:
+            print("Error: %s" % exc)
+            return C.EXIT_ARG
+        except OSError as exc:
+            print("Error: %s" % exc)
+            return C.EXIT_IO
         incomplete = _pg_carve_incomplete(res)
         print("carved: pages_hit=%(pages_hit)d rows=%(rows)d -> %(out)s"
               % res)
@@ -3951,11 +3961,16 @@ def cmd_pgwal(args) -> int:
 def _pg_carve_incomplete(result):
     if result["slot_conflicts"]:
         print("Recovery incomplete: %d slot conflicts" % result["slot_conflicts"])
+    if result["invalid_slots"]:
+        print("Recovery incomplete: %d invalid slots" % result["invalid_slots"])
+    if result["undecodable_rows"]:
+        print("Recovery incomplete: %d undecodable rows" % result["undecodable_rows"])
     for error in result["source_errors"]:
         print("Error reading recovery source: %s" % error)
     if not result["rows"]:
         print("Recovery incomplete: no recoverable rows")
-    return bool(result["slot_conflicts"] or result["source_errors"] or not result["rows"])
+    return bool(result["slot_conflicts"] or result["invalid_slots"] or
+                result["undecodable_rows"] or result["source_errors"] or not result["rows"])
 
 
 def cmd_pgcarve(args) -> int:
