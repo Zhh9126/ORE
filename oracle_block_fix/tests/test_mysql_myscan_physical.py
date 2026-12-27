@@ -62,6 +62,72 @@ def blob_page(number, data, nxt=0xffffffff, *, space=SPACE):
 
 
 class PhysicalMyscanTests(unittest.TestCase):
+    def mycarve(self, image, *options, code=0, output_source=False):
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp)/"disk.img"
+            src.write_bytes(image)
+            stdout, stderr = io.StringIO(), io.StringIO()
+            cmd = ["mycarve", str(src), "PAGESIZE=4096", *options]
+            if output_source:
+                cmd.append("OUT="+str(src))
+            with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                result = CliRunner(cmd).run()
+            self.assertEqual(src.read_bytes(), image)
+            self.assertEqual(result, code, (stdout.getvalue(), stderr.getvalue()))
+            return stdout.getvalue(), stderr.getvalue()
+
+    def test_carve_keeps_page_within_requested_end(self):
+        page = index_page([compact(160, 7, b"")])
+        image = page + page
+        result, _ = self.mycarve(image, f"END={2*PAGE-1}", "COLS=id:int!")
+        self.assertIn("rows recovered: 1", result)
+        self.assertNotIn(f"7,{PAGE}", result)
+
+    def test_carve_keeps_sector_phase_across_read_windows(self):
+        step = 3072
+        offset = ((4 << 20)//step + 1)*step
+        page = index_page([compact(160, 7, b"")])
+        result, _ = self.mycarve(bytes(offset) + page, f"STEP={step}", "COLS=id:int!")
+        self.assertIn(f"7,{offset}", result)
+
+    def test_carve_recovers_transparently_compressed_leaf(self):
+        import zlib
+
+        page = bytearray(index_page([compact(160, 7, b"")]))
+        struct.pack_into(">Q", page, 66, 19)
+        write_checksum(page)
+        packed = zlib.compress(page[38:])
+        header = bytearray(page[:38])
+        struct.pack_into(">HBBHHH", header, 24, 14, 1, 1, 0x45bf, PAGE-38, len(packed))
+        physical = (header + packed).ljust(PAGE, b"\x00")
+        result, _ = self.mycarve(bytes(512) + physical, "COLS=id:int!", "INDEX=19")
+        self.assertIn("7,512", result)
+        bad = bytearray(physical)
+        bad[0] ^= 1
+        result, _ = self.mycarve(bad, "COLS=id:int!", "INDEX=19")
+        self.assertIn("rows recovered: 0", result)
+
+    def test_carve_rejects_overrun_but_recovers_neighbor(self):
+        page = index_page([compact(160, 7, b"wrong", lengths=b"\x5a"),
+                           compact(210, 8, b"ok", lengths=b"\x02")])
+        result, errors = self.mycarve(page, "COLS=id:int!,v:varchar(120)!", code=1)
+        self.assertIn("rows recovered: 1", result)
+        self.assertIn("8,ok,0", result)
+        self.assertIn("row at byte 0 offset 160", errors)
+
+    def test_carve_preserves_text_with_csv_delimiters(self):
+        raw = b'a,"b"\nc'
+        page = index_page([compact(160, 7, raw, lengths=bytes([len(raw)]))])
+        result, _ = self.mycarve(page, "COLS=id:int!,v:varchar(120)!")
+        rows = list(csv.DictReader(io.StringIO(result.split("id,v,_offset\r\n", 1)[1]),
+                                   fieldnames=("id", "v", "_offset")))
+        self.assertEqual(rows, [dict(id="7", v=raw.decode(), _offset="0")])
+
+    def test_carve_never_overwrites_existing_source(self):
+        page = index_page([compact(160, 7, b"")])
+        _, errors = self.mycarve(page, "COLS=id:int!", code=1, output_source=True)
+        self.assertIn("cannot create recovery output", errors)
+
     def scan(self, image, layout, code=0, options=()):
         with tempfile.TemporaryDirectory() as tmp:
             src = Path(tmp)/"copy.ibd"
