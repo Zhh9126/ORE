@@ -885,10 +885,11 @@ def _select_block(readers, number, size, hashes, attempts):
         if readers.image_limited:
             attempts.append(dict(reason="image_search_limit"))
     if len(full_copies) >= 2:
-        conflicts = _replica_conflict_ranges(full_copies)
+        conflicts = _replica_conflict_ranges(full_copies, max_ranges=65)
         if conflicts:
-            attempts.append(dict(reason="replica_conflict", ranges=conflicts,
-                                 truncated=len(conflicts) == 64))
+            truncated = len(conflicts) > 64
+            attempts.append(dict(reason="replica_conflict", ranges=conflicts[:64],
+                                 truncated=truncated))
     raise ValueError(attempts[-1]["reason"])
 
 
