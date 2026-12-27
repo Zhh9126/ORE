@@ -3608,7 +3608,7 @@ def cmd_pgwal(args) -> int:
     """Parse a WAL segment: operation stats + row extraction + transaction
     redo SQL / COPY bundle / record JSON dump (pg_walex capability set)."""
     from pgrec.wal import WalReader, extract_rows
-    from pgrec.redo import (collect_ops, dump_records_json, parse_lsn,
+    from pgrec.redo import (collect_ops, dump_records_json, incomplete_redo_xids, parse_lsn,
                             table_map_from_catalog, write_copy_bundle,
                             write_sql_redo)
     from pgrec.wal_transactions import collect_committed_ops
@@ -3664,6 +3664,16 @@ def cmd_pgwal(args) -> int:
     start_lsn = parse_lsn(getattr(args, "start_lsn", "") or "") or 0
     end_lsn = parse_lsn(getattr(args, "end_lsn", "") or "") or 0
     xid_f = int(getattr(args, "xid", 0) or 0)
+    rnode_filter = str(getattr(args, "rnode", "") or "").strip()
+    want_rnode = None
+    if rnode_filter:
+        try:
+            want_rnode = tuple(int(x) for x in rnode_filter.split(","))
+        except ValueError:
+            want_rnode = ()
+        if len(want_rnode) != 3 or any(not 0 <= oid < 2**32 for oid in want_rnode):
+            print("Error: --rnode expects spc,db,rel")
+            return C.EXIT_ARG
     if out and fmt in ("sql", "copy"):
         if (not 0 <= start_lsn < 2**64 or not 0 <= end_lsn < 2**64
                 or (end_lsn and end_lsn < start_lsn)
@@ -3683,6 +3693,11 @@ def cmd_pgwal(args) -> int:
     dbspec = getattr(args, "db", "") or ""
 
     def committed_redo(tables):
+        if want_rnode is not None:
+            aliases = {want_rnode}
+            if want_rnode[0] in (0, 1663):
+                aliases.add((1663 if want_rnode[0] == 0 else 0, *want_rnode[1:]))
+            tables = {key: spec for key, spec in tables.items() if key in aliases}
         ops, report = collect_committed_ops(
             r.records, tables, kes=r.kes, start_lsn=start_lsn,
             end_lsn=end_lsn, xid=xid_f)
@@ -3693,7 +3708,10 @@ def cmd_pgwal(args) -> int:
         if report["conflicting_xids"] or report["malformed_xact_lsns"]:
             print("WARNING: excluded conflicting XIDs=%d; malformed XACT records=%d"
                   % (len(report["conflicting_xids"]), len(report["malformed_xact_lsns"])))
-        return ops
+        incomplete = incomplete_redo_xids(ops)
+        if incomplete:
+            print("WARNING: quarantined %d transaction(s) with incomplete row images" % len(incomplete))
+        return ops, bool(incomplete)
 
     # ---- catalog mode: resolve tables + columns from the data dictionary
     tables = {}
@@ -3718,7 +3736,7 @@ def cmd_pgwal(args) -> int:
         print("catalog mode : %d table(s)%s" % (
             len(tables), " (filtered: %s)" % table if table else ""))
         if out:
-            ops = committed_redo(tables) if fmt in ("sql", "copy") else []
+            ops, incomplete = committed_redo(tables) if fmt in ("sql", "copy") else ([], False)
             if fmt == "sql":
                 try:
                     n = write_sql_redo(out, ops, dbname=dbname, tables=tables, exclusive=True)
@@ -3727,18 +3745,26 @@ def cmd_pgwal(args) -> int:
                     return C.EXIT_IO
                 print("redo stmts  : %d -> %s" % (n, out))
             elif fmt == "copy":
-                d = write_copy_bundle(out, ops, tables, dbname=dbname)
+                try:
+                    d = write_copy_bundle(out, ops, tables, dbname=dbname, exclusive=True)
+                except OSError as exc:
+                    print("Error: cannot create WAL COPY bundle: %s" % exc)
+                    return C.EXIT_IO
                 print("copy bundle : manifest.txt in %s" % d)
             elif fmt == "json":
-                dump_records_json(out, r.records)
+                try:
+                    dump_records_json(out, r.records, exclusive=True)
+                except OSError as exc:
+                    print("Error: cannot create WAL JSON output: %s" % exc)
+                    return C.EXIT_IO
                 print("records     : %d -> %s" % (len(r.records), out))
             else:
                 print("Error: catalog mode supports --format sql|copy|json")
                 return C.EXIT_ARG
             _ar(action="pgwal-redo", source="cli", user=_cli_user(),
-                target=path, ok=True,
+                target=path, ok=not incomplete,
                 detail={"ops": len(ops), "fmt": fmt, "out": out})
-            return C.EXIT_OK
+            return C.EXIT_IO if incomplete else C.EXIT_OK
 
     # ---- auto-catalog mode (pgder/pg_walex capability): no external
     # dictionary at all - the table structures are mined from the WAL's
@@ -3763,7 +3789,7 @@ def cmd_pgwal(args) -> int:
         for ev in cat.events[:8]:
             print("  [%s]" % ev)
         if fmt == "sql":
-            ops = committed_redo(tables)
+            ops, incomplete = committed_redo(tables)
             try:
                 n = write_sql_redo(out, ops, tables=tables, exclusive=True)
             except OSError as exc:
@@ -3775,10 +3801,10 @@ def cmd_pgwal(args) -> int:
                   "(use --cols for copy/json)")
             return C.EXIT_ARG
         _ar(action="pgwal-redo", source="cli", user=_cli_user(),
-            target=path, ok=True,
+            target=path, ok=not incomplete,
             detail={"ops": len(ops), "fmt": fmt, "out": out,
                     "auto_catalog": summ})
-        return C.EXIT_OK
+        return C.EXIT_IO if incomplete else C.EXIT_OK
 
     if spec and out:
         kes = r.kes
@@ -3789,14 +3815,6 @@ def cmd_pgwal(args) -> int:
                        (getattr(args, "start_lsn", ""), getattr(args, "end_lsn", "")))):
             print("Error: invalid WAL LSN range")
             return C.EXIT_ARG
-        rnode_filter = str(getattr(args, "rnode", "") or "").strip()
-        want_rnode = None
-        if rnode_filter:
-            try:
-                want_rnode = tuple(int(x) for x in rnode_filter.split(","))
-            except ValueError:
-                print("Error: --rnode expects spc,db,rel")
-                return C.EXIT_ARG
         rows = []
         for rec in r.records:
             if (xid_f and rec.xid != xid_f) or rec.lsn < start_lsn or (end_lsn and rec.lsn > end_lsn):
