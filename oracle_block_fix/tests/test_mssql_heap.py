@@ -790,6 +790,75 @@ class HeapTest(unittest.TestCase):
                     self.assertEqual([r["row_sha256"] for r in rows], [expected]*2)
                 self.assertEqual(src.read_bytes(), image)
 
+    def test_heap_recovery_retries_and_capture_evidence_cli(self):
+        import hashlib
+
+        for mode in ("retry_slots", "complex_suffix", "partial_digest", "carve_identity", "rotate_with_mirror"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
+                folder = Path(tmp)
+                source, donor, prior, manifest = [folder/n for n in ("src", "donor", "prior", "hash")]
+                data = fixture()
+                original = bytes(data)
+                inputs = {}
+                spec = "i32,nvarchar,var,raw:2,var"
+                target = ["1"]
+                if mode == "retry_slots":
+                    prior.write_text(json.dumps({"page": 1, "file_id": 3, "layout": spec,
+                                                "incomplete": True, "requested_slots": [1]}))
+                    target = ["--retry", str(prior)]
+                elif mode == "complex_suffix":
+                    spec = "i32,var,var,var,var"
+                    raw = struct.pack("<BBHiHB5H",48,0,8,-77,5,0,4,0,23,0x8000|24,25)
+                    raw = raw[:21] + b"ABCD"
+                    data[100:100+len(raw)] = raw
+                    target += ["--slot", "1", "--opaque-complex"]
+                elif mode == "partial_digest":
+                    struct.pack_into("<H", data, 115, 0x7fff)
+                    target += ["--slot", "1"]
+                elif mode == "carve_identity":
+                    struct.pack_into("<H", data, 36, 9)
+                    inputs[donor] = b"wrap" + data
+                    data = bytearray(PAGE)
+                    target += ["--carve", str(donor), "--hashes", str(manifest)]
+                else:
+                    raw = bytearray(original)
+                    for sector in range(1, 16):
+                        raw[sector*512+100] = sector
+                    original = bytes(raw)
+                    data = raw[1536:] + raw[:1536]
+                    inputs[donor] = bytes(PAGE*2)
+                    target += ["--mirror", str(donor), "--hashes", str(manifest)]
+                if mode in ("carve_identity", "rotate_with_mirror"):
+                    manifest.write_text(json.dumps(dict(file_id=3, pages={"1":hashlib.sha256(original).hexdigest()})))
+                inputs[source] = bytes(PAGE) + data
+                for path, payload in inputs.items():
+                    path.write_bytes(payload)
+                command = [sys.executable, "-m", "mssql_heap", str(source), *target,
+                           "--file-id", "3", "--layout", spec]
+                run = subprocess.run(command, capture_output=True, cwd=Path(__file__).resolve().parents[1])
+                report = json.loads(run.stdout)
+                self.assertEqual(run.returncode, int(mode in ("partial_digest", "complex_suffix")), report)
+                if mode == "retry_slots":
+                    self.assertEqual([r["slot"] for r in report["rows"]], [1])
+                    self.assertEqual(report["requested_slots"], [1])
+                elif mode == "complex_suffix":
+                    rejected, = report["rejected"]
+                    self.assertEqual(rejected["partial_columns"]["4"], {"hex":"43", "warning":"opaque_complex"})
+                    self.assertEqual(rejected["partial_columns"]["5"], "44")
+                elif mode == "partial_digest":
+                    rejected, = report["rejected"]
+                    self.assertEqual(rejected["candidate_span"], [100, 150])
+                    self.assertEqual(rejected["candidate_sha256"], hashlib.sha256(data[100:150]).hexdigest())
+                else:
+                    self.assertEqual(report["page_sha256"], hashlib.sha256(original).hexdigest())
+                    self.assertEqual(report["repair"]["method"], "identity" if mode=="carve_identity" else "rotate")
+                    manifest.write_text(json.dumps(dict(file_id=3, pages={"1":"0"*64})))
+                    rejected = subprocess.run(command, capture_output=True,
+                                              cwd=Path(__file__).resolve().parents[1])
+                    self.assertEqual(rejected.returncode, 1)
+                    self.assertNotIn("rows", json.loads(rejected.stdout))
+                self.assertEqual({path:path.read_bytes() for path in inputs}, inputs)
+
     def test_verified_plausible_metadata_cli(self):
         import hashlib
 

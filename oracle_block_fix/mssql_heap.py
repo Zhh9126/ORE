@@ -310,15 +310,21 @@ def decode(data, fields, *, evidence=None, ghosts=False, opaque_complex=False,
         # pair of intact boundaries can still delimit an independent suffix.
         if evidence is not None:
             variables = [(i, kind) for i,(kind,w) in enumerate(fields) if _variable(kind,w)]
+            bounds = [end & 0x7fff if opaque_complex else end for end in ends]
             suffix = {}
             for j in range(n-1, -1, -1):
                 i, kind = variables[j]
-                start = ends[j-1] if j else cursor
-                end = ends[j]
+                start = bounds[j-1] if j else cursor
+                end = bounds[j]
                 null = bool(data[bitmap+i//8] & (1 << (i%8)))
-                if not cursor <= start <= end <= payload_end or (null and start != end):
+                complex_field = bool(ends[j] & 0x8000)
+                if not cursor <= start <= end <= payload_end or (null and (start != end or complex_field)):
                     break
-                suffix[str(i+1)] = None if null else _value(kind, data[start:end])
+                raw = data[start:end]
+                if complex_field:
+                    suffix[str(i+1)] = dict(hex=raw.hex(), warning="opaque_complex")
+                else:
+                    suffix[str(i+1)] = None if null else _value(kind, raw)
             if suffix and j > 0:
                 # Stop the forward walk at the first invalid interval. Never
                 # reuse bytes already claimed by an intact prefix.
@@ -326,10 +332,11 @@ def decode(data, fields, *, evidence=None, ghosts=False, opaque_complex=False,
                 for k in range(j):
                     i = variables[k][0]
                     null = bool(data[bitmap+i//8] & (1 << (i%8)))
-                    if not prefix_end <= ends[k] <= payload_end or (null and ends[k] != prefix_end):
+                    if (not prefix_end <= bounds[k] <= payload_end
+                            or (null and (bounds[k] != prefix_end or ends[k] & 0x8000))):
                         break
-                    prefix_end = ends[k]
-                if ends[j] >= prefix_end:
+                    prefix_end = bounds[k]
+                if bounds[j] >= prefix_end:
                     evidence.update(suffix)
     pos = 4
     variable = 0
@@ -419,7 +426,10 @@ def inspect_page(data, number, file_id, fields, *, ghosts=False, opaque_complex=
         except ValueError as exc:
             rejection = dict(slot=slot, offset=off, error=str(exc))
             if evidence:
-                rejection.update(partial_columns=evidence, candidate=True)
+                span = data[off:limits[off]]
+                rejection.update(partial_columns=evidence, candidate=True,
+                                 candidate_span=[off, limits[off]],
+                                 candidate_sha256=hashlib.sha256(span).hexdigest())
                 if data[off] & 14 == 12:
                     rejection["ghost"] = True
             report["rejected"].append(rejection)
@@ -430,7 +440,7 @@ def inspect_page(data, number, file_id, fields, *, ghosts=False, opaque_complex=
     return report
 
 
-def _pages(args):
+def _pages(args, slots):
     seen = set()
     for token in args.pages:
         if not re.fullmatch(r"[0-9]+(:[0-9]+)?",token):
@@ -443,7 +453,7 @@ def _pages(args):
         for n in range(start, stop):
             if n not in seen:
                 seen.add(n)
-                yield n
+                yield n, slots
     if args.retry:
         with open(args.retry, encoding="utf-8") as prior:
             for line in prior:
@@ -457,8 +467,16 @@ def _pages(args):
                         or type(n) is not int or not 0 <= n < 2**32):
                     raise ValueError("retry_identity_mismatch")
                 if n not in seen and any(entry.get(k) for k in ("error","incomplete","rejected","warnings","export_error")):
+                    selection = slots
+                    if not selection and "requested_slots" in entry:
+                        requested = entry["requested_slots"]
+                        if (not isinstance(requested, list) or not requested or any(
+                                type(slot) is not int or not 0 <= slot < (PAGE-HEADER)//9
+                                for slot in requested)):
+                            raise ValueError("invalid_retry_slot_selection")
+                        selection = set(requested)
                     seen.add(n)
-                    yield n
+                    yield n, selection
 
 
 def _repair(parts, digest):
@@ -584,6 +602,7 @@ def _index_carve(stream, file_id, hashes):
     """Scan even across buffer boundaries. A signature alone never admits a page."""
     found = {}
     exact = set()
+    identity_budget = 8192
     carry = b""
     while True:
         origin = stream.tell() - len(carry)
@@ -594,18 +613,24 @@ def _index_carve(stream, file_id, hashes):
         pos = data.find(b"\x01\x01")
         while 0 <= pos <= len(data)-PAGE:
             number, fid = struct.unpack_from("<IH", data, pos+32)
-            if fid == file_id and number not in exact:
+            if number not in exact:
                 digest = hashes.get(str(number))
                 if isinstance(digest, str) and re.fullmatch("[0-9a-fA-F]{64}", digest):
-                    if hashlib.sha256(data[pos:pos+PAGE]).hexdigest() == digest.lower():
+                    raw = data[pos:pos+PAGE]
+                    if fid == file_id and hashlib.sha256(raw).hexdigest() == digest.lower():
                         found[number] = [origin + pos]
                         exact.add(number)
                         if len(exact) == len(hashes):
                             return found
-                    elif not data[pos+3]:
+                    elif fid == file_id and not data[pos+3]:
                         candidates = found.setdefault(number, [])
                         if len(candidates) < 4:
                             candidates.append(origin + pos)
+                    elif fid != file_id and not data[pos+3] and identity_budget:
+                        identity_budget -= 1
+                        patched = raw[:36] + struct.pack("<H", file_id) + raw[38:]
+                        if hashlib.sha256(patched).hexdigest() == digest.lower():
+                            found[number] = [origin + pos, *found.get(number, [])[:3]]
             pos = data.find(b"\x01\x01", pos+1)
         carry = data[-(PAGE-1):]
 
@@ -890,6 +915,9 @@ def _layout_candidates(parts):
         yield bytes(work), dict(method="four_byte_lanes", inputs=[idx])
 
         sectors = [data[i:i+512] for i in range(0, PAGE, 512)]
+        if len(full) > 1:
+            for shift in range(1, len(sectors)):
+                yield data[shift*512:]+data[:shift*512], dict(method="rotate", inputs=[idx], left_sectors=shift)
         yield b"".join(reversed(sectors)), dict(method="reverse_sectors", inputs=[idx])
         yield b"".join(sectors[i ^ 1] for i in range(len(sectors))), dict(
             method="adjacent_sectors", inputs=[idx])
@@ -1047,7 +1075,7 @@ def main():
             sources = list(_sources(stack, args, hashes))
             if args.export_pages:
                 args.export_pages.mkdir(mode=0o700)
-            for page in _pages(args):
+            for page, page_slots in _pages(args, slots):
                 totals["pages"] += 1
                 attempts = []
                 try:
@@ -1059,7 +1087,7 @@ def main():
                         sources, page, digest.lower() if hashes is not None else None, attempts, args.file_id, fields)
                     report = inspect_page(data,page,args.file_id,fields, ghosts=args.ghosts,
                                           opaque_complex=args.opaque_complex,
-                                          allow_short_layout=args.allow_short_layout, slots=slots)
+                                          allow_short_layout=args.allow_short_layout, slots=page_slots)
                     if args.ghosts:
                         totals["ghosts"] = totals.get("ghosts",0) + sum(
                             bool(row.get("ghost")) for row in report["rows"])
@@ -1092,6 +1120,8 @@ def main():
                     failed = True
                     totals["errors"] += 1
                     report = dict(page=page,file_id=args.file_id,error=str(exc),incomplete=True)
+                if page_slots:
+                    report["requested_slots"] = sorted(page_slots)
                 print(json.dumps(dict(report,layout=args.layout,attempts=attempts)))
     except (OSError,ValueError) as exc:
         parser.error(str(exc))
