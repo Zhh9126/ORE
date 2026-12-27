@@ -455,6 +455,7 @@ def _pages(args, slots):
                 seen.add(n)
                 yield n, slots
     if args.retry:
+        pending = {}
         with open(args.retry, encoding="utf-8") as prior:
             for line in prior:
                 entry = json.loads(line)
@@ -475,11 +476,14 @@ def _pages(args, slots):
                                 for slot in requested)):
                             raise ValueError("invalid_retry_slot_selection")
                         selection = set(requested)
-                    seen.add(n)
-                    yield n, selection
+                    if n in pending:
+                        previous = pending[n]
+                        selection = previous | selection if previous and selection else set()
+                    pending[n] = selection
+        yield from pending.items()
 
 
-def _repair(parts, digest):
+def _repair(parts, digest, number, file_id):
     """Combine independent reads only when the trusted full-page hash agrees."""
     from itertools import product
     full = [(idx, data) for idx, start, data in parts if len(data) == PAGE]
@@ -499,6 +503,25 @@ def _repair(parts, digest):
         voted = ((a & b) | (a & c) | (b & c)).to_bytes(PAGE, "little")
         if hashlib.sha256(voted).hexdigest() == digest:
             return voted, dict(method="bit_vote", inputs=[idx for idx, _ in full])
+    elif len(full) > 3:
+        vote = bytearray()
+        for column in zip(*(data for _, data in full)):
+            if all(value == column[0] for value in column):
+                vote.append(column[0])
+                continue
+            value = 0
+            for bit in (1 << i for i in range(8)):
+                ones = sum(bool(item & bit) for item in column)
+                if ones * 2 == len(full):
+                    break
+                if ones * 2 > len(full):
+                    value |= bit
+            else:
+                vote.append(value)
+                continue
+            break
+        if len(vote) == PAGE and hashlib.sha256(vote).hexdigest() == digest:
+            return vote, dict(method="bit_vote", inputs=[idx for idx, _ in full])
 
     cuts = set(range(0, PAGE+1, 512))
     for _, start, data in parts:
@@ -519,7 +542,14 @@ def _repair(parts, digest):
         if trial > 4096:
             raise ValueError("repair_search_limit")
         candidate = b"".join(data for data, _ in selection)
-        if hashlib.sha256(candidate).hexdigest() == digest:
+        matches = hashlib.sha256(candidate).hexdigest() == digest
+        repaired_identity = False
+        if not matches and not missing and len(full) < len(parts):
+            identity = struct.pack("<IH", number, file_id)
+            if candidate[32:38] != identity and len({idx for _, idx in selection}) > 1:
+                candidate = candidate[:32]+identity+candidate[38:]
+                repaired_identity = hashlib.sha256(candidate).hexdigest() == digest
+        if matches or repaired_identity:
             spans = []
             for lo, hi, (_, idx) in zip(cuts, cuts[1:], selection):
                 if spans and spans[-1]["copy"] == idx:
@@ -530,7 +560,10 @@ def _repair(parts, digest):
                 method = "zero_fill" if all(len(c) == 1 for c in options) else "sparse_slices"
                 return candidate, dict(method=method, missing_bytes=missing, spans=spans,
                                        inputs=list(dict.fromkeys(idx for idx, _, _ in parts)), trials=trial)
-            return candidate, dict(method="sectors" if len(full) == len(parts) else "slices",
+            method = "sectors" if len(full) == len(parts) else "slices"
+            if repaired_identity:
+                method = "slices_identity"
+            return candidate, dict(method=method,
                                    spans=spans, trials=trial)
     if missing:
         raise ValueError("uncovered_page_range")
@@ -603,6 +636,11 @@ def _index_carve(stream, file_id, hashes):
     found = {}
     exact = set()
     identity_budget = 8192
+    page_number_budget = 8192
+    kind_budget = 8192
+    targets = {int(key): value.lower() for key, value in hashes.items()
+               if re.fullmatch(r"0|[1-9][0-9]{0,9}", key) and int(key) < 2**32
+               and isinstance(value, str) and re.fullmatch("[0-9a-fA-F]{64}", value)}
     carry = b""
     while True:
         origin = stream.tell() - len(carry)
@@ -631,7 +669,31 @@ def _index_carve(stream, file_id, hashes):
                         patched = raw[:36] + struct.pack("<H", file_id) + raw[38:]
                         if hashlib.sha256(patched).hexdigest() == digest.lower():
                             found[number] = [origin + pos, *found.get(number, [])[:3]]
+                elif fid == file_id and not data[pos+3] and page_number_budget and u16(data, pos+22):
+                    raw = data[pos:pos+PAGE]
+                    for expected, wanted in targets.items():
+                        if expected in exact:
+                            continue
+                        page_number_budget -= 1
+                        patched = raw[:32] + struct.pack("<I", expected) + raw[36:]
+                        if hashlib.sha256(patched).hexdigest() == wanted:
+                            found[expected] = [origin + pos, *found.get(expected, [])[:3]]
+                            break
+                        if not page_number_budget:
+                            break
             pos = data.find(b"\x01\x01", pos+1)
+        # One surviving header byte anchors a damaged version/type pair.
+        for marker in re.finditer(rb"(?=\x01[^\x01]|[^\x01]\x01)", data):
+            pos = marker.start()
+            if pos > len(data)-PAGE or not kind_budget:
+                break
+            number, fid = struct.unpack_from("<IH", data, pos+32)
+            if (fid != file_id or number in exact or number not in targets or data[pos+3]):
+                continue
+            kind_budget -= 1
+            patched = b"\x01\x01"+data[pos+2:pos+PAGE]
+            if hashlib.sha256(patched).hexdigest() == targets[number]:
+                found[number] = [origin + pos, *found.get(number, [])[:3]]
         carry = data[-(PAGE-1):]
 
 
@@ -999,7 +1061,7 @@ def _read_page(sources, page, digest, attempts, file_id, fields):
     if not parts:
         raise ValueError(attempts[-1]["error"])
     try:
-        data, detail = _repair(parts, digest)
+        data, detail = _repair(parts, digest, page, file_id)
     except ValueError:
         # Independent 16 MiB hash budget keeps structural recovery available.
         from itertools import islice

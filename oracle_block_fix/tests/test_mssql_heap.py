@@ -859,6 +859,72 @@ class HeapTest(unittest.TestCase):
                     self.assertNotIn("rows", json.loads(rejected.stdout))
                 self.assertEqual({path:path.read_bytes() for path in inputs}, inputs)
 
+    def test_independent_capture_repairs_and_retry_slots_cli(self):
+        import hashlib
+
+        good = bytes(fixture())
+        for mode in ("bit_vote", "carve_page_number", "carve_page_kind", "slices_identity", "retry_union"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                src, manifest = root/"copy.mdf", root/"hashes.json"
+                spec = "i32,nvarchar,var,raw:2,var"
+                args = ["1", "--hashes", str(manifest)]
+                prefix = bytes(PAGE)
+                inputs = {}
+                if mode == "bit_vote":
+                    for i in range(5):
+                        damaged = bytearray(good)
+                        damaged[200] ^= 1 << i
+                        path = src if i == 0 else root/f"mirror-{i}"
+                        inputs[path] = prefix + damaged
+                        if i:
+                            args += ["--mirror", str(path)]
+                elif mode in ("carve_page_number", "carve_page_kind"):
+                    damaged = bytearray(good)
+                    if mode == "carve_page_number":
+                        struct.pack_into("<I", damaged, 32, 19)
+                    else:
+                        damaged[0] = 0
+                    donor = root/"disk.img"
+                    inputs[src] = prefix * 2
+                    inputs[donor] = bytes(65529) + damaged
+                    args += ["--carve", str(donor)]
+                elif mode == "slices_identity":
+                    damaged = bytearray(good)
+                    struct.pack_into("<H", damaged, 36, 9)
+                    donor = root/"slice"
+                    inputs[src] = prefix + damaged[:4731]
+                    inputs[donor] = damaged[4731:]
+                    args += ["--slice", str(PAGE+4731), str(donor)]
+                else:
+                    prior = root/"retry.jsonl"
+                    prior.write_text("\n".join(json.dumps(dict(
+                        page=1, file_id=3, layout=spec, requested_slots=[slot], incomplete=True))
+                        for slot in (1, 0)))
+                    args = ["--retry", str(prior)]
+                    inputs[src] = prefix + good
+                for path, data in inputs.items():
+                    path.write_bytes(data)
+                for valid in (True, False) if mode != "retry_union" else (True,):
+                    digest = hashlib.sha256(good).hexdigest() if valid else "0"*64
+                    manifest.write_text(json.dumps(dict(file_id=3, pages={"1": digest})))
+                    run = subprocess.run([sys.executable, "-m", "mssql_heap", str(src), *args,
+                                          "--file-id", "3", "--layout", spec], capture_output=True)
+                    self.assertEqual(run.returncode, int(not valid), (run.stderr, run.stdout))
+                    report = json.loads(run.stdout)
+                    if valid:
+                        self.assertEqual([row["slot"] for row in report["rows"]], [0, 1])
+                        self.assertEqual(report["page_sha256"], digest)
+                        if mode != "retry_union":
+                            self.assertEqual(report["repair"]["method"], {
+                                "carve_page_number": "identity", "carve_page_kind": "page_kind"
+                            }.get(mode, mode))
+                        else:
+                            self.assertEqual(report["requested_slots"], [0, 1])
+                    else:
+                        self.assertNotIn("rows", report)
+                self.assertEqual({path: path.read_bytes() for path in inputs}, inputs)
+
     def test_verified_plausible_metadata_cli(self):
         import hashlib
 
