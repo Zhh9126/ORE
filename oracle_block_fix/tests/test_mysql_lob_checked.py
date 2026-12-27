@@ -16,9 +16,12 @@ class Scanner:
         return self.pages[number]
 
 
-def blob_page(payload, next_page=0xFFFFFFFF, size=None, page_size=4096):
+def blob_page(payload, next_page=0xFFFFFFFF, size=None, page_size=4096,
+              page_no=5, space_id=9):
     raw = bytearray(page_size)
+    struct.pack_into(">I", raw, 4, page_no)
     struct.pack_into(">H", raw, 24, PT_BLOB)
+    struct.pack_into(">I", raw, 34, space_id)
     struct.pack_into(">I", raw, 38, len(payload) if size is None else size)
     struct.pack_into(">I", raw, 42, next_page)
     raw[46:46 + len(payload)] = payload
@@ -345,6 +348,42 @@ class CheckedLobReaderTests(unittest.TestCase):
         scanner = Scanner({5: blob_page(payload)})
         self.assertEqual(read_lob_checked(
             scanner, reference(5, len(payload)), page_size=4096), payload)
+
+    def test_legacy_blob_rejects_wrong_page_type(self):
+        page = bytearray(blob_page(b"abc"))
+        struct.pack_into(">H", page, 24, PT_ZLOB_FIRST)
+        with self.assertRaisesRegex(LobError, "unexpected page type"):
+            read_lob_checked(Scanner({5: page}), reference(5, 3), 4096)
+
+    def test_legacy_blob_rejects_wrong_page_number(self):
+        page = blob_page(b"abc", page_no=6)
+        with self.assertRaisesRegex(LobError, "page number mismatch"):
+            read_lob_checked(Scanner({5: page}), reference(5, 3), 4096)
+
+    def test_legacy_blob_rejects_wrong_space(self):
+        page = blob_page(b"abc", space_id=10)
+        with self.assertRaisesRegex(LobError, "space id mismatch"):
+            read_lob_checked(Scanner({5: page}), reference(5, 3), 4096)
+
+    def test_legacy_blob_rejects_page_overrun(self):
+        page = blob_page(b"abc", size=4096)
+        with self.assertRaisesRegex(LobError, "payload exceeds page boundary"):
+            read_lob_checked(Scanner({5: page}), reference(5, 3), 4096)
+
+    def test_legacy_blob_rejects_cycles_instead_of_truncating(self):
+        first = blob_page(b"abc", next_page=6, page_no=5)
+        second = blob_page(b"def", next_page=5, page_no=6)
+        with self.assertRaisesRegex(LobError, "cyclic or invalid"):
+            read_lob_checked(Scanner({5: first, 6: second}),
+                             reference(5, 6), 4096)
+
+    def test_legacy_blob_rejects_overlong_and_short_chains(self):
+        first = blob_page(b"abcd")
+        with self.assertRaisesRegex(LobError, "exceeds reference length"):
+            read_lob_checked(Scanner({5: first}), reference(5, 3), 4096)
+        first = blob_page(b"abc", next_page=6)
+        with self.assertRaisesRegex(LobError, "incomplete legacy BLOB"):
+            read_lob_checked(Scanner({5: first}), reference(5, 6), 4096)
 
     def test_rejects_short_page(self):
         scanner = Scanner({5: b"x" * 100})
