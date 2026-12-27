@@ -1504,5 +1504,66 @@ class DmOfflineCliTest(unittest.TestCase):
         self.assertTrue(os.path.exists(target))
 
 
+    def test_verified_acquisition_damage_recovery_cli(self):
+        import hashlib
+        import json
+        import tempfile
+        from pathlib import Path
+
+        row_data = _mk_row((123, "中文", 8.5, "ok"))
+        good = _mk_page([row_data], 0)
+        rotated = good[23:] + good[:23]
+        swapped = b"".join(good[i:i+2][::-1] for i in range(0, PS, 2))
+        spoiled = good[:1024] + b"X"*512 + good[1536:]
+        copies = []
+        for mask in (1, 2, 4):
+            damaged = bytearray(good)
+            damaged[1500] ^= mask
+            copies.append(bytes(damaged))
+        copies[2] = copies[2][:2000]
+        cases = (
+            ("header_rotation", [rotated], [0]),
+            ("word_order", [swapped], [0]),
+            ("zero_sector", [spoiled], [0]),
+            ("zero_tail", [good[:-7]], [0]),
+            ("bit_vote_prefix", copies, [0, 1, 2]),
+        )
+        for method, captures, indexes in cases:
+            with self.subTest(method=method), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                hashes = root/"hashes"
+                args = ["dmrecover", str(root/"0"),
+                        "COLS=id:int4,name:varchar,salary:float8,note:varchar",
+                        "LAYOUT=dmdul", "CHARSET=utf-8", "--salvage", "--page-size", str(PS),
+                        "--strict", "--raw-rows", "--page-hashes", str(hashes)]
+                for i, raw in enumerate(captures):
+                    path = root/str(i)
+                    path.write_bytes(raw)
+                    if i:
+                        args += ["--mirror", str(path)]
+                hashes.write_text(json.dumps([hashlib.sha256(good).hexdigest()]))
+                rc, output = self._run(args)
+                self.assertEqual(rc, 0, output)
+                report = json.loads(output)
+                check, = report["page_checks"]
+                self.assertTrue(check["verified"])
+                self.assertEqual((check["method"], check["inputs"]), (method, indexes))
+                if method == "header_rotation":
+                    self.assertEqual(check["cut"], PS-23)
+                if method == "zero_sector":
+                    self.assertEqual(check["sector"], 2)
+                if method == "zero_tail":
+                    self.assertEqual(check["missing_bytes"], 7)
+                recovered, = report["rows"]
+                self.assertEqual((recovered["values"], recovered["raw_hex"]),
+                                 ([123, "中文", 8.5, "ok"], row_data.hex()))
+                hashes.write_text(json.dumps(["0"*64]))
+                rc, output = self._run(args)
+                self.assertEqual(rc, 1, output)
+                self.assertEqual(json.loads(output)["rows"], [])
+                self.assertEqual([(root/str(i)).read_bytes() for i in range(len(captures))],
+                                 captures)
+
+
 if __name__ == "__main__":                             # pragma: no cover
     unittest.main()
