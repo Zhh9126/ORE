@@ -531,9 +531,11 @@ def scan_file(path: str, cols: List[dict],
             spec = cols
             if cols_by_seg is not None:
                 spec = cols_by_seg.get(pg.storage_id) or []
-                if not spec:
+                if not spec and pg.rows:
                     skipped_segs.add(pg.storage_id)
             for r in (pg.rows if spec else ()):
+                if deleted_only and not salvage and not r["deleted"]:
+                    continue
                 try:
                     if layout == "real":
                         decoded = decode_row_real(r["body"], spec, charset, salvage=salvage)

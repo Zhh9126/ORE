@@ -4065,7 +4065,7 @@ def cmd_dmtables(args) -> int:
     return C.EXIT_OK
 
 
-def _dm_segment_samples(path: str, samples: int = 8):
+def _dm_segment_samples(path: str, samples: int = 8, *, segment=None):
     """Sample raw row bodies per page-header storage id.
 
     Only the bodies are needed to score dictionary candidates; no column
@@ -4095,7 +4095,8 @@ def _dm_segment_samples(path: str, samples: int = 8):
                 raise ValueError("not a DM data file (no valid pages): %s"
                                  % path)
             for _i, pg in parse_stream(data, ps, ps in (16384, 32768)):
-                if not pg.is_data_page:
+                if (not pg.is_data_page or not pg.rows
+                        or (segment is not None and pg.storage_id != segment)):
                     continue
                 bucket = out.setdefault(pg.storage_id, [])
                 for r in pg.rows:
@@ -4109,7 +4110,8 @@ def _dm_segment_samples(path: str, samples: int = 8):
 
 
 def _dmrecover_auto(path: str, dic, out: str, fmt: str,
-                    layout: str, charset: str) -> int:
+                    layout: str, charset: str, *, segment=None,
+                    deleted_only=False) -> int:
     """Offline dictionary join with automatic per-segment table attribution.
 
     The attribution is a heuristic (row decoding scores), so every result
@@ -4137,22 +4139,31 @@ def _dmrecover_auto(path: str, dic, out: str, fmt: str,
               % len(dic.tables))
         return C.EXIT_ARG
     try:
-        samples = _dm_segment_samples(path)
+        samples = _dm_segment_samples(path, segment=segment)
     except (OSError, ValueError) as e:
         print("Error: %s" % e)
         return C.EXIT_IO
     if not samples:
-        print("Error: no data rows available for attribution")
+        print("Error: no data rows available for attribution" +
+              ("" if segment is None else " in segment %d" % segment))
         return C.EXIT_IO
-    attributed = attribute_file(samples, candidates, charset)
+    ambiguities = {}
+    attributed = attribute_file(samples, candidates, charset, layout=layout,
+                                ambiguities=ambiguities)
+    for seg in sorted(samples.keys() - attributed.keys()):
+        matches = ambiguities.get(seg)
+        reason = ("ambiguous dictionary matches: " + ", ".join(matches)
+                  if matches else "no dictionary match")
+        print("segment %-6s -> (%s; rows skipped)" % (seg, reason))
     if not attributed:
         print("Error: no segment could be attributed to a dictionary table")
-        return C.EXIT_ARG
+        return C.EXIT_IO
     specs = {seg: a["spec"] for seg, a in attributed.items()}
     try:
         res = scan_file(path, [], layout=layout, charset=charset,
-                        cols_by_seg=specs)
-    except ValueError as e:
+                        cols_by_seg=specs, segment=segment,
+                        deleted_only=deleted_only)
+    except (OSError, ValueError) as e:
         print("Error: %s" % e)
         return C.EXIT_IO
     groups: Dict[int, list] = {}
@@ -4188,13 +4199,13 @@ def _dmrecover_auto(path: str, dic, out: str, fmt: str,
         if att["confidence"] < 60:
             print("  warning: low-confidence heuristic attribution; "
                   "verify the column layout before importing")
-    for seg in res.get("skipped_segs") or []:
-        print("segment %-6s -> (no dictionary match; rows skipped)" % seg)
     for w in dic.warnings:
         print("dictionary warning: %s" % w)
     if review:
         print("SQL review only (not inserted): %s" % review)
-    incomplete = fmt == "sql" and bool(review or res["bad_rows"] or not res["rows"] or res.get("skipped_segs"))
+    incomplete = bool(review or res["bad_rows"] or not res["rows"] or res["skipped_segs"])
+    if incomplete:
+        print("Recovery incomplete; inspect the segment and row diagnostics")
     from core.audit import record as _ar
     _ar(action="dmrecover-auto", source="cli", user=_cli_user(),
         target=path, ok=not incomplete,
@@ -4241,8 +4252,8 @@ def cmd_dmrecover(args) -> int:
     if not salvage:
         segment = options.pop("segment")
         deleted_only = options.pop("deleted_only")
-        if (segment is not None or deleted_only) and auto:
-            print("Error: segment and deleted selection require a specific table layout")
+        if segment is not None and not 0 <= segment <= 0xffffffff:
+            print("Error: invalid storage id")
             return C.EXIT_ARG
     if not salvage and (size or strict or any(v is not None and v is not False for v in options.values())):
         print("Error: physical selection and evidence options require --salvage")
@@ -4272,7 +4283,8 @@ def cmd_dmrecover(args) -> int:
         print("offline dictionary: %s (%d tables)"
               % (dict_file, len(dic.tables)))
         if auto:
-            return _dmrecover_auto(path, dic, out, fmt, layout, charset)
+            return _dmrecover_auto(path, dic, out, fmt, layout, charset,
+                                   segment=segment, deleted_only=deleted_only)
         if table:
             rec = next((t for t in dic.tables if t["name"].casefold() == table.casefold()), None)
             if rec is None:
