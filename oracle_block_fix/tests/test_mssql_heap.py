@@ -1048,3 +1048,113 @@ class HeapTest(unittest.TestCase):
                     else:
                         self.assertNotIn("rows", report)
                         self.assertFalse(list(dest.iterdir()))
+
+    def test_recover_damaged_page_headers_cli(self):
+        import hashlib
+
+        good = bytes(fixture())
+        digest = hashlib.sha256(good).hexdigest()
+        for case in ("aligned_header", "displaced_header", "displaced_partial_head"):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                src, donor, tail, manifest = [root/name for name in
+                                               ("source", "donor", "tail", "manifest")]
+                changed = bytearray(good)
+                inputs = {src: bytes(2*PAGE)}
+                args = []
+                if case == "aligned_header":
+                    changed[3] = 219
+                    inputs[src] = bytes(PAGE) + changed
+                    method = "page_header"
+                elif case == "displaced_header":
+                    changed[:2] = b"XX"
+                    changed[3] = 219
+                    inputs[donor] = bytes(65534) + changed
+                    args = ["--carve", str(donor)]
+                    method = "page_header"
+                else:
+                    cut = 4077
+                    changed[:2] = b"XX"
+                    inputs[donor] = bytes(65534) + changed[:cut]
+                    inputs[tail] = good[cut:]
+                    args = ["--carve", str(donor), "--slice", str(PAGE+cut), str(tail)]
+                    method = "slices_page_kind"
+                for path, raw in inputs.items():
+                    path.write_bytes(raw)
+                for trusted in (True, False):
+                    manifest.write_text(json.dumps(dict(file_id=3, pages={
+                        "1": digest if trusted else "0"*64})))
+                    dest = root/str(trusted)
+                    run = subprocess.run([sys.executable, "-m", "mssql_heap", str(src), "1",
+                        "--file-id", "3", "--layout", "i32,nvarchar,var,raw:2,var", "--strict",
+                        "--hashes", str(manifest), "--export-pages", str(dest), *args],
+                        capture_output=True)
+                    self.assertEqual(run.returncode, int(not trusted), (run.stdout, run.stderr))
+                    report = json.loads(run.stdout)
+                    if trusted:
+                        self.assertEqual(report["repair"]["method"], method)
+                        self.assertEqual([row["slot"] for row in report["rows"]], [0, 1])
+                        self.assertEqual((dest/"3-1.page").read_bytes(), good)
+                    else:
+                        self.assertNotIn("rows", report)
+                        self.assertFalse(list(dest.iterdir()))
+                for path, raw in inputs.items():
+                    self.assertEqual(path.read_bytes(), raw)
+
+    def test_reject_duplicate_digest_evidence_cli(self):
+        import hashlib
+
+        good = bytes(fixture())
+        digest = hashlib.sha256(good).hexdigest()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src, manifest, dest = [root/name for name in ("source", "manifest", "out")]
+            src.write_bytes(bytes(PAGE) + good)
+            for body in (
+                '{"file_id":99,"file_id":3,"pages":{"1":"'+digest+'"}}',
+                '{"file_id":3,"pages":{"1":"'+("0"*64)+'","1":"'+digest+'"}}',
+            ):
+                manifest.write_text(body, encoding="utf-8")
+                run = subprocess.run([sys.executable, "-m", "mssql_heap", str(src), "1",
+                    "--file-id", "3", "--layout", "i32,nvarchar,var,raw:2,var",
+                    "--hashes", str(manifest), "--export-pages", str(dest)], capture_output=True)
+                self.assertEqual(run.returncode, 2, run.stdout)
+                self.assertIn(b"duplicate_manifest_key", run.stderr)
+                self.assertFalse(run.stdout)
+                self.assertFalse(dest.exists())
+
+    def test_declared_variable_widths_and_empty_spatial_cli(self):
+        empty_point = struct.pack("<iBBIIIiiB", 0, 1, 4, 0, 0, 1, -1, -1, 1)
+        empty_collection = struct.pack("<iBBIIIiiB", 4326, 1, 4, 0, 0, 1, -1, -1, 7)
+        cases = [
+            ("geometry", empty_point, dict(type="Point", srid=0, axes="XY", coordinates=[])),
+            ("geography", empty_collection,
+             dict(type="GeometryCollection", srid=4326, axes="XY", geometries=[])),
+            ("geometry", empty_point+b"x",
+             dict(hex=(empty_point+b"x").hex(), warning="invalid_or_unsupported_geometry")),
+            ("varchar:2:cp936", "数".encode("cp936"), "数"),
+            ("nvarchar:2", "😀".encode("utf-16le"), "😀"),
+            ("varbinary:2", b"\x00\xff", "00ff"),
+        ]
+        for kind, raw in (("varchar:1:cp936", "数".encode("cp936")),
+                          ("nvarchar:1", "😀".encode("utf-16le")),
+                          ("varbinary:1", b"\x00\xff")):
+            cases.append((kind, raw, dict(hex=raw.hex(),
+                                         warning="variable_field_exceeds_declared_width")))
+        for kind, raw, value in cases:
+            with self.subTest(kind=kind, value=value), tempfile.TemporaryDirectory() as tmp:
+                src = Path(tmp)/"copy.mdf"
+                data = fixture()
+                struct.pack_into("<H", data, 22, 1)
+                row = struct.pack("<BBHBHBHHH", 48, 0, 5, 42, 3, 0, 2,
+                                  14+len(raw), 16+len(raw)) + raw + b"ok"
+                data[150:150+len(row)] = row
+                image = bytes(PAGE) + data
+                src.write_bytes(image)
+                run = subprocess.run([sys.executable, "-m", "mssql_heap", str(src), "1",
+                    "--file-id", "3", "--layout", "u8,"+kind+",utf8", "--strict"],
+                    capture_output=True)
+                self.assertEqual(run.returncode, int(isinstance(value, dict) and "warning" in value),
+                                 (run.stdout, run.stderr))
+                self.assertEqual(json.loads(run.stdout)["rows"][0]["values"], [42, value, "ok"])
+                self.assertEqual(src.read_bytes(), image)
