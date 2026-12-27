@@ -447,6 +447,129 @@ class DmOfflineCliTest(unittest.TestCase):
         with open(matches[0], encoding="utf-8") as fh:
             self.assertIn("zhao", fh.read())
 
+    def _run_auto(self, tmp, tables, segments, *options, layout="dmdul"):
+        from pathlib import Path
+
+        dictionary = [_objs_row(name, objid) for name, objid, _ in tables]
+        columns = [_cols_row(column, kind, position, 50 if kind == "VARCHAR" else 4, objid)
+                   for _, objid, spec in tables
+                   for position, (column, kind) in enumerate(spec, 1)]
+        Path(self.dict_path).write_bytes(_mk_page(dictionary, 0) + _mk_page(columns, 1))
+        if len(segments) == 1:
+            segments = [*segments, segments[0]]
+        image = bytearray()
+        for page_no, (seg, rows) in enumerate(segments):
+            page = bytearray(_mk_page(rows, page_no))
+            struct.pack_into("<I", page, 0x3A, seg)
+            image.extend(page)
+        Path(self.data_path).write_bytes(image)
+        prefix = Path(tmp) / "rows"
+        rc, out = self._run(["dmrecover", self.data_path, "DICT=" + self.dict_path,
+                             "AUTO=1", "LAYOUT=" + layout, f"OUT={prefix}",
+                             "CHARSET=utf-8", *options])
+        self.assertEqual(Path(self.data_path).read_bytes(), image)
+        return rc, out, {p.name: p.read_text() for p in prefix.parent.glob("rows.*")}
+
+    def test_auto_recovers_omitted_fixed_null(self):
+        import tempfile
+
+        body = b"\x03\x81x" + _trx_tail()
+        row = struct.pack(">H", len(body) + 2) + body
+        with tempfile.TemporaryDirectory() as tmp:
+            rc, out, files = self._run_auto(
+                tmp, [("EMP", 0x0C05, [("ID", "INT"), ("NAME", "VARCHAR")])],
+                [(7, [row])])
+        self.assertEqual(rc, 0, out)
+        self.assertIn(",x,0,False,", files["rows.seg7.EMP.csv"])
+        self.assertIn("[1]", files["rows.seg7.EMP.csv"])
+
+    def test_auto_reports_tied_catalogue_matches(self):
+        import tempfile
+
+        spec = [("ID", "INT"), ("NAME", "VARCHAR")]
+        with tempfile.TemporaryDirectory() as tmp:
+            rc, out, files = self._run_auto(
+                tmp, [("EMP", 0x0C05, spec), ("DEPT", 0x0C06, spec)],
+                [(7, [_user_row(1, b"alice")])])
+        self.assertNotEqual(rc, 0, out)
+        self.assertIn("ambiguous dictionary matches: DEPT, EMP", out)
+        self.assertFalse(files)
+
+    def test_auto_reuses_best_match_for_additional_segments(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            rc, out, files = self._run_auto(
+                tmp, [("EMP", 0x0C05, [("ID", "INT"), ("NAME", "VARCHAR")]),
+                      ("BINARY_ROWS", 0x0C06, [("ID", "INT"), ("VAL", "VARBINARY")])],
+                [(7, [_user_row(1, b"\xff")]),
+                 (9, [_user_row(2, b"\xfe")])])
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(set(files), {"rows.seg7.BINARY_ROWS.csv", "rows.seg9.BINARY_ROWS.csv"})
+        self.assertIn("0xff", files["rows.seg7.BINARY_ROWS.csv"])
+        self.assertIn("0xfe", files["rows.seg9.BINARY_ROWS.csv"])
+
+    def test_auto_dmdul_does_not_attribute_real_only_layout(self):
+        import tempfile
+
+        # A prefixed row can be carved by adaptive real-layout decoding, but
+        # the legacy decoder cannot consume its value area exactly.
+        original = _user_row(1, b"alice")
+        body = b"\x02\xaa" + original[2:]
+        row = struct.pack(">H", len(body) + 2) + body
+        tables = [("EMP", 0x0C05, [("ID", "INT"), ("NAME", "VARCHAR")])]
+        segments = [(7, [row])]
+        with tempfile.TemporaryDirectory() as tmp:
+            rc, out, files = self._run_auto(tmp, tables, segments)
+            self.assertNotEqual(rc, 0, out)
+            self.assertIn("no dictionary match; rows skipped", out)
+            self.assertNotIn("bad=1", out)
+            self.assertFalse(files)
+            rc, out, files = self._run_auto(tmp, tables, segments, layout="real")
+            self.assertEqual(rc, 0, out)
+            self.assertIn("alice", files["rows.seg7.EMP.csv"])
+
+    def test_auto_keeps_good_exports_and_reports_incomplete_csv(self):
+        import tempfile
+
+        corrupt = bytearray(_user_row(2, b"bad"))
+        corrupt[2] = 2  # unsupported bitmap state
+        with tempfile.TemporaryDirectory() as tmp:
+            rc, out, files = self._run_auto(
+                tmp, [("EMP", 0x0C05, [("ID", "INT"), ("NAME", "VARCHAR")])],
+                [(7, [_user_row(1, b"alice"), bytes(corrupt)]),
+                 (9, [bytes(corrupt)])])
+        self.assertNotEqual(rc, 0, out)
+        self.assertIn("segment 9", out)
+        self.assertIn("bad=1", out)
+        self.assertIn("alice", files["rows.seg7.EMP.csv"])
+
+    def test_auto_can_scope_recovery_to_one_storage_segment(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            rc, out, files = self._run_auto(
+                tmp, [("EMP", 0x0C05, [("ID", "INT"), ("NAME", "VARCHAR")])],
+                [(7, [_user_row(1, b"alice")]), (9, [_user_row(2, b"bob")])],
+                "--segment", "9")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(set(files), {"rows.seg9.EMP.csv"})
+        self.assertIn("bob", files["rows.seg9.EMP.csv"])
+
+    def test_auto_deleted_selection_keeps_dictionary_inference(self):
+        import tempfile
+
+        deleted = bytearray(_user_row(2, b"bob"))
+        deleted[0] |= 0x80
+        with tempfile.TemporaryDirectory() as tmp:
+            rc, out, files = self._run_auto(
+                tmp, [("EMP", 0x0C05, [("ID", "INT"), ("NAME", "VARCHAR")])],
+                [(7, [_user_row(1, b"alice"), bytes(deleted)])], "--deleted-only")
+        self.assertEqual(rc, 0, out)
+        csv = files["rows.seg7.EMP.csv"]
+        self.assertIn("bob", csv)
+        self.assertNotIn("alice", csv)
+
     def test_suspect_dictionary_layout_is_flagged(self):
         """Heuristic column clusters that are clearly joined noise must be
         labelled, not silently offered as a reliable table schema."""
