@@ -532,6 +532,66 @@ class DmOfflineCliTest(unittest.TestCase):
         self.assertEqual(row["values"][3],-900)
         self.assertEqual(row["decode_warnings"][0]["column"],2)
 
+    def test_real_layout_recovers_typed_fields_with_calibrated_tail(self):
+        import json
+        from pathlib import Path
+
+        key = struct.pack("<i", 45)
+        cases = (
+            ("omitted null", "id:int4,name:varchar,note:varchar", 12,
+             key + b"\x84note", [45, None, "note"], None),
+            ("binary widths", "id:int4,fixed:binary(2),value:varbinary", 0,
+             key + b"\xff\0\x82\x80\x00", [45, {"hex": "ff00"}, {"hex": "8000"}], None),
+            ("column encoding", "id:int4,name:varchar:gbk,note:varchar", 0,
+             key + b"\x82" + "中".encode("gbk") + b"\x83yes", [45, "中", "yes"], None),
+            ("LOB locator", "id:int4,note:varchar", 4,
+             key + b"\x82\x00\xff", [45, {"_lob": "00ff"}], "unresolved_lob"),
+            ("invalid decimal", "id:int4,value:decimal", 0,
+             key + bytes.fromhex("82c1ff"), [45, {"hex": "c1ff", "error": "invalid_decimal"}],
+             "invalid_decimal"),
+            ("transaction id", "id:int4", 0, key, [45], None),
+            ("truncated variable value", "id:int4,name:varchar", 0,
+             key + b"\x9fx", [45, {"hex": "9f78", "error": "broken_varlen"}], "broken_varlen"),
+        )
+        for name, spec, meta, payload, values, error in cases:
+            with self.subTest(name=name):
+                body = bytes([meta]) + payload + _trx_tail(0x123456789abc)
+                row = struct.pack(">H", len(body)+2) + body
+                image = _mk_page([row])
+                Path(self.data_path).write_bytes(image)
+                rc, out = self._run(["dmrecover", self.data_path, "COLS="+spec, "LAYOUT=real",
+                                     "CHARSET=utf-8", "--salvage", "--strict", "--page-size", "8192"])
+                self.assertEqual(Path(self.data_path).read_bytes(), image)
+                result = json.loads(out)
+                self.assertEqual(rc, int(bool(error)), result)
+                self.assertEqual(len(result["rows"]), 1, result)
+                recovered = result["rows"][0]
+                self.assertEqual(recovered["values"], values)
+                if name == "transaction id":
+                    self.assertEqual(recovered["trx_id"], 0x123456789abc)
+                if error:
+                    self.assertEqual(recovered["decode_warnings"][0]["error"], error)
+
+    def test_real_layout_excludes_heuristic_rows_from_sql_replay(self):
+        from pathlib import Path
+        import tempfile
+
+        candidate = bytearray(_user_row(45, b"first"))
+        candidate[-13] = 0x10  # This tail has no calibrated rollback sentinel.
+        image = _mk_page([bytes(candidate)], 0) + _mk_page([_user_row(46, b"second")], 1)
+        Path(self.data_path).write_bytes(image)
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp)/"recovery.sql"
+            rc, out = self._run(["dmrecover", self.data_path, "COLS=id:int4,name:varchar",
+                                 "LAYOUT=real", "FORMAT=sql", "TABLE=EMP", f"OUT={target}"])
+            self.assertEqual(rc, 1, out)
+            self.assertTrue(target.is_file(), out)
+            sql = target.read_text()
+            self.assertIn("layout_not_verified", sql)
+            self.assertEqual(sql.count("INSERT INTO"), 1, sql)
+            self.assertIn("VALUES (46, 'second')", sql)
+        self.assertEqual(Path(self.data_path).read_bytes(), image)
+
     def test_verified_pages_skip_wrong_digest(self):
         import hashlib, json, tempfile
         from pathlib import Path
