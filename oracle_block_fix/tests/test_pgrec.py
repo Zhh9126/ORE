@@ -651,11 +651,13 @@ class WalLayoutTest(unittest.TestCase):
             ref = struct.pack("<BBHIIII", 0, 0, 0, *node, 0)
             return record(xid, 10, 0x10, struct.pack("<IHBB", 31, slot, 0, 0), ref)
 
-        def update(xid):
+        def update(xid, *, hot=False):
             new = payload(303)
-            ref = struct.pack("<BBHIIII", 0, 0x20, len(new), *node, 1)
-            ref += struct.pack("<BBHI", 1, 0x80, 0, 0)  # old tuple in block 0
-            return record(xid, 10, 0x20, struct.pack("<IHBB4xH", 31, 1, 0, 0, 2), ref, new)
+            ref = struct.pack("<BBHIIII", 0, 0x20, len(new), *node, 0 if hot else 1)
+            if not hot:
+                ref += struct.pack("<BBHI", 1, 0x80, 0, 0)  # old tuple in block 0
+            return record(xid, 10, 0x40 if hot else 0x20,
+                          struct.pack("<IHBB4xH", 31, 1, 0, 0, 2), ref, new)
 
         def full_image(xid, manager, info, main):
             page = bytearray(8192)
@@ -705,6 +707,8 @@ class WalLayoutTest(unittest.TestCase):
                                    update(32), finish(32)], 0,
              ["UPDATE public.recovered SET id = 303 WHERE id IS NOT DISTINCT FROM 101;"],
              ["SET id = 303 WHERE id IS NOT DISTINCT FROM 202;"]),
+            ("same_page_hot", [heap(31, 101, 1), finish(31), update(32, hot=True), finish(32)],
+             0, ["UPDATE public.recovered SET id = 303 WHERE id IS NOT DISTINCT FROM 101;"], []),
             ("malformed_batch", [heap(31, 101, 1), multi(31, struct.pack("<BBHHH", 0, 0, 2, 2, 2)),
                                  finish(31), heap(32, 202, 3), finish(32)], 1,
              ["QUARANTINED xid=31", "VALUES (202);"], ["VALUES (101);", "VALUES (707);"]),
