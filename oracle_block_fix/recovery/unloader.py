@@ -184,6 +184,8 @@ class Unloader:
         # row's first-data piece can precede its stub in file order.
         logical = []
         consumed = set()
+        owners = {}
+        shared_heads = set()
         ordered_heads = iter_chain(
             ((i, pair) for i, pair in enumerate(pieces) if pair[1].head),
             ((i, pair) for i, pair in enumerate(pieces)
@@ -193,14 +195,18 @@ class Unloader:
             if key in consumed:
                 continue
             consumed.add(key)
+            seen = {key}
             chain = [(odb, row)]
             current = row
-            issue = None
-            while True:
+            excluded = row.deleted and not include_deleted
+            issue = "split_column_mismatch" if row.cont_prev and not excluded else None
+            while issue is None:
                 if current.corrupt:
                     issue = "corrupt_rows"
                     break
                 if current.last or (current.nrid is None and not odb.kdbh_off):
+                    if current.cont_next and not excluded:
+                        issue = "split_column_mismatch"
                     break
                 if current.nrid is None or len(chain) >= 8192:
                     issue = "incomplete_chains"
@@ -218,18 +224,33 @@ class Unloader:
                     issue = "foreign_chains"
                     break
                 target_key = (target_block.rdba, target_row.slot)
-                if target_key in consumed or target_row.head:
+                if target_key in seen or target_row.head:
                     issue = "incomplete_chains"
                     break
                 consumed.add(target_key)
+                if not excluded:
+                    # A deleted head may leave unmarked continuation pieces.
+                    if not row.deleted and target_row.deleted:
+                        issue = "mixed_visibility_chains"
+                        break
+                    if (current.cont_next != target_row.cont_prev or
+                            (current.cont_next and (not current.cols or not target_row.cols))):
+                        issue = "split_column_mismatch"
+                        break
+                    if target_key in owners:
+                        shared_heads.add(owners[target_key])
+                        issue = "shared_continuations"
+                        break
+                seen.add(target_key)
                 chain.append(target)
                 current = target_row
-            if row.deleted and not include_deleted:
+            if excluded:
                 deleted_skipped += 1
             elif issue:
                 rejected[issue] += 1
             else:
                 logical.append((order, odb, row, chain))
+                owners.update((address, order) for address in seen if address != key)
 
         for odb, row in pieces:
             if (odb.rdba, row.slot) in consumed or (row.deleted and not include_deleted):
@@ -239,7 +260,11 @@ class Unloader:
             else:
                 orphans += 1
 
-        for _, odb, row, chain in sorted(logical, key=lambda item: item[0]):
+        if shared_heads:
+            rejected["shared_continuations"] += len(shared_heads)
+        for order, odb, row, chain in sorted(logical, key=lambda item: item[0]):
+            if order in shared_heads:
+                continue
             if len(chain) > 1:
                 chained += 1
             emit(odb, row, merge(chain))
@@ -251,13 +276,13 @@ class Unloader:
         # final layout: ROWID | COL_0..COL_n | [_OBJD]  (fixed positions).
         # Rewrite in place - building a second `final` list doubled peak
         # memory for no benefit on large tables.
-        export_width = max(ncols_max, layout_cols or 0)
+        export_width = max(ncols_max, layout_cols or 0, len(types or ()))
         for i, (rid, data, oid) in enumerate(rows_out):
             row = [rid] + list(data) + [""] * (export_width - len(data))
             if extra_objd:
                 row.append(oid if oid is not None else "")
             rows_out[i] = row
-        return rows_out, blocks_scanned, blocks_hit, deleted_skipped, ncols_max
+        return rows_out, blocks_scanned, blocks_hit, deleted_skipped, export_width
 
     @staticmethod
     def _header_for(colnames, ncols_max: int) -> List[str]:
@@ -271,7 +296,7 @@ class Unloader:
 
     def _write_rows(self, rows_out: List[List[str]], header: List[str],
                     output: str, fmt: str, default_name: str,
-                    table_label: str) -> Tuple[str, str]:
+                    table_label: str, *, with_objd: bool = False) -> Tuple[str, str]:
         fmt = fmt.lower()
         out_path = Path(output) if output else Path(default_name)
         out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -285,7 +310,7 @@ class Unloader:
             ctl_path = str(ctl_path_obj)
         elif fmt == "json":
             out_path = out_path.with_suffix(".json")
-            self._write_json(out_path, header, rows_out)
+            self._write_json(out_path, header, rows_out, with_objd=with_objd)
         elif fmt == "txt":
             out_path = out_path.with_suffix(".txt")
             self._write_txt(out_path, header, rows_out)
@@ -295,15 +320,30 @@ class Unloader:
 
     @staticmethod
     def _write_json(out: Path, header: List[str],
-                    rows: List[List[str]]) -> None:
+                    rows: List[List[str]], *, with_objd: bool = False) -> None:
         """Stream the JSON array instead of building a second list of dicts.
 
-        Byte-compatible with ``json.dump(list_of_dicts, indent=2)`` so the
-        evidence files stay stable, but peak memory is one row, not a full
-        second copy of the table.
+        Keep the first occurrence of each column name and give duplicates
+        unused suffixes. Peak memory is one row, not a second table.
         """
         def cell(v) -> str:
             return "" if v is None else str(v)
+        reserved = set(header)
+        seen = {"_OBJD"} if with_objd else set()
+        keys = []
+        for name in (header[:-1] if with_objd else header):
+            key = name
+            suffix = 2
+            if key in seen:
+                key = f"{name}_{suffix}"
+                while key in reserved:
+                    suffix += 1
+                    key = f"{name}_{suffix}"
+                reserved.add(key)
+            seen.add(key)
+            keys.append(key)
+        if with_objd:
+            keys.append("_OBJD")
         with open(out, "x", encoding="utf-8") as f:
             if not rows:
                 f.write("[]\n")
@@ -312,7 +352,7 @@ class Unloader:
             for i, r in enumerate(rows):
                 if i:
                     f.write(",\n")
-                obj = dict(zip(header, [cell(v) for v in r]))
+                obj = dict(zip(keys, [cell(v) for v in r]))
                 f.write("  " + json.dumps(obj, ensure_ascii=False, indent=2)
                         .replace("\n", "\n  "))
             f.write("\n]\n")
@@ -395,7 +435,7 @@ class Unloader:
         out_path, ctl_path = self._write_rows(
             rows_out, header, output, fmt,
             "%s_%d_rows.csv" % (table_label.lower(), objd or start),
-            table_label)
+            table_label, with_objd=with_objd)
         stats.update({"output": out_path, "ctl": ctl_path, "fmt": fmt})
         return stats
 
