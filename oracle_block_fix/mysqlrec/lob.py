@@ -998,7 +998,8 @@ def _indexed_zlob(reader, root, number, space, version, length):
 
 
 def _read_legacy_blob_checked(scanner, first_page: int, real_size: int,
-                              page_size: int, space_id: int) -> bytes:
+                              page_size: int, space_id: int, *,
+                              first_image=None) -> bytes:
     """Read a legacy BLOB chain only when every physical page is attributable.
 
     Unlike the compatibility reader, this path never truncates an overlong
@@ -1013,7 +1014,10 @@ def _read_legacy_blob_checked(scanner, first_page: int, real_size: int,
         if len(seen) >= 4096:
             raise LobError("legacy BLOB page read budget exceeded")
         seen.add(page)
-        pg = scanner.page(page)
+        if first_image is not None:
+            pg, first_image = first_image, None
+        else:
+            pg = scanner.page(page)
         if len(pg) != page_size:
             raise LobError("legacy BLOB page is short or oversized")
         if _page_type(pg) != PT_BLOB:
@@ -1084,7 +1088,7 @@ def read_lob_checked(scanner, ref: bytes, page_size: int = 16384,
         first = bounded.page(page_no)
         if _page_type(first) == PT_BLOB:
             data = _read_legacy_blob_checked(bounded, page_no, real_size,
-                                             page_size, _space)
+                                             page_size, _space, first_image=first)
         else:
             data = read_lob(bounded, bytes(ref), page_size)
     except LobError:
