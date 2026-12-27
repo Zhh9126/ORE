@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 import json
 import math
+import struct
 from typing import Callable, Dict, List, Optional
 
 from dmrec.pages import PAGE_KIND_NAMES, parse_page, VALID_PAGE_SIZES
@@ -216,6 +217,43 @@ def _mapped_page(spec, primary, data, streams, size, matches, choice_budget, una
     return bytes(page)
 
 
+def _capture_layout_candidates(copies, prefixes, size):
+    """Propose acquisition repairs for verification by the existing digest gate."""
+    if len(copies) == 2:
+        (first, a), (second, b) = copies.items()
+        for index, prefix in prefixes.items():
+            end = len(prefix)
+            x, y, z = (int.from_bytes(span, "little") for span in (a[:end], b[:end], prefix))
+            voted = ((x & y) | (x & z) | (y & z)).to_bytes(end, "little")
+            for donor, raw in ((first, a), (second, b)):
+                if donor == second and a[end:] == b[end:]:
+                    continue
+                yield (voted+raw[end:], "bit_vote_prefix", sorted((first, second, index)),
+                       {"prefix_bytes": end, "suffix_copy": donor})
+    for index, raw in copies.items():
+        restored = bytearray(size)
+        restored[::2], restored[1::2] = raw[1::2], raw[::2]
+        yield restored, "word_order", [index], {}
+    for index, raw in copies.items():
+        # A surviving page-type word points to a potential circular header.
+        # Check the full header even if it crosses the acquisition seam.
+        wrapped = raw + raw[:64]
+        for kind in PAGE_KIND_NAMES:
+            marker = struct.pack("<I", kind)
+            pos = wrapped.find(marker)
+            while 0 <= pos < size:
+                cut = (pos-0x14) % size
+                slots, free_end = struct.unpack_from("<HH", wrapped, cut+0x24)
+                if cut % 512 and 0 < slots <= size//4 and 64 <= free_end <= size-8-2*slots:
+                    yield raw[cut:]+raw[:cut], "header_rotation", [index], {"cut": cut}
+                pos = wrapped.find(marker, pos+1)
+    zero = bytes(512)
+    for index, raw in copies.items():
+        for start in range(0, size, 512):
+            if raw[start:start+512] != zero:
+                yield raw[:start]+zero+raw[start+512:], "zero_sector", [index], {"sector": start//512}
+
+
 def _verified_page(primary, streams, offset, size, digest, budgets, recipes=(), data_source=None):
     """Use the snapshot digest as the only admission test for repairs."""
     import hashlib
@@ -275,7 +313,12 @@ def _verified_page(primary, streams, offset, size, digest, budgets, recipes=(), 
             if matches(joined):
                 return joined, "prefix", [prefix_index,suffix_index], {"prefix_bytes":len(prefix)}
 
-    sector_budget, splice_budget, rotation_budget = budgets
+    for index, prefix in prefixes.items():
+        candidate = prefix.ljust(size, b"\0")
+        if matches(candidate):
+            return candidate, "zero_tail", [index], {"missing_bytes": size-len(prefix)}
+
+    sector_budget, splice_budget, rotation_budget, layout_budget = budgets
     limited = False
     for index, raw in copies.items():
         for cut in range(512, size, 512):
@@ -366,6 +409,14 @@ def _verified_page(primary, streams, offset, size, digest, budgets, recipes=(), 
                 joined = left[:cut]+right[cut:]
                 if matches(joined):
                     return joined, "torn_join", [left_idx,right_idx], {"cut":cut}
+    for number, (candidate, method, inputs, detail) in enumerate(
+            _capture_layout_candidates(copies, prefixes, size), 1):
+        if number > 512 or layout_budget[0] < size:
+            limited = True
+            break
+        layout_budget[0] -= size
+        if matches(candidate):
+            return bytes(candidate), method, inputs, detail
     return None, "limit" if limited else "failed", list(copies), {}
 
 
@@ -430,7 +481,7 @@ def scan_file(path: str, cols: List[dict],
     stack = ExitStack()
     checks = []
     hashes = None
-    budgets = ([4096], [128 << 20], [128 << 20])
+    budgets = ([4096], [128 << 20], [128 << 20], [64 << 20])
     try:
         if page_map is not None and not page_hashes:
             raise ValueError("page map requires page hashes")
