@@ -23,9 +23,9 @@ import re
 from typing import Any, Dict, List, Optional
 
 from pgrec.pages import (BLOCKSZ, PAGE_HEADER_SZ, HeapTuple,
-                         PAGE_LAYOUT_VSN, KES_VERSION_NIBBLES, Page,
+                         PAGE_LAYOUT_VSN, KES_VERSION_NIBBLES, LP_DEAD, LP_NORMAL, Page,
                          detect_kes_shift)
-from pgrec.recover import RowDecoder
+from pgrec.recover import RowDecoder, _unpointed
 
 # pd_pagesize_version lives at header offset 18 (uint16 LE): low byte is the
 # layout version, constant for every page -> perfect byte-scan prefilter.
@@ -159,9 +159,26 @@ def _raw_evidence(tup: HeapTuple, page: int, page_offset: int,
     return [page, page_offset, offset, state, tup.natts, len(body), text, hx]
 
 
+def _slot_evidence(page):
+    """Identify overlapping or contradictory slots before decoding any rows."""
+    spans = {}
+    for off, size, flags in page.items:
+        if flags in (LP_NORMAL, LP_DEAD) and size and page.upper <= off < off+size <= page.special:
+            spans.setdefault((off, off+size), set()).add(flags)
+    ordered = sorted(spans)
+    blocked = set()
+    end = 0
+    for i, (lo, hi) in enumerate(ordered):
+        if (lo < end or (i+1 < len(ordered) and ordered[i+1][0] < hi)
+                or len(spans[(lo, hi)]) > 1):
+            blocked.add(lo)
+        end = max(end, hi)
+    return [dict(offset=lo, len=hi-lo) for lo, hi in ordered], blocked
+
+
 def carve(source: str, columns: Optional[List], out_path: str,
           step: int = 0, max_pages: int = 0,
-          align: int = 512, hex_limit: int = 512) -> Dict[str, Any]:
+          align: int = 512, hex_limit: int = 512, *, include_deleted: bool = True) -> Dict[str, Any]:
     """Scan ``source`` (file, raw device, or directory), decode heap pages,
     write CSV.
 
@@ -176,6 +193,8 @@ def carve(source: str, columns: Optional[List], out_path: str,
     offset, attribute count and bytes, without guessing types.  This is the
     last-resort path when the data file is all that remains.
     """
+    if out_path and os.path.lexists(out_path):
+        raise FileExistsError("recovery output already exists: %s" % out_path)
     align = 1 if int(align) == 1 else 512
     if step <= 0:
         step = BLOCKSZ if align == 1 else 512
@@ -186,6 +205,8 @@ def carve(source: str, columns: Optional[List], out_path: str,
     rows: List[Dict[str, Any]] = []
     pages_hit = 0
     pages_seen = 0
+    slot_conflicts = 0
+    source_errors = []
     sources: List[str] = []
     if os.path.isdir(source):
         # DROP/TRUNCATE unlinks the heap file: scan everything left in the
@@ -203,7 +224,8 @@ def carve(source: str, columns: Optional[List], out_path: str,
             if size < BLOCKSZ:
                 continue
             fh = open(src, "rb")
-        except OSError:
+        except OSError as exc:
+            source_errors.append(str(exc))
             continue
         with fh:
             # Phase 1 - collect plausible page starts.  A byte-level scan
@@ -251,30 +273,28 @@ def carve(source: str, columns: Optional[List], out_path: str,
                     pg = Page(blk)
                 except Exception:
                     continue
-                items = list(pg.tuples(include_deleted=True))
-                if not items:
-                    items = pg.brute_scan()
+                occupied, blocked = _slot_evidence(pg)
+                slot_conflicts += len(blocked)
+                slotted = {r["offset"]: r for r in pg.tuples(include_deleted=True)
+                           if r["offset"] not in blocked}
+                items = list(slotted.values())
+                if not occupied:
+                    items.extend(_unpointed(pg, occupied, pg.brute_scan()))
                 elif columns:
-                    # line-pointer array partly destroyed / pruned: add the
-                    # unpointed tuples that still sit in the page free area
-                    have = {i["offset"] for i in items}
-                    for r in pg.residual_tuples(
-                            expected_natts=len(columns)):
-                        if r["offset"] not in have:
-                            items.append(r)
+                    residues = pg.residual_tuples(expected_natts=len(columns))
+                    items.extend(_unpointed(pg, occupied, residues))
                 if not items:
                     continue
                 pages_hit += 1
-                page_values = set()
+                versions = set()
                 for item in items:
                     tup: HeapTuple = item["tuple"]
-                    # catalog pages are valid heap pages too, and a bogus
-                    # byte-scan candidate can masquerade as a tuple: both
-                    # are rejected by the exact attribute count of the
-                    # supplied layout (no guessing, no invented rows)
+                    if not include_deleted and tup.deleted:
+                        continue
                     if columns and tup.natts != len(columns):
                         continue
-                    state = "deleted" if tup.deleted else "live"
+                    state = ("deleted" if tup.deleted else
+                             "live" if item["offset"] in slotted else "residual")
                     if raw_mode:
                         rows.append({"values": _raw_evidence(
                             tup, off // BLOCKSZ, off, item["offset"], state,
@@ -284,11 +304,11 @@ def carve(source: str, columns: Optional[List], out_path: str,
                         vals = dec.decode(tup)
                     except Exception:
                         continue
-                    # in-page moved copies must not become duplicate rows
-                    vkey = tuple(str(v) for v in vals)
-                    if vkey in page_values:
+                    version = (tup.xmin, tup.xmax, tup.cid, tup.ctid_block, tup.ctid_off,
+                               tuple(map(str, vals)))
+                    if item["offset"] not in slotted and version in versions:
                         continue
-                    page_values.add(vkey)
+                    versions.add(version)
                     rows.append({"page": off // BLOCKSZ,
                                  "page_offset": off,
                                  "offset": item["offset"],
@@ -299,7 +319,7 @@ def carve(source: str, columns: Optional[List], out_path: str,
                 break
     if out_path:
         import csv
-        with open(out_path, "w", newline="", encoding="utf-8") as fh:
+        with open(out_path, "x", newline="", encoding="utf-8") as fh:
             w = csv.writer(fh)
             if raw_mode:
                 w.writerow(list(RAW_COLUMNS))
@@ -312,4 +332,5 @@ def carve(source: str, columns: Optional[List], out_path: str,
                     w.writerow([("" if v is None else v) for v in r["values"]]
                                + [r["page"], r["page_offset"], r["state"]])
     return {"pages_seen": pages_seen, "pages_hit": pages_hit,
-            "rows": len(rows), "out": out_path, "raw": raw_mode}
+            "rows": len(rows), "out": out_path, "raw": raw_mode,
+            "slot_conflicts": slot_conflicts, "source_errors": source_errors}
