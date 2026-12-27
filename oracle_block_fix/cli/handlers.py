@@ -4233,7 +4233,7 @@ def cmd_dmrecover(args) -> int:
     per-segment attribution from that dictionary (``AUTO=1``).  No running
     instance, no backup and no redo log are needed.
     """
-    from dmrec.carve import scan_file, write_csv, write_csv_grouped, write_sql
+    from dmrec.carve import scan_file, validate_csv_columns, write_csv_grouped, write_sql
     from dmrec.dict import (load_dictionary, spec_columns,
                             table_layout_suspect)
     kw = parse_kwargs(getattr(args, "kwargs", None), _DM_KW)
@@ -4266,7 +4266,7 @@ def cmd_dmrecover(args) -> int:
         if segment is not None and not 0 <= segment <= 0xffffffff:
             print("Error: invalid storage id")
             return C.EXIT_ARG
-    if not salvage and (size or strict or any(v is not None and v is not False for v in options.values())):
+    if not salvage and (size or any(v is not None and v is not False for v in options.values())):
         print("Error: physical selection and evidence options require --salvage")
         return C.EXIT_ARG
     if salvage:
@@ -4294,6 +4294,9 @@ def cmd_dmrecover(args) -> int:
         print("offline dictionary: %s (%d tables)"
               % (dict_file, len(dic.tables)))
         if auto:
+            if strict:
+                print("Error: strict export requires one explicit column layout or dictionary table")
+                return C.EXIT_ARG
             return _dmrecover_auto(path, dic, out, fmt, layout, charset,
                                    segment=segment, deleted_only=deleted_only)
         if table:
@@ -4325,6 +4328,12 @@ def cmd_dmrecover(args) -> int:
               "(e.g. COLS=id:int4,name:varchar,salary:float8), or "
               "DICT=<SYSTEM.DBF> TABLE=<name> / AUTO=1 works without COLS")
         return C.EXIT_ARG
+    if fmt == "csv":
+        try:
+            validate_csv_columns(cols)
+        except ValueError as exc:
+            print("Error: %s" % exc)
+            return C.EXIT_ARG
     try:
         res = scan_file(path, cols, layout=layout, charset=charset,
                         segment=segment, deleted_only=deleted_only)
@@ -4345,7 +4354,8 @@ def cmd_dmrecover(args) -> int:
     review = {}
     if fmt == "sql":
         try:
-            p = write_sql(out, table or "recovered_table", cols, res["rows"], review=review)
+            p = write_sql(out, table or "recovered_table", cols, res["rows"], review=review,
+                          encountered_segments=res["encountered_segments"])
         except ValueError as exc:
             print("Error: %s" % exc)
             return C.EXIT_ARG
@@ -4366,7 +4376,12 @@ def cmd_dmrecover(args) -> int:
     print("written: %s" % p)
     if review:
         print("SQL review only (not inserted): %s" % review)
-    incomplete = fmt == "sql" and bool(review or res["bad_rows"] or not res["rows"] or res.get("skipped_segs"))
+    incomplete = (fmt == "sql" or strict) and bool(
+        review or res["bad_rows"] or not res["rows"] or res.get("skipped_segs")
+        or res["trailing_bytes"] or res["row_count_shortfalls"])
+    if incomplete and (res["trailing_bytes"] or res["row_count_shortfalls"]):
+        print("Incomplete DM input: trailing_bytes=%d row_count_shortfall_pages=%d"
+              % (res["trailing_bytes"], res["row_count_shortfalls"]))
     from core.audit import record as _ar
     _ar(action="dmrecover", source="cli", user=_cli_user(), target=path,
         ok=not incomplete, detail={"live": res["live"], "deleted": res["deleted"],
