@@ -125,38 +125,63 @@ def _tuple_body(img: bytes) -> bytes:
     return img[img[22]:]
 
 
-def _values_from_fpi(fpi: bytes, columns, offnum: int) -> Optional[List]:
-    """Decode the row at 1-based ``offnum`` from a restored full-page image.
+def _payload_from_fpi(fpi: bytes, offnum: int) -> Optional[bytes]:
+    """Return tuple bytes only for the named, geometrically valid heap slot."""
+    from pgrec.pages import Page, PageError, LP_NORMAL
 
-    The FPI of an UPDATE record is taken AFTER the page modification
-    (XLogRecordBuffer runs once the page is changed), so the new tuple
-    version is IN the image - this recovers UPDATE rows for records that
-    logged no block data because the FPI made it redundant (PG15+ drops
-    the redundant tuple bytes)."""
-    from pgrec.pages import Page, HeapTuple, LP_NORMAL
-    from pgrec.recover import RowDecoder
     try:
-        pg = Page(fpi)
-    except Exception:
+        page = Page(fpi)
+    except PageError:
         return None
-    dec = RowDecoder(columns)
-    n = len(pg.items)
-    # An unknown slot is not evidence for any other row on the page.
-    if offnum is None or not 1 <= offnum <= n:
+    if offnum is None or not 1 <= offnum <= len(page.items):
         return None
-    idxs = [offnum - 1]
-    for i in idxs:
-        lp_off, lp_len, lp_flags = pg.items[i]
-        if lp_flags != LP_NORMAL or lp_len == 0:
-            continue
-        raw = fpi[lp_off:lp_off + lp_len]
-        if len(raw) < 23:
-            continue
-        try:
-            return dec.decode(HeapTuple(raw, lp_off))
-        except Exception:
-            continue
-    return None
+    offset, length, flags = page.items[offnum - 1]
+    if flags != LP_NORMAL or length < 23 or not page.upper <= offset <= page.special - length:
+        return None
+    return fpi[offset + 18:offset + length]
+
+
+def _values_from_fpi(fpi: bytes, columns, offnum: int) -> Optional[List]:
+    payload = _payload_from_fpi(fpi, offnum)
+    image = _decode_img(payload, 18) if payload else None
+    return _decode_vals(image, columns) if image is not None else None
+
+
+def _multi_insert_slots(main, init_page):
+    from pgrec.pages import BLOCKSZ, PAGE_HEADER_SZ
+
+    if len(main) < 4:
+        return ()
+    count, = struct.unpack_from("<H", main, 2)
+    if not 0 < count <= (BLOCKSZ - PAGE_HEADER_SZ) // 4:
+        return ()
+    if init_page:
+        return range(1, count + 1) if len(main) == 4 else ()
+    if len(main) != 4 + 2 * count:
+        return ()
+    slots = struct.unpack_from("<%dH" % count, main, 4)
+    return slots if all(slots) and len(set(slots)) == count else ()
+
+
+def _multi_insert_payloads(data, count):
+    """Decode only an exact packed batch; support the observed count prefix."""
+    starts = (0, 2) if count <= 255 and data.startswith(bytes([255, count])) else (0,)
+    matches = []
+    for pos in starts:
+        batch = []
+        for _ in range(count):
+            pos = (pos + 1) & ~1
+            if pos + 7 > len(data):
+                break
+            length, = struct.unpack_from("<H", data, pos)
+            end = pos + 7 + length
+            if end > len(data):
+                break
+            batch.append(data[pos + 2:end])
+            pos = end
+        if len(batch) == count and pos == len(data):
+            matches.append(batch)
+    return matches[0] if len(matches) == 1 else None
 
 
 def _decode_update_new(blk_data: bytes, main: bytes, old_payload: bytes,
@@ -222,10 +247,11 @@ def collect_ops(records: List, tables: Dict[tuple, TableSpec],
     without a spec are ignored; ``--cols`` callers should build a one-entry
     ``tables`` map instead.
     """
-    heap_id = 13 if kes else RM_HEAP_ID
-    heap2_id = 14 if kes else RM_HEAP2_ID
-    slot_row: Dict[tuple, Any] = {}      # (rnode, blkno, offnum) ->
-                                         # (values, body) for UPDATE/DELETE
+    from pgrec.wal import RM_HEAP_ID_KES, RM_HEAP2_ID_KES
+
+    heap_id = RM_HEAP_ID_KES if kes else RM_HEAP_ID
+    heap2_id = RM_HEAP2_ID_KES if kes else RM_HEAP2_ID
+    page_rows: Dict[tuple, dict] = {}  # (rnode, blkno) -> slot -> (values, payload)
     ops: List[Dict[str, Any]] = []
 
     def resolve(rnode):
@@ -251,30 +277,36 @@ def collect_ops(records: List, tables: Dict[tuple, TableSpec],
             continue
         if xid and rec.xid != xid:
             continue
+        base_op = rec.op & 0x70
+        init_page = bool(rec.op & 0x80)
+        if rec.rmid != heap_id and (rec.rmid != heap2_id or base_op != 0x50):
+            continue
+        blk = next((b for b in rec.blocks if b.get("id") == 0 and b.get("fork") == 0), None)
+        if blk is None or not blk.get("rnode"):
+            continue
+        rnode = resolve(blk["rnode"])
+        if rnode is None:
+            continue
+        blkno = blk.get("blkno", 0)
+        main = rec.main_data or b""
+        page_key = (rnode, blkno)
+        if init_page:
+            page_rows.pop(page_key, None)
+        slot_rows = page_rows.setdefault(page_key, {})
         if rec.rmid == heap_id:
-            blk = next((b for b in rec.blocks if b.get("rnode") and
-                        resolve(b["rnode"])), None)
-            if blk is None:
-                continue
-            rnode, blkno = resolve(blk["rnode"]), blk.get("blkno", 0)
-            main = rec.main_data or b""
-            base_op = rec.op & 0x70
-            if base_op in (0x00, 0x20, 0x30, 0x40):   # ins / upd / hot upd
+            if base_op in (0x00, 0x20, 0x30, 0x40):   # insert / update / HOT update
                 payload = blk.get("data") or b""
                 offnum = struct.unpack_from("<H", main, 0)[0] \
                     if (base_op == 0x00 and len(main) >= 2) else 0
                 spec = tables[rnode]
                 if base_op == 0x00:
-                    img = _decode_img(payload, 18) if payload else None
-                    values = None
-                    if img is not None:
-                        values = _decode_vals(img, spec.columns)
-                    if values is None:
-                        emit(rec, rnode, "INSERT", None)
-                        continue
-                    # payload18 = tuple[18:] ([im2][infm][hoff][body]) -
-                    # the form the UPDATE prefix/suffix merge consumes
-                    slot_row[(rnode, blkno, offnum)] = (values, payload)
+                    if not payload and blk.get("fpi"):
+                        payload = _payload_from_fpi(blk["fpi"], offnum)
+                    img = _decode_img(payload, 18) if payload and offnum else None
+                    values = _decode_vals(img, spec.columns) if img is not None else None
+                    slot_rows.pop(offnum, None)
+                    if values is not None:
+                        slot_rows[offnum] = (values, payload)
                     emit(rec, rnode, "INSERT", values)
                 else:
                     # PG16 UPDATE: main = 14..16B xl_heap_(hot_)update
@@ -283,7 +315,12 @@ def collect_ops(records: List, tables: Dict[tuple, TableSpec],
                     mo = 2 if len(main) >= 16 else 0
                     old_off = struct.unpack_from("<H", main, mo + 4)[0] \
                         if len(main) >= mo + 6 else 0
-                    old = slot_row.get((rnode, blkno, old_off))
+                    old_ref = next((b for b in rec.blocks if b.get("id") == 1), blk)
+                    old = None
+                    if (old_ref.get("fork") == 0 and old_ref.get("rnode")
+                            and resolve(old_ref["rnode"]) == rnode):
+                        old_slots = page_rows.get((rnode, old_ref.get("blkno", 0)), {})
+                        old = old_slots.get(old_off)
                     values = None
                     merged = None
                     if old is not None and payload:
@@ -298,8 +335,9 @@ def collect_ops(records: List, tables: Dict[tuple, TableSpec],
                         # PG15+: with a full-page image the new tuple bytes
                         # are omitted as redundant - the FPI (taken after
                         # the modification) still carries the new row
-                        values = _values_from_fpi(blk["fpi"], spec.columns,
-                                                  new_off)
+                        merged = _payload_from_fpi(blk["fpi"], new_off)
+                        img = _decode_img(merged, 18) if merged else None
+                        values = _decode_vals(img, spec.columns) if img is not None else None
                     if values is not None and not isinstance(values, dict):
                         values = dict(zip(spec.col_names, values))
                     # the WHERE clause must locate the OLD row - the new
@@ -311,58 +349,38 @@ def collect_ops(records: List, tables: Dict[tuple, TableSpec],
                           "qname": spec.qname, "op": "UPDATE",
                           "values": values, "where": where}
                     ops.append(op)
-                    if values is not None and new_off:
-                        slot_row[(rnode, blkno, new_off)] = (values, merged)
+                    if new_off:
+                        slot_rows.pop(new_off, None)
+                        if values is not None:
+                            slot_rows[new_off] = (values, merged)
             elif base_op == 0x10:                  # delete: no tuple bytes
                 mo = 4 if len(main) >= 8 else 0    # PG16: 8B, offnum@4
                 offnum = struct.unpack_from("<H", main, mo)[0] \
                     if len(main) >= mo + 2 else None
-                old = slot_row.get((rnode, blkno, offnum)) \
-                    if offnum is not None else None
+                old = slot_rows.pop(offnum, None)
                 emit(rec, rnode, "DELETE", old[0] if old else None)
-                if offnum is not None:
-                    slot_row.pop((rnode, blkno, offnum), None)
-        elif rec.rmid == heap2_id and rec.op in (0x40, 0x50, 0xD0):
-            blk = next((b for b in rec.blocks if b.get("rnode") and
-                        resolve(b["rnode"]) and b.get("has_data")), None)
-            if blk is None:
+        else:
+            slots = _multi_insert_slots(main, init_page)
+            if not slots:
+                slot_rows.clear()
+                emit(rec, rnode, "INSERT", None)
                 continue
-            rnode = resolve(blk["rnode"])
-            main = rec.main_data or b""
-            if len(main) < 4:
+            for slot in slots:
+                slot_rows.pop(slot, None)
+            if blk.get("has_data"):
+                payloads = _multi_insert_payloads(blk["data"], len(slots))
+            elif blk.get("fpi"):
+                payloads = [_payload_from_fpi(blk["fpi"], slot) for slot in slots]
+            else:
+                payloads = None
+            if payloads is None:
+                emit(rec, rnode, "INSERT", None)
                 continue
-            # main = flags u8, pad u8, ntuples u16 @2, offsets[] @4;
-            # block data (pg_walex-verified layout): per tuple, 2-byte
-            # aligned, [datalen u16][im2 u16][infm u16][hoff u8][body] where
-            # body = t_bits + data (tuple bytes from hoff on)
-            ntuples = struct.unpack_from("<H", main, 2)[0]
-            data = blk["data"]
-            ptr = 0
-            for i in range(ntuples):
-                ptr = (ptr + 1) & ~1
-                if ptr + 7 > len(data):
-                    emit(rec, rnode, "INSERT", None)
-                    break
-                datalen = struct.unpack_from("<H", data, ptr)[0]
-                if ptr + 7 + datalen > len(data):
-                    emit(rec, rnode, "INSERT", None)
-                    break
-                im2, infm = struct.unpack_from("<HH", data, ptr + 2)
-                hoff = data[ptr + 6]
-                body = data[ptr + 7:ptr + 7 + datalen]
-                ptr += 7 + datalen
-                chunk = struct.pack("<HHB", im2, infm, hoff) + body
-                img = _decode_img(chunk, 18)
-                values = None
-                if img is not None:
-                    values = _decode_vals(img, tables[rnode].columns)
-                if values is None:
-                    emit(rec, rnode, "INSERT", None)
-                    continue
-                offnum = struct.unpack_from("<H", main, 4 + 2 * i)[0] \
-                    if 4 + 2 * (i + 1) <= len(main) else 0
-                slot_row[(rnode, blk.get("blkno", 0), offnum)] = \
-                    (values, chunk)
+            for slot, payload in zip(slots, payloads):
+                image = _decode_img(payload, 18) if payload else None
+                values = _decode_vals(image, tables[rnode].columns) if image is not None else None
+                if values is not None:
+                    slot_rows[slot] = (values, payload)
                 emit(rec, rnode, "INSERT", values)
     return ops
 
