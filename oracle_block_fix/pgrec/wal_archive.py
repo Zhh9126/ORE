@@ -104,9 +104,10 @@ def _salvage_chunks(stream, path):
 def _page_candidates(stream, path, size, base, start):
     """Yield logical page, uncompressed source offset and bytes for hash checks."""
     previous = b""
+    # Permit a bounded wrapper before the logical segment or fragment.
+    max_capture_prefix = 1 << 20
     for i, chunk in enumerate(_salvage_chunks(stream, path)):
-        # Allow one extra page of drift, never decompress an unbounded archive.
-        if i > size // BLOCKSZ:
+        if i >= (size+max_capture_prefix) // BLOCKSZ:
             break
         if len(chunk) == BLOCKSZ and start+i < size // BLOCKSZ:
             yield start+i, i*BLOCKSZ, chunk
@@ -299,104 +300,109 @@ def _repair_pages(entry, out, sources, offsets, hashes, segment_base):
             cuts = sorted(set(range(0, BLOCKSZ+1, 512)) |
                           {x for a,b,_,_ in parts for x in (a,b)})
             choices = []
+            zero_ranges = []
             for a,b in zip(cuts, cuts[1:]):
                 variants = {data[a-lo:b-lo] for lo,hi,data,_ in parts if lo <= a and b <= hi}
                 if not variants:
-                    break
+                    _extend(zero_ranges, a, b-a)
+                    variants.add(bytes(b-a))
                 choices.append(sorted(variants))
-            else:
-                digest = hashes[index].lower()
-                full = [data for _,_,data,_ in parts if len(data) == BLOCKSZ]
-                page = None
-                if len(full) >= 3 and budget:
-                    budget -= 1
-                    vote = bytearray()
-                    for column in zip(*full):
-                        value, n = Counter(column).most_common(1)[0]
-                        if n*2 <= len(full):
+            digest = hashes[index].lower()
+            full = [data for _,_,data,_ in parts if len(data) == BLOCKSZ]
+            page = None
+            if len(full) >= 3 and budget:
+                budget -= 1
+                vote = bytearray()
+                for column in zip(*full):
+                    value, n = Counter(column).most_common(1)[0]
+                    if n*2 <= len(full):
+                        break
+                    vote.append(value)
+                if len(vote) == BLOCKSZ and hashlib.sha256(vote).hexdigest() == digest:
+                    page, method = vote, "majority"
+            if page is None:
+                ambiguous = any(len(v) > 1 for v in choices)
+                for pieces in product(*choices):
+                    if ambiguous:
+                        if not budget:
+                            entry["search_exhausted"] = True
                             break
-                        vote.append(value)
-                    if len(vote) == BLOCKSZ and hashlib.sha256(vote).hexdigest() == digest:
-                        page, method = vote, "majority"
-                if page is None:
-                    ambiguous = any(len(v) > 1 for v in choices)
-                    for pieces in product(*choices):
-                        if ambiguous:
-                            if not budget:
-                                entry["search_exhausted"] = True
-                                break
-                            budget -= 1
-                        candidate = b"".join(pieces)
-                        if hashlib.sha256(candidate).hexdigest() == digest:
-                            page, method = candidate, "sectors" if ambiguous else "slices"
-                            break
-                # Only after ordinary sector assembly fails. Each additional
-                # digest trial consumes the same per-segment search budget.
-                if page is None and budget and len(full) == 3:
-                    budget -= 1
-                    a, b, c = (int.from_bytes(x, "little") for x in full)
-                    candidate = ((a & b) | (b & c) | (a & c)).to_bytes(BLOCKSZ, "little")
+                        budget -= 1
+                    candidate = b"".join(pieces)
                     if hashlib.sha256(candidate).hexdigest() == digest:
-                        page, method = candidate, "bit_majority"
-                if page is None and budget and len(full) == 2:
-                    left, right = full
-                    runs = []
-                    for pos, (a, b) in enumerate(zip(left, right)):
-                        if a != b:
-                            if runs and runs[-1][1] == pos:
-                                runs[-1][1] += 1
-                            else:
-                                runs.append([pos, pos+1])
-                                if len(runs) > 8:
-                                    break
-                    else:
-                        for mask in range(1, (1 << len(runs))-1):
-                            if not budget:
+                        page, method = candidate, "sectors" if ambiguous else "slices"
+                        if zero_ranges:
+                            method = "zero_fill_"+method
+                        break
+            # Only after ordinary sector assembly fails. Each additional
+            # digest trial consumes the same per-segment search budget.
+            if page is None and budget and len(full) == 3:
+                budget -= 1
+                a, b, c = (int.from_bytes(x, "little") for x in full)
+                candidate = ((a & b) | (b & c) | (a & c)).to_bytes(BLOCKSZ, "little")
+                if hashlib.sha256(candidate).hexdigest() == digest:
+                    page, method = candidate, "bit_majority"
+            if page is None and budget and len(full) == 2:
+                left, right = full
+                runs = []
+                for pos, (a, b) in enumerate(zip(left, right)):
+                    if a != b:
+                        if runs and runs[-1][1] == pos:
+                            runs[-1][1] += 1
+                        else:
+                            runs.append([pos, pos+1])
+                            if len(runs) > 8:
                                 break
-                            budget -= 1
-                            patch = bytearray(left)
-                            for bit, (lo, hi) in enumerate(runs):
-                                if mask & (1 << bit):
-                                    patch[lo:hi] = right[lo:hi]
-                            if hashlib.sha256(patch).hexdigest() == digest:
-                                page, method = patch, "runs"
-                                break
-                if page is None and len(full) == 1:
-                    raw = full[0]
-                    for shift in range(512, BLOCKSZ, 512):
+                else:
+                    for mask in range(1, (1 << len(runs))-1):
                         if not budget:
                             break
                         budget -= 1
-                        candidate = raw[shift:] + raw[:shift]
-                        if hashlib.sha256(candidate).hexdigest() == digest:
-                            page, method = candidate, "sector_rotation"
+                        patch = bytearray(left)
+                        for bit, (lo, hi) in enumerate(runs):
+                            if mask & (1 << bit):
+                                patch[lo:hi] = right[lo:hi]
+                        if hashlib.sha256(patch).hexdigest() == digest:
+                            page, method = patch, "runs"
                             break
-                if page is None and full:
-                    for method, candidate in _physical_candidates(full):
-                        if not physical_budget:
-                            entry["search_exhausted"] = True
-                            break
-                        physical_budget -= 1
-                        if hashlib.sha256(candidate).hexdigest() == digest:
-                            page = candidate
-                            break
-                if page is None and full:
-                    for method, candidate in _layout_candidates(full, segment_base+start):
-                        if not layout_budget:
-                            entry["search_exhausted"] = True
-                            break
-                        layout_budget -= 1
-                        if hashlib.sha256(candidate).hexdigest() == digest:
-                            page = candidate
-                            break
-                if page is None and not budget:
-                    entry["search_exhausted"] = True
-                if page is not None:
-                    out.seek(start)
-                    out.write(page)
-                    sources[index] = "reconstructed:" + method
-                    offsets[index] = start
-                    entry.setdefault("repair_inputs", {})[str(index)] = sorted({p[3] for p in parts})
+            if page is None and len(full) == 1:
+                raw = full[0]
+                for shift in range(512, BLOCKSZ, 512):
+                    if not budget:
+                        break
+                    budget -= 1
+                    candidate = raw[shift:] + raw[:shift]
+                    if hashlib.sha256(candidate).hexdigest() == digest:
+                        page, method = candidate, "sector_rotation"
+                        break
+            if page is None and full:
+                for method, candidate in _physical_candidates(full):
+                    if not physical_budget:
+                        entry["search_exhausted"] = True
+                        break
+                    physical_budget -= 1
+                    if hashlib.sha256(candidate).hexdigest() == digest:
+                        page = candidate
+                        break
+            if page is None and full:
+                for method, candidate in _layout_candidates(full, segment_base+start):
+                    if not layout_budget:
+                        entry["search_exhausted"] = True
+                        break
+                    layout_budget -= 1
+                    if hashlib.sha256(candidate).hexdigest() == digest:
+                        page = candidate
+                        break
+            if page is None and not budget:
+                entry["search_exhausted"] = True
+            if page is not None:
+                out.seek(start)
+                out.write(page)
+                sources[index] = "reconstructed:" + method
+                offsets[index] = start
+                entry.setdefault("repair_inputs", {})[str(index)] = sorted({p[3] for p in parts})
+                if zero_ranges:
+                    entry.setdefault("repair_zero_ranges", {})[str(index)] = zero_ranges
 
 
 def _assemble(entry, stage, size, digest, hashes, base, image_pages=()):
@@ -913,14 +919,24 @@ def _salvage_segment(entry, target, size, digest, index, fragments, base, timeli
         gaps.append([end, size])
     if gaps:
         entry["missing_bytes"] = gaps
-        if runs:
-            # Unwritten ranges read as zeros. Publish this candidate only
-            # when the trusted whole digest independently proves those bytes.
+
+        def authenticate_sparse(writes, method):
+            # Unwritten ranges read as zeros. The whole digest must
+            # independently verify both those bytes and overlap precedence.
             with target.open("r+b") as dst:
                 dst.truncate(size)
-            if check_copy(target, size, digest) == "match":
-                entry.pop("missing_bytes")
-                entry["salvage"] = dict(method="zero_ranges", writes=runs, zero_ranges=gaps)
+            if check_copy(target, size, digest) != "match":
+                return False
+            entry.pop("missing_bytes")
+            entry["salvage"] = dict(method=method, writes=writes, zero_ranges=gaps)
+            return True
+
+        if runs and authenticate_sparse(runs, "zero_ranges"):
+            return target
+        if overlap and len(ordered) <= 32:
+            reverse_runs = assemble(reversed(ordered), record_errors=False)
+            if reverse_runs is None or (reverse_runs and authenticate_sparse(
+                    reverse_runs, "reverse_zero_ranges")):
                 return target
     else:
         if check_copy(target, size, digest) == "match":
@@ -1151,6 +1167,15 @@ def inspect_archive(roots, *, start, stop, timeline, segment_size, system_id, ha
     return report, reader
 
 
+def _unique_manifest_fields(items):
+    result = {}
+    for key, value in items:
+        if key in result:
+            raise ValueError("duplicate_manifest_key")
+        result[key] = value
+    return result
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--recover-dir", type=Path, help="new directory for verified WAL or authenticated page runs")
@@ -1162,7 +1187,8 @@ def main():
     parser.add_argument("roots", nargs="+")
     args = parser.parse_args()
     try:
-        spec = json.loads(args.manifest.read_text(encoding="utf-8"))
+        spec = json.loads(args.manifest.read_text(encoding="utf-8"),
+                          object_pairs_hook=_unique_manifest_fields)
         if not isinstance(spec, dict) or any(k.startswith("_") for k in spec):
             raise ValueError("invalid manifest")
         if args.segment_salvage or args.wal_image:

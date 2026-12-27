@@ -155,7 +155,7 @@ def _zstd_chunks(fh, chunk_size):
 
 
 def segment_chunks(fh, path, chunk_size, *, partial_members=False):
-    """Strict single stream unless explicitly salvaging partial XZ/BZip2."""
+    """Read bounded gzip members, or a single stream for other codecs by default."""
     suffix = os.path.splitext(os.fspath(path))[1]
     if suffix == ".zst":
         yield from _zstd_chunks(fh, chunk_size)
@@ -163,7 +163,9 @@ def segment_chunks(fh, path, chunk_size, *, partial_members=False):
     windows = {".gz":31, ".zlib":15, ".deflate":-15}
     zstream = suffix in windows
     if zstream:
-        decoder = zlib.decompressobj(windows[suffix])
+        def factory():
+            return zlib.decompressobj(windows[suffix])
+        decoder = factory()
     elif suffix in (".xz", ".lzma"):
         fmt = lzma.FORMAT_XZ if suffix == ".xz" else lzma.FORMAT_ALONE
         def factory():
@@ -181,16 +183,17 @@ def segment_chunks(fh, path, chunk_size, *, partial_members=False):
     buf = bytearray()
     pending = b""
     members = 1
+    multiple = suffix == ".gz" or (partial_members and suffix in (".xz", ".bz2"))
     while True:
         if decoder.eof:
-            if not partial_members or suffix not in (".xz", ".bz2"):
+            if not multiple:
                 break
             pending = decoder.unused_data or fh.read(65536)
             if not pending:
                 break
             members += 1
             if members > 4096:
-                raise WalError("too many partial archive members")
+                raise WalError("too many compressed WAL members")
             decoder = factory()
         if not pending and (zstream or decoder.needs_input):
             pending = fh.read(65536)
