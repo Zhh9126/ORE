@@ -947,3 +947,36 @@ class BatchTests(unittest.TestCase):
         from core.heap_mine import _review_reasons
         row = dict(chain=[dict(checksum_ok=False, tail_ok=True),dict(tail_ok=False)])
         self.assertEqual(_review_reasons(dict(rows=[row])),["chain_checksum","chain_tail"])
+
+
+class ReplicaConflictEvidenceTests(unittest.TestCase):
+    def test_reports_exact_conflicting_byte_ranges_and_replica_votes(self):
+        copies = [(0, b"abcXefYh"), (1, b"abcZefYh"), (2, b"abcXefWh")]
+        self.assertEqual(_replica_conflict_ranges(copies), [
+            {"start": 3, "end": 4, "votes": [
+                {"byte": "58", "sources": [0, 2]},
+                {"byte": "5a", "sources": [1]}]},
+            {"start": 6, "end": 7, "votes": [
+                {"byte": "57", "sources": [2]},
+                {"byte": "59", "sources": [0, 1]}]},
+        ])
+
+    def test_coalesces_adjacent_identical_conflict_patterns(self):
+        self.assertEqual(_replica_conflict_ranges([
+            ("a", b"ab"), ("b", b"XY")]), [
+            {"start": 0, "end": 2, "votes": [
+                {"byte": "61", "sources": ["a"]},
+                {"byte": "58", "sources": ["b"]}]}])
+
+    def test_rejects_inconsistent_duplicate_and_non_binary_evidence(self):
+        for copies in ([(0, b"ab"), (1, b"a")],
+                       [(0, b"ab"), (0, b"xy")],
+                       [(0, "ab"), (1, b"xy")]):
+            with self.subTest(copies=copies), self.assertRaises(ValueError):
+                _replica_conflict_ranges(copies)
+
+    def test_bounds_conflict_summary(self):
+        copies = [(0, b"aaaa"), (1, b"bbbb")]
+        self.assertEqual(len(_replica_conflict_ranges(copies, max_ranges=1)), 1)
+        with self.assertRaisesRegex(ValueError, "range limit"):
+            _replica_conflict_ranges(copies, max_ranges=0)
