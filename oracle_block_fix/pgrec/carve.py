@@ -22,10 +22,10 @@ import os
 import re
 from typing import Any, Dict, List, Optional
 
-from pgrec.pages import (BLOCKSZ, PAGE_HEADER_SZ, HeapTuple,
+from pgrec.pages import (BLOCKSZ, PAGE_HEADER_SZ, HEAP_HASNULL, HEAP_HASOID_OLD, HeapTuple,
                          PAGE_LAYOUT_VSN, KES_VERSION_NIBBLES, LP_DEAD, LP_NORMAL, Page,
                          detect_kes_shift)
-from pgrec.recover import RowDecoder, _unpointed
+from pgrec.recover import RowDecoder, _metadata_names, _unpointed
 
 # pd_pagesize_version lives at header offset 18 (uint16 LE): low byte is the
 # layout version, constant for every page -> perfect byte-scan prefilter.
@@ -176,9 +176,19 @@ def _slot_evidence(page):
     return [dict(offset=lo, len=hi-lo) for lo, hi in ordered], blocked
 
 
+def _valid_tuple_header(tup):
+    header_end = 23
+    if tup.infomask & HEAP_HASNULL:
+        header_end += (tup.natts+7)//8
+    if tup.infomask & HEAP_HASOID_OLD:
+        header_end += 4
+    return header_end <= tup.hoff <= len(tup.raw)
+
+
 def carve(source: str, columns: Optional[List], out_path: str,
           step: int = 0, max_pages: int = 0,
-          align: int = 512, hex_limit: int = 512, *, include_deleted: bool = True) -> Dict[str, Any]:
+          align: int = 512, hex_limit: int = 512, *, include_deleted: bool = True,
+          output_format: str = "csv") -> Dict[str, Any]:
     """Scan ``source`` (file, raw device, or directory), decode heap pages,
     write CSV.
 
@@ -193,6 +203,8 @@ def carve(source: str, columns: Optional[List], out_path: str,
     offset, attribute count and bytes, without guessing types.  This is the
     last-resort path when the data file is all that remains.
     """
+    if output_format not in ("csv", "json"):
+        raise ValueError("raw heap carving supports CSV or JSON output")
     if out_path and os.path.lexists(out_path):
         raise FileExistsError("recovery output already exists: %s" % out_path)
     align = 1 if int(align) == 1 else 512
@@ -206,9 +218,12 @@ def carve(source: str, columns: Optional[List], out_path: str,
     pages_hit = 0
     pages_seen = 0
     slot_conflicts = 0
+    invalid_slots = 0
+    undecodable_rows = 0
     source_errors = []
     sources: List[str] = []
-    if os.path.isdir(source):
+    directory = os.path.isdir(source)
+    if directory:
         # DROP/TRUNCATE unlinks the heap file: scan everything left in the
         # tablespace directory (and any raw residual stream) for heap pages.
         for root, _dirs, files in os.walk(source):
@@ -219,6 +234,7 @@ def carve(source: str, columns: Optional[List], out_path: str,
     else:
         sources = [source]
     for src in sources:
+        provenance = os.path.relpath(src, source) if directory else os.path.basename(src)
         try:
             size = os.path.getsize(src)
             if size < BLOCKSZ:
@@ -249,7 +265,9 @@ def carve(source: str, columns: Optional[List], out_path: str,
                 # Score by tuples that actually match the supplied layout.
                 # A chance header can fake a large line-pointer array, but
                 # its "tuples" almost never carry the right attribute count.
-                tups = pg.tuples(include_deleted=True)
+                _, blocked = _slot_evidence(pg)
+                tups = [item for item in pg.tuples(include_deleted=True)
+                        if item["offset"] not in blocked and _valid_tuple_header(item["tuple"])]
                 if columns:
                     score = sum(1 for it in tups
                                 if it["tuple"].natts == len(columns) and
@@ -275,8 +293,14 @@ def carve(source: str, columns: Optional[List], out_path: str,
                     continue
                 occupied, blocked = _slot_evidence(pg)
                 slot_conflicts += len(blocked)
-                slotted = {r["offset"]: r for r in pg.tuples(include_deleted=True)
-                           if r["offset"] not in blocked}
+                slotted = {}
+                for item in pg.tuples(include_deleted=True):
+                    if item["offset"] in blocked:
+                        continue
+                    if not _valid_tuple_header(item["tuple"]):
+                        invalid_slots += 1
+                        continue
+                    slotted[item["offset"]] = item
                 items = list(slotted.values())
                 if not occupied:
                     items.extend(_unpointed(pg, occupied, pg.brute_scan()))
@@ -289,7 +313,7 @@ def carve(source: str, columns: Optional[List], out_path: str,
                 versions = set()
                 for item in items:
                     tup: HeapTuple = item["tuple"]
-                    if not include_deleted and tup.deleted:
+                    if (not include_deleted and tup.deleted) or not _valid_tuple_header(tup):
                         continue
                     if columns and tup.natts != len(columns):
                         continue
@@ -298,11 +322,13 @@ def carve(source: str, columns: Optional[List], out_path: str,
                     if raw_mode:
                         rows.append({"values": _raw_evidence(
                             tup, off // BLOCKSZ, off, item["offset"], state,
-                            hex_limit)})
+                            hex_limit), "source": provenance})
                         continue
                     try:
                         vals = dec.decode(tup)
                     except Exception:
+                        if item["offset"] in slotted:
+                            undecodable_rows += 1
                         continue
                     version = (tup.xmin, tup.xmax, tup.cid, tup.ctid_block, tup.ctid_off,
                                tuple(map(str, vals)))
@@ -313,24 +339,38 @@ def carve(source: str, columns: Optional[List], out_path: str,
                                  "page_offset": off,
                                  "offset": item["offset"],
                                  "state": state,
-                                 "source": os.path.basename(src),
+                                 "source": provenance,
                                  "values": vals})
             if stopped:
                 break
     if out_path:
-        import csv
+        include_source = directory or output_format == "json"
+        if raw_mode:
+            names = list(RAW_COLUMNS) + (["_source"] if include_source else [])
+            values = (r["values"] + ([r["source"]] if include_source else []) for r in rows)
+        else:
+            names = [c.name for c in columns]
+            keys = ("_page", "_page_offset", "_state")
+            if include_source:
+                keys += ("_source",)
+            if output_format == "json":
+                keys += ("_offset",)
+            names += _metadata_names(names, keys)
+            values = (r["values"] + [r["page"], r["page_offset"], r["state"]]
+                      + ([r["source"]] if include_source else [])
+                      + ([r["offset"]] if output_format == "json" else []) for r in rows)
         with open(out_path, "x", newline="", encoding="utf-8") as fh:
-            w = csv.writer(fh)
-            if raw_mode:
-                w.writerow(list(RAW_COLUMNS))
-                for r in rows:
-                    w.writerow(r["values"])
+            if output_format == "json":
+                import json
+                json.dump([dict(zip(names, row)) for row in values], fh,
+                          ensure_ascii=False, default=str)
+                fh.write("\n")
             else:
-                w.writerow([c.name for c in columns]
-                           + ["_page", "_page_offset", "_state"])
-                for r in rows:
-                    w.writerow([("" if v is None else v) for v in r["values"]]
-                               + [r["page"], r["page_offset"], r["state"]])
+                import csv
+                writer = csv.writer(fh)
+                writer.writerow(names)
+                writer.writerows(values)
     return {"pages_seen": pages_seen, "pages_hit": pages_hit,
             "rows": len(rows), "out": out_path, "raw": raw_mode,
-            "slot_conflicts": slot_conflicts, "source_errors": source_errors}
+            "slot_conflicts": slot_conflicts, "invalid_slots": invalid_slots,
+            "undecodable_rows": undecodable_rows, "source_errors": source_errors}
