@@ -1925,6 +1925,18 @@ def _myscan_output(path):
     return open(path, "x", newline="", encoding="utf-8")
 
 
+def _myscan_pages(kw):
+    if not kw.get("PAGES"):
+        return None
+    try:
+        pages = [int(item) for item in _split_list(kw["PAGES"])]
+        if not pages or any(not 0 <= page < 2**32 for page in pages):
+            raise ValueError
+    except ValueError:
+        raise C.ArgError("Error: PAGES must contain nonnegative 32-bit page numbers") from None
+    return list(dict.fromkeys(pages))
+
+
 def _myscan_raw(args, kw, index_id=None) -> int:
     """No SDI, no COLS: emit raw InnoDB record bytes as evidence.
 
@@ -1934,7 +1946,10 @@ def _myscan_raw(args, kw, index_id=None) -> int:
     """
     import csv
     import re
-    from mysqlrec.innodb import InnoDBError, InnodbScanner
+    from mysqlrec.innodb import F_FIRST_USER, F_TRAILER, InnoDBError, InnodbScanner
+    from mysqlrec.rowfmt import PH_HEAP_TOP, PH_N_DIR_SLOTS, PH_N_RECS
+
+    pages = _myscan_pages(kw)
     try:
         scanner = InnodbScanner(
             args.file, page_size=int(kw.get("PAGESIZE", "16384")))
@@ -1942,8 +1957,6 @@ def _myscan_raw(args, kw, index_id=None) -> int:
         print("Error: %s" % e)
         return C.EXIT_IO
     try:
-        pages = ([int(x) for x in _split_list(kw["PAGES"])]
-                 if kw.get("PAGES") else None)
         include_deleted = (str(kw.get("ALL", "0")).lower()
                            in ("1", "yes", "true"))
         limit = int(kw.get("LIMIT", "0") or 0)
@@ -1969,7 +1982,19 @@ def _myscan_raw(args, kw, index_id=None) -> int:
                 pg = scanner.view_scan_page(pn, skip_corrupt=False, index_id=index_id)
                 if pg is None:
                     continue
-                recs = scanner.records(pn)
+                recs = scanner._records_on_page(pg)
+                slots, = struct.unpack_from(">H", pg, PH_N_DIR_SLOTS)
+                heap_top, = struct.unpack_from(">H", pg, PH_HEAP_TOP)
+                directory_start = len(pg) - F_TRAILER - 2 * slots
+                if not F_FIRST_USER <= directory_start <= len(pg)-F_TRAILER:
+                    raise InnoDBError("invalid page directory boundary")
+                page_end = heap_top if F_FIRST_USER <= heap_top <= directory_start else directory_start
+                recs = [rec for rec in recs if rec["origin"] < page_end]
+                declared, = struct.unpack_from(">H", pg, PH_N_RECS)
+                if len(recs) != declared:
+                    rejected = True
+                    print("Incomplete InnoDB page %d: record chain yielded %d of %d declared records"
+                          % (pn, len(recs), declared), file=sys.stderr)
             except InnoDBError as exc:
                 rejected = True
                 print("Rejected InnoDB page %d: %s" % (pn, exc), file=sys.stderr)
@@ -1978,10 +2003,6 @@ def _myscan_raw(args, kw, index_id=None) -> int:
             # bounded by adjacent physical origins.
             origins = sorted({rec["origin"] for rec in recs})
             neighbors = dict(zip(origins, origins[1:]))
-            heap_top, = struct.unpack_from(">H", pg, 40)
-            page_end = len(pg) - 8
-            if origins and origins[-1] < heap_top <= page_end:
-                page_end = heap_top
             for rec in recs:
                 if rec["deleted"] and not include_deleted:
                     continue
@@ -2015,7 +2036,7 @@ def _myscan_raw(args, kw, index_id=None) -> int:
         print("written: %s" % out)
     from core.audit import record as _ar
     _ar(action="myscan-raw", source="cli", user=_cli_user(),
-        target=args.file, ok=True, detail={"records": n, "out": out or ""})
+        target=args.file, ok=not rejected, detail={"records": n, "out": out or ""})
     return C.EXIT_IO if rejected else C.EXIT_OK
 
 
@@ -2067,12 +2088,12 @@ def cmd_myscan(args) -> int:
     except Exception as e:
         print("Error: %s" % e)
         return C.EXIT_IO
-    pages = None
-    if kw.get("PAGES"):
-        pages = [int(x) for x in _split_list(kw["PAGES"])]
+    pages = _myscan_pages(kw)
     include_deleted = str(kw.get("ALL", "0")).lower() in ("1", "yes", "true")
     uniq = str(kw.get("UNIQ", "0")).lower() in ("1", "yes", "true")
     limit = int(kw.get("LIMIT", "0") or 0)
+    if limit < 0:
+        raise C.ArgError("Error: LIMIT must be nonnegative")
     user_names = [c.name for c in cols]
     if len(set(user_names)) != len(user_names) or set(user_names) & {
             "_page", "_deleted", "_null_columns"}:
@@ -2119,13 +2140,13 @@ def cmd_myscan(args) -> int:
                 if key in seen:
                     continue
                 seen.add(key)
-            if limit and n_recs >= limit:
-                break
             values = [r.get(n) for n in names]
             nulls = [i for i, value in enumerate(values[:len(user_names)], 1) if value is None]
             writer.writerow([("0x" + value.hex()) if isinstance(value, (bytes, bytearray, memoryview))
                              else value for value in values] + [json.dumps(nulls)])
             n_recs += 1
+            if limit and n_recs >= limit:
+                break
     finally:
         if fh is not None:
             fh.close()
