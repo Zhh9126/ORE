@@ -244,6 +244,72 @@ class AstoreCLI(unittest.TestCase):
                         self.assertNotEqual(run(args)[0], 0)
                         self.assertEqual(target.read_bytes(), original)
 
+    def test_recover_more_damaged_capture_layouts_cli(self):
+        import hashlib
+
+        original = bytes(page((4096, 1, row(struct.pack("<i", 42))),
+                              (5000, 1, row(struct.pack("<i", 73)))))
+        digest = hashlib.sha256(original).hexdigest()
+        block = len(original)
+        for case in ("missing_primary", "byte_ranges", "sector_rotation",
+                     "fragment_metadata", "image_profile"):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                src, donor, manifest = [root/name for name in ("main", "donor", "hashes.json")]
+                extra = ["--mirror", str(donor)]
+                if case == "missing_primary":
+                    inputs = {donor: bytes(block)+original}
+                    method = "mirror"
+                elif case == "byte_ranges":
+                    first, second = bytearray(original), bytearray(original)
+                    for offset in (4120, 4150):
+                        first[offset] ^= 1
+                    for offset in (4135, 4165):
+                        second[offset] ^= 1
+                    inputs = {src: bytes(block)+first, donor: bytes(block)+second}
+                    method = "capture_byte_ranges"
+                elif case == "sector_rotation":
+                    inputs = {src: bytes(block*2), donor: bytes(block)+original[512:]+original[:512]}
+                    method = "capture_rotation"
+                elif case == "fragment_metadata":
+                    damaged = bytearray(original)
+                    damaged[16:20] = bytes(4)
+                    split = 4500
+                    inputs = {src: bytes(block)+damaged[:split], donor: damaged[split:]}
+                    extra = ["--slice", str(block+split), str(donor)]
+                    method = "capture_fragments_repaired"
+                else:
+                    damaged = bytearray(original)
+                    damaged[16:20] = bytes(4)
+                    inputs = {src: bytes(block*2), donor: bytes(block*3)+damaged}
+                    extra = ["--page-image", str(donor)]
+                    method = "displaced_capture_profile"
+                for path, data in inputs.items():
+                    path.write_bytes(data)
+                cmd = ["ogrecover", str(src), "--cols", "id:int4", "--page", "1",
+                       "--page-hashes", str(manifest), *extra]
+                for valid in (True, False):
+                    manifest.write_text(json.dumps({"1": digest if valid else "0"*64}))
+                    stdout, stderr = io.StringIO(), io.StringIO()
+                    with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                        code = CliRunner(cmd).run()
+                    self.assertEqual(code, int(not valid), (stdout.getvalue(), stderr.getvalue()))
+                    if not valid:
+                        self.assertEqual(stdout.getvalue(), "")
+                        continue
+                    rows = list(map(json.loads, stdout.getvalue().splitlines()))
+                    self.assertEqual([r["values"] for r in rows], [[42], [73]])
+                    self.assertTrue(all(r["page_sha256"] == digest for r in rows))
+                    detail = rows[0]["page_repair"]
+                    self.assertEqual(detail["method"], method)
+                    if case == "missing_primary":
+                        self.assertTrue(detail["primary_unavailable"])
+                    elif case == "fragment_metadata":
+                        self.assertEqual(detail["structural_repair"]["method"], "page_profile")
+                    elif case == "image_profile":
+                        self.assertEqual(detail["source_offset"], block*3)
+                self.assertEqual({path: path.read_bytes() for path in inputs}, inputs)
+
     def test_verified_slot_and_tuple_repairs_cli(self):
         import hashlib
 
