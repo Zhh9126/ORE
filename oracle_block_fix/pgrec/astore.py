@@ -33,7 +33,11 @@ def page_manifest(path):
 def _page_repairs(raw):
     """Propose page-local corrections for the supported Astore profile."""
     if HEADER <= len(raw) < BLOCKSZ:
-        yield "zero_tail", raw.ljust(BLOCKSZ, b"\x00"), {"missing_bytes": BLOCKSZ-len(raw)}
+        padded = raw.ljust(BLOCKSZ, b"\x00")
+        detail = {"missing_bytes": BLOCKSZ-len(raw)}
+        yield "zero_tail", padded, detail
+        if padded[16:20] != PAGE_PROFILE:
+            yield "zero_tail_profile", padded[:16]+PAGE_PROFILE+padded[20:], detail
         return
     if len(raw) != BLOCKSZ:
         return
@@ -358,12 +362,7 @@ def _index_image(stream, wanted, found, profile_budget):
         carry = window[-(BLOCKSZ-1):]
 
 
-def _capture_corrections(parts):
-    distinct = {}
-    for name, start, data in parts:
-        if not start and len(data) == BLOCKSZ:
-            distinct.setdefault(data, name)
-    full = [(name, data) for data, name in distinct.items()]
+def _capture_corrections(full):
     if len(full) >= 3:
         merged = bytearray()
         for column in zip(*(data for _, data in full)):
@@ -408,7 +407,40 @@ def _capture_corrections(parts):
                                                   sources=[second_name, first_name], cut=cut)
 
 
-def _recover_capture(primary, sources, images, offset, expected, budgets, expected_columns, capture_budget):
+def _capture_layout_corrections(full):
+    """Try acquisition layout hypotheses for validation by the page digest."""
+    if len(full) == 3:
+        a, b, c = (int.from_bytes(data, "little") for _, data in full)
+        candidate = ((a & b) | (a & c) | (b & c)).to_bytes(BLOCKSZ, "little")
+        yield candidate, dict(method="capture_bit_majority", sources=[name for name, _ in full])
+    for name, data in full:
+        swapped = bytearray(BLOCKSZ)
+        swapped[::2], swapped[1::2] = data[1::2], data[::2]
+        yield swapped, dict(method="capture_word_swap", source=name)
+    if len(full) == 2:
+        (first_name, first), (second_name, second) = full
+        # A small mismatching window permits testing exact byte seams
+        # without spending the search budget on a whole page.
+        changed = [pos for pos, (a, b) in enumerate(zip(first, second)) if a != b]
+        if 1 < len(changed) <= 128 and changed[-1]-changed[0] < 128:
+            for pos in changed[:-1]:
+                cut = pos+1
+                yield first[:cut]+second[cut:], dict(method="capture_torn_seam",
+                      sources=[first_name, second_name], cut=cut)
+                yield second[:cut]+first[cut:], dict(method="capture_torn_seam",
+                      sources=[second_name, first_name], cut=cut)
+    for name, data in full:
+        sectors = [data[i:i+512] for i in range(0, BLOCKSZ, 512)]
+        for left, right in combinations(range(len(sectors)), 2):
+            if sectors[left] != sectors[right]:
+                candidate = sectors[:]
+                candidate[left], candidate[right] = candidate[right], candidate[left]
+                yield b"".join(candidate), dict(method="capture_sector_swap",
+                                               source=name, sectors=[left, right])
+
+
+def _recover_capture(primary, sources, images, offset, expected, budgets, expected_columns,
+                     capture_budget, layout_budget):
     parts = []
     inputs = ([(primary, 0, "original")] if primary else []) + sources
     for src, base, kind in inputs:
@@ -459,10 +491,17 @@ def _recover_capture(primary, sources, images, offset, expected, budgets, expect
         page, detail = _assemble_capture(parts, expected, budgets, expected_columns, extra_edges)
         if page is not None:
             return page, detail
-    for candidate, detail in islice(_capture_corrections(parts), min(512, capture_budget[0])):
-        capture_budget[0] -= 1
-        if hashlib.sha256(candidate).hexdigest() == expected:
-            return candidate, detail
+    distinct = {}
+    for name, start, data in parts:
+        if not start and len(data) == BLOCKSZ:
+            distinct.setdefault(data, name)
+    full = [(name, data) for data, name in distinct.items()]
+    for corrections, budget in ((_capture_corrections, capture_budget),
+                                (_capture_layout_corrections, layout_budget)):
+        for candidate, detail in islice(corrections(full), min(512, budget[0])):
+            budget[0] -= 1
+            if hashlib.sha256(candidate).hexdigest() == expected:
+                return candidate, detail
     return None, None
 
 
@@ -643,7 +682,7 @@ def scan(path, columns=None, dead=False, page=None, slot=None, *,
                 primary_error = str(exc)
             if hashes is not None:
                 budgets = ([8192], [4096])
-                capture_budget, profile_budget = [8192], [8192]
+                capture_budget, profile_budget, layout_budget = [8192], [8192], [8192]
                 count = len(decoder.cols) if decoder and len(decoder.cols) <= 2047 else None
                 numbers = sorted(hashes) if page is None else [page]
                 sources = []
@@ -669,7 +708,8 @@ def scan(path, columns=None, dead=False, page=None, slot=None, *,
                         yield dict(loc, error="missing trusted page digest")
                         continue
                     buf, repair = _recover_capture(
-                        src, sources, found, number*BLOCKSZ, hashes[number], budgets, count, capture_budget)
+                        src, sources, found, number*BLOCKSZ, hashes[number], budgets, count,
+                        capture_budget, layout_budget)
                     if buf is None:
                         if primary_error is not None:
                             loc["primary_error"] = primary_error
