@@ -23,6 +23,7 @@ mysqlrec.innodb).
 from __future__ import annotations
 
 import datetime
+import re
 import struct
 import zlib
 from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
@@ -31,6 +32,22 @@ from core.constants import LOG
 from mysqlrec.decoders import decode_text, decode_text_strict
 
 MAGIC = b"\xfebin"
+
+_COMPLETION = re.compile(r"(COMMIT|ROLLBACK)(?: WORK)?(?: AND (NO )?CHAIN)?(?: (NO )?RELEASE)?")
+
+
+def transaction_completion(statement):
+    """Return a transaction verb and whether a new transaction starts."""
+    if not statement.isascii():
+        return None
+    text = " ".join(statement.strip().removesuffix(";").split()).upper()
+    marker = _COMPLETION.fullmatch(text)
+    if marker is None:
+        return None
+    chained = " AND CHAIN" in text
+    if chained and text.endswith(" RELEASE") and not text.endswith(" NO RELEASE"):
+        return None
+    return marker.group(1), chained
 
 # ---------------------------------------------------------------------------
 # event type codes
@@ -736,6 +753,8 @@ class BinlogReader:
         elif code in ROW_EVENT_KIND:
             self._decode_rows(ev, body)
         elif code == XID_EVENT:
+            if len(body) != 8:
+                raise BinlogError("invalid XID event size")
             ev.xid = struct.unpack_from("<Q", body, 0)[0]
         elif code in (GTID_LOG_EVENT, ANONYMOUS_GTID_LOG_EVENT):
             # GTID event: commit flag, SID (16 bytes), GNO (8 bytes).
@@ -767,8 +786,7 @@ class BinlogReader:
         ev.statement = statement
         ev.query_type = "ddl" if _looks_like_ddl(ev.statement) else "dml"
         boundary = " ".join(statement.rstrip().rstrip(";").upper().split())
-        if boundary in ("BEGIN", "BEGIN WORK", "START TRANSACTION",
-                        "COMMIT", "COMMIT WORK", "ROLLBACK", "ROLLBACK WORK"):
+        if boundary in ("BEGIN", "BEGIN WORK", "START TRANSACTION") or transaction_completion(statement):
             self._table_maps.clear()
 
     def _decode_table_map(self, ev: BinlogEvent, body: bytes) -> None:
