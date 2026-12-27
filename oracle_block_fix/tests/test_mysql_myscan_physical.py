@@ -62,13 +62,13 @@ def blob_page(number, data, nxt=0xffffffff, *, space=SPACE):
 
 
 class PhysicalMyscanTests(unittest.TestCase):
-    def scan(self, image, layout, code=0):
+    def scan(self, image, layout, code=0, options=()):
         with tempfile.TemporaryDirectory() as tmp:
             src = Path(tmp)/"copy.ibd"
             src.write_bytes(image)
             output, errors = io.StringIO(), io.StringIO()
             with contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors):
-                result = CliRunner(["myscan", str(src), "PAGESIZE=4096", "COLS="+layout]).run()
+                result = CliRunner(["myscan", str(src), "PAGESIZE=4096", "COLS="+layout, *options]).run()
             self.assertEqual(src.read_bytes(), image)
             self.assertEqual(result, code, (output.getvalue(), errors.getvalue()))
             return list(csv.DictReader(io.StringIO(output.getvalue()))), errors.getvalue()
@@ -117,3 +117,56 @@ class PhysicalMyscanTests(unittest.TestCase):
         self.assertEqual([(r["id"], r["value"]) for r in rows], [("2", "valid")])
         self.assertIn("page 0 offset 160", err)
         self.assertIn("page 0 offset 270", err)
+
+
+    def test_transparent_compression_cli(self):
+        import zlib
+
+        def logical(key, index=12, level=0):
+            raw = bytearray(index_page([compact(160, key, b"ok", lengths=b"\x02")]))
+            struct.pack_into(">HQ", raw, 64, level, index)
+            write_checksum(raw)
+            return bytes(raw)
+
+        def count_bytes(size):
+            return b"\xff"*(size//255) + bytes([size % 255])
+
+        def compressed(raw, alg, *, corrupt=False, wrong_checksum=False):
+            body = raw[38:]
+            if alg == 1:
+                payload = zlib.compress(body)
+            else:
+                prefix, trailer = body[:650], body[-8:]
+                match = len(body)-len(prefix)-len(trailer)
+                payload = (b"\xff"+count_bytes(len(prefix)-15)+prefix+b"\x01\x00"
+                           +count_bytes(match-19)+b"\x80"+trailer)
+            if corrupt:
+                payload = payload[:-2]
+            header = bytearray(raw[:38])
+            struct.pack_into(">HBBHHH", header, 24, 14, 1, alg, 0x45bf, len(body), len(payload))
+            if wrong_checksum:
+                header[0] ^= 1
+            return (header+payload).ljust(PAGE, b"\x00")
+
+        fields = "id:int!,value:varchar(16)!"
+        fixed = logical(2)
+        for mode in ("zlib", "lz4", "truncated", "checksum", "index_filter"):
+            with self.subTest(mode=mode):
+                first = compressed(logical(1), 2 if mode == "lz4" else 1,
+                                   corrupt=mode == "truncated", wrong_checksum=mode == "checksum")
+                image = first
+                options = ()
+                expected = 0
+                if mode in ("truncated", "checksum"):
+                    expected = 1
+                    image += fixed
+                elif mode == "index_filter":
+                    image = logical(1) + logical(2, index=13) + compressed(logical(3, level=1), 1)
+                    options = ("INDEX_ID=12",)
+                rows, errors = self.scan(image, fields, code=expected, options=options)
+                wanted = ["2"] if expected else ["1"]
+                self.assertEqual([r["id"] for r in rows], wanted)
+                if mode == "truncated":
+                    self.assertIn("incomplete or excessive zlib page", errors)
+                elif mode == "checksum":
+                    self.assertIn("checksum mismatch", errors)

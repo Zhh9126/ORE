@@ -550,12 +550,12 @@ class InnodbScanner:
         return self.data[off:off + self.page_size]
 
     def index_pages(self) -> List[int]:
-        """Page numbers whose FIL type is FIL_PAGE_INDEX."""
+        """Page numbers with ordinary or transparent-compressed index data."""
+        from mysqlrec.pagereader import logical_page_type
+
         out = []
         for n in range(self.num_pages):
-            pg = self.page(n)
-            if len(pg) >= F_PAGE_TYPE + 2 and \
-                    struct.unpack_from(">H", pg, F_PAGE_TYPE)[0] == FIL_PAGE_INDEX:
+            if logical_page_type(self.page(n)) == FIL_PAGE_INDEX:
                 out.append(n)
         return out
 
@@ -960,7 +960,7 @@ class InnodbScanner:
                   external_columns: Optional[Sequence[str]] = None,
                   max_lob_pages: int = 4096,
                   max_lob_bytes: int = 256 * 1024 * 1024,
-                  on_rejected=None) -> Any:
+                  on_rejected=None, index_id=None) -> Any:
         """Streaming variant of :meth:`scan`:
 yields parsed rows lazily so callers can write them out incrementally instead of holding every row of a multi-GB salvage in memory at once (AIDBM-BUG12: list-based scan peaked >1.6 GB anon RSS and was OOM-killed on 2 GB hosts)."""
         emitted = 0
@@ -981,13 +981,16 @@ yields parsed rows lazily so callers can write them out incrementally instead of
                 seen = set()
             cand = [p for p in cand if p in chained] + dangling
         for pn in cand:
-            if skip_corrupt and not page_report(self.page(pn),
-                                                self.page_size)["ok"]:
-                LOG.warning("innodb: page %d failed checksum, skipped", pn)
+            try:
+                pg = self.view_scan_page(pn, skip_corrupt, index_id)
+            except InnoDBError as exc:
+                if on_rejected is not None:
+                    on_rejected(pn, None, str(exc))
+                else:
+                    LOG.warning("innodb: page %d skipped: %s", pn, exc)
                 continue
-            if self.page_info(pn)["level"] != 0:
+            if pg is None:
                 continue
-            pg = self.view_page(pn)
             records = self._records_on_page(pg)
             origins = sorted(r["origin"] for r in records)
             heap_top = struct.unpack_from(">H", pg, 40)[0]
@@ -1023,7 +1026,8 @@ yields parsed rows lazily so callers can write them out incrementally instead of
                         max_lob_pages=max_lob_pages,
                         max_lob_bytes=max_lob_bytes)
                 if seen is not None:
-                    key = _row_key(parsed, cols, rec["deleted"])
+                    key = (pg[F_SPACE_ID:F_SPACE_ID+4], pg[F_PAGE_INDEX_ID:F_PAGE_INDEX_ID+8],
+                           _row_key(parsed, cols, rec["deleted"]))
                     if key in seen:
                         continue
                     seen.add(key)
@@ -1035,6 +1039,26 @@ yields parsed rows lazily so callers can write them out incrementally instead of
                     return
 
     # ------------------------------------------------------------- records
+    def view_scan_page(self, number, skip_corrupt=True, index_id=None):
+        """Return a usable logical leaf page for the ordinary file scanner."""
+        from mysqlrec.pagereader import FIL_PAGE_COMPRESSED
+
+        raw = self.page(number)
+        compressed = len(raw) >= 26 and struct.unpack_from(">H", raw, F_PAGE_TYPE)[0] == FIL_PAGE_COMPRESSED
+        pg = self.view_page(number) if compressed else raw
+        if len(pg) != self.page_size:
+            raise InnoDBError("short index page")
+        if (struct.unpack_from(">H", pg, F_PAGE_TYPE)[0] != FIL_PAGE_INDEX
+                or struct.unpack_from(">H", pg, F_PAGE_LEVEL)[0]
+                or (index_id is not None and struct.unpack_from(">Q", pg, F_PAGE_INDEX_ID)[0] != index_id)):
+            return None
+        if (skip_corrupt or compressed) and not page_report(pg, self.page_size)["ok"]:
+            if compressed:
+                raise InnoDBError("decompressed page checksum mismatch")
+            LOG.warning("innodb: page %d failed checksum, skipped", number)
+            return None
+        return pg
+
     def records(self, page_no: int) -> List[Dict[str, Any]]:
         """Raw records of one page (origin + heap_no + deleted flag).
 
