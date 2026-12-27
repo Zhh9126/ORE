@@ -687,7 +687,7 @@ class CliRunner:
                         'gzip and zlib decode one mapped extent.')
         dr.add_argument("--mirror", action="append", help="same-snapshot DBF copy, up to two with --page-hashes. A verified mirror can replace a missing primary.")
         dr.add_argument("--raw-rows", action="store_true", help="include full physical row hex")
-        dr.add_argument("--strict", action="store_true", help="nonzero exit on incomplete salvage")
+        dr.add_argument("--strict", action="store_true", help="nonzero exit on incomplete recovery evidence or export")
         dr.add_argument("--page-size", type=int, choices=(4096, 8192, 16384, 32768),
                         help="known physical page size for --salvage")
         dr.add_argument("--cols", default="",
