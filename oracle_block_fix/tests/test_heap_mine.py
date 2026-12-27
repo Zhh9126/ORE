@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from core.heap_mine import mine
+from core.heap_mine import _Sources, _assemble, _fragment_overlay, _select_block, mine
 
 
 def page(order="<"):
@@ -116,6 +116,49 @@ class MineTests(unittest.TestCase):
             self.assertEqual(err["error"], "short block")
             self.assertEqual(len(ok["rows"]), 2)
             self.assertEqual(p.read_bytes(), page())
+
+
+class FragmentEvidenceIntegrityTests(unittest.TestCase):
+    def test_trusted_block_digest_rejects_non_hex_and_wrong_length(self):
+        import io
+        readers = _Sources([io.BytesIO(bytes(8192))], 8192)
+        for digest in ("g" * 64, "0" * 63, "0" * 65, None):
+            with self.subTest(digest=digest), self.assertRaisesRegex(
+                    ValueError, "trusted block digest"):
+                _select_block(readers, 0, 8192, {"0": digest}, [])
+
+    def test_trusted_block_digest_accepts_uppercase_hex(self):
+        import hashlib
+        import io
+        raw = bytes(8192)
+        readers = _Sources([io.BytesIO(raw)], 8192)
+        selected, source = _select_block(
+            readers, 0, 8192, {"0": hashlib.sha256(raw).hexdigest().upper()}, [])
+        self.assertEqual(selected, raw)
+        self.assertEqual(source, 0)
+
+    def test_fragment_assembly_reports_every_uncovered_interval(self):
+        attempts = []
+        _assemble([(0, 0, b"ab"), (1, 6, b"gh")], 16, "0" * 64, attempts)
+        self.assertEqual(attempts[-1], {
+            "reason": "uncovered_ranges",
+            "ranges": [[2, 6], [8, 16]],
+        })
+
+    def test_fragment_overlay_accepts_identical_overlap_and_preserves_union(self):
+        merged = _fragment_overlay([
+            ("a", 0, b"abcdef"),
+            ("b", 3, b"defghi"),
+            ("c", 2, b"cdef"),
+        ])
+        self.assertEqual(merged, [(0, b"abcdefghi")])
+
+    def test_fragment_overlay_rejects_conflicting_overlap(self):
+        self.assertIsNone(_fragment_overlay([
+            ("a", 0, b"abcdef"),
+            ("b", 3, b"Xghi"),
+        ]))
+
 
 class ChainTests(unittest.TestCase):
     block_size = 8192

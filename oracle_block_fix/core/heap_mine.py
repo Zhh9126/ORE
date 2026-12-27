@@ -568,7 +568,9 @@ def _assemble(parts, size, expected, attempts, order="little"):
             attempts.append(detail)
             return data, method
     if gaps:
-        attempts.append(dict(reason="uncovered_range", start=gaps[0][0], end=gaps[0][1]))
+        # Report every hole in the logical block. A single first-gap marker
+        # hid later missing ranges and made fragment repair triage incomplete.
+        attempts.append(dict(reason="uncovered_ranges", ranges=gaps))
 
 
 def _repair_tail_metadata(raw, size, order, method):
@@ -702,7 +704,9 @@ def _torn_copies(copies, size, expected, readers, attempts):
 
 def _select_block(readers, number, size, hashes, attempts):
     expected = hashes.get(str(number)) if hashes is not None else None
-    if hashes is not None and (not isinstance(expected, str) or len(expected) != 64):
+    if hashes is not None and (
+            not isinstance(expected, str) or len(expected) != 64
+            or any(ch not in "0123456789abcdefABCDEF" for ch in expected)):
         raise ValueError("missing or invalid trusted block digest")
     expected = expected and expected.lower()
     base = number * size
