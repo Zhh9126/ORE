@@ -5,6 +5,7 @@ import re
 import struct
 import os
 import tempfile
+from collections import Counter
 from contextlib import ExitStack
 from itertools import combinations, islice, product
 
@@ -14,6 +15,7 @@ from pgrec.recover import RowDecoder
 from pgrec.types import DecodeError
 
 HEADER = 40
+PAGE_PROFILE = struct.pack("<HH", BLOCKSZ, 0x2005)
 
 
 def page_manifest(path):
@@ -223,20 +225,33 @@ def _assemble_capture(parts, expected, budgets, expected_columns):
         edges.update((start, start+len(data)))
     edges = sorted(edges)
     choices = []
+    gaps = []
     for lo, hi in zip(edges, edges[1:]):
         candidates = {}
         for name, start, data in parts:
             if start <= lo and hi <= start+len(data):
                 candidates.setdefault(data[lo-start:hi-start], name)
         if not candidates:
-            return None, None
+            gaps.append([lo, hi])
+            candidates[bytes(hi-lo)] = None
         choices.append(tuple(candidates.items()))
+    mixed = any(len(span) > 1 for span in choices)
     for selection in islice(product(*choices), 256):
         candidate = b"".join(data for data, _ in selection)
-        if hashlib.sha256(candidate).hexdigest() == expected:
-            sources = list(dict.fromkeys(name for _, name in selection))
-            return candidate, dict(method="capture_fragments", sources=sources)
-    if all(len(span) == 1 for span in choices):
+        method = "capture_zero_gaps" if gaps else "capture_fragments"
+        if hashlib.sha256(candidate).hexdigest() != expected:
+            if gaps or not mixed or candidate[16:20] == PAGE_PROFILE:
+                continue
+            candidate = candidate[:16] + PAGE_PROFILE + candidate[20:]
+            if hashlib.sha256(candidate).hexdigest() != expected:
+                continue
+            method = "capture_fragments_profile"
+        sources = list(dict.fromkeys(name for _, name in selection if name is not None))
+        detail = dict(method=method, sources=sources)
+        if gaps:
+            detail["zero_gaps"] = gaps
+        return candidate, detail
+    if not gaps and not mixed:
         selection = [span[0] for span in choices]
         merged = b"".join(data for data, _ in selection)
         page, repair = _verify_page(merged, expected, budgets, expected_columns)
@@ -250,7 +265,19 @@ def _assemble_capture(parts, expected, budgets, expected_columns):
 def _index_image(stream, wanted, found, profile_budget):
     """Index matching Astore pages even when page offsets are unaligned."""
     carry = b""
-    marker = struct.pack("<HH", BLOCKSZ, 0x2005)
+    marker = PAGE_PROFILE
+
+    def try_profile(start):
+        lower, upper = struct.unpack_from("<HH", window, start+12)
+        if not HEADER < lower <= upper <= BLOCKSZ or lower % 4 or window[start+16:start+20] == marker:
+            return
+        raw = window[start:start+BLOCKSZ]
+        candidate = raw[:16] + marker + raw[20:]
+        profile_budget[0] -= 1
+        digest = hashlib.sha256(candidate).hexdigest()
+        if digest in wanted and digest not in found:
+            found[digest] = (stream, origin+start, True)
+
     while len(found) < len(wanted) and (data := stream.read(65536)):
         window = carry+data
         origin = stream.tell()-len(window)
@@ -269,15 +296,16 @@ def _index_image(stream, wanted, found, profile_budget):
         for start in range((-origin) % BLOCKSZ, len(window)-BLOCKSZ+1, BLOCKSZ):
             if not profile_budget[0] or len(found) == len(wanted):
                 break
-            lower, upper, special, version = struct.unpack_from("<4H", window, start+12)
-            if (special, version) == (BLOCKSZ, 0x2005) or not HEADER < lower <= upper <= BLOCKSZ or lower % 4:
-                continue
-            raw = window[start:start+BLOCKSZ]
-            candidate = raw[:16] + marker + raw[20:]
-            profile_budget[0] -= 1
-            digest = hashlib.sha256(candidate).hexdigest()
-            if digest in wanted and digest not in found:
-                found[digest] = (stream, origin+start, True)
+            try_profile(start)
+        # A surviving half of the profile also locates unaligned pages.
+        for field, signature in ((18, marker[2:]), (16, marker[:2])):
+            pos = window.find(signature, field)
+            while (field <= pos <= len(window)-BLOCKSZ+field and profile_budget[0]
+                   and len(found) < len(wanted)):
+                start = pos-field
+                if (origin+start) % BLOCKSZ:
+                    try_profile(start)
+                pos = window.find(signature, pos+1)
         carry = window[-(BLOCKSZ-1):]
 
 
@@ -287,6 +315,15 @@ def _capture_corrections(parts):
         if not start and len(data) == BLOCKSZ:
             distinct.setdefault(data, name)
     full = [(name, data) for data, name in distinct.items()]
+    if len(full) >= 3:
+        merged = bytearray()
+        for column in zip(*(data for _, data in full)):
+            value, votes = Counter(column).most_common(1)[0]
+            if votes * 2 <= len(full):
+                break
+            merged.append(value)
+        else:
+            yield bytes(merged), dict(method="capture_majority", sources=[name for name, _ in full])
     for name, data in full:
         for cut in range(512, BLOCKSZ, 512):
             yield data[cut:] + data[:cut], dict(method="capture_rotation", source=name, cut=cut)
@@ -310,6 +347,12 @@ def _capture_corrections(parts):
                     candidate[start:end] = second[start:end]
                 yield bytes(candidate), dict(method="capture_byte_ranges",
                                              sources=[first_name, second_name], from_second=selected)
+    for (first_name, first), (second_name, second) in combinations(full, 2):
+        for cut in range(128, BLOCKSZ, 128):
+            yield first[:cut] + second[cut:], dict(method="capture_splice",
+                                                  sources=[first_name, second_name], cut=cut)
+            yield second[:cut] + first[cut:], dict(method="capture_splice",
+                                                  sources=[second_name, first_name], cut=cut)
 
 
 def _recover_capture(primary, sources, images, offset, expected, budgets, expected_columns, capture_budget):
@@ -342,7 +385,7 @@ def _recover_capture(primary, sources, images, offset, expected, budgets, expect
         if len(data) == BLOCKSZ:
             method = "displaced_capture"
             if profile:
-                data = data[:16] + struct.pack("<HH", BLOCKSZ, 0x2005) + data[20:]
+                data = data[:16] + PAGE_PROFILE + data[20:]
                 method = "displaced_capture_profile"
             if hashlib.sha256(data).hexdigest() == expected:
                 return data, dict(method=method, source=src.name, source_offset=pos)
