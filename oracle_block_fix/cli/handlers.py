@@ -1914,7 +1914,7 @@ def _myscan_output(path):
     return open(path, "x", newline="", encoding="utf-8")
 
 
-def _myscan_raw(args, kw) -> int:
+def _myscan_raw(args, kw, index_id=None) -> int:
     """No SDI, no COLS: emit raw InnoDB record bytes as evidence.
 
     Record boundaries come from the on-page heap chain (adjacent origins);
@@ -1923,7 +1923,7 @@ def _myscan_raw(args, kw) -> int:
     """
     import csv
     import re
-    from mysqlrec.innodb import InnodbScanner
+    from mysqlrec.innodb import InnoDBError, InnodbScanner
     try:
         scanner = InnodbScanner(
             args.file, page_size=int(kw.get("PAGESIZE", "16384")))
@@ -1948,17 +1948,20 @@ def _myscan_raw(args, kw) -> int:
         return C.EXIT_IO
     aout = fh if fh is not None else sys.stdout
     n = 0
+    rejected = False
     try:
         w = csv.writer(aout)
         if str(kw.get("CSV", "1")).lower() not in ("0", "no", "off"):
             w.writerow(list(_MYSQL_RAW_COLUMNS))
         for pn in (pages if pages is not None else scanner.index_pages()):
             try:
-                if scanner.page_info(pn)["level"] != 0:
+                pg = scanner.view_scan_page(pn, skip_corrupt=False, index_id=index_id)
+                if pg is None:
                     continue
-                pg = scanner.view_page(pn)
                 recs = scanner.records(pn)
-            except Exception:
+            except InnoDBError as exc:
+                rejected = True
+                print("Rejected InnoDB page %d: %s" % (pn, exc), file=sys.stderr)
                 continue
             # The linked list is in key order, while record extents are
             # bounded by adjacent physical origins.
@@ -2002,7 +2005,7 @@ def _myscan_raw(args, kw) -> int:
     from core.audit import record as _ar
     _ar(action="myscan-raw", source="cli", user=_cli_user(),
         target=args.file, ok=True, detail={"records": n, "out": out or ""})
-    return C.EXIT_OK
+    return C.EXIT_IO if rejected else C.EXIT_OK
 
 
 def cmd_myscan(args) -> int:
@@ -2013,7 +2016,10 @@ def cmd_myscan(args) -> int:
 
     kw = parse_kwargs(getattr(args, "kwargs", None),
                       ("COLS", "PK", "PAGESIZE", "LIMIT", "OUT", "ALL", "UNIQ",
-                       "PAGES", "CSV", "DICT", "RAW", "HEXBYTES"))
+                       "PAGES", "CSV", "DICT", "RAW", "HEXBYTES", "INDEX_ID"))
+    index_id = _parse_int_arg(kw["INDEX_ID"], "INDEX_ID") if "INDEX_ID" in kw else None
+    if index_id is not None and not 0 < index_id < 2**64:
+        raise C.ArgError("INDEX_ID must be a positive 64-bit index id")
     dict_pk = int(kw.get("PK", "1") or 1)
     cols = None
     if kw.get("DICT", "0").lower() in ("1", "yes", "true") and not kw.get("COLS"):
@@ -2039,7 +2045,7 @@ def cmd_myscan(args) -> int:
             return C.EXIT_ARG
     if not cols:
         if str(kw.get("RAW", "0")).lower() in ("1", "yes", "true"):
-            return _myscan_raw(args, kw)
+            return _myscan_raw(args, kw, index_id)
         print("Error: COLS=<name:type,...> is required, e.g. "
               "COLS=id:int4!,name:varchar(20) (or DICT=1 to use the "
               "embedded dictionary, or RAW=1 when neither is available)")
@@ -2077,8 +2083,11 @@ def cmd_myscan(args) -> int:
     def reject_row(page, offset, reason):
         nonlocal rejected
         rejected += 1
-        print("Rejected InnoDB row at page %d offset %d: %s" % (page, offset, reason),
-              file=sys.stderr)
+        if offset is None:
+            print("Rejected InnoDB page %d: %s" % (page, reason), file=sys.stderr)
+        else:
+            print("Rejected InnoDB row at page %d offset %d: %s" % (page, offset, reason),
+                  file=sys.stderr)
     try:
         fh = _myscan_output(out)
     except OSError as exc:
@@ -2093,7 +2102,7 @@ def cmd_myscan(args) -> int:
         for r in scanner.iter_rows(cols, pk_count=pk_n,
                                    include_deleted=include_deleted,
                                    limit=0, pages=pages,
-                                   skip_corrupt=True, on_rejected=reject_row):
+                                   skip_corrupt=True, on_rejected=reject_row, index_id=index_id):
             if uniq:
                 key = tuple(r.get(c.name) for c in cols[:max(1, pk_n)])
                 if key in seen:
