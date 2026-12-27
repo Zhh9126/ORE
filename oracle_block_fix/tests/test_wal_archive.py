@@ -544,6 +544,78 @@ class ArchiveTests(unittest.TestCase):
                     if mode == "compressed_prefix":
                         self.assertTrue(entry["salvage"]["writes"][0]["incomplete_stream"])
 
+    def test_archive_donor_selection_cli(self):
+        import gzip
+        import json
+        import subprocess
+        import sys
+
+        first, second = self.hashes
+        raw, tail = [(self.secondary/name).read_bytes() for name in self.hashes]
+        block = 8192
+        modes = ("arbitrary_archive_name", "complete_slice", "overlap_priority",
+                 "missing_image", "crowded_image")
+        for mode in modes:
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                spec, out = root/"spec.json", root/"out"
+                manifest = dict(start=0, stop=2*SIZE, timeline=1, system_id=42,
+                                segment_size=SIZE, hashes=dict(self.hashes))
+                args = [sys.executable, "-m", "pgrec.wal_archive", str(spec), str(root),
+                        "--recover-dir", str(out)]
+                (root/second).write_bytes(tail)
+                if mode == "arbitrary_archive_name":
+                    (root/"recovered-001.gz").write_bytes(gzip.compress(raw))
+                    args.append("--segment-salvage")
+                    method = "renamed_archive"
+                elif mode == "complete_slice":
+                    (root/(first+".0.slice.gz")).write_bytes(gzip.compress(raw))
+                    method = "full_fragment"
+                elif mode == "overlap_priority":
+                    (root/first).write_bytes(raw[:block]+b"x"*block)
+                    (root/(first+f".{block}.slice")).write_bytes(raw[block:2*block])
+                    (root/(first+f".{block+1200}.slice")).write_bytes(b"stale"*32)
+                    (root/(first+".2.part")).write_bytes(raw[2*block:])
+                    args.append("--segment-salvage")
+                    method = "preferred_overlay"
+                else:
+                    image = root/"capture.img"
+                    if mode == "missing_image":
+                        image.write_bytes(b"wrap"+raw)
+                        args += ["--wal-image", str(root/"absent.img")]
+                        start = 4
+                    else:
+                        stale = raw[:128]+b"x"*(SIZE-128)
+                        image.write_bytes(stale*33+b"wrap"+raw)
+                        start = 33*SIZE+4
+                    args += ["--wal-image", str(image)]
+                    method = "image"
+                spec.write_text(json.dumps(manifest))
+                checks = {path: hashlib.sha256(path.read_bytes()).hexdigest() for path in root.iterdir()}
+                run = subprocess.run(args, cwd=Path(__file__).resolve().parents[1], capture_output=True)
+                self.assertTrue(run.stdout, run.stderr)
+                report = json.loads(run.stdout)
+                self.assertEqual(run.returncode, 0, report)
+                self.assertTrue(report["verified"])
+                self.assertEqual(report["records"], 2)
+                self.assertEqual((out/first).read_bytes(), raw)
+                self.assertEqual((out/second).read_bytes(), tail)
+                entry = report["segments"][0]
+                self.assertEqual(entry["salvage"]["method"], method)
+                if mode in ("missing_image", "crowded_image"):
+                    self.assertEqual(entry["salvage"]["offset"], start)
+                if mode == "missing_image":
+                    self.assertEqual(report["image_issues"][0]["path"], str(root/"absent.img"))
+                self.assertEqual({path: hashlib.sha256(path.read_bytes()).hexdigest() for path in checks}, checks)
+                manifest["hashes"][first] = "0"*64
+                spec.write_text(json.dumps(manifest))
+                rejected = root/"rejected"
+                args[args.index(str(out))] = str(rejected)
+                bad = subprocess.run(args, cwd=Path(__file__).resolve().parents[1], capture_output=True)
+                self.assertEqual(bad.returncode, 1, bad.stdout)
+                self.assertFalse(json.loads(bad.stdout)["verified"])
+                self.assertFalse((rejected/first).exists())
+
     def test_salvage_complete_chain_from_incomplete_archive_sources(self):
         import gzip
         import json
