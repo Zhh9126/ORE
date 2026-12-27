@@ -769,6 +769,83 @@ class FragmentTest(unittest.TestCase):
                 spec["sha256"] = "0"*64
                 self.assertNotIn("hex", recover())
 
+    def test_securefile_index_damage_isolation_cli(self):
+        import hashlib
+        import json
+        import subprocess
+        import sys
+        from test_heap_mine import page
+
+        def digest(data):
+            return hashlib.sha256(data).hexdigest()
+
+        for mode in ("missing_root_alias", "damaged_primary_codec", "mixed_sparse_index",
+                     "cyclic_subtree_donor", "stale_subtree_isolation"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
+                resolver, spec, expected = self.mapped()
+                nodes = spec["nodes"]
+                value = expected[5:]
+                if mode == "missing_root_alias":
+                    spec["mine_missing"] = True
+                    del nodes["root"]
+                    payload = expected
+                elif mode == "damaged_primary_codec":
+                    nodes["z"]["replicas"] = [dict(codec=nodes["z"].pop("codec"),
+                                                   blocks=nodes["z"]["blocks"])]
+                elif mode == "mixed_sparse_index":
+                    expected = expected[:5]+bytes(4)+value
+                    spec.update(length=len(expected), sha256=digest(expected))
+                    nodes["raw"]["length"] = 5
+                    nodes["root"]["children"][1] = dict(node="branch", offset=9, length=6000)
+                elif mode == "cyclic_subtree_donor":
+                    spec["mine_missing"] = True
+                    nodes["branch"]["children"] = ["z", "branch"]
+                    nodes["root"]["children"][1] = dict(node="branch", length=6000, sha256=digest(value))
+                    payload = value
+                else:
+                    spec["mine_missing"] = True
+                    nodes["root"]["children"] = ["raw", dict(node="z", length=3000,
+                        sha256=digest(b"x"*3000)), "z"]
+
+                if mode in ("missing_root_alias", "cyclic_subtree_donor"):
+                    block = self.secure_page(payload, 5)
+                    # This catalog copy is absent from locator-based mining.
+                    block[84] ^= 1
+                    resolver.io.blocks.append(block)
+                    nodes["donor"] = dict(codec="raw", length=len(payload), sha256=digest(payload),
+                        blocks=[dict(rdba=0x800005, block_sha256=digest(block))])
+
+                heap = page()
+                row = bytes([44,0,2,len(self.locator)])+self.locator+b"\xff"
+                heap[8006:8006+len(row)] = row
+                db, mapping = Path(tmp)/"copy.dbf", Path(tmp)/"map.json"
+                image = bytes(heap)+bytes(BS)+b"".join(resolver.io.blocks[2:])
+                db.write_bytes(image)
+                mapping.write_text(json.dumps(resolver.secure_maps))
+                run = subprocess.run([sys.executable,"-m","core.heap_mine",str(db),"0",
+                    "--columns","2","--lob","--secure-map",str(mapping)],
+                    capture_output=True,cwd=Path(__file__).resolve().parents[1])
+                self.assertEqual(run.returncode, 0, run.stderr)
+                lob = json.loads(run.stdout)["rows"][1]["lobs"]["1"]
+                self.assertEqual(db.read_bytes(), image)
+                if mode == "stale_subtree_isolation":
+                    self.assertEqual(lob["status"], "partial")
+                    self.assertNotIn("hex", lob)
+                    self.assertEqual(lob["recovered_bytes"], 3005)
+                    self.assertEqual([(p["offset"], p["length"], p.get("gap")) for p in lob["pieces"]],
+                                     [(0, 5, None), (5, 3000, "subtree_digest_mismatch"), (3005, 3000, None)])
+                    continue
+                self.assertEqual(lob["status"], "mapped_verified", lob.get("error"))
+                self.assertEqual(bytes.fromhex(lob["hex"]), expected)
+                if mode == "missing_root_alias":
+                    self.assertEqual(lob["trace"][0]["catalog_alias"], "donor")
+                elif mode == "damaged_primary_codec":
+                    self.assertEqual(lob["trace"][1]["selected_copy"], 1)
+                elif mode == "mixed_sparse_index":
+                    self.assertEqual(lob["trace"][1]["verified_by"], "whole_lob_sha256")
+                else:
+                    self.assertEqual(lob["trace"][1]["catalog_alias"], "donor")
+
     def test_securefile_catalog_and_capture_recovery_cli(self):
         import hashlib
         import json

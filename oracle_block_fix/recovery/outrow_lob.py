@@ -788,7 +788,7 @@ class LobResolver:
                             encoding = dict(replica, sha256=node["sha256"])
                             blocks = replica["blocks"]
                         payload, sources = decode(encoding, blocks, declared or size-len(output))
-                    except (ValueError, OSError, ObfIOError, zlib.error) as exc:
+                    except (KeyError, TypeError, ValueError, OSError, ObfIOError, zlib.error) as exc:
                         failures.append(str(exc))
                         continue
                     if declared and len(payload) != declared:
@@ -863,7 +863,8 @@ class LobResolver:
                     children = sorted(children, key=lambda c: c["offset"])
                 end = base + bound if bound is not None else size if key == spec["root"] else None
                 for index, child in enumerate(children):
-                    if positioned and len(output) < child["offset"] <= size:
+                    if (isinstance(child, dict) and "offset" in child
+                            and len(output) < child["offset"] <= (end if end is not None else size)):
                         hole = child["offset"] - len(output)
                         trace.append(dict(node=key, offset=len(output), length=hole,
                                           gap="unmapped_index_range"))
@@ -919,21 +920,36 @@ class LobResolver:
                             output.extend(bytes(span))
                     else:
                         first_piece = len(trace)
-                        visit(target, span)
-                        if target != child["node"]:
+                        expected = child.get("sha256")
+                        if "sha256" in child and not valid_digest(expected):
+                            raise ValueError("invalid subtree digest")
+                        ancestors = active.copy()
+                        traversal_error = None
+                        try:
+                            visit(target, span)
+                            if len(output) != begin + span:
+                                raise ValueError("subtree extent mismatch")
+                        except (ValueError, KeyError, TypeError) as exc:
+                            if not enabled or expected is None or visits > 4096:
+                                raise
+                            active.intersection_update(ancestors)
+                            traversal_error = str(exc)
+                            for part in trace[first_piece:]:
+                                if part.get("gap") and cache.get(part["node"], (None,))[0] is None:
+                                    cache.pop(part["node"], None)
+                            del output[begin:]
+                            del trace[first_piece:]
+                        if traversal_error is None and target != child["node"]:
                             trace[-1]["substitute_for"] = child["node"]
-                        if len(output) != begin + span:
-                            raise ValueError("subtree extent mismatch")
-                        if "sha256" in child:
-                            if not valid_digest(child["sha256"]):
-                                raise ValueError("invalid subtree digest")
+                        if expected is not None:
                             child_gaps = [p for p in trace[first_piece:] if "gap" in p]
-                            edge_matches = (all(p["gap"] == "unmapped_index_range" for p in child_gaps)
-                                            and hashlib.sha256(output[begin:]).hexdigest() == child["sha256"])
+                            edge_matches = (traversal_error is None
+                                            and all(p["gap"] == "unmapped_index_range" for p in child_gaps)
+                                            and hashlib.sha256(output[begin:]).hexdigest() == expected)
                             if not edge_matches or child_gaps:
-                                alias = find_alias(child["sha256"], span, target)
+                                alias = find_alias(expected, span, target)
                                 match = ((alias[1], dict(alias[2], catalog_alias=alias[0]))
-                                         if alias else mine(span, child["sha256"]))
+                                         if alias else mine(span, expected))
                                 if match is None:
                                     if child_gaps:
                                         if not edge_matches:
@@ -941,7 +957,15 @@ class LobResolver:
                                                 if part["gap"] == "unmapped_index_range":
                                                     part["zero_conflicts_with_edge"] = True
                                         continue
-                                    raise ValueError("subtree digest mismatch")
+                                    if not enabled:
+                                        raise ValueError("subtree digest mismatch")
+                                    gap = dict(node=target, parent=key, offset=begin, length=span,
+                                               gap="subtree_digest_mismatch")
+                                    if traversal_error is not None:
+                                        gap.update(gap="invalid_index_subtree", error=traversal_error)
+                                    output[begin:] = bytes(span)
+                                    trace[first_piece:] = [gap]
+                                    continue
                                 output[begin:] = match[0]
                                 trace[first_piece:] = [dict(
                                     node=target, parent=key, offset=begin, length=span,
@@ -1183,11 +1207,15 @@ class LobResolver:
 
         root = spec["root"]
         if enabled and isinstance(root, str) and root not in nodes:
-            match = mine(size, spec["sha256"])
+            alias = find_alias(spec["sha256"], size)
+            match = ((alias[1], dict(alias[2], catalog_alias=alias[0]))
+                     if alias else mine(size, spec["sha256"]))
             if not match:
                 raise ValueError("missing root and no verified donor")
             output.extend(match[0])
-            trace.append(dict(node=root, offset=0, length=size, mined_subtree=True, **match[1]))
+            trace.append(dict(node=root, offset=0, length=size,
+                              **({"catalog_subtree": True} if alias else {"mined_subtree": True}),
+                              **match[1]))
         else:
             visit(root)
         gaps = [p for p in trace if "gap" in p]
