@@ -110,8 +110,6 @@ def decode_date(raw: bytes, *, strict: bool = False) -> Optional[str]:
     year, month, day = v >> 9, (v >> 5) & 15, v & 31
     if strict and (year > 9999 or month > 12):
         raise ValueError("invalid DATE fields")
-    if not strict and not (year and month and day):
-        return None
     return "%04d-%02d-%02d" % (year, month, day)
 
 
@@ -172,7 +170,7 @@ def decode_datetime2(raw: bytes, fsp: int = 0, *, strict: bool = False) -> Optio
     if strict and (t < DATETIMEF_INT_OFS or year > 9999 or hour > 23
                    or minute > 59 or second > 59):
         raise ValueError("invalid DATETIME fields")
-    if not strict and not (year and month and day):
+    if t < DATETIMEF_INT_OFS:
         return None
     out = "%04d-%02d-%02d %02d:%02d:%02d" % (year, month, day, hour,
                                               minute, second)
@@ -213,10 +211,10 @@ def decode_timestamp2(raw: bytes, fsp: int = 0, *, strict: bool = False) -> Opti
     frac = int.from_bytes(raw[4:4 + n], "big") if n and len(raw) >= 4 + n else 0
     if strict and secs > 0x7fffffff:
         raise ValueError("TIMESTAMP outside MySQL range")
-    if strict and not secs:
-        if frac:
-            raise ValueError("fraction on zero TIMESTAMP")
+    if not secs and not frac:
         return "0000-00-00 00:00:00" + _frac_str(0, fsp, strict)
+    if strict and not secs:
+        raise ValueError("fraction on zero TIMESTAMP")
     try:
         t = time.localtime(secs)
         out = "%04d-%02d-%02d %02d:%02d:%02d" % (t.tm_year, t.tm_mon,
@@ -228,11 +226,10 @@ def decode_timestamp2(raw: bytes, fsp: int = 0, *, strict: bool = False) -> Opti
 
 
 def decode_year(raw: bytes) -> Optional[int]:
-    """YEAR(4) is 1 byte: 0 = 0000, otherwise year = byte + 1900."""
+    """YEAR(4) stores 0000 as zero and other years as an offset from 1900."""
     if not raw:
         return None
-    v = raw[0]
-    return None if v == 0 else 1900 + v
+    return 1900 + raw[0] if raw[0] else 0
 
 
 # ---------------------------------------------------------------------------
@@ -485,6 +482,10 @@ def charset_for_collation(collation_id: int) -> str:
     return _PY_CODEC.get(cs, cs)
 
 
+# MySQL latin1 maps CP1252's five undefined bytes back to C1 controls.
+_LATIN1_CONTROLS = {0xdc00 + value: value for value in (0x81, 0x8d, 0x8f, 0x90, 0x9d)}
+
+
 def decode_text_strict(raw: bytes, charset: str = "utf-8") -> Optional[str]:
     """Strict variant: return ``None`` instead of replacement characters.
 
@@ -493,6 +494,8 @@ def decode_text_strict(raw: bytes, charset: str = "utf-8") -> Optional[str]:
     a decode error; that contract is preserved here so both consumers share
     exactly one charset-name -> python-codec table.
     """
+    if charset == "latin1":
+        return raw.decode("cp1252", errors="surrogateescape").translate(_LATIN1_CONTROLS)
     cs = _PY_CODEC.get(charset, charset)
     try:
         return raw.decode(cs)

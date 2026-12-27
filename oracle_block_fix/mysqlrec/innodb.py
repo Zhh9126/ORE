@@ -1323,7 +1323,11 @@ def _zip_scalar(col, value, text_codec):
         if col.collation_id == 63:
             return value.hex()
         codec = text_codec or col.charset
-        return value.hex() if codec == "binary" else value.decode(codec, "strict")
+        if codec == "binary":
+            return value.hex()
+        if codec == "latin1":
+            return decode_text(value, codec)
+        return value.decode(codec, "strict")
     if col.kind in ("enum", "set", "bit"):
         code = int.from_bytes(value, "big")
         if col.kind == "enum" and not 1 <= code <= len(col.enum_values):
@@ -1336,8 +1340,6 @@ def _zip_scalar(col, value, text_codec):
         return decode_decimal(value, col.precision, col.scale, strict=True)
     if col.kind == "date":
         return decode_date(value, strict=True)
-    if col.kind == "year" and value == b"\0":
-        return 0
     if col.kind in ("time", "datetime", "timestamp"):
         decoder = {"time": decode_time2, "datetime": decode_datetime2,
                    "timestamp": decode_timestamp2}[col.kind]
