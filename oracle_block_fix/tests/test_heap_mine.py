@@ -637,6 +637,71 @@ class BatchTests(unittest.TestCase):
                 self.assertNotIn("block_base64", reports[0])
                 self.assertEqual({path:path.read_bytes() for path in before}, before)
 
+    def test_verified_mixed_capture_repairs_cli(self):
+        import base64
+        import hashlib
+
+        recorded = self.copy.read_bytes()[:8192]
+        missing = self.dir/"missing-mirror"
+        donor_a, donor_b = self.dir/"fragment-a", self.dir/"fragment-b"
+        for mode in ("missing_mirror", "damaged_image_tail", "fragment_overlay",
+                     "three_torn_copies", "rotated_full_fragment"):
+            with self.subTest(mode=mode):
+                original = recorded
+                inputs = {self.src: bytes(8192)}
+                if mode == "missing_mirror":
+                    inputs[self.copy] = original
+                    args = ["--mirror", str(missing), "--mirror", str(self.copy)]
+                    method = 2
+                elif mode == "damaged_image_tail":
+                    original = original[:-4] + b"torn"
+                    inputs[self.copy] = bytes(65529)+original
+                    args = ["--block-image", str(self.copy)]
+                    method = "image"
+                elif mode == "fragment_overlay":
+                    spans = [(0,3584), (4096,7680)]
+                    primary = bytearray(original)
+                    args = []
+                    for (start, end), path in zip(spans, (donor_a, donor_b)):
+                        primary[start:end] = b"x"*(end-start)
+                        inputs[path] = original[start:end]
+                        args.extend(["--fragment", f"{start}={path}"])
+                    inputs[self.src] = primary
+                    method = "fragment_overlay"
+                elif mode == "three_torn_copies":
+                    cut = 2187
+                    inputs[self.src] = original[:cut]+b"x"*(8192-cut)
+                    inputs[self.copy] = b"y"*cut+original[cut:]
+                    inputs[donor_a] = b"z"*8192
+                    args = ["--mirror", str(donor_a), "--mirror", str(self.copy)]
+                    method = "torn_mirrors"
+                else:
+                    inputs[donor_a] = original[512:]+original[:512]
+                    args = ["--fragment", f"0={donor_a}"]
+                    method = "capture_sector_rotation"
+                for path, data in inputs.items():
+                    path.write_bytes(data)
+                for valid in (True, False):
+                    digest = hashlib.sha256(original).hexdigest() if valid else "0"*64
+                    self.spec.write_text(json.dumps({"0": digest}))
+                    code, reports = self.recover(*args, "--emit-block-base64")
+                    self.assertEqual(code, int(not valid), reports)
+                    report, = reports
+                    if not valid:
+                        self.assertNotIn("block_base64", report)
+                        continue
+                    self.assertEqual(report["selected_copy"], method)
+                    self.assertEqual(base64.b64decode(report["block_base64"]), original)
+                    self.assertEqual([row["raw"][0] for row in report["rows"]], ["41", "42"])
+                    if mode == "damaged_image_tail":
+                        self.assertFalse(report["tail_ok"])
+                        self.assertTrue(report["incomplete"])
+                    elif mode == "rotated_full_fragment":
+                        self.assertEqual(report["attempts"][-1]["copy"], "fragment:0")
+                    elif mode == "missing_mirror":
+                        self.assertIn(dict(copy=1, reason="source_unavailable"), report["attempts"])
+                self.assertEqual({path:path.read_bytes() for path in inputs}, inputs)
+
     def test_relocated_pack(self):
         self.copy.write_bytes(bytes(16384)+self.copy.read_bytes())
         rc, rows = self.recover("--block-pack", str(self.copy))
