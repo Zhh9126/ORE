@@ -294,7 +294,7 @@ def collect_ops(records: List, tables: Dict[tuple, TableSpec],
             page_rows.pop(page_key, None)
         slot_rows = page_rows.setdefault(page_key, {})
         if rec.rmid == heap_id:
-            if base_op in (0x00, 0x20, 0x30):   # insert / update / HOT update
+            if base_op in (0x00, 0x20, 0x30, 0x40):   # insert / update / HOT update
                 payload = blk.get("data") or b""
                 offnum = struct.unpack_from("<H", main, 0)[0] \
                     if (base_op == 0x00 and len(main) >= 2) else 0
