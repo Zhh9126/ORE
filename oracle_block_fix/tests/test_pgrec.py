@@ -480,6 +480,117 @@ class WalLayoutTest(unittest.TestCase):
                 if mode == "conflicting_children":
                     self.assertIn("conflicting XIDs=3", stdout.getvalue())
 
+    def test_wal_export_recovery_contract_cli(self):
+        import contextlib
+        import io
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        from cli.commands import CliRunner
+        from pgrec.catalog import Column
+        from pgrec.redo import TableSpec
+        from pgrec.wal_integrity import crc32c
+        from test_wal_segments import segment
+
+        first, second = (1663, 40960, 40966), (1663, 40960, 40967)
+        text_node = (1663, 40960, 40968)
+        columns = [Column("id", 23, 4, 1)]
+        tables = {first: TableSpec(first, "public.a", columns),
+                  second: TableSpec(second, "public.b", columns),
+                  text_node: TableSpec(text_node, "public.texts", [Column("v", 25, -1, 1)])}
+
+        def put(xid, number, slot, rnode=first):
+            return self._heap_insert_record(xid, struct.pack("<HHBi", 1, 0, 23, number),
+                                            struct.pack("<HB", slot, 0), rnode)
+
+        def delete(xid, slot):
+            ref = struct.pack("<BBHIIII", 0, 0, 0, *first, 0)
+            main = struct.pack("<IHBB", 35, slot, 0, 0)
+            body = ref+bytes([255, len(main)])+main
+            return struct.pack("<IIQBBHI", 24+len(body), xid, 0, 0x10, 10, 0, 0)+body
+
+        def finish(xid):
+            return struct.pack("<IIQBBHI", 34, xid, 0, 0, 1, 0, 0)+b"\xff\x08"+bytes(8)
+
+        def image(records):
+            data = segment(0)
+            offset, previous = 40, 0
+            for record in records:
+                raw = bytearray(record)
+                struct.pack_into("<Q", raw, 8, previous)
+                struct.pack_into("<I", raw, 20, crc32c(raw[24:], raw[:20]))
+                data[offset:offset+len(raw)] = raw
+                previous, offset = offset, offset+((len(raw)+7)&~7)
+            return data
+
+        for case in ("copy_order", "incomplete_tx", "rnode_scope", "exclusive", "copy_escape"):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                source, out = root/"000000010000000000000000", root/"result"
+                good = [put(31, 101, 1), finish(31)]
+                fmt = "sql"
+                extra = []
+                if case == "copy_order":
+                    good += [delete(32, 1), put(32, 202, 2, second), finish(32),
+                             put(33, 303, 3), finish(33)]
+                    fmt = "copy"
+                elif case == "incomplete_tx":
+                    good += [put(32, 202, 2), delete(32, 99), finish(32)]
+                elif case == "rnode_scope":
+                    good += [put(32, 202, 2, second), finish(32),
+                             put(33, 303, 3, (9000, *first[1:])), finish(33)]
+                    extra += ["--rnode", "1663,40960,40966"]
+                elif case == "exclusive":
+                    fmt = "copy"
+                    out.mkdir()
+                    (out/"manifest.txt").write_text("keep\n")
+                else:
+                    payload = struct.pack("<HHB", 1, 2, 23)+_mk_varlena(b"a\rb\tc\nd\\e")
+                    good = [self._heap_insert_record(31, payload, struct.pack("<HB", 1, 0), text_node),
+                            finish(31)]
+                    fmt = "copy"
+                original = image(good)
+                source.write_bytes(original)
+
+                def run(kind, destination):
+                    stream = io.StringIO()
+                    with patch("pgrec.redo.table_map_from_catalog", return_value=tables), \
+                         contextlib.redirect_stdout(stream):
+                        status = CliRunner(["pgwal", str(source), "--pgdata", str(root),
+                                            "--db", "40960", "--format", kind, "--out",
+                                            str(destination), *extra]).run()
+                    return status, stream.getvalue()
+
+                status, console = run(fmt, out)
+                self.assertEqual(status, int(case in ("incomplete_tx", "exclusive")), console)
+                if case == "incomplete_tx":
+                    sql = out.read_text()
+                    self.assertIn("VALUES (101);", sql)
+                    self.assertNotIn("VALUES (202);", sql)
+                    self.assertIn("QUARANTINED xid=32", sql)
+                    self.assertIn("incomplete row images", console)
+                    copy = root/"partial-copy"
+                    self.assertEqual(run("copy", copy)[0], 1)
+                    self.assertIn("QUARANTINED xid=32", (copy/"manifest.txt").read_text())
+                elif case == "rnode_scope":
+                    self.assertIn("VALUES (101);", out.read_text())
+                    self.assertNotIn("VALUES (202);", out.read_text())
+                    self.assertNotIn("VALUES (303);", out.read_text())
+                elif case == "exclusive":
+                    self.assertEqual((out/"manifest.txt").read_text(), "keep\n")
+                    self.assertEqual(run("json", source)[0], 1)
+                else:
+                    if case == "copy_order":
+                        manifest = (out/"manifest.txt").read_text()
+                        self.assertLess(manifest.index("tx-1-1.data"), manifest.index("tx-2.sql"))
+                        self.assertLess(manifest.index("tx-2.sql"), manifest.index("tx-3-1.data"))
+                        sql = (out/"tx-2.sql").read_text()
+                        self.assertLess(sql.index("DELETE FROM"), sql.index("VALUES (202);"))
+                    else:
+                        data_file, = out.glob("*.data*")
+                        self.assertEqual(data_file.read_bytes(), b"a\\rb\\tc\\nd\\\\e\n")
+                self.assertEqual(source.read_bytes(), original)
+
     def test_numeric_truncation_signature_rejected(self):
         """A 2-byte-clipped numeric (100.50 -> 100.00 signature) must not
         be produced by any current parse path: the exact-fit model choice

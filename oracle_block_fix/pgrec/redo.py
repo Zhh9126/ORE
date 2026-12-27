@@ -20,6 +20,7 @@ from __future__ import annotations
 import json
 import os
 import struct
+from itertools import groupby
 from typing import Any, Dict, List, Optional
 
 RM_HEAP_ID = 10
@@ -232,6 +233,8 @@ def collect_ops(records: List, tables: Dict[tuple, TableSpec],
         # catalog keys on 0 - accept either spelling
         if rnode in tables:
             return rnode
+        if rnode[0] not in (0, 1663):
+            return None
         alt = (0, rnode[1], rnode[2]) if rnode[0] == 1663 else \
             (1663, rnode[1], rnode[2])
         return alt if alt in tables else None
@@ -267,6 +270,7 @@ def collect_ops(records: List, tables: Dict[tuple, TableSpec],
                     if img is not None:
                         values = _decode_vals(img, spec.columns)
                     if values is None:
+                        emit(rec, rnode, "INSERT", None)
                         continue
                     # payload18 = tuple[18:] ([im2][infm][hoff][body]) -
                     # the form the UPDATE prefix/suffix merge consumes
@@ -337,9 +341,11 @@ def collect_ops(records: List, tables: Dict[tuple, TableSpec],
             for i in range(ntuples):
                 ptr = (ptr + 1) & ~1
                 if ptr + 7 > len(data):
+                    emit(rec, rnode, "INSERT", None)
                     break
                 datalen = struct.unpack_from("<H", data, ptr)[0]
                 if ptr + 7 + datalen > len(data):
+                    emit(rec, rnode, "INSERT", None)
                     break
                 im2, infm = struct.unpack_from("<HH", data, ptr + 2)
                 hoff = data[ptr + 6]
@@ -351,6 +357,7 @@ def collect_ops(records: List, tables: Dict[tuple, TableSpec],
                 if img is not None:
                     values = _decode_vals(img, tables[rnode].columns)
                 if values is None:
+                    emit(rec, rnode, "INSERT", None)
                     continue
                 offnum = struct.unpack_from("<H", main, 4 + 2 * i)[0] \
                     if 4 + 2 * (i + 1) <= len(main) else 0
@@ -374,21 +381,32 @@ def sql_literal(v: Any) -> str:
     return str(v)
 
 
+def _transaction_groups(ops):
+    grouped = {}
+    for op in ops:
+        grouped.setdefault(op.get("xid"), []).append(op)
+    return grouped
+
+
+def incomplete_redo_xids(ops):
+    return {op.get("xid") for op in ops
+            if not op.get("values") or (op["op"] == "UPDATE" and not op.get("where"))}
+
+
 def write_sql_redo(path: str, ops: List[Dict[str, Any]],
                    dbname: str = "", tables: Optional[Dict] = None, *,
                    exclusive: bool = False) -> int:
     """Write one atomic SQL transaction per XID, even when WAL records interleave."""
-    from collections import OrderedDict
-    grouped = OrderedDict()
-    for op in ops:
-        xid = op.get("xid")
-        grouped.setdefault(xid, []).append(op)
-    specs = tables or {}
+    grouped = _transaction_groups(ops)
+    incomplete = incomplete_redo_xids(ops)
     with open(path, "x" if exclusive else "w", encoding="utf-8") as fh:
         if dbname:
             fh.write("\\connect %s\n" % dbname)
         n = 0
         for xid, tx_ops in grouped.items():
+            if xid in incomplete:
+                fh.write("-- QUARANTINED xid=%s: incomplete row images\n" % xid)
+                continue
             fh.write("-- xid=%s lsn=0x%x..0x%x\n" %
                      (xid, min(o["lsn"] for o in tx_ops),
                       max(o["lsn"] for o in tx_ops)))
@@ -396,21 +414,11 @@ def write_sql_redo(path: str, ops: List[Dict[str, Any]],
             for op in tx_ops:
                 qname = op["qname"]
                 if op["op"] == "DELETE":
-                    if op["values"] is None:
-                        fh.write("-- DELETE lost (slot unknown at lsn 0x%x)\n" % op["lsn"])
-                        continue
                     conds = " AND ".join(
                         "%s IS NOT DISTINCT FROM %s" % (c, sql_literal(v))
                         for c, v in op["values"].items())
                     fh.write("DELETE FROM %s WHERE %s;\n" % (qname, conds))
                 elif op["op"] == "UPDATE":
-                    if op["values"] is None:
-                        fh.write("-- UPDATE at lsn 0x%x skipped (new tuple not reconstructable)\n" % op["lsn"])
-                        continue
-                    if not op.get("where"):
-                        fh.write("-- UPDATE at lsn 0x%x skipped (old row unknown; new row: %s)\n" %
-                                 (op["lsn"], op["values"]))
-                        continue
                     sets = ", ".join("%s = %s" % (c, sql_literal(v))
                                      for c, v in op["values"].items())
                     conds = " AND ".join(
@@ -429,64 +437,59 @@ def _copy_cell(v: Any) -> str:
     if v is None:
         return "\\N"
     if isinstance(v, (bytes, bytearray)):
-        return "\\x" + v.hex()
-    s = str(v)
-    return s.replace("\\", "\\\\").replace("\t", "\\t").replace("\n", "\\n")
+        v = "\\x" + v.hex()
+    return str(v).replace("\\", "\\\\").replace("\t", "\\t").replace("\n", "\\n").replace("\r", "\\r")
 
 
 def write_copy_bundle(outdir: str, ops: List[Dict[str, Any]],
-                      tables: Dict[tuple, TableSpec], dbname: str = "") -> str:
+                      tables: Dict[tuple, TableSpec], dbname: str = "", *, exclusive=False) -> str:
     """COPY bulk-load bundle: manifest.txt + <table>.meta.sql +
     <table>.data.sql (pg_walex --tocopy equivalent)."""
-    os.makedirs(outdir, exist_ok=True)
-    by_table: Dict[str, List] = {}
-    for op in ops:
-        if op["op"] != "INSERT" or not op["values"]:
-            continue
-        by_table.setdefault(op["qname"], []).append(op)
-    qname_by_rnode = {rnode: spec.qname for rnode, spec in tables.items()}
+    os.makedirs(outdir, exist_ok=not exclusive)
+    mode = "x" if exclusive else "w"
+    incomplete = incomplete_redo_xids(ops)
     specs = {spec.qname: spec for spec in tables.values()}
-    manifest = ["-- pgrec manifest (COPY mode)",
-                "-- replay with: cd %s && psql -d <dbname> -f manifest.txt"
-                % outdir]
+    manifest = ["-- pgrec COPY bundle. Run psql -f manifest.txt from this directory.",
+                "\\set ON_ERROR_STOP on"]
     if dbname:
-        manifest.insert(2, "\\connect %s" % dbname)
-    for qname, table_ops in sorted(by_table.items()):
-        spec = specs.get(qname)
-        cols = list(table_ops[0]["values"].keys())
-        safe = qname.replace(".", "_")
-        meta_p = os.path.join(outdir, "%s.meta.sql" % safe)
-        data_p = os.path.join(outdir, "%s.data.sql" % safe)
-        if spec is not None:
-            with open(meta_p, "w", encoding="utf-8") as fh:
-                cols_def = ",\n  ".join("%s %s" % (c.name, c.sql_type())
-                                        for c in spec.columns)
-                fh.write("CREATE TABLE IF NOT EXISTS %s (\n  %s\n);\n"
-                         % (qname, cols_def))
-            manifest.append("\\i '%s'" % os.path.basename(meta_p))
-        col_list = ", ".join(cols)
-        manifest.append("\\copy %s (%s) FROM '%s';"
-                        % (qname, col_list, os.path.basename(data_p)))
-        with open(data_p, "w", encoding="utf-8") as fh:
-            for op in table_ops:
-                fh.write("\t".join(_copy_cell(v)
-                                   for v in op["values"].values()) + "\n")
-    dmls = [op for op in ops
-            if op["op"] != "INSERT" or not op["values"]]
-    if dmls:
-        tmp = os.path.join(outdir, "dml.tail.sql")
-        write_sql_redo(tmp, dmls, dbname="", tables=tables)
-        manifest.append("\\i 'dml.tail.sql'")
+        manifest.append("\\connect %s" % dbname)
+    created = set()
+    for number, (xid, tx) in enumerate(_transaction_groups(ops).items(), 1):
+        if xid in incomplete:
+            manifest.append("-- QUARANTINED xid=%s: incomplete row images" % xid)
+            continue
+        for qname in dict.fromkeys(op["qname"] for op in tx):
+            if qname in specs and qname not in created:
+                cols_def = ",\n  ".join("%s %s" % (c.name, c.sql_type()) for c in specs[qname].columns)
+                manifest.append("CREATE TABLE IF NOT EXISTS %s (\n  %s\n);" % (qname, cols_def))
+                created.add(qname)
+        if any(op["op"] != "INSERT" for op in tx):
+            name = "tx-%d.sql" % number
+            write_sql_redo(os.path.join(outdir, name), tx, exclusive=exclusive)
+            manifest.append("\\i '%s'" % name)
+            continue
+        manifest.append("BEGIN;")
+        for run, (qname, group) in enumerate(groupby(tx, key=lambda op: op["qname"]), 1):
+            name = "tx-%d-%d.data" % (number, run)
+            rows = iter(group)
+            first = next(rows)["values"]
+            cols = list(first)
+            manifest.append("\\copy %s (%s) FROM '%s';" % (qname, ", ".join(cols), name))
+            with open(os.path.join(outdir, name), mode, encoding="utf-8", newline="") as fh:
+                fh.write("\t".join(_copy_cell(first[c]) for c in cols) + "\n")
+                for item in rows:
+                    fh.write("\t".join(_copy_cell(item["values"][c]) for c in cols) + "\n")
+        manifest.append("COMMIT;")
     manifest.append("-- pgrec: end of COPY output")
-    with open(os.path.join(outdir, "manifest.txt"), "w",
+    with open(os.path.join(outdir, "manifest.txt"), mode,
               encoding="utf-8") as fh:
         fh.write("\n".join(manifest) + "\n")
     return outdir
 
 
-def dump_records_json(path: str, records: List) -> None:
+def dump_records_json(path: str, records: List, *, exclusive=False) -> None:
     """Per-record JSON dump (rmgr/info ids + block refs), audit-grade."""
-    with open(path, "w", encoding="utf-8") as fh:
+    with open(path, "x" if exclusive else "w", encoding="utf-8") as fh:
         for rec in records:
             fh.write(json.dumps({
                 "lsn": "0/%x" % rec.lsn, "xid": rec.xid,
