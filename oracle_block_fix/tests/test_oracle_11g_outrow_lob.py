@@ -333,6 +333,76 @@ class FragmentTest(unittest.TestCase):
         self.assertEqual(result["unique_chunks"], 2)
         self.assertEqual([p["offset"] for p in result["trace"]], [0,5,3005])
 
+    def test_secure_recovery_cli_digest_bound_ranges(self):
+        import hashlib
+        import json
+        import subprocess
+        import sys
+        from test_heap_mine import page
+
+        def digest(data):
+            return hashlib.sha256(data).hexdigest()
+
+        payload = b"native payload"
+        stored = self.secure_page(payload)
+        good = dict(codec="raw", blocks=[dict(rdba=0x800002, block_sha256=digest(stored))],
+                    sha256=digest(payload))
+        unavailable = dict(codec="raw", blocks=[dict(rdba=0x800004, block_sha256=digest(stored))],
+                           sha256=digest(payload))
+        cases = {
+            "root_leaf_without_length": (
+                dict(root=dict(sha256=digest(payload))), payload, {"mine_missing": True},
+                "mapped_verified", "mined_sources"),
+            "wrong_edge_keeps_sibling": (
+                dict(root=dict(children=["good", dict(node="good", length=len(payload),
+                                                      sha256=digest(b"wrong"))]), good=good),
+                payload * 2, {}, "partial", "subtree_digest_mismatch"),
+            "sparse_edge_before_unreadable_extent": (
+                dict(root=dict(children=[
+                    dict(node="sparse", length=len(payload)+2, sha256=digest(bytes(2)+payload)),
+                    dict(node="missing", length=4)]),
+                    sparse=dict(children=[dict(node="good", offset=2, length=len(payload))], relative=True),
+                    good=good),
+                bytes(2) + payload + b"lost", {}, "partial", "edge_sha256"),
+            "mapped_leaf_catalog_donor": (
+                dict(root=unavailable, donor=good), payload, {}, "mapped_verified", "catalog_alias"),
+            "peer_block_from_primary_copy": (
+                dict(root=good), payload, {}, "mapped_verified", "source_file"),
+        }
+        heap = page()
+        row = bytes([44, 0, 2, len(self.locator)]) + self.locator + bytes([255])
+        heap[8006:8006+len(row)] = row
+        image = bytes(heap) + bytes(BS) + stored
+        with tempfile.TemporaryDirectory() as tmp:
+            db, mapping, peer = (Path(tmp)/name for name in ("sample.dbf", "map.json", "peer.dbf"))
+            db.write_bytes(image)
+            peer.write_bytes(bytes(3*BS))
+            for name, (nodes, logical, flags, status, evidence) in cases.items():
+                with self.subTest(name=name):
+                    mapping.write_text(json.dumps({digest(self.locator): dict(
+                        root="root", nodes=nodes, length=len(logical), sha256=digest(logical), **flags)}))
+                    args = [sys.executable, "-m", "core.heap_mine", str(db), "0",
+                            "--columns", "2", "--lob", "--secure-map", str(mapping)]
+                    if name == "peer_block_from_primary_copy":
+                        args.extend(["--chain-file", f"2={peer}"])
+                    run = subprocess.run(args, capture_output=True, check=True,
+                                         cwd=Path(__file__).resolve().parents[1])
+                    reports = [json.loads(line) for line in run.stdout.splitlines()]
+                    matching = [lob for report in reports for row in report["rows"]
+                                for lob in row.get("lobs", {}).values()]
+                    self.assertEqual(len(matching), 1, reports)
+                    lob = matching[0]
+                    self.assertEqual(lob["status"], status, lob)
+                    self.assertIn(evidence, json.dumps(lob))
+                    if status == "mapped_verified":
+                        self.assertEqual(lob["hex"], logical.hex())
+                    else:
+                        self.assertNotIn("hex", lob)
+                        self.assertEqual(lob["recovered_bytes"], len(payload) +
+                                         (2 if name.startswith("sparse") else 0))
+            self.assertEqual(db.read_bytes(), image)
+            self.assertEqual(peer.read_bytes(), bytes(3*BS))
+
     def test_index_extents(self):
         import hashlib
         resolver, spec, out = self.mapped()
@@ -343,7 +413,9 @@ class FragmentTest(unittest.TestCase):
         for field, bad in (("offset",4), ("length",5999), ("sha256","0"*64)):
             old = edge[field]
             edge[field] = bad
-            self.assertEqual(resolver.fragments(self.locator)["status"],"unresolved")
+            result = resolver.fragments(self.locator)
+            self.assertEqual(result["status"], "partial" if field == "sha256" else "unresolved")
+            self.assertNotIn("hex", result)
             edge[field] = old
         del spec["nodes"]["branch"]
         result = resolver.fragments(self.locator)
@@ -544,7 +616,8 @@ class FragmentTest(unittest.TestCase):
                         "raw", dict(node="branch", length=6000, sha256=digest(expected[5:]))]
                     nodes["branch"]["children"] = ["good", "bad"]
                     nodes["good"] = nodes.pop("z")
-                    nodes["bad"] = dict(nodes["good"], blocks=nodes["raw"]["blocks"])
+                    nodes["bad"] = dict(nodes["good"], blocks=nodes["raw"]["blocks"],
+                                        sha256=digest(b"different unavailable chunk"))
 
                 heap = page()
                 row = bytes([44,0,2,len(self.locator)])+self.locator+b"\xff"
