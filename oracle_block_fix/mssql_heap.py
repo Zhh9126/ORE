@@ -23,6 +23,10 @@ _WIDTHS = {"datetime":8, "smalldatetime":4, "smallmoney":4, "money":8,
            "uniqueidentifier":16, "real":4, "float64":8}
 
 
+_SPATIAL_NAMES = ("Point", "LineString", "Polygon", "MultiPoint", "MultiLineString",
+                  "MultiPolygon", "GeometryCollection")
+
+
 def _spatial(kind, raw):
     """Read inline SQL Server spatial v1. Preserve Z/M without projecting SRIDs."""
     pos = 0
@@ -41,7 +45,7 @@ def _spatial(kind, raw):
     compact = flags & 24
     require(version == 1 and flags < 32 and compact != 24 and flags & 4)
     count = {8:1, 16:2}[compact] if compact else read("I")[0]
-    require(0 < count <= (len(raw)-pos)//16)
+    require(count <= (len(raw)-pos)//16)
     points = []
     for _ in range(count):
         x, y = read("dd")
@@ -65,6 +69,13 @@ def _spatial(kind, raw):
         coords = points[0] if root == 1 else points
     else:
         n, = read("I")
+        if not count:
+            require(n == 0 and read("I")[0] == 1)
+            parent, first, root = read("iiB")
+            require(parent == first == -1 and 1 <= root <= len(_SPATIAL_NAMES)
+                    and pos == len(raw))
+            empty = {"geometries" if root == 7 else "coordinates": []}
+            return dict(type=_SPATIAL_NAMES[root-1], srid=srid, axes=axes, **empty)
         require(0 < n <= count)
         figures = [read("BI") for _ in range(n)]
         require(figures[0][1] == 0)
@@ -101,8 +112,7 @@ def _spatial(kind, raw):
                 objects.append(path[0] if typ == 1 else path)
         coords = objects if root > 3 else objects[0]
     require(pos == len(raw))
-    names = ("Point", "LineString", "Polygon", "MultiPoint", "MultiLineString", "MultiPolygon")
-    return dict(type=names[root-1], srid=srid, axes=axes, coordinates=coords)
+    return dict(type=_SPATIAL_NAMES[root-1], srid=srid, axes=axes, coordinates=coords)
 
 
 def _value(kind, raw):
@@ -153,6 +163,12 @@ def _value(kind, raw):
         return (date.fromordinal(ordinal+delta).isoformat() + "T" + clock
                 + ("-" if offset < 0 else "+")
                 + f"{abs(offset)//60:02}:{abs(offset)%60:02}")
+    if kind.startswith(("varchar:", "nvarchar:", "varbinary:")):
+        parts = kind.split(":")
+        if parts[1].isdigit():
+            limit = int(parts[1]) * (2 if parts[0] == "nvarchar" else 1)
+            if len(raw) > limit:
+                return dict(hex=raw.hex(), warning="variable_field_exceeds_declared_width")
     if kind.startswith(("char:", "varchar:")):
         codec = kind.rsplit(":",1)[1]
         try:
@@ -194,7 +210,7 @@ def _value(kind, raw):
                 return dict(hex=raw.hex(), warning="invalid_date")
             parts.insert(0, date.fromordinal(ordinal).isoformat())
         return "T".join(parts)
-    if kind in ("utf8", "nvarchar") or kind.startswith("nchar:"):
+    if kind in ("utf8", "nvarchar") or kind.startswith(("nchar:", "nvarchar:")):
         try:
             return raw.decode("utf-8" if kind == "utf8" else "utf-16-le")
         except UnicodeDecodeError:
@@ -215,11 +231,16 @@ def layout(spec):
         bit = 0
         if item in ("var", "nvarchar", "utf8", "geometry", "geography"):
             width = 0
-        elif re.fullmatch(r"(char:[1-9][0-9]{0,3}|varchar):[a-z0-9]+", item):
+        elif re.fullmatch(r"(nvarchar|varbinary):[1-9][0-9]{0,3}", item):
+            kind, limit = item.split(":")
+            if int(limit) > (4000 if kind == "nvarchar" else 8000):
+                raise ValueError("invalid_variable_width")
+            width = 0
+        elif re.fullmatch(r"(char:[1-9][0-9]{0,3}|varchar(?::[1-9][0-9]{0,3})?):[a-z0-9]+", item):
             if item.rsplit(":",1)[1] not in _CODECS:
                 raise ValueError("unsupported_code_page")
             width = int(item.split(":")[1]) if item.startswith("char:") else 0
-            if width > 8000:
+            if item.count(":") == 2 and int(item.split(":")[1]) > 8000:
                 raise ValueError("invalid_char_width")
         elif item in _WIDTHS:
             width = _WIDTHS[item]
@@ -558,7 +579,7 @@ def _repair(parts, digest, number, file_id):
             raise ValueError("repair_search_limit")
         candidate = b"".join(data for data, _ in selection)
         matches = hashlib.sha256(candidate).hexdigest() == digest
-        repaired_identity = False
+        repaired_header = ""
         if not matches and not missing:
             identity = struct.pack("<IH", number, file_id)
             if candidate[32:38] != identity and len({idx for _, idx in selection}) > 1:
@@ -566,8 +587,15 @@ def _repair(parts, digest, number, file_id):
                 if hashlib.sha256(patched).hexdigest() == digest and not any(
                         raw == candidate for _, raw in full):
                     candidate = patched
-                    repaired_identity = True
-        if matches or repaired_identity:
+                    repaired_header = "_identity"
+        if not (matches or repaired_header) and len({idx for _, idx in selection if idx is not None}) > 1:
+            if candidate[:2] != b"\x01\x01" and candidate[32:38] == struct.pack("<IH", number, file_id):
+                patched = b"\x01\x01" + candidate[2:]
+                if hashlib.sha256(patched).hexdigest() == digest and not any(
+                        raw == candidate for _, raw in full):
+                    candidate = patched
+                    repaired_header = "_page_kind"
+        if matches or repaired_header:
             spans = []
             for lo, hi, (_, idx) in zip(cuts, cuts[1:], selection):
                 if spans and spans[-1]["copy"] == idx:
@@ -576,12 +604,10 @@ def _repair(parts, digest, number, file_id):
                     spans.append(dict(copy=idx, start=lo, stop=hi))
             if missing:
                 method = "zero_fill" if all(len(c) == 1 for c in options) else "sparse_slices"
-                return candidate, dict(method=method, missing_bytes=missing, spans=spans,
+                return candidate, dict(method=method+repaired_header, missing_bytes=missing, spans=spans,
                                        inputs=list(dict.fromkeys(idx for idx, _, _ in parts)), trials=trial)
             method = "sectors" if len(full) == len(parts) else "slices"
-            if repaired_identity:
-                method += "_identity"
-            return candidate, dict(method=method,
+            return candidate, dict(method=method+repaired_header,
                                    spans=spans, trials=trial)
     if missing:
         raise ValueError("uncovered_page_range")
@@ -680,6 +706,14 @@ def _index_carve(stream, file_id, hashes):
                 if fid == file_id and number in targets and number not in exact and not carry[pos+3]:
                     remember(number, origin+pos)
                 pos = carry.find(b"\x01\x01", pos+1)
+            anchor = carry.find(file_bytes, 36)
+            while 0 <= anchor <= len(carry) - HEADER + 36:
+                pos = anchor - 36
+                number, = struct.unpack_from("<I", carry, pos+32)
+                if (number in targets and number not in exact and not carry[pos+3]
+                        and carry[pos:pos+2] != b"\x01\x01"):
+                    remember(number, origin+pos)
+                anchor = carry.find(file_bytes, anchor+1)
             return found
         data = carry + chunk
         pos = data.find(b"\x01\x01")
@@ -696,6 +730,8 @@ def _index_carve(stream, file_id, hashes):
                     continue
                 if not raw[3]:
                     remember(number, origin+pos)
+                elif hashlib.sha256(raw[:3] + b"\x00" + raw[4:]).hexdigest() == targets[number]:
+                    remember(number, origin+pos, verified=True)
             if not raw[3] and u16(raw, 22) and identity_budget:
                 # Try the captured page number first, then other requested
                 # pages, even when the captured number belongs to the manifest.
@@ -714,11 +750,11 @@ def _index_carve(stream, file_id, hashes):
         anchor = data.find(file_bytes, 36) if kind_budget else -1
         while anchor >= 0 and anchor - 36 <= len(data)-PAGE and kind_budget:
             pos = anchor - 36
-            if data[pos:pos+2] != b"\x01\x01" and not data[pos+3]:
+            if data[pos:pos+2] != b"\x01\x01":
                 number, = struct.unpack_from("<I", data, pos+32)
                 if number in targets and number not in exact:
                     kind_budget -= 1
-                    patched = b"\x01\x01"+data[pos+2:pos+PAGE]
+                    patched = b"\x01\x01"+data[pos+2:pos+3]+b"\x00"+data[pos+4:pos+PAGE]
                     if hashlib.sha256(patched).hexdigest() == targets[number]:
                         remember(number, origin+pos, verified=True)
             anchor = data.find(file_bytes, anchor+1)
@@ -756,6 +792,10 @@ def _structural_candidates(raw, number, file_id, fields):
     if raw[:2] != b"\x01\x01":
         # This entry point only reads version-1, type-1 data pages.
         yield "page_kind", patch(0, "BB", 1, 1)
+    if raw[3]:
+        candidate = patch(3, "B", 0)
+        candidate[:2] = b"\x01\x01"
+        yield "page_header", candidate
     if struct.unpack_from("<IH", raw, 32) != (number, file_id):
         yield "identity", patch(32,"IH",number,file_id)
     identity = struct.unpack_from("<IH", raw, 32)
@@ -1119,12 +1159,21 @@ def _read_page(sources, page, digest, attempts, file_id, fields):
     return data, None, detail
 
 
+def _unique_manifest_keys(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate_manifest_key")
+        result[key] = value
+    return result
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("file")
     parser.add_argument("pages", nargs="*", help="page number or half-open start:stop")
     parser.add_argument("--file-id", required=True, type=int)
-    parser.add_argument("--layout", required=True, help="physical order: bit (consecutive packed group),u8,i16,i32,i64,date,datetime,smalldatetime,time:S,datetime2:S,datetimeoffset:S,money,smallmoney,char:N:CODEC,varchar:CODEC (CODEC: cp936/cp950/cp932/cp949/cp1250-1258/utf8),decimal:P:S,uuid,real,float64,nchar:N,nvarchar,utf8,geometry,geography (inline spatial v1),var,raw:N")
+    parser.add_argument("--layout", required=True, help="physical order: bit (consecutive packed group),u8,i16,i32,i64,date,datetime,smalldatetime,time:S,datetime2:S,datetimeoffset:S,money,smallmoney,char:N:CODEC,varchar:CODEC or varchar:N:CODEC (CODEC: cp936/cp950/cp932/cp949/cp1250-1258/utf8),decimal:P:S,uuid,real,float64,nchar:N,nvarchar or nvarchar:N,varbinary:N,utf8,geometry,geography (inline spatial v1),var,raw:N")
     parser.add_argument("--ghosts", action="store_true", help="include marked ghost data records as evidence")
     parser.add_argument("--opaque-complex", action="store_true", help="keep complex variable bytes opaque and decode neighbors")
     parser.add_argument("--allow-short-layout", action="store_true", help="accept older physical prefixes with absent trailing columns")
@@ -1160,7 +1209,7 @@ def main():
         fields = layout(args.layout)
         if args.hashes:
             with open(args.hashes,encoding="utf-8") as f:
-                spec = json.load(f)
+                spec = json.load(f, object_pairs_hook=_unique_manifest_keys)
             if (not isinstance(spec,dict) or type(spec.get("file_id")) is not int
                     or spec["file_id"] != args.file_id or not isinstance(spec.get("pages"),dict)):
                 raise ValueError("invalid_manifest")
