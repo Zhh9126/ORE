@@ -2071,7 +2071,14 @@ def cmd_myscan(args) -> int:
 
     out = kw.get("OUT")
     n_recs = 0
+    rejected = 0
     seen = set()
+
+    def reject_row(page, offset, reason):
+        nonlocal rejected
+        rejected += 1
+        print("Rejected InnoDB row at page %d offset %d: %s" % (page, offset, reason),
+              file=sys.stderr)
     try:
         fh = _myscan_output(out)
     except OSError as exc:
@@ -2086,7 +2093,7 @@ def cmd_myscan(args) -> int:
         for r in scanner.iter_rows(cols, pk_count=pk_n,
                                    include_deleted=include_deleted,
                                    limit=0, pages=pages,
-                                   skip_corrupt=True):
+                                   skip_corrupt=True, on_rejected=reject_row):
             if uniq:
                 key = tuple(r.get(c.name) for c in cols[:max(1, pk_n)])
                 if key in seen:
@@ -2106,7 +2113,7 @@ def cmd_myscan(args) -> int:
           % (len(scanner.index_pages()), n_recs), file=sys.stdout if out else sys.stderr)
     if out:
         print("written: %s" % out)
-    return C.EXIT_OK
+    return C.EXIT_IO if rejected else C.EXIT_OK
 
 
 def _targets(path: str) -> List[str]:
