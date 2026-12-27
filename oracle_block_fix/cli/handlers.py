@@ -3530,16 +3530,18 @@ def cmd_pgrecover(args) -> int:
         # residual 8K pages on the device / recovered image / tablespace.
         from pgrec.carve import carve
         res = carve(carve_src, columns, out,
-                    align=int(getattr(args, "align", 512) or 512))
+                    align=int(getattr(args, "align", 512) or 512),
+                    include_deleted=deleted)
+        incomplete = _pg_carve_incomplete(res)
         print("carved: pages_hit=%(pages_hit)d rows=%(rows)d -> %(out)s"
               % res)
         from core.audit import record as _ar
         _ar(action="pgrecover", source="cli", user=_cli_user(),
-            target=carve_src, ok=True,
+            target=carve_src, ok=not incomplete,
             detail={"db": dboid or None, "table": table or None,
                     "mode": "carve", "dropped_def": dropped_def,
                     "rows_total": res["rows"]})
-        return C.EXIT_OK
+        return C.EXIT_IO if incomplete else C.EXIT_OK
     if not path or not os.path.exists(path):
         if dropped_def:
             print("Error: heap file was unlinked by DROP/TRUNCATE: %s" % path)
@@ -3925,6 +3927,16 @@ def cmd_pgwal(args) -> int:
     return C.EXIT_OK
 
 
+def _pg_carve_incomplete(result):
+    if result["slot_conflicts"]:
+        print("Recovery incomplete: %d slot conflicts" % result["slot_conflicts"])
+    for error in result["source_errors"]:
+        print("Error reading recovery source: %s" % error)
+    if not result["rows"]:
+        print("Recovery incomplete: no recoverable rows")
+    return bool(result["slot_conflicts"] or result["source_errors"] or not result["rows"])
+
+
 def cmd_pgcarve(args) -> int:
     """Carve PG heap pages from a raw device / orphaned file.
 
@@ -3970,7 +3982,7 @@ def cmd_pgcarve(args) -> int:
     if res.get("raw"):
         print("note: _hex holds the tuple body; decode with --cols once the "
               "column layout is known. No values were guessed.")
-    return C.EXIT_OK
+    return C.EXIT_IO if _pg_carve_incomplete(res) else C.EXIT_OK
 
 
 # ---------------------------------------------------------------------------
