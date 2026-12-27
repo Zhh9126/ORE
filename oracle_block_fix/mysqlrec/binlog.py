@@ -580,6 +580,7 @@ class BinlogReader:
         self.checksum_len = 0
         self.post_header_len: Dict[int, int] = {}
         self.file_size = 0
+        self.framing_error: Optional[str] = None
         self._table_maps: Dict[int, BinlogEvent] = {}
 
     # ------------------------------------------------------------------ open
@@ -600,7 +601,11 @@ class BinlogReader:
             raise BinlogError("not a MySQL binlog file (bad magic): %s"
                               % self.path)
         self.file_size = self.fh.seek(0, 2)
-        self._read_fde()
+        try:
+            self._read_fde()
+        except (OSError, BinlogError):
+            self.close()
+            raise
         return self
 
     def close(self) -> None:
@@ -618,6 +623,9 @@ class BinlogReader:
         if len(hdr) < 19:
             raise BinlogError("binlog too short: %s" % self.path)
         _ts, code, _sid, size, _pos, _flags = struct.unpack("<IBIIIH", hdr)
+        if (code != FORMAT_DESCRIPTION_EVENT or not 19+57+20 <= size <= 19+57+100+5
+                or size > self.file_size-4):
+            raise BinlogError("invalid FORMAT_DESCRIPTION event size: %s" % self.path)
         body = self.fh.read(size - 19)
         if code != FORMAT_DESCRIPTION_EVENT or len(body) < 57 + 20:
             raise BinlogError("first event is not FORMAT_DESCRIPTION: %s"
@@ -654,20 +662,28 @@ class BinlogReader:
         if self.fh is None:
             raise BinlogError("reader is not open")
         pos = max(int(start_pos or 4), 4)
+        self._table_maps.clear()
+        self.framing_error = None
         self.fh.seek(pos)
-        while True:
+        while stop_pos is None or pos < stop_pos:
             hdr = self.fh.read(self.header_len)
-            if len(hdr) < self.header_len:
-                return
+            if not hdr:
+                break
+            if len(hdr) != self.header_len:
+                self.framing_error = "truncated event header at position %d" % pos
+                break
             ts, code, sid, size, _log_pos, flags = struct.unpack(
                 "<IBIIIH", hdr[:19])
-            if size <= self.header_len:
-                LOG.warning("binlog: bad event size %d at %d", size, pos)
-                return
+            if size < self.header_len + self.checksum_len:
+                self.framing_error = "invalid event size %d at position %d" % (size, pos)
+                break
+            if size > self.file_size-pos:
+                self.framing_error = "truncated event at position %d" % pos
+                break
             body = self.fh.read(size - self.header_len)
             if len(body) < size - self.header_len:
-                LOG.warning("binlog: truncated event at %d", pos)
-                return
+                self.framing_error = "truncated event at position %d" % pos
+                break
             # The FORMAT_DESCRIPTION_EVENT checksum is computed by the server
             # before the checksum-algorithm byte is appended, so it never
             # matches a plain CRC over the stored bytes - skip it.
@@ -682,7 +698,10 @@ class BinlogReader:
             ev = BinlogEvent(code, pos, pos + size, ts, sid, flags)
             ev.integrity_error = integrity_error
             try:
-                self._decode(ev, body)
+                if integrity_error:
+                    self._table_maps.clear()
+                else:
+                    self._decode(ev, body)
             except Exception as e:                            # keep streaming
                 # Record the failure on the event as well: a damaged/unknown
                 # row event used to vanish with only a stderr warning while
@@ -693,11 +712,19 @@ class BinlogReader:
                 self.decode_errors = getattr(self, "decode_errors", 0) + 1
                 LOG.warning("binlog: cannot decode %s at %d: %s",
                             ev.type_name, pos, e)
+            if (code in (XID_EVENT, GTID_LOG_EVENT, ANONYMOUS_GTID_LOG_EVENT, ROTATE_EVENT)
+                    or (code in ROW_EVENT_KIND and len(body) >= 8 and body[6] & 1)):
+                # Table IDs identify tables only within a row statement.
+                self._table_maps.clear()
             yield ev
             pos += size
             self.fh.seek(pos)
-            if stop_pos is not None and pos >= stop_pos:
-                return
+        if self.framing_error:
+            self._table_maps.clear()
+            ev = BinlogEvent(UNKNOWN_EVENT, pos, pos+len(hdr), 0, 0, 0)
+            ev.integrity_error = self.framing_error
+            LOG.warning("binlog: %s", self.framing_error)
+            yield ev
 
     # ---------------------------------------------------------------- decode
     def _decode(self, ev: BinlogEvent, body: bytes) -> None:
@@ -712,23 +739,37 @@ class BinlogReader:
             ev.xid = struct.unpack_from("<Q", body, 0)[0]
         elif code in (GTID_LOG_EVENT, ANONYMOUS_GTID_LOG_EVENT):
             # GTID event: commit flag, SID (16 bytes), GNO (8 bytes).
-            if len(body) >= 25 and code == GTID_LOG_EVENT:
+            if len(body) < 25:
+                raise BinlogError("truncated GTID transaction marker")
+            if code == GTID_LOG_EVENT:
                 sid = body[1:17].hex()
                 gno = struct.unpack_from("<Q", body, 17)[0]
+                if not 0 < gno < 2**63:
+                    raise BinlogError("invalid GTID sequence number")
                 ev.gtid = "%s:%d" % (sid, gno)
 
     def _decode_query(self, ev: BinlogEvent, body: bytes) -> None:
         # post-header: slave_proxy_id(4) exec_time(4) schema_len(1)
         #              error_code(2) status_vars_len(2)
         if len(body) < 13:
-            return
+            raise BinlogError("truncated query header")
         schema_len = body[8]
         status_len = _u16(body, 11)
         pos = 13 + status_len
-        ev.schema = decode_text(body[pos:pos + schema_len], self.charset)
-        pos += schema_len + 1
-        ev.statement = decode_text(body[pos:], self.charset)
+        stop = pos + schema_len
+        if stop >= len(body) or body[stop] != 0:
+            raise BinlogError("invalid query schema terminator")
+        schema = decode_text_strict(body[pos:stop], self.charset)
+        statement = decode_text_strict(body[stop+1:], self.charset)
+        if schema is None or statement is None or "\x00" in schema or "\x00" in statement:
+            raise BinlogError("invalid query text")
+        ev.schema = schema
+        ev.statement = statement
         ev.query_type = "ddl" if _looks_like_ddl(ev.statement) else "dml"
+        boundary = " ".join(statement.rstrip().rstrip(";").upper().split())
+        if boundary in ("BEGIN", "BEGIN WORK", "START TRANSACTION",
+                        "COMMIT", "COMMIT WORK", "ROLLBACK", "ROLLBACK WORK"):
+            self._table_maps.clear()
 
     def _decode_table_map(self, ev: BinlogEvent, body: bytes) -> None:
         ev.table_id = _u48(body, 0)

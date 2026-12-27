@@ -218,6 +218,86 @@ class MySQLTransactionRecoveryTests(unittest.TestCase):
                     self.assertNotIn("QUARANTINED", sql)
                 self.assertEqual(path.read_bytes(), data)
 
+    def test_flashback_binlog_boundaries_and_quoted_savepoints_cli(self):
+        import contextlib
+        import io
+        import re
+        import struct
+        import tempfile
+        import zlib
+        from pathlib import Path
+        from cli.commands import CliRunner
+        from mysqlrec.binlog import (DELETE_ROWS_EVENT, FORMAT_DESCRIPTION_EVENT,
+                                     TABLE_MAP_EVENT, ANONYMOUS_GTID_LOG_EVENT)
+
+        table_id = b"\x01"+bytes(7)
+        table_map = TABLE_MAP_EVENT, table_id+b"\x02db\x00\x01t\x00\x01\x03\x00\x00"
+        fde = bytearray(98)
+        fde[:2], fde[56], fde[-1] = b"\x04\x00", 19, 1
+        xid = XID_EVENT, struct.pack("<Q", 7)
+
+        def query(statement, separator=b"\0"):
+            return QUERY_EVENT, bytes(8)+b"\x02"+bytes(4)+b"db"+separator+statement.encode()
+
+        def delete(value, last=False):
+            table = table_id[:6]+bytes([int(last), 0])
+            return DELETE_ROWS_EVENT, table+b"\x02\x00\x01\x01\x00"+struct.pack("<i", value)
+
+        begin = query("BEGIN")
+        verified = [begin, table_map, delete(99), xid]
+        cases = (
+            ("truncated_header", [], b"\x01\x02", [99], "truncated event header"),
+            ("truncated_body", [begin, table_map, delete(11)], "xid", [99], "truncated event at"),
+            ("table_map_xid", [begin, delete(12), xid], b"", [99], "without preceding table_map"),
+            ("table_map_statement", [begin, table_map, delete(12, True), delete(13), xid],
+             b"", [99], "without preceding table_map"),
+            ("query_terminator", [begin, table_map, delete(14), query("COMMIT", b"x")],
+             b"", [99], "invalid query schema terminator"),
+            ("short_gtid", [(ANONYMOUS_GTID_LOG_EVENT, b"\x00"), table_map, delete(15), xid],
+             b"", [99], "truncated GTID transaction marker"),
+            ("savepoint", [begin, table_map, delete(11), query("SAVEPOINT `恢  复``点`"),
+                           delete(22), query("ROLLBACK TO SAVEPOINT `恢  复``点`"),
+                           query("RELEASE SAVEPOINT `恢  复``点`"), delete(33), xid],
+             b"", [33, 11, 99], ""),
+        )
+        for case, extra, tail, expected, message in cases:
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
+                source = Path(tmp)/"bin.000001"
+                data = bytearray(b"\xfebin")
+
+                def frame(code, body):
+                    size = 19+len(body)+4
+                    framed = struct.pack("<IBIIIH", 100, code, 1, size, len(data)+size, 0)+body
+                    return framed+struct.pack("<I", zlib.crc32(framed))
+
+                for code, body in [(FORMAT_DESCRIPTION_EVENT, fde), *verified, *extra]:
+                    data.extend(frame(code, body))
+                data.extend(frame(*xid)[:-2] if tail == "xid" else tail)
+                source.write_bytes(data)
+
+                def run(command, *args):
+                    output = io.StringIO()
+                    with contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
+                        code = CliRunner([command, str(source), *args]).run()
+                    self.assertEqual(source.read_bytes(), data)
+                    return code, output.getvalue()
+
+                code, sql = run("myflash", "COLS=id")
+                self.assertEqual(code, int(bool(tail)), sql)
+                self.assertEqual([int(value) for value in re.findall(r"VALUES \((\d+)\);", sql)],
+                                 expected, sql)
+                if message:
+                    self.assertIn(message, sql)
+                if tail:
+                    code, evidence = run("mybinlog", "TYPE=DELETE_ROWS")
+                    self.assertEqual(code, 1, evidence)
+                    self.assertIn(message, evidence)
+                    out = Path(tmp)/"undo.sql"
+                    code, report = run("myflash", "COLS=id", f"OUT={out}")
+                    self.assertEqual(code, 1, report)
+                    self.assertIn(message, report)
+                    self.assertIn("VALUES (99);", out.read_text())
+
     def test_recover_any_uses_committed_undo_gate_with_window(self):
         import tempfile
         from unittest import mock

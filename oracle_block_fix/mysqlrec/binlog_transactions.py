@@ -17,8 +17,9 @@ from mysqlrec.flashback import resolve_names, undo_sql
 
 
 _SAVEPOINT = re.compile(
-    r"(SAVEPOINT|ROLLBACK(?: WORK)? TO(?: SAVEPOINT)?|RELEASE SAVEPOINT)"
-    r" +(?:\x60([A-Z_][A-Z0-9_$]*)\x60|([A-Z_][A-Z0-9_$]*))"
+    r"(SAVEPOINT|ROLLBACK(?:\s+WORK)?\s+TO(?:\s+SAVEPOINT)?|RELEASE\s+SAVEPOINT)"
+    r"\s+(?:`((?:[^`\x00]|``)+)`|([A-Z_][A-Z0-9_$]*))",
+    re.ASCII | re.IGNORECASE,
 )
 
 
@@ -91,8 +92,8 @@ def group_transactions(events: Iterable[Any]) -> Dict[str, Any]:
                 reject("event integrity failure at position %s: %s" %
                        (getattr(ev, "start_pos", "?"), detail))
             blocked_until_boundary = True
-            stream_warnings.append("integrity failure at position %s; rows ignored until next transaction boundary"
-                                   % getattr(ev, "start_pos", "?"))
+            stream_warnings.append("integrity failure at position %s; rows ignored until next transaction boundary: %s"
+                                   % (getattr(ev, "start_pos", "?"), detail))
             continue
         if code in (GTID_LOG_EVENT, ANONYMOUS_GTID_LOG_EVENT):
             gtid = getattr(ev, "gtid", None)
@@ -127,16 +128,17 @@ def group_transactions(events: Iterable[Any]) -> Dict[str, Any]:
                 blocked_until_boundary = True
                 continue
             if current is not None:
-                marker = _SAVEPOINT.fullmatch(stmt)
+                marker = _SAVEPOINT.fullmatch(raw_statement.strip().rstrip(";").rstrip())
                 if marker:
                     operation, quoted, bare = marker.groups()
-                    name = quoted or bare
+                    operation = operation.split()[0].upper()
+                    name = (quoted.replace("``", "`") if quoted is not None else bare).casefold()
                     if operation == "SAVEPOINT":
                         savepoints.pop(name, None)
                         savepoints[name] = len(current.events)
                         continue
                     if name in savepoints:
-                        if operation == "RELEASE SAVEPOINT":
+                        if operation == "RELEASE":
                             del savepoints[name]
                         else:
                             del current.events[savepoints[name]:]
