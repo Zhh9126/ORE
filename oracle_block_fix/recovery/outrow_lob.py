@@ -769,7 +769,7 @@ class LobResolver:
                 if not isinstance(replicas, list) or len(replicas) > 8:
                     raise ValueError("invalid replica list")
                 primary = node.get("blocks")
-                if primary is None and not replicas and not (enabled and declared):
+                if primary is None and not replicas and not (recover and declared):
                     raise ValueError("no chunk blocks or replicas")
                 failures = []
                 for copy, replica in enumerate([primary, *replicas]):
@@ -801,7 +801,7 @@ class LobResolver:
                     if not declared:
                         raise ValueError(failures[0])
                     match = None
-                    if recover and enabled:
+                    if recover:
                         alias = find_alias(node["sha256"], declared, key)
                         if alias:
                             match = alias[1], dict(alias[2], catalog_alias=alias[0])
@@ -944,21 +944,24 @@ class LobResolver:
                         if expected is not None:
                             child_gaps = [p for p in trace[first_piece:] if "gap" in p]
                             edge_matches = (traversal_error is None
-                                            and all(p["gap"] == "unmapped_index_range" for p in child_gaps)
+                                            and all(p["gap"] == "unmapped_index_range"
+                                                    and not p.get("zero_conflicts_with_edge")
+                                                    for p in child_gaps)
                                             and hashlib.sha256(output[begin:]).hexdigest() == expected)
-                            if not edge_matches or child_gaps:
+                            if edge_matches:
+                                for part in child_gaps:
+                                    part.pop("gap")
+                                    part.update(zero=True, verified_by="edge_sha256")
+                            else:
                                 alias = find_alias(expected, span, target)
                                 match = ((alias[1], dict(alias[2], catalog_alias=alias[0]))
                                          if alias else mine(span, expected))
                                 if match is None:
                                     if child_gaps:
-                                        if not edge_matches:
-                                            for part in child_gaps:
-                                                if part["gap"] == "unmapped_index_range":
-                                                    part["zero_conflicts_with_edge"] = True
+                                        for part in child_gaps:
+                                            if part["gap"] == "unmapped_index_range":
+                                                part["zero_conflicts_with_edge"] = True
                                         continue
-                                    if not enabled:
-                                        raise ValueError("subtree digest mismatch")
                                     gap = dict(node=target, parent=key, offset=begin, length=span,
                                                gap="subtree_digest_mismatch")
                                     if traversal_error is not None:
@@ -1012,11 +1015,29 @@ class LobResolver:
                     (not repair or type(physical_block) is not int
                      or not 2 <= physical_block < io.num_blocks())):
                 raise ValueError("invalid mapped physical block")
-            data = io.read_raw(physical_block)
+            primary_fallback = False
+            fallback_allowed = (io is not self.io
+                                and "physical_file" not in item and "physical_block" not in item)
+            try:
+                data = io.read_raw(physical_block)
+            except (OSError, ObfIOError, IndexError):
+                if not fallback_allowed:
+                    raise
+                data = b""
+            digest_matches = len(data) == 8192 and hashlib.sha256(data).hexdigest() == expected
+            if fallback_allowed and not digest_matches:
+                try:
+                    alternative = self.io.read_raw(physical_block)
+                except (OSError, ObfIOError, IndexError):
+                    alternative = b""
+                if len(alternative) == 8192 and hashlib.sha256(alternative).hexdigest() == expected:
+                    data, io = alternative, self.io
+                    primary_fallback = True
+                    digest_matches = True
             if len(data) != 8192:
                 raise ValueError("mapped block identity mismatch")
             changed = []
-            if hashlib.sha256(data).hexdigest() != expected:
+            if not digest_matches:
                 if not repair:
                     raise ValueError("mapped block identity mismatch")
                 data, changed = repair_extent_header(data, addr, io.endian, expected)
@@ -1044,6 +1065,8 @@ class LobResolver:
                 source["physical_block"] = physical_block
             if "physical_file" in item:
                 source["physical_file"] = physical_file
+            if primary_fallback:
+                source["source_file"] = "primary"
             return data[128+start:128+start+length], source
 
         def decode(node, blocks, limit):
@@ -1217,7 +1240,7 @@ class LobResolver:
                               **({"catalog_subtree": True} if alias else {"mined_subtree": True}),
                               **match[1]))
         else:
-            visit(root)
+            visit(root, size)
         gaps = [p for p in trace if "gap" in p]
         if (len(output) == size and gaps
                 and all(p["gap"] == "unmapped_index_range" and not p.get("zero_conflicts_with_edge")
