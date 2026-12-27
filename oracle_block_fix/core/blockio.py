@@ -42,7 +42,7 @@ class BlockIO:
         self._configured_endian = self.endian
 
     # ---------------------------------------------------------------- open
-    def open(self, unbuffered: bool = False) -> "BlockIO":
+    def open(self, unbuffered: bool = False, *, read_only: bool = False) -> "BlockIO":
         """Open the datafile.  unbuffered=True bypasses Python's read buffer
         so interactive sessions (bbed) always see the latest on-disk state,
         even when another handle/process modifies the file concurrently."""
@@ -51,10 +51,8 @@ class BlockIO:
         if not self.path.is_file():
             raise C.ObfIOError("Error: not a regular file: %s" % self.path)
         try:
-            if unbuffered:
-                self.fh = open(self.path, "rb+", buffering=0)
-            else:
-                self.fh = open(self.path, "rb+")
+            self.fh = open(self.path, "rb" if read_only else "rb+",
+                           buffering=0 if unbuffered else -1)
         except OSError as e:
             raise C.ObfIOError("Error: cannot open file %s: %s" % (self.path, e))
         self._probe_cache = None

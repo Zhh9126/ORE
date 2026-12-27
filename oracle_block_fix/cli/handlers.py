@@ -30,9 +30,9 @@ from recovery.unloader import Unloader
 # helpers
 # ---------------------------------------------------------------------------
 def open_io(path: str, block_size: int = 0, endian: str = ">",
-            force: bool = False) -> BlockIO:
+            force: bool = False, *, read_only: bool = False) -> BlockIO:
     io = BlockIO(path, block_size=block_size, endian=endian, force=force)
-    io.open()
+    io.open(read_only=read_only)
     return io
 
 
@@ -1099,9 +1099,12 @@ def _print_unload_result(res: dict) -> None:
         print("chained rows reassembled: %d (row pieces merged by nrid)"
               % res["chained"])
     if res.get("orphans"):
-        print("WARNING: %d orphan row piece(s) - head piece outside the "
-              "scanned block range; re-run over the whole segment"
+        print("WARNING: %d orphan row piece(s) skipped; re-run over the "
+              "whole segment to find their heads"
               % res["orphans"])
+    if res.get("rejected"):
+        print("WARNING: rejected row evidence: " + ", ".join(
+            "%s=%d" % (reason, count) for reason, count in sorted(res["rejected"].items())))
     if res.get("layout_mismatch"):
         print("WARNING: %d row(s) have a column count different from the "
               "supplied DDL/COLS layout - short rows were padded, long rows "
@@ -1127,7 +1130,10 @@ def cmd_unload_block(args) -> int:
     kw = parse_kwargs(args.kwargs, _UNLOAD_KW)
     colnames, types, charset, blob_limit, ncharset = _unload_layout(kw)
     scn_min, scn_max = _parse_scn(kw["SCN"]) if kw.get("SCN") else (0, 0)
-    io = open_io(args.file)
+    limit = _parse_int_arg(kw["LIMIT"], "LIMIT") if kw.get("LIMIT") else 0
+    if limit < 0:
+        raise C.ArgError("Error: LIMIT must be nonnegative")
+    io = open_io(args.file, read_only=True)
     try:
         u = Unloader(io, ncharset=ncharset)
         objd = _parse_int_arg(kw["OBJ"], "OBJ") if kw.get("OBJ") else None
@@ -1140,6 +1146,7 @@ def cmd_unload_block(args) -> int:
             types=types,
             colnames=colnames,
             include_deleted=kw.get("DELETED", "").lower() in ("1", "yes", "true"),
+            limit=limit,
             scn_min=scn_min, scn_max=scn_max,
             charset=charset, blob_limit=blob_limit,
         )
@@ -1155,14 +1162,14 @@ def cmd_unload_block(args) -> int:
                         kw.get("DELETED", "").lower() in ("1", "yes", "true")})
     finally:
         io.close()
-    return C.EXIT_OK
+    return C.EXIT_IO if res.get("rejected") or res.get("orphans") else C.EXIT_OK
 
 
 def cmd_unload_table(args) -> int:
     kw = parse_kwargs(args.kwargs, _UNLOAD_KW)
     colnames, types, charset, blob_limit, ncharset = _unload_layout(kw)
     scn_min, scn_max = _parse_scn(kw["SCN"]) if kw.get("SCN") else (0, 0)
-    io = open_io(args.file)
+    io = open_io(args.file, read_only=True)
     try:
         u = Unloader(io, ncharset=ncharset)
         objd = None
@@ -1245,7 +1252,7 @@ def cmd_unload_table(args) -> int:
             print("written: %s" % smp_path)
     finally:
         io.close()
-    return C.EXIT_OK
+    return C.EXIT_IO if res.get("rejected") or res.get("orphans") else C.EXIT_OK
 
 
 def cmd_unload_user(args) -> int:
@@ -1255,7 +1262,7 @@ def cmd_unload_user(args) -> int:
     owner = _parse_int_arg(kw["OWNER"], "OWNER")
     limit = _parse_int_arg(kw["LIMIT"], "LIMIT") if kw.get("LIMIT") else 0
     outdir = kw.get("DIR", ".")
-    io = open_io(args.file)
+    io = open_io(args.file, read_only=True)
     try:
         u = Unloader(io)
         tables = u.find_user_tables(owner)
@@ -1266,6 +1273,7 @@ def cmd_unload_user(args) -> int:
             return C.EXIT_OK
         _, obj_to_dataobj, obj_to_cols = u.dict_maps()
         total = 0
+        partial = False
         for name, obj, dataobj in tables:
             objd = obj_to_dataobj.get(obj, dataobj)
             res = u.unload_blocks(
@@ -1278,12 +1286,15 @@ def cmd_unload_user(args) -> int:
                 table_label=name,
             )
             total += res["rows"]
+            if res.get("rejected") or res.get("orphans"):
+                partial = True
+                _print_unload_result(res)
             print("  %s (obj=%d dataobj=%d): %d row(s) -> %s"
                   % (name, obj, objd, res["rows"], res["output"]))
         print("unload user: %d table(s), %d row(s) total" % (len(tables), total))
     finally:
         io.close()
-    return C.EXIT_OK
+    return C.EXIT_IO if partial else C.EXIT_OK
 
 
 def cmd_dict_scan(args) -> int:
@@ -1501,7 +1512,7 @@ def cmd_unload_segment(args) -> int:
                          "header block>")
     seghd = _parse_int_arg(kw["SEGHD"], "SEGHD")
     colnames, types, charset, blob_limit, ncharset = _unload_layout(kw)
-    io = open_io(args.file)
+    io = open_io(args.file, read_only=True)
     try:
         from recovery.extent import ExtentScanner
         esc = ExtentScanner(io)
@@ -1530,7 +1541,7 @@ def cmd_unload_segment(args) -> int:
         _print_unload_result(res)
     finally:
         io.close()
-    return C.EXIT_OK
+    return C.EXIT_IO if res.get("rejected") or res.get("orphans") else C.EXIT_OK
 
 
 # ---------------------------------------------------------------------------
