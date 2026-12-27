@@ -349,6 +349,13 @@ class CheckedLobReaderTests(unittest.TestCase):
         self.assertEqual(read_lob_checked(
             scanner, reference(5, len(payload)), page_size=4096), payload)
 
+    def test_legacy_blob_respects_single_page_read_budget(self):
+        payload = b"one-read"
+        scanner = Scanner({5: blob_page(payload)})
+        self.assertEqual(read_lob_checked(scanner, reference(5, len(payload)),
+                                          4096, max_pages=1), payload)
+        self.assertEqual(scanner.calls, [5])
+
     def test_legacy_blob_rejects_wrong_page_type(self):
         page = bytearray(blob_page(b"abc"))
         struct.pack_into(">H", page, 24, PT_ZLOB_FIRST)
