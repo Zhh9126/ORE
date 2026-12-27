@@ -431,6 +431,12 @@ class WalLayoutTest(unittest.TestCase):
                                 finish(32, 0x20, children=(33,)), finish(31)], [], [[101]]),
             ("root_selector", [a, b, c, finish(33), finish(31, children=(32,))],
              ["--xid", "31"], [[101, 202]]),
+            ("child_selector", [a, b, c, finish(33), finish(31, children=(32,))],
+             ["--xid", "32"], [[101, 202]]),
+            ("cut_transaction", [a, b, c, insert(31, 102, 4), finish(31), finish(32)],
+             ["--start-lsn", "second"], [[202]]),
+            ("row_after_commit", [a, finish(31), insert(31, 102, 3), b, finish(32)],
+             [], [[202]]),
             ("commit_cutoff", [a, b, finish(32), finish(31)], ["--end-lsn", "third"], [[202]]),
             ("commit_order", [a, b, insert(31, 102, 3), finish(32), finish(31)], [], [[202], [101, 102]]),
             ("malformed_commit", [a, xact(0x80, 31, bytes(8)), b, finish(32)], [], [[202]]),
@@ -456,8 +462,8 @@ class WalLayoutTest(unittest.TestCase):
                 src.write_bytes(image)
                 if expected is None:
                     out.hardlink_to(src)
-                if options and options[-1] == "third":
-                    options = [*options[:-1], str(lsns[2])]
+                if options and options[-1] in ("third", "second"):
+                    options = [*options[:-1], str(lsns[2 if options[-1] == "third" else 1])]
                 stdout = io.StringIO()
                 with patch("pgrec.redo.table_map_from_catalog", return_value=tables), \
                      contextlib.redirect_stdout(stdout):
@@ -468,8 +474,11 @@ class WalLayoutTest(unittest.TestCase):
                     self.assertNotEqual(rc, 0, stdout.getvalue())
                     self.assertIn("cannot create WAL SQL output", stdout.getvalue())
                     continue
-                self.assertEqual(rc, 0, stdout.getvalue())
+                quarantined = mode in ("cut_transaction", "row_after_commit")
+                self.assertEqual(rc, int(quarantined), stdout.getvalue())
                 sql = out.read_text()
+                if quarantined:
+                    self.assertIn("QUARANTINED xid=31", sql)
                 groups = re.findall(r"BEGIN;\n(.*?)COMMIT;", sql, re.S)
                 self.assertEqual([[int(n) for n in re.findall(r"VALUES \((\d+)\);", tx)]
                                   for tx in groups], expected, sql)
@@ -523,7 +532,8 @@ class WalLayoutTest(unittest.TestCase):
                 previous, offset = offset, offset+((len(raw)+7)&~7)
             return data
 
-        for case in ("copy_order", "incomplete_tx", "rnode_scope", "exclusive", "copy_escape"):
+        for case in ("copy_order", "incomplete_tx", "rnode_scope", "exclusive", "copy_escape",
+                     "manual_sql", "standalone_json"):
             with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
                 source, out = root/"000000010000000000000000", root/"result"
@@ -544,6 +554,14 @@ class WalLayoutTest(unittest.TestCase):
                     fmt = "copy"
                     out.mkdir()
                     (out/"manifest.txt").write_text("keep\n")
+                elif case in ("manual_sql", "standalone_json"):
+                    good += [put(32, 202, 2, second), finish(32)]
+                    extra += ["--rnode", "0,40960,40966"]
+                    if case == "manual_sql":
+                        extra += ["--cols", "id:int4", "--table", "public.a"]
+                        good += [delete(33, 1), finish(33)]
+                    else:
+                        fmt = "json"
                 else:
                     payload = struct.pack("<HHB", 1, 2, 23)+_mk_varlena(b"a\rb\tc\nd\\e")
                     good = [self._heap_insert_record(31, payload, struct.pack("<HB", 1, 0), text_node),
@@ -556,14 +574,26 @@ class WalLayoutTest(unittest.TestCase):
                     stream = io.StringIO()
                     with patch("pgrec.redo.table_map_from_catalog", return_value=tables), \
                          contextlib.redirect_stdout(stream):
-                        status = CliRunner(["pgwal", str(source), "--pgdata", str(root),
-                                            "--db", "40960", "--format", kind, "--out",
+                        catalog = [] if case in ("manual_sql", "standalone_json") else [
+                            "--pgdata", str(root), "--db", "40960"]
+                        status = CliRunner(["pgwal", str(source), *catalog, "--format", kind, "--out",
                                             str(destination), *extra]).run()
                     return status, stream.getvalue()
 
                 status, console = run(fmt, out)
-                self.assertEqual(status, int(case in ("incomplete_tx", "exclusive")), console)
-                if case == "incomplete_tx":
+                self.assertEqual(status, int(case in ("incomplete_tx", "exclusive", "manual_sql")), console)
+                if case == "manual_sql":
+                    self.assertIn('INSERT INTO "public"."a" ("id") VALUES (101);', out.read_text())
+                    self.assertNotIn("202", out.read_text())
+                    self.assertIn("no verified key for UPDATE or DELETE", out.read_text())
+                    copy = root/"manual-copy"
+                    self.assertEqual(run("copy", copy)[0], 1)
+                    self.assertEqual((copy/"tx-1-1.data").read_text(), "101\n")
+                elif case == "standalone_json":
+                    import json
+                    record, = [json.loads(line) for line in out.read_text().splitlines()]
+                    self.assertEqual((record["xid"], record["blocks"][0]["rnode"]), (31, list(first)))
+                elif case == "incomplete_tx":
                     sql = out.read_text()
                     self.assertIn("VALUES (101);", sql)
                     self.assertNotIn("VALUES (202);", sql)

@@ -21,7 +21,7 @@ import json
 import os
 import struct
 from itertools import groupby
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Iterable, List, Optional
 
 RM_HEAP_ID = 10
 RM_HEAP2_ID = 9
@@ -390,7 +390,14 @@ def _transaction_groups(ops):
 
 def incomplete_redo_xids(ops):
     return {op.get("xid") for op in ops
-            if not op.get("values") or (op["op"] == "UPDATE" and not op.get("where"))}
+            if (op.get("quarantine_reason") or not op.get("values")
+                or (op["op"] == "UPDATE" and not op.get("where")))}
+
+
+def _quarantine_note(xid, ops):
+    reason = next((op["quarantine_reason"] for op in ops if op.get("quarantine_reason")),
+                  "incomplete row images")
+    return "-- QUARANTINED xid=%s: %s" % (xid, reason)
 
 
 def write_sql_redo(path: str, ops: List[Dict[str, Any]],
@@ -405,7 +412,7 @@ def write_sql_redo(path: str, ops: List[Dict[str, Any]],
         n = 0
         for xid, tx_ops in grouped.items():
             if xid in incomplete:
-                fh.write("-- QUARANTINED xid=%s: incomplete row images\n" % xid)
+                fh.write(_quarantine_note(xid, tx_ops) + "\n")
                 continue
             fh.write("-- xid=%s lsn=0x%x..0x%x\n" %
                      (xid, min(o["lsn"] for o in tx_ops),
@@ -456,7 +463,7 @@ def write_copy_bundle(outdir: str, ops: List[Dict[str, Any]],
     created = set()
     for number, (xid, tx) in enumerate(_transaction_groups(ops).items(), 1):
         if xid in incomplete:
-            manifest.append("-- QUARANTINED xid=%s: incomplete row images" % xid)
+            manifest.append(_quarantine_note(xid, tx))
             continue
         for qname in dict.fromkeys(op["qname"] for op in tx):
             if qname in specs and qname not in created:
@@ -487,7 +494,7 @@ def write_copy_bundle(outdir: str, ops: List[Dict[str, Any]],
     return outdir
 
 
-def dump_records_json(path: str, records: List, *, exclusive=False) -> None:
+def dump_records_json(path: str, records: Iterable, *, exclusive=False) -> None:
     """Per-record JSON dump (rmgr/info ids + block refs), audit-grade."""
     with open(path, "x" if exclusive else "w", encoding="utf-8") as fh:
         for rec in records:

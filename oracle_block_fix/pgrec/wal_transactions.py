@@ -176,26 +176,36 @@ def collect_committed_ops(records: Iterable[Any], tables: Dict[tuple, Any],
                           end_lsn: int = 0, xid: int = 0
                           ) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
     """Decode rows in WAL order, then export each transaction in commit order."""
-    from pgrec.redo import collect_ops
+    from pgrec.redo import RM_HEAP_ID, RM_HEAP2_ID, collect_ops
 
     records = list(records)
     outcomes = transaction_outcomes(records, end_lsn=end_lsn)
     owners = outcomes["commit_owners"]
     commits = outcomes["commit_lsns"]
     eligible = [r for r in records if r.xid in owners and r.lsn < commits[owners[r.xid]]]
-    ops = collect_ops(eligible, tables, kes=kes, start_lsn=start_lsn,
-                      end_lsn=end_lsn, xid=0)
+    ops = collect_ops(eligible, tables, kes=kes, end_lsn=end_lsn)
+    selected_root = owners.get(xid) if xid else None
+    before_range = {owners[op["xid"]] for op in ops if op["lsn"] < start_lsn}
+    heap_managers = (13, 12) if kes else (RM_HEAP_ID, RM_HEAP2_ID)
+    after_commit = {owners[r.xid] for r in records
+                    if r.rmid in heap_managers and r.xid in owners
+                    and r.lsn > commits[owners[r.xid]] and (not end_lsn or r.lsn <= end_lsn)}
     selected = []
     for op in ops:
         row_xid = op["xid"]
         root = owners[row_xid]
-        if xid and xid not in (row_xid, root):
+        if op["lsn"] < start_lsn or (xid and root != selected_root):
             continue
         op["source_xid"] = row_xid
         op["xid"] = root
+        if root in before_range:
+            op["quarantine_reason"] = "transaction crosses the start LSN"
+        elif root in after_commit:
+            op["quarantine_reason"] = "heap record follows its transaction commit"
         selected.append(op)
     selected.sort(key=lambda op: commits[op["xid"]])
-    eligible_count = sum(not xid or xid in (r.xid, owners[r.xid]) for r in eligible)
+    eligible_count = sum(start_lsn <= r.lsn and (not xid or owners[r.xid] == selected_root)
+                         for r in eligible)
     outcome = {
         **outcomes,
         "eligible_record_count": eligible_count,

@@ -3653,7 +3653,7 @@ def cmd_pgwal(args) -> int:
     """Parse a WAL segment: operation stats + row extraction + transaction
     redo SQL / COPY bundle / record JSON dump (pg_walex capability set)."""
     from pgrec.wal import WalReader, extract_rows
-    from pgrec.redo import (collect_ops, dump_records_json, incomplete_redo_xids, parse_lsn,
+    from pgrec.redo import (TableSpec, dump_records_json, incomplete_redo_xids, parse_lsn,
                             table_map_from_catalog, write_copy_bundle,
                             write_sql_redo)
     from pgrec.wal_transactions import collect_committed_ops
@@ -3719,7 +3719,10 @@ def cmd_pgwal(args) -> int:
         if len(want_rnode) != 3 or any(not 0 <= oid < 2**32 for oid in want_rnode):
             print("Error: --rnode expects spc,db,rel")
             return C.EXIT_ARG
-    if out and fmt in ("sql", "copy"):
+    aliases = {want_rnode} if want_rnode is not None else set()
+    if want_rnode is not None and want_rnode[0] in (0, 1663):
+        aliases.add((1663 if want_rnode[0] == 0 else 0, *want_rnode[1:]))
+    if out:
         if (not 0 <= start_lsn < 2**64 or not 0 <= end_lsn < 2**64
                 or (end_lsn and end_lsn < start_lsn)
                 or any(value and parse_lsn(value) is None for value in
@@ -3734,18 +3737,31 @@ def cmd_pgwal(args) -> int:
                          "update": stats.get("update"),
                          "truncate": stats.get("truncate"),
                          "warnings": len(r.warnings)})
+    if out and fmt == "json":
+        records = (rec for rec in r.records
+                   if start_lsn <= rec.lsn and (not end_lsn or rec.lsn <= end_lsn)
+                   and (not xid_f or xid_f == rec.xid)
+                   and (not aliases or any(b.get("rnode") in aliases for b in rec.blocks)))
+        try:
+            dump_records_json(out, records, exclusive=True)
+        except OSError as exc:
+            print("Error: cannot create WAL JSON output: %s" % exc)
+            return C.EXIT_IO
+        print("written: %s" % out)
+        return C.EXIT_OK
     pgdata = getattr(args, "pgdata", "") or ""
     dbspec = getattr(args, "db", "") or ""
 
-    def committed_redo(tables):
-        if want_rnode is not None:
-            aliases = {want_rnode}
-            if want_rnode[0] in (0, 1663):
-                aliases.add((1663 if want_rnode[0] == 0 else 0, *want_rnode[1:]))
+    def committed_redo(tables, *, manual_layout=False):
+        if aliases:
             tables = {key: spec for key, spec in tables.items() if key in aliases}
         ops, report = collect_committed_ops(
             r.records, tables, kes=r.kes, start_lsn=start_lsn,
             end_lsn=end_lsn, xid=xid_f)
+        if manual_layout:
+            for op in ops:
+                if op["op"] != "INSERT":
+                    op.setdefault("quarantine_reason", "manual layout has no verified key for UPDATE or DELETE")
         print("redo ops    : %d (committed XIDs only)" % len(ops))
         print("transaction outcomes: committed=%d aborted=%d prepared=%d excluded_records=%d"
               % (len(report["committed_xids"]), len(report["aborted_xids"]),
@@ -3755,12 +3771,14 @@ def cmd_pgwal(args) -> int:
                   % (len(report["conflicting_xids"]), len(report["malformed_xact_lsns"])))
         incomplete = incomplete_redo_xids(ops)
         if incomplete:
-            print("WARNING: quarantined %d transaction(s) with incomplete row images" % len(incomplete))
+            print("WARNING: quarantined %d transaction(s): incomplete row images or inconsistent WAL scope"
+                  % len(incomplete))
         return ops, bool(incomplete)
 
     # ---- catalog mode: resolve tables + columns from the data dictionary
     tables = {}
     dbname = ""
+    manual_layout = False
     if pgdata and dbspec:
         from pgrec.catalog import Catalog
         dboid = 0
@@ -3780,43 +3798,53 @@ def cmd_pgwal(args) -> int:
             return C.EXIT_ARG
         print("catalog mode : %d table(s)%s" % (
             len(tables), " (filtered: %s)" % table if table else ""))
-        if out:
-            ops, incomplete = committed_redo(tables) if fmt in ("sql", "copy") else ([], False)
-            if fmt == "sql":
-                try:
-                    n = write_sql_redo(out, ops, dbname=dbname, tables=tables, exclusive=True)
-                except OSError as exc:
-                    print("Error: cannot create WAL SQL output: %s" % exc)
-                    return C.EXIT_IO
-                print("redo stmts  : %d -> %s" % (n, out))
-            elif fmt == "copy":
-                try:
-                    d = write_copy_bundle(out, ops, tables, dbname=dbname, exclusive=True)
-                except OSError as exc:
-                    print("Error: cannot create WAL COPY bundle: %s" % exc)
-                    return C.EXIT_IO
-                print("copy bundle : manifest.txt in %s" % d)
-            elif fmt == "json":
-                try:
-                    dump_records_json(out, r.records, exclusive=True)
-                except OSError as exc:
-                    print("Error: cannot create WAL JSON output: %s" % exc)
-                    return C.EXIT_IO
-                print("records     : %d -> %s" % (len(r.records), out))
-            else:
-                print("Error: catalog mode supports --format sql|copy|json")
-                return C.EXIT_ARG
-            _ar(action="pgwal-redo", source="cli", user=_cli_user(),
-                target=path, ok=not incomplete,
-                detail={"ops": len(ops), "fmt": fmt, "out": out})
-            return C.EXIT_IO if incomplete else C.EXIT_OK
+    elif spec and out and fmt in ("sql", "copy"):
+        import re
+        identifier = r"[a-z_][a-z0-9_]*"
+        if want_rnode is None or not re.fullmatch(rf"{identifier}(?:\.{identifier})?", table):
+            print("Error: manual WAL redo requires --rnode and a lower-case --table [schema.]name")
+            return C.EXIT_ARG
+        columns = _pg_columns_from_spec(spec, kes=r.kes)
+        names = [c.name for c in columns]
+        if (not names or len(set(names)) != len(names)
+                or not all(re.fullmatch(identifier, name) for name in names)):
+            print("Error: manual WAL redo requires distinct lower-case column identifiers")
+            return C.EXIT_ARG
+        qualified = ".".join('"%s"' % part for part in table.split("."))
+        for column in columns:
+            column.name = '"%s"' % column.name
+        tables = {want_rnode: TableSpec(want_rnode, qualified, columns)}
+        manual_layout = True
+    if tables and out:
+        ops, incomplete = (committed_redo(tables, manual_layout=manual_layout)
+                           if fmt in ("sql", "copy") else ([], False))
+        if fmt == "sql":
+            try:
+                n = write_sql_redo(out, ops, dbname=dbname, tables=tables, exclusive=True)
+            except OSError as exc:
+                print("Error: cannot create WAL SQL output: %s" % exc)
+                return C.EXIT_IO
+            print("redo stmts  : %d -> %s" % (n, out))
+        elif fmt == "copy":
+            try:
+                d = write_copy_bundle(out, ops, tables, dbname=dbname, exclusive=True)
+            except OSError as exc:
+                print("Error: cannot create WAL COPY bundle: %s" % exc)
+                return C.EXIT_IO
+            print("copy bundle : manifest.txt in %s" % d)
+        else:
+            print("Error: catalog mode supports --format sql|copy|json")
+            return C.EXIT_ARG
+        _ar(action="pgwal-redo", source="cli", user=_cli_user(),
+            target=path, ok=not incomplete,
+            detail={"ops": len(ops), "fmt": fmt, "out": out})
+        return C.EXIT_IO if incomplete else C.EXIT_OK
 
     # ---- auto-catalog mode (pgder/pg_walex capability): no external
     # dictionary at all - the table structures are mined from the WAL's
     # own catalog changes (pg_class/pg_attribute/pg_type tuples + FPIs)
     if not spec and not (pgdata and dbspec) and out:
         from pgrec.walcat import WalCatalog
-        from pgrec.redo import TableSpec
         cat = WalCatalog()
         for rec in r.records:
             cat.feed(rec, kes=getattr(r, "kes", False))
@@ -3854,12 +3882,6 @@ def cmd_pgwal(args) -> int:
     if spec and out:
         kes = r.kes
         columns = _pg_columns_from_spec(spec, kes=kes)
-        if (not 0 <= start_lsn < 2**64 or not 0 <= end_lsn < 2**64
-                or (end_lsn and end_lsn < start_lsn)
-                or any(value and parse_lsn(value) is None for value in
-                       (getattr(args, "start_lsn", ""), getattr(args, "end_lsn", "")))):
-            print("Error: invalid WAL LSN range")
-            return C.EXIT_ARG
         rows = []
         for rec in r.records:
             if (xid_f and rec.xid != xid_f) or rec.lsn < start_lsn or (end_lsn and rec.lsn > end_lsn):
