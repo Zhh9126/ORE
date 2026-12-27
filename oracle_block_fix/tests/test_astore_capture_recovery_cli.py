@@ -81,3 +81,70 @@ class CaptureRecoveryCliTests(unittest.TestCase):
         first[4120] ^= 1
         donor[4137-4010] ^= 1
         self.recover(original, first, "capture_fragments", donor=donor, offset=4010)
+
+    def recover_mirrors(self, original, damaged, method):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            manifest = root/"manifest.json"
+            inputs = {root/str(i): bytes(payload) for i, payload in enumerate(damaged)}
+            for path, payload in inputs.items():
+                path.write_bytes(payload)
+            source, *donors = inputs
+            cmd = ["ogrecover", str(source), "--cols", "id:int4", "--page", "0",
+                   "--page-hashes", str(manifest)]
+            for donor in donors:
+                cmd += ["--mirror", str(donor)]
+            for verified in (True, False):
+                with self.subTest(verified=verified):
+                    digest = hashlib.sha256(original).hexdigest() if verified else "0"*64
+                    manifest.write_text(json.dumps({"0": digest}))
+                    dest = root/str(verified)
+                    out, err = io.StringIO(), io.StringIO()
+                    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                        rc = CliRunner(cmd+["--export-pages", str(dest)]).run()
+                    self.assertEqual(rc, int(not verified), (out.getvalue(), err.getvalue()))
+                    self.assertEqual({p: p.read_bytes() for p in inputs}, inputs)
+                    if verified:
+                        result, = map(json.loads, out.getvalue().splitlines())
+                        self.assertEqual(result["values"], [42])
+                        self.assertEqual(result["page_repair"]["method"], method)
+                        self.assertEqual((dest/"0.page").read_bytes(), original)
+                    else:
+                        self.assertEqual(out.getvalue(), "")
+                        self.assertFalse(list(dest.iterdir()))
+
+    def test_word_swapped_capture(self):
+        original = page((4096, 1, row(struct.pack("<i", 42))))
+        swapped = bytearray(original)
+        swapped[::2], swapped[1::2] = original[1::2], original[::2]
+        self.recover_mirrors(original, [swapped], "capture_word_swap")
+
+    def test_transposed_sectors(self):
+        original = page((4096, 1, row(struct.pack("<i", 42))))
+        original[1700] = 63  # A third sector distinguishes a swap from a rotation.
+        transposed = bytearray(original)
+        transposed[0:512], transposed[4096:4608] = original[4096:4608], original[0:512]
+        self.recover_mirrors(original, [transposed], "capture_sector_swap")
+
+    def test_bit_majority_recovers_without_byte_majority(self):
+        original = page((4096, 1, row(struct.pack("<i", 42))))
+        captures = []
+        for bit in (1, 2, 4):
+            damaged = bytearray(original)
+            damaged[4103] ^= bit
+            captures.append(damaged)
+        self.recover_mirrors(original, captures, "capture_bit_majority")
+
+    def test_non_aligned_torn_write_seam(self):
+        original = page((4096, 1, row(struct.pack("<i", 42))))
+        first, second = bytearray(original), bytearray(original)
+        cut = 4173
+        first[cut:cut+32] = bytes(v ^ 0xff for v in first[cut:cut+32])
+        second[cut-32:cut] = bytes(v ^ 0xff for v in second[cut-32:cut])
+        self.recover_mirrors(original, [first, second], "capture_torn_seam")
+
+    def test_truncated_capture_with_lost_page_profile(self):
+        original = page((4096, 1, row(struct.pack("<i", 42))))
+        damaged = bytearray(original[:-117])
+        damaged[16:20] = b"XXXX"
+        self.recover_mirrors(original, [damaged], "zero_tail_profile")
