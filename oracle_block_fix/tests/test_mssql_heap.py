@@ -729,6 +729,67 @@ class HeapTest(unittest.TestCase):
                         self.assertTrue(any(a.get("source_offset") == 65535 and
                                             a["error"] == "digest_mismatch" for a in report["attempts"]))
 
+    def test_heap_targeting_and_row_evidence_cli(self):
+        import hashlib
+
+        for case in ("free_data", "version_boundary", "slot", "money", "row_digest"):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                src = root/"copy.mdf"
+                data = fixture()
+                spec = "i32,nvarchar,var,raw:2,var"
+                args = []
+                if case == "free_data":
+                    struct.pack_into("<H", data, 30, 175)
+                    struct.pack_into("<H", data, PAGE-2, 500)
+                    data[500:500+len(record())] = record("旧数据")
+                elif case == "version_boundary":
+                    end = 100+len(record())+13
+                    data[100] |= 64
+                    data[end:end+len(record())] = record()
+                    struct.pack_into("<H", data, PAGE-2, end)
+                elif case == "slot":
+                    args += ["--slot", "1"]
+                elif case == "money":
+                    spec = "money"
+                    for offset, value in ((100, -9223372036854775808), (150, 9223372036854775807)):
+                        raw = struct.pack("<BBHqHB", 16, 0, 12, value, 1, 0)
+                        data[offset:offset+len(raw)] = raw
+                image = bytes(PAGE)+data
+                src.write_bytes(image)
+                command = [sys.executable, "-m", "mssql_heap", str(src), "1",
+                           "--file-id", "3", "--layout", spec, *args]
+
+                def run(*extra):
+                    return subprocess.run([*command, *extra], capture_output=True,
+                                          cwd=Path(__file__).resolve().parents[1])
+
+                result = run()
+                self.assertEqual(result.returncode, int(case in ("free_data", "version_boundary")),
+                                 (result.stdout, result.stderr))
+                report = json.loads(result.stdout)
+                rows = report["rows"]
+                if case == "free_data":
+                    self.assertEqual([r["offset"] for r in rows], [100])
+                    self.assertEqual(report["rejected"][0]["error"], "slot_outside_page_body")
+                elif case == "version_boundary":
+                    rejected, = report["rejected"]
+                    self.assertEqual(rejected["error"], "short_version_tag")
+                    self.assertNotIn("2", rejected["partial_columns"])
+                    self.assertEqual(len(rows), 1)
+                elif case == "slot":
+                    self.assertEqual([r["slot"] for r in rows], [1])
+                    missing = run("--slot", "3")
+                    self.assertEqual(missing.returncode, 1)
+                    self.assertEqual(json.loads(missing.stdout)["rejected"][0]["error"], "slot_missing")
+                elif case == "money":
+                    self.assertEqual([r["values"][0] for r in rows],
+                                     ["922337203685477.5807", "-922337203685477.5808"])
+                else:
+                    expected = hashlib.sha256(record()).hexdigest()
+                    self.assertEqual([r["row_sha256"] for r in rows], [expected]*2)
+                self.assertEqual(src.read_bytes(), image)
+
     def test_verified_plausible_metadata_cli(self):
         import hashlib
 

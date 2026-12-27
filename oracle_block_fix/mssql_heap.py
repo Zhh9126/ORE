@@ -18,7 +18,7 @@ HEADER = 96
 
 
 _CODECS = {"cp936", "cp950", "cp932", "cp949", "cp1252", "cp1250", "cp1251", "cp1253", "cp1254", "cp1255", "cp1256", "cp1257", "cp1258", "utf8"}
-_WIDTHS = {"datetime":8, "smalldatetime":4, "smallmoney":4,
+_WIDTHS = {"datetime":8, "smalldatetime":4, "smallmoney":4, "money":8,
            "u8":1, "i16":2, "i32":4, "i64":8, "date":3, "uuid":16,
            "uniqueidentifier":16, "real":4, "float64":8}
 
@@ -114,7 +114,7 @@ def _value(kind, raw):
             return dict(hex=raw.hex(), warning="invalid_or_unsupported_"+kind)
     if kind.startswith("bit:"):
         return bool(raw[0] & (1 << int(kind[-1])))
-    if kind == "smallmoney":
+    if kind in ("smallmoney", "money"):
         amount = int.from_bytes(raw, "little", signed=True)
         units, fraction = divmod(abs(amount), 10000)
         return ("-" if amount < 0 else "") + f"{units}.{fraction:04d}"
@@ -281,6 +281,10 @@ def decode(data, fields, *, evidence=None, ghosts=False, opaque_complex=False,
     cursor = bitmap + (len(fields) + 7) // 8
     if cursor > len(data):
         raise ValueError("short_bitmap")
+    version_bytes = 14 if data[0] & 0x40 else 0
+    payload_end = len(data)-version_bytes
+    if cursor > payload_end:
+        raise ValueError("short_version_tag")
     # Fixed fields remain addressable even when the variable directory is torn.
     if evidence is not None:
         pos = 4
@@ -292,10 +296,14 @@ def decode(data, fields, *, evidence=None, ghosts=False, opaque_complex=False,
             evidence[str(i+1)] = None if data[bitmap+i//8] & (1 << (i%8)) else _value(kind, raw)
     ends = []
     if data[0] & 0x20:
+        if cursor+2 > payload_end:
+            raise ValueError("short_variable_count")
         n = u16(data, cursor)
         if n > sum(_variable(k,w) for k,w in fields):
             raise ValueError("unexpected_variable_count")
         cursor += 2
+        if cursor + 2*n > payload_end:
+            raise ValueError("short_variable_directory")
         ends = [u16(data, cursor + 2*i) for i in range(n)]
         cursor += 2*n
         # A corrupt end offset compromises both adjoining values. A later
@@ -308,7 +316,7 @@ def decode(data, fields, *, evidence=None, ghosts=False, opaque_complex=False,
                 start = ends[j-1] if j else cursor
                 end = ends[j]
                 null = bool(data[bitmap+i//8] & (1 << (i%8)))
-                if not cursor <= start <= end <= len(data) or (null and start != end):
+                if not cursor <= start <= end <= payload_end or (null and start != end):
                     break
                 suffix[str(i+1)] = None if null else _value(kind, data[start:end])
             if suffix and j > 0:
@@ -318,7 +326,7 @@ def decode(data, fields, *, evidence=None, ghosts=False, opaque_complex=False,
                 for k in range(j):
                     i = variables[k][0]
                     null = bool(data[bitmap+i//8] & (1 << (i%8)))
-                    if not prefix_end <= ends[k] <= len(data) or (null and ends[k] != prefix_end):
+                    if not prefix_end <= ends[k] <= payload_end or (null and ends[k] != prefix_end):
                         break
                     prefix_end = ends[k]
                 if ends[j] >= prefix_end:
@@ -344,6 +352,8 @@ def decode(data, fields, *, evidence=None, ghosts=False, opaque_complex=False,
                 end &= 0x7fff
             if not cursor <= end <= len(data) or (null and end != cursor):
                 raise ValueError("bad_variable_range")
+            if end > payload_end:
+                raise ValueError("short_version_tag")
             raw = data[cursor:end]
             cursor = end
         if complex_field:
@@ -352,12 +362,8 @@ def decode(data, fields, *, evidence=None, ghosts=False, opaque_complex=False,
             values.append(None if null else _value(kind, raw))
         if evidence is not None and _variable(kind, width):
             evidence[str(i+1)] = values[-1]
-    if data[0] & 0x40:
-        cursor += 14
-        if cursor > len(data):
-            raise ValueError("short_version_tag")
     values.extend(dict(warning="not_stored") for _ in range(absent))
-    return values, cursor
+    return values, cursor + version_bytes
 
 
 def _slot_offsets(data):
@@ -368,7 +374,8 @@ def _slot_offsets(data):
     return [u16(data, PAGE-2*i-2) for i in range(count)], boundary
 
 
-def inspect_page(data, number, file_id, fields, *, ghosts=False, opaque_complex=False, allow_short_layout=False):
+def inspect_page(data, number, file_id, fields, *, ghosts=False, opaque_complex=False,
+                 allow_short_layout=False, slots=None):
     if len(data) != PAGE:
         raise ValueError("short_page")
     if data[:2] != b"\x01\x01" or data[3]:
@@ -376,12 +383,22 @@ def inspect_page(data, number, file_id, fields, *, ghosts=False, opaque_complex=
     if struct.unpack_from("<IH", data, 32) != (number, file_id):
         raise ValueError("identity_mismatch")
     offsets, boundary = _slot_offsets(data)
+    free_data = u16(data, 30)
+    if free_data:
+        if not HEADER <= free_data <= boundary:
+            raise ValueError("invalid_free_data")
+        boundary = free_data
     counts = Counter(offsets)
     valid = sorted(off for off in counts if HEADER <= off < boundary)
     limits = dict(zip(valid, valid[1:] + [boundary]))
     report = dict(page=number, file_id=file_id, page_sha256=hashlib.sha256(data).hexdigest(),
                   integrity="unchecked", rows=[], rejected=[])
+    if slots:
+        report["rejected"].extend(dict(slot=slot, error="slot_missing")
+                                  for slot in sorted(slots) if slot >= len(offsets))
     for slot, off in enumerate(offsets):
+        if slots and slot not in slots:
+            continue
         evidence = {}
         try:
             if off not in limits:
@@ -391,9 +408,10 @@ def inspect_page(data, number, file_id, fields, *, ghosts=False, opaque_complex=
             values, length = decode(data[off:limits[off]], fields, evidence=evidence,
                                     ghosts=ghosts, opaque_complex=opaque_complex,
                                     allow_short_layout=allow_short_layout)
+            raw = data[off:off+length]
             report["rows"].append(dict(slot=slot, offset=off, length=length,
                                        file_offset=number*PAGE + off, values=values,
-                                       raw=data[off:off+length].hex()))
+                                       raw=raw.hex(), row_sha256=hashlib.sha256(raw).hexdigest()))
             if data[off] & 0x40:
                 report["rows"][-1]["version_tag"] = data[off+length-14:off+length].hex()
             if data[off] & 14 == 12:
@@ -988,11 +1006,13 @@ def main():
     parser.add_argument("file")
     parser.add_argument("pages", nargs="*", help="page number or half-open start:stop")
     parser.add_argument("--file-id", required=True, type=int)
-    parser.add_argument("--layout", required=True, help="physical order: bit (consecutive packed group),u8,i16,i32,i64,date,datetime,smalldatetime,time:S,datetime2:S,datetimeoffset:S,smallmoney,char:N:CODEC,varchar:CODEC (CODEC: cp936/cp950/cp932/cp949/cp1250-1258/utf8),decimal:P:S,uuid,real,float64,nchar:N,nvarchar,utf8,geometry,geography (inline spatial v1),var,raw:N")
+    parser.add_argument("--layout", required=True, help="physical order: bit (consecutive packed group),u8,i16,i32,i64,date,datetime,smalldatetime,time:S,datetime2:S,datetimeoffset:S,money,smallmoney,char:N:CODEC,varchar:CODEC (CODEC: cp936/cp950/cp932/cp949/cp1250-1258/utf8),decimal:P:S,uuid,real,float64,nchar:N,nvarchar,utf8,geometry,geography (inline spatial v1),var,raw:N")
     parser.add_argument("--ghosts", action="store_true", help="include marked ghost data records as evidence")
     parser.add_argument("--opaque-complex", action="store_true", help="keep complex variable bytes opaque and decode neighbors")
     parser.add_argument("--allow-short-layout", action="store_true", help="accept older physical prefixes with absent trailing columns")
     parser.add_argument("--strict",action="store_true",help="fail on invalid values as well as rejected rows")
+    parser.add_argument("--slot", type=int, action="append", default=[],
+                        help="recover only this zero-based slot on each selected page, repeatable")
     parser.add_argument("--summary",action="store_true")
     parser.add_argument("--retry",help="retry failed or incomplete pages from previous JSONL")
     parser.add_argument("--mirror",action="append",default=[],help="same-snapshot MDF/NDF copy")
@@ -1006,6 +1026,9 @@ def main():
     args = parser.parse_args()
     if not 1 <= args.file_id <= 32767 or not (args.pages or args.retry):
         parser.error("expected valid file id and pages or --retry")
+    if any(not 0 <= slot < (PAGE-HEADER)//9 for slot in args.slot):
+        parser.error("invalid slot number")
+    slots = set(args.slot)
     if (args.mirror or args.slice or args.carve or args.export_pages) and not args.hashes:
         parser.error("alternate sources and page export require --hashes")
     hashes = None
@@ -1036,7 +1059,7 @@ def main():
                         sources, page, digest.lower() if hashes is not None else None, attempts, args.file_id, fields)
                     report = inspect_page(data,page,args.file_id,fields, ghosts=args.ghosts,
                                           opaque_complex=args.opaque_complex,
-                                          allow_short_layout=args.allow_short_layout)
+                                          allow_short_layout=args.allow_short_layout, slots=slots)
                     if args.ghosts:
                         totals["ghosts"] = totals.get("ghosts",0) + sum(
                             bool(row.get("ghost")) for row in report["rows"])
