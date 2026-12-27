@@ -55,6 +55,69 @@ INROW_FLAG = 0x04
 CLOB_MARK = 0x02
 BLOB_MARK = 0x01
 
+_MAX_SECURE_MAPS = 256
+_MAX_SECURE_NODES = 4096
+_MAX_SECURE_LOB_BYTES = 16 * 1024 * 1024
+_SECURE_MAP_FIELDS = frozenset({
+    "root", "nodes", "length", "sha256", "mine_missing", "mine_repair",
+})
+
+
+def _validate_secure_maps(maps):
+    """Validate the external SecureFile evidence catalog before any scan.
+
+    The catalog supplies ordering evidence; it is not itself proof of page
+    contents. Every extent is still checked by _mapped_secure against its
+    physical block digest and the whole-LOB digest.
+    """
+    if maps is None:
+        return {}
+    if not isinstance(maps, dict):
+        raise ValueError("SecureFile maps must be an object")
+    if len(maps) > _MAX_SECURE_MAPS:
+        raise ValueError("SecureFile map count exceeds limit")
+    validated = {}
+    for locator_digest, spec in maps.items():
+        if (not isinstance(locator_digest, str) or len(locator_digest) != 64
+                or any(ch not in "0123456789abcdef" for ch in locator_digest)):
+            raise ValueError("SecureFile map key must be a lowercase locator SHA-256")
+        if not isinstance(spec, dict):
+            raise ValueError("SecureFile map entry must be an object")
+        unknown = set(spec) - _SECURE_MAP_FIELDS
+        if unknown:
+            raise ValueError("SecureFile map contains unsupported fields")
+        if "length" in spec and (
+                type(spec["length"]) is not int
+                or not 0 < spec["length"] <= _MAX_SECURE_LOB_BYTES):
+            raise ValueError("SecureFile logical length is outside the recovery limit")
+        if "sha256" in spec:
+            digest = spec["sha256"]
+            if (not isinstance(digest, str) or len(digest) != 64
+                    or any(ch not in "0123456789abcdef" for ch in digest)):
+                raise ValueError("SecureFile map requires a lowercase whole-LOB SHA-256")
+        if ("length" in spec) != ("sha256" in spec):
+            raise ValueError("SecureFile length and whole-LOB digest must be supplied together")
+        missing = spec.get("mine_missing", False)
+        repair = spec.get("mine_repair", False)
+        if type(missing) is not bool or type(repair) is not bool:
+            raise ValueError("SecureFile mining flags must be booleans")
+        if repair and not missing:
+            raise ValueError("SecureFile mine_repair requires mine_missing")
+        if "nodes" in spec:
+            nodes = spec["nodes"]
+            if not isinstance(nodes, dict) or len(nodes) > _MAX_SECURE_NODES:
+                raise ValueError("SecureFile index nodes must be an object within the node limit")
+            if any(not isinstance(name, str) or not name or len(name) > 128
+                   for name in nodes):
+                raise ValueError("SecureFile index node names must be 1-128 character strings")
+        if "root" in spec and (
+                not isinstance(spec["root"], str) or not spec["root"]
+                or len(spec["root"]) > 128):
+            raise ValueError("SecureFile root node name must be a 1-128 character string")
+        validated[locator_digest] = spec
+    return validated
+
+
 _BLOCK_LOB_DATA = 0x28          # kcbh.type of a BASICFILE LOB data block
 _BLOCK_INDEX = 0x06             # kcbh.type of a LOB index block
 _KTBBH_INDEX = 0x02             # ktbbh.typ == 2 (index, not table)
@@ -125,7 +188,7 @@ class LobResolver:
     """
 
     def __init__(self, io, *, forensic=False, files=None, secure_maps=None):
-        self.secure_maps = secure_maps or {}
+        self.secure_maps = _validate_secure_maps(secure_maps)
         self.peers = {k: LobResolver(v, forensic=True) for k, v in (files or {}).items()}
         for ident, peer in self.peers.items():
             peer.expected_rfile = ident
