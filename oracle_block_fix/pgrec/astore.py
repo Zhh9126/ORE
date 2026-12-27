@@ -6,7 +6,7 @@ import struct
 import os
 import tempfile
 from contextlib import ExitStack
-from itertools import islice, product
+from itertools import combinations, islice, product
 
 from pgrec.pages import (BLOCKSZ, HEAP_HASEXTERNAL, HEAP_HASNULL,
                          HEAP_XMAX_IS_MULTI, HeapTuple, LP_DEAD, LP_NORMAL, LP_REDIRECT)
@@ -217,7 +217,7 @@ def _verify_page(raw, expected, budgets, expected_columns):
     return None, None
 
 
-def _assemble_capture(parts, expected):
+def _assemble_capture(parts, expected, budgets, expected_columns):
     edges = set(range(0, BLOCKSZ+1, 512))
     for _, start, data in parts:
         edges.update((start, start+len(data)))
@@ -236,10 +236,18 @@ def _assemble_capture(parts, expected):
         if hashlib.sha256(candidate).hexdigest() == expected:
             sources = list(dict.fromkeys(name for _, name in selection))
             return candidate, dict(method="capture_fragments", sources=sources)
+    if all(len(span) == 1 for span in choices):
+        selection = [span[0] for span in choices]
+        merged = b"".join(data for data, _ in selection)
+        page, repair = _verify_page(merged, expected, budgets, expected_columns)
+        if page is not None:
+            sources = list(dict.fromkeys(name for _, name in selection))
+            return page, dict(method="capture_fragments_repaired", sources=sources,
+                              structural_repair=repair)
     return None, None
 
 
-def _index_image(stream, wanted, found):
+def _index_image(stream, wanted, found, profile_budget):
     """Index matching Astore pages even when page offsets are unaligned."""
     carry = b""
     marker = struct.pack("<HH", BLOCKSZ, 0x2005)
@@ -254,14 +262,60 @@ def _index_image(stream, wanted, found):
                 page = window[start:start+BLOCKSZ]
                 digest = hashlib.sha256(page).hexdigest()
                 if digest in wanted and digest not in found:
-                    found[digest] = (stream, origin+start)
+                    found[digest] = (stream, origin+start, False)
             pos = window.find(marker, pos+1)
+        # A full captured block can preserve the directory and tuple body
+        # while losing the two fields used by the displaced-page scanner.
+        for start in range((-origin) % BLOCKSZ, len(window)-BLOCKSZ+1, BLOCKSZ):
+            if not profile_budget[0] or len(found) == len(wanted):
+                break
+            lower, upper, special, version = struct.unpack_from("<4H", window, start+12)
+            if (special, version) == (BLOCKSZ, 0x2005) or not HEADER < lower <= upper <= BLOCKSZ or lower % 4:
+                continue
+            raw = window[start:start+BLOCKSZ]
+            candidate = raw[:16] + marker + raw[20:]
+            profile_budget[0] -= 1
+            digest = hashlib.sha256(candidate).hexdigest()
+            if digest in wanted and digest not in found:
+                found[digest] = (stream, origin+start, True)
         carry = window[-(BLOCKSZ-1):]
 
 
-def _recover_capture(primary, sources, images, offset, expected, budgets, expected_columns):
+def _capture_corrections(parts):
+    distinct = {}
+    for name, start, data in parts:
+        if not start and len(data) == BLOCKSZ:
+            distinct.setdefault(data, name)
+    full = [(name, data) for data, name in distinct.items()]
+    for name, data in full:
+        for cut in range(512, BLOCKSZ, 512):
+            yield data[cut:] + data[:cut], dict(method="capture_rotation", source=name, cut=cut)
+    for (first_name, first), (second_name, second) in combinations(full, 2):
+        spans = []
+        for i, (a, b) in enumerate(zip(first, second)):
+            if a == b:
+                continue
+            if spans and spans[-1][1] == i:
+                spans[-1][1] += 1
+            else:
+                spans.append([i, i+1])
+                if len(spans) > 8:
+                    break
+        else:
+            # An entire sector can disagree at independent byte ranges.
+            for mask in range(1, (1 << len(spans))-1):
+                selected = [span for i, span in enumerate(spans) if mask & (1 << i)]
+                candidate = bytearray(first)
+                for start, end in selected:
+                    candidate[start:end] = second[start:end]
+                yield bytes(candidate), dict(method="capture_byte_ranges",
+                                             sources=[first_name, second_name], from_second=selected)
+
+
+def _recover_capture(primary, sources, images, offset, expected, budgets, expected_columns, capture_budget):
     parts = []
-    for src, base, kind in [(primary, 0, "original"), *sources]:
+    inputs = ([(primary, 0, "original")] if primary else []) + sources
+    for src, base, kind in inputs:
         start = max(base-offset, 0)
         if start >= BLOCKSZ:
             continue
@@ -279,16 +333,21 @@ def _recover_capture(primary, sources, images, offset, expected, budgets, expect
         if data:
             parts.append((src.name, start, data))
     if expected in images:
-        src, pos = images[expected]
+        src, pos, profile = images[expected]
         try:
             src.seek(pos)
             data = src.read(BLOCKSZ)
         except OSError:
             data = b""
-        if len(data) == BLOCKSZ and hashlib.sha256(data).hexdigest() == expected:
-            return data, dict(method="displaced_capture", source=src.name, source_offset=pos)
+        if len(data) == BLOCKSZ:
+            method = "displaced_capture"
+            if profile:
+                data = data[:16] + struct.pack("<HH", BLOCKSZ, 0x2005) + data[20:]
+                method = "displaced_capture_profile"
+            if hashlib.sha256(data).hexdigest() == expected:
+                return data, dict(method=method, source=src.name, source_offset=pos)
     if len(parts) > 1:
-        page, detail = _assemble_capture(parts, expected)
+        page, detail = _assemble_capture(parts, expected, budgets, expected_columns)
         if page is not None:
             return page, detail
     for name, start, data in parts:
@@ -296,9 +355,13 @@ def _recover_capture(primary, sources, images, offset, expected, budgets, expect
             continue
         page, detail = _verify_page(data, expected, budgets, expected_columns)
         if page is not None:
-            if name != primary.name:
+            if primary is None or name != primary.name:
                 detail["source"] = name
             return page, detail
+    for candidate, detail in islice(_capture_corrections(parts), min(512, capture_budget[0])):
+        capture_budget[0] -= 1
+        if hashlib.sha256(candidate).hexdigest() == expected:
+            return candidate, detail
     return None, None
 
 
@@ -469,9 +532,17 @@ def scan(path, columns=None, dead=False, page=None, slot=None, *,
     blank = True
     try:
         with ExitStack() as stack:
-            src = stack.enter_context(open(path, "rb"))
+            primary_error = None
+            try:
+                src = stack.enter_context(open(path, "rb"))
+            except OSError as exc:
+                if hashes is None or not (mirrors or slices or images):
+                    raise
+                src = None
+                primary_error = str(exc)
             if hashes is not None:
                 budgets = ([8192], [4096])
+                capture_budget, profile_budget = [8192], [8192]
                 count = len(decoder.cols) if decoder and len(decoder.cols) <= 2047 else None
                 numbers = sorted(hashes) if page is None else [page]
                 sources = []
@@ -488,7 +559,7 @@ def scan(path, columns=None, dead=False, page=None, slot=None, *,
                 for image in images:
                     try:
                         stream = stack.enter_context(open(image, "rb"))
-                        _index_image(stream, wanted, found)
+                        _index_image(stream, wanted, found, profile_budget)
                     except OSError as exc:
                         yield dict(file=image, error=str(exc))
                 for number in numbers:
@@ -497,11 +568,15 @@ def scan(path, columns=None, dead=False, page=None, slot=None, *,
                         yield dict(loc, error="missing trusted page digest")
                         continue
                     buf, repair = _recover_capture(
-                        src, sources, found, number*BLOCKSZ, hashes[number], budgets, count)
+                        src, sources, found, number*BLOCKSZ, hashes[number], budgets, count, capture_budget)
                     if buf is None:
+                        if primary_error is not None:
+                            loc["primary_error"] = primary_error
                         yield dict(loc, error="page digest mismatch" if all(b[0] for b in budgets)
                                    else "page repair search limit")
                         continue
+                    if src is None:
+                        repair["primary_unavailable"] = True
                     loc.update(page_sha256=hashes[number], page_repair=repair)
                     if export is not None:
                         try:
