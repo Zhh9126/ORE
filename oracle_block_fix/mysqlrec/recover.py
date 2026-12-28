@@ -40,7 +40,7 @@ from mysqlrec.innodb import (
     decode_value, page_report, parse_columns,
 )
 from mysqlrec.sdi import SdiError, SdiExtractor
-from mysqlrec.lob import LobError, read_lob_checked
+from mysqlrec.lob import LobError, PT_ZLOB_FIRST, read_lob_checked
 from mysqlrec import rowfmt
 from mysqlrec.flashback import sql_literal as _fb_sql_literal
 from mysqlrec.pagereader import (FIL_PAGE_COMPRESSED, find_leaf_from_root,
@@ -591,7 +591,12 @@ class MysqlRecovery:
         scanner = self.scanner
 
         class TablespacePages:
+            first = None
+
             def page(self, number):
+                if self.first is not None and self.first[0] == number:
+                    _, raw = self.first
+                    return raw
                 raw = scanner.page(number)
                 if (len(raw) != scanner.page_size
                         or struct.unpack_from(">I", raw, 4)[0] != number
@@ -599,16 +604,20 @@ class MysqlRecovery:
                     raise LobError("LOB page identity mismatch")
                 return raw
 
-        reader = TablespacePages()
         for col in cols:
             if col.name not in external:
                 continue
             prefix, ref = row[col.name][:-20], row[col.name][-20:]
-            ref_space, _, _, size = struct.unpack(">IIIQ", ref)
-            if ref_space != space or not size:
+            ref_space, root, _, size = struct.unpack(">IIIQ", ref)
+            maximum = (256 << 20) - len(prefix)
+            if ref_space != space or root in (0, 0xffffffff) or not 0 < size <= maximum:
                 raise LobError("invalid external reference for %s" % col.name)
-            tail = read_lob_checked(reader, ref, self.page_size,
-                                    max_lob_bytes=(256 << 20) - len(prefix))
+            reader = TablespacePages()
+            first = reader.page(root)
+            reader.first = (root, first)
+            indexed_zlob = struct.unpack_from(">H", first, 24)[0] == PT_ZLOB_FIRST
+            tail = read_lob_checked(reader, ref, self.page_size, max_lob_bytes=maximum,
+                                    zip_space=space if indexed_zlob else None)
             row[col.name] = decode_value(col, prefix + tail)
 
 
