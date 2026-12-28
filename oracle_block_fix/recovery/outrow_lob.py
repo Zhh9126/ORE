@@ -205,34 +205,60 @@ class LobResolver:
 
     # --------------------------------------------------------------- index
     def _index_entry(self, lob_id: int, blocks=None) -> Optional[Tuple[int, List[int]]]:
-        """Return ``(last_chunk_bytes, [rdba...])`` for one LOB id."""
+        """Return one unambiguous, bounded index entry for a LOB id.
+
+        The RDBA vector belongs to the bytes immediately preceding the LOB id.
+        Never scan past that key: doing so can consume unrelated index entries
+        or block-tail bytes as chunk addresses.  All recovery modes apply the
+        same structural checks; forensic mode additionally requires replicas
+        of an entry to agree rather than trusting the first physical copy.
+        """
+        if type(lob_id) is not int or not 0 < lob_id <= 0xffffffff:
+            return None
         pat = lob_id.to_bytes(4, "big")
         match = None
-        for d in (self._index_blocks if blocks is None else blocks):
+        source = self._index_blocks if blocks is None else blocks
+        for d in source:
+            if not isinstance(d, (bytes, bytearray, memoryview)):
+                continue
+            d = bytes(d)
             p = d.find(pat)
             while p >= 0:
-                if p >= -_IDX_LASTLEN_REL and p + 4 + 4 <= len(d):
+                # Keep the length field, address vector, key and block tail
+                # within the same physical index block.
+                if p >= -_IDX_LASTLEN_REL and p + 8 <= len(d) - _TAILCHK:
                     last_len = struct.unpack_from(
                         ">H", d, p + _IDX_LASTLEN_REL)[0]
                     rdbas: List[int] = []
                     off = p + _IDX_RDBA_REL
-                    while off + 4 <= (p if self.forensic else len(d)):
+                    terminated = False
+                    while off + 4 <= p:
                         word = int.from_bytes(d[off:off + 4], "big")
                         if word == 0:
+                            terminated = True
                             break
                         rdbas.append(word)
                         off += 4
                         if len(rdbas) > 4096:
                             return None
-                    if last_len <= self.chunk_bytes and \
-                            (rdbas or last_len == 0):
-                        if not self.forensic:
-                            return last_len, rdbas
-                        if off + 4 > p or len(set(rdbas)) != len(rdbas):
+                    # An unterminated vector is ambiguous even if bytes after
+                    # the key happen to contain a zero word.
+                    if not terminated or len(set(rdbas)) != len(rdbas):
+                        return None
+                    # Zero length is reserved for an empty LOB. A non-empty
+                    # address vector must have a real final payload length.
+                    if rdbas:
+                        if not 0 < last_len <= self.chunk_bytes:
                             return None
-                        if match is not None and match != (last_len, rdbas):
-                            return None
-                        match = (last_len, rdbas)
+                    elif last_len != 0:
+                        return None
+                    candidate = (last_len, rdbas)
+                    # Duplicate copies are acceptable only when byte-level
+                    # logical ordering agrees. Never let scan order select a
+                    # different LOB stream silently.
+                    if match is not None and match != candidate:
+                        return None
+                    match = candidate
                 p = d.find(pat, p + 1)
         return match
 
