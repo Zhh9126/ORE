@@ -20,7 +20,7 @@ class MySQLStandaloneCliTests(unittest.TestCase):
         FakeRunner.calls = []
 
     def test_all_supported_mysql_commands_are_allowlisted(self):
-        self.assertEqual(len(MYSQL_COMMANDS), 8)
+        self.assertEqual(len(MYSQL_COMMANDS), 9)
         for command in MYSQL_COMMANDS:
             self.assertEqual(selected_command([command, "sample.ibd"]), command)
 
