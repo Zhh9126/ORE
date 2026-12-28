@@ -31,20 +31,20 @@ from __future__ import annotations
 
 import os
 import struct
+from tempfile import TemporaryDirectory
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from core.constants import LOG
 from mysqlrec.innodb import (
     Column, InnodbScanner, InnoDBError, FIL_PAGE_INDEX, FIL_PAGE_SDI,
-    page_report, parse_columns,
+    decode_value, page_report, parse_columns,
 )
 from mysqlrec.sdi import SdiError, SdiExtractor
-from mysqlrec.lob import read_lob
+from mysqlrec.lob import LobError, read_lob_checked
 from mysqlrec import rowfmt
-from mysqlrec.decoders import decode_json, decode_geometry
-from mysqlrec.flashback import sql_literal as _fb_sql_literal, escape as _fb_escape
-from mysqlrec.pagereader import (walk_leaf_chain, find_root_from_inode,
-                                 find_leaf_from_root)
+from mysqlrec.flashback import sql_literal as _fb_sql_literal
+from mysqlrec.pagereader import (FIL_PAGE_COMPRESSED, find_leaf_from_root,
+                                 find_root_from_inode, walk_leaf_chain)
 
 
 # ---------------------------------------------------------------------------
@@ -220,37 +220,8 @@ def resolve_columns(path: str, page_size: int,
 # ---------------------------------------------------------------------------
 # SQL output
 # ---------------------------------------------------------------------------
-def _sql_literal(col: Column, val: Any) -> str:
-    """Render a value as a SQL literal.
-
-    Bytes that decode cleanly as UTF-8 are emitted as a plain string literal
-    (readable for text BLOBs / TEXT); binary bytes fall back to flashback's
-    binary-safe ``_binary '...'`` form.  All other types delegate to flashback
-    so the on-page and binlog paths share one escaping rule (standard SQL ''
-    for single quotes) - previously they escaped differently, which could
-    yield invalid SQL on NO_BACKSLASH_ESCAPES sessions."""
-    if isinstance(val, (bytes, bytearray)):
-        try:
-            val.decode("utf-8")
-            return "'%s'" % _fb_escape(bytes(val).decode("utf-8"))
-        except UnicodeDecodeError:
-            return _fb_sql_literal(val)
-    return _fb_sql_literal(val)
-
-
-def _split_rows(rows, cols: Sequence[Column], pk: int, out_path: str,
-                rows_per_txn: int, include_deleted: bool,
-                db: str = "", table: str = ""):
-    """Split recovered rows: live vs deleted, deduped by the PK prefix.
-
-    Raw pages keep *stale* delete-marked copies of rows that a page split
-    moved elsewhere (observed: 200 deleted rows -> 286 delete-marked
-    records).  Feeding those back produces primary-key clashes and inflate
-    counts (MY-O1).  Here: dedupe by the first ``max(1, pk)`` column values
-    (a live copy always wins), drop deleted rows that also exist live, and
-    store the remaining deleted rows in a SEPARATE file ``<out>.deleted.sql``
-    instead of commenting them inside the replayable script (M6).
-    """
+def _split_rows(rows, cols: Sequence[Column], pk: int):
+    """Deduplicate the recovered PK prefix and prefer live rows."""
     def key_of(r):
         return tuple(repr(r.get(c.name)) for c in cols[:max(1, pk)])
 
@@ -271,24 +242,39 @@ def _split_rows(rows, cols: Sequence[Column], pk: int, out_path: str,
         seen_d.add(k)
         dead_d.append(r)
     stale = len(rows) - len(live_d) - len(dead_d)   # dropped duplicates
-    dead_out = ""
-    if include_deleted and dead_d:
-        dead_out = out_path + ".deleted.sql"
-        # deleted rows must be rendered as REAL inserts - rows_to_sql
-        # comments every _deleted row out (that produced an empty script)
-        dead_render = []
-        for r in dead_d:
-            r2 = dict(r)
-            r2["_deleted"] = False
-            dead_render.append(r2)
-        with open(dead_out, "w", encoding="utf-8") as fh:
-            fh.write("-- recovered DELETED rows for %s.%s\n"
-                     "-- stale page-split copies already dropped; "
-                     "%d row(s)\n"
-                     "-- INSERT IGNORE: replaying this file twice is safe\n"
-                     % (db or "db", table or "table", len(dead_render)))
-            fh.write(rows_to_sql(dead_render, cols, db, table, rows_per_txn))
-    return live_d, len(dead_d), stale, dead_out
+    return live_d, dead_d, stale
+
+
+def _publish_recovery(out, write_live, deleted_sql=None):
+    """Stage fully written recovery artifacts and publish without replacing files."""
+    out = os.fspath(out)
+    parent = os.path.dirname(out) or "."
+    deleted_out = out + ".deleted.sql" if deleted_sql is not None else ""
+    for dest in (out, deleted_out):
+        if dest and os.path.lexists(dest):
+            raise InnoDBError("recovery output already exists: %s" % dest)
+    os.makedirs(parent, exist_ok=True)
+    with TemporaryDirectory(dir=parent, prefix=".mysql-recovery-") as staging:
+        live_temp = os.path.join(staging, "live")
+        deleted_temp = os.path.join(staging, "deleted")
+        with open(live_temp, "w", encoding="utf-8") as fh:
+            write_live(fh)
+        if deleted_out:
+            with open(deleted_temp, "w", encoding="utf-8") as fh:
+                fh.write(deleted_sql)
+        os.link(live_temp, out)
+        if deleted_out:
+            try:
+                os.link(deleted_temp, deleted_out)
+            except OSError as exc:
+                raise InnoDBError("live output published at %s; deleted output failed: %s" %
+                                  (out, exc)) from exc
+    return deleted_out
+
+
+def _deleted_sql(rows, cols, db, table, rows_per_txn):
+    return rows_to_sql([dict(row, _deleted=False) for row in rows],
+                       cols, db, table, rows_per_txn) if rows else None
 
 
 def rows_to_sql(rows: Sequence[Dict[str, Any]], cols: Sequence[Column],
@@ -322,7 +308,7 @@ def rows_to_sql(rows: Sequence[Dict[str, Any]], cols: Sequence[Column],
                 out.append("COMMIT;\nSTART TRANSACTION;\n")
 
     for r in rows:
-        vals = ", ".join(_sql_literal(c, r.get(c.name)) for c in cols)
+        vals = ", ".join(_fb_sql_literal(r.get(c.name)) for c in cols)
         line = "(%s)" % vals
         if r.get("_deleted"):
             line = "-- [DELETED] " + line
@@ -426,7 +412,8 @@ class MysqlRecovery:
                cols_spec: str = "", rows_per_txn: int = 1000,
                include_deleted: bool = False,
                skip_corrupt: bool = True,
-               target_index_id: Optional[int] = None) -> Dict[str, Any]:
+               target_index_id: Optional[int] = None,
+               blob_recovery: bool = True) -> Dict[str, Any]:
         """Extract live (+ optionally deleted) rows into ``out``.
 
         Returns a summary dict with the row count, output path and tallies.
@@ -434,22 +421,21 @@ class MysqlRecovery:
         cols, pk, db_name, table_name = resolve_columns(
             self.path, self.page_size, columns, pk, db_name, table_name,
             dict_dir, sdi_dir, cols_spec)
-        rows = self._collect(cols, pk, include_deleted, skip_corrupt,
-                             target_index_id)
-        live_rows, deleted, stale, dead_out = _split_rows(
-            rows, cols, pk, out, rows_per_txn, include_deleted,
-            db=db_name, table=table_name)
-        os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
-        if fmt == "sql":
-            with open(out, "w", encoding="utf-8") as fh:
-                fh.write(rows_to_sql(live_rows, cols, db_name, table_name,
-                                     rows_per_txn))
-        else:       # dmp / raw: one JSON-ish line per row, human friendly
-            import json
-            with open(out, "w", encoding="utf-8") as fh:
-                for r in live_rows:
-                    fh.write(json.dumps(r, ensure_ascii=False,
-                                        default=_dmp_default) + "\n")
+        rows, stats = self._collect(cols, pk, include_deleted, skip_corrupt,
+                                    target_index_id, blob_recovery=blob_recovery)
+        live_rows, dead_rows, stale = _split_rows(rows, cols, pk)
+
+        def write_live(fh):
+            if fmt == "sql":
+                fh.write(rows_to_sql(live_rows, cols, db_name, table_name, rows_per_txn))
+            else:
+                import json
+                for row in live_rows:
+                    fh.write(json.dumps(row, ensure_ascii=False, default=_dmp_default) + "\n")
+
+        deleted = len(dead_rows)
+        dead_out = _publish_recovery(
+            out, write_live, _deleted_sql(dead_rows, cols, db_name, table_name, rows_per_txn))
         live = len(live_rows)
         LOG.info("unload %s.%s: %d rows (%d live, %d deleted, %d stale "
                  "dropped) -> %s", db_name, table_name, len(rows), live,
@@ -457,7 +443,7 @@ class MysqlRecovery:
         return {"rows": len(rows), "live": live, "deleted": deleted,
                 "stale_dropped": stale, "deleted_out": dead_out,
                 "columns": len(cols), "pk": pk, "out": out,
-                "db": db_name, "table": table_name}
+                "db": db_name, "table": table_name, **stats}
 
     # ----------------------------------------------------------- recover
     def recover(self, out: str, *, columns: Optional[Sequence[Column]] = None,
@@ -474,19 +460,15 @@ class MysqlRecovery:
         cols, pk, db_name, table_name = resolve_columns(
             self.path, self.page_size, columns, pk, db_name, table_name,
             dict_dir, sdi_dir, cols_spec)
-        all_rows = self._collect(cols, pk,
-                                 include_deleted=recover_deleted,
-                                 skip_corrupt=not recover_corrupt,
-                                 target_index_id=target_index_id,
-                                 corrupt_heuristic=recover_corrupt,
-                                 blob_recovery=blob_recovery)
-        live_rows, n_del, n_stale, dead_out = _split_rows(
-            all_rows, cols, pk, out, rows_per_txn, recover_deleted,
-            db=db_name, table=table_name)
-        os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
-        with open(out, "w", encoding="utf-8") as fh:
-            fh.write(rows_to_sql(live_rows, cols, db_name, table_name,
-                                 rows_per_txn))
+        all_rows, stats = self._collect(
+            cols, pk, include_deleted=recover_deleted, skip_corrupt=not recover_corrupt,
+            target_index_id=target_index_id, corrupt_heuristic=recover_corrupt,
+            blob_recovery=blob_recovery)
+        live_rows, dead_rows, n_stale = _split_rows(all_rows, cols, pk)
+        n_del = len(dead_rows)
+        dead_out = _publish_recovery(
+            out, lambda fh: fh.write(rows_to_sql(live_rows, cols, db_name, table_name, rows_per_txn)),
+            _deleted_sql(dead_rows, cols, db_name, table_name, rows_per_txn))
         # the summary counts EVERY salvaged record (live + deleted): the
         # replayable script only carries live rows, deleted ones go to the
         # <out>.deleted.sql sidecar (M6/MY-O1)
@@ -500,114 +482,134 @@ class MysqlRecovery:
         return {"rows": len(all_rows), "live": len(live_rows),
                 "deleted": n_del, "stale_dropped": n_stale,
                 "deleted_out": dead_out, "confidence": conf, "out": out,
-                "db": db_name, "table": table_name}
+                "db": db_name, "table": table_name, **stats}
 
     # ------------------------------------------------------------- engine
     def _collect(self, cols, pk, include_deleted, skip_corrupt,
-                 target_index_id=None, corrupt_heuristic=False,
-                 blob_recovery=False) -> List[Dict[str, Any]]:
-        rows: List[Dict[str, Any]] = []
-        # Fast path: walk the clustered-index leaf chain (FIL_PAGE_NEXT) from
-        # the B-tree root, the way InnoDB itself scans.  Reads only live data
-        # pages, in order, and skips secondary-index / non-leaf pages for free.
-        # Falls back to a linear index-page scan when the inode/root cannot be
-        # located (a single carved page, a damaged page 2, ...).
-        pages = None
-        try:
+                 target_index_id=None, corrupt_heuristic=False, blob_recovery=False):
+        rows = []
+        stats = {"issue_count": 0, "issues": []}
+
+        def rejected(page, reason, origin=None):
+            stats["issue_count"] += 1
+            if len(stats["issues"]) < 20:
+                stats["issues"].append(dict(page=page, origin=origin, reason=str(reason)))
+
+        explicit_index = target_index_id is not None
+        if explicit_index and not 0 < target_index_id < 2**64:
+            raise InnoDBError("INDEX_ID must be a positive unsigned 64-bit integer")
+
+        # Keep the known chain first for duplicate resolution, while also
+        # inspecting disconnected leaves of that index.
+        chain = []
+        if target_index_id is None:
             root = find_root_from_inode(self.scanner)
             if root is not None:
-                leaf = find_leaf_from_root(self.scanner, root)
-                chain = list(walk_leaf_chain(self.scanner, leaf))
-                # sanity: the chain must be leaf index pages of the clustered
-                # index, otherwise fall back to a full linear scan
-                if chain and all(page_report(self.scanner.page(p),
-                                             self.page_size)["level"] == 0
-                                 for p in chain[:3]):
-                    pages = chain
-        except Exception:
-            pages = None
-        if not pages:
-            pages = self.scanner.index_pages()
-        reps = [(pn, page_report(self.scanner.page(pn), self.page_size))
-                for pn in pages]
-        # In a file-per-table .ibd the *clustered* index (the PRIMARY key) is the
-        # index with the lowest index_id and is the only one whose leaf records
-        # decode into full rows with our column spec.  Decoding a secondary-index
-        # leaf with the table schema would produce garbage, so we restrict to it.
+                rep = page_report(self.scanner.page(root), self.page_size)
+                if rep["ok"] and rep["index_id"] > 0:
+                    target_index_id = rep["index_id"]
+                    leaf = find_leaf_from_root(self.scanner, root)
+                    chain = list(walk_leaf_chain(self.scanner, leaf))
+        pages = list(dict.fromkeys([*chain, *self.scanner.index_pages()]))
+        candidates = []
+        for pn in pages:
+            raw = self.scanner.page(pn)
+            if len(raw) < self.page_size:
+                continue
+            compressed = struct.unpack_from(">H", raw, 24)[0] == FIL_PAGE_COMPRESSED
+            try:
+                pg = self.scanner.view_page(pn) if compressed else raw
+            except InnoDBError as exc:
+                rejected(pn, exc)
+                continue
+            rep = page_report(pg, self.page_size)
+            if rep["type"] != FIL_PAGE_INDEX or rep["level"] != 0:
+                continue
+            if target_index_id is not None and rep["index_id"] != target_index_id:
+                continue
+            if compressed and not rep["ok"]:
+                rejected(pn, "decompressed page checksum mismatch")
+                continue
+            candidates.append((pn, rep))
+
+        if explicit_index and not candidates and not stats["issue_count"]:
+            raise InnoDBError("no leaf pages found for INDEX_ID=%d" % target_index_id)
+
         if target_index_id is None:
-            ok_ids = [r["index_id"] for _pn, r in reps if r["ok"] and r["index_id"] > 0]
+            ok_ids = [rep["index_id"] for _, rep in candidates if rep["ok"] and rep["index_id"] > 0]
             target_index_id = min(ok_ids) if ok_ids else None
 
-        for pn, rep in reps:
-            if rep["level"] != 0:          # non-leaf B-tree node, no user rows
+        for pn, rep in candidates:
+            if target_index_id is not None and rep["index_id"] != target_index_id:
                 continue
-            if target_index_id is not None and rep.get("index_id") != target_index_id:
-                # explicit target, or (auto mode) healthy page that is a
-                # secondary index -> skip.  Corrupt pages are still attempted.
-                if rep["ok"]:
-                    continue
             page_ok = rep["ok"]
             if not page_ok and skip_corrupt and not corrupt_heuristic:
-                LOG.warning("recover: page %d checksum failed, skipped", pn)
+                rejected(pn, "page checksum failed")
                 continue
-            pg = self.scanner.page(pn)
+            pg = self.scanner.view_page(pn)
             if page_ok:
-                recs = self.scanner.records(pn)
+                recs = self.scanner._records_on_page(pg)
             elif corrupt_heuristic:
-                # distilled from ibd2sql bad-pages strategy:
-                #   fast (page directory) -> try (brute byte scan) -> free
-                # the page directory survives torn writes that break the
-                # record chain, recovering rows the old single-strategy walk
-                # could not.
-                recs = rowfmt.read_records_fast(pg, self.page_size) or \
-                    rowfmt.read_records_try(pg, self.page_size)
-                recs = recs or _heuristic_records(pg, self.page_size)
+                recs = (rowfmt.read_records_fast(pg, self.page_size) or
+                        rowfmt.read_records_try(pg, self.page_size) or
+                        _heuristic_records(pg, self.page_size))
             else:
                 continue
             if include_deleted:
-                # pull purged (unlinked) rows off the free list too
                 recs = recs + rowfmt.deleted_from_free(pg, self.page_size)
             for rec in recs:
                 if rec["deleted"] and not include_deleted:
                     continue
-                parsed = self.scanner.parse_record(pn, rec["origin"], cols, pk)
-                if parsed is None:
+                origin = rec["origin"]
+                external = set()
+                try:
+                    parsed = self.scanner.parse_record(pn, origin, cols, pk,
+                                                       page_image=pg, external_fields=external)
+                except (InnoDBError, ValueError, IndexError, OverflowError, struct.error) as exc:
+                    rejected(pn, exc, origin)
                     continue
+                if parsed is None:
+                    rejected(pn, "record does not fit the physical layout", origin)
+                    continue
+                if external:
+                    try:
+                        if not blob_recovery:
+                            raise LobError("external LOB recovery is disabled")
+                        self._patch_blobs(pg, parsed, cols, external)
+                    except (LobError, ValueError, struct.error) as exc:
+                        rejected(pn, "external LOB: %s" % exc, origin)
+                        continue
                 parsed["_page"] = pn
                 parsed["_deleted"] = rec["deleted"]
-                parsed["_confidence"] = 30 if not page_ok else (
-                    50 if rec["deleted"] else 100)
-                if blob_recovery:
-                    self._patch_blobs(pn, parsed, cols)
+                parsed["_confidence"] = 30 if not page_ok else (50 if rec["deleted"] else 100)
                 rows.append(parsed)
-        return rows
+        return rows, stats
 
-    def _patch_blobs(self, page_no: int, row: Dict[str, Any],
-                     cols: Sequence[Column]) -> None:
-        """Pull off-page BLOB / TEXT / JSON / GEOMETRY columns.
+    def _patch_blobs(self, pg, row, cols, external):
+        """Resolve only fields with a physical off-page flag."""
+        space = struct.unpack_from(">I", pg, 34)[0]
+        scanner = self.scanner
 
-        Delegates to :mod:`mysqlrec.lob`, which understands the three 8.0+
-        on-disk LOB shapes (legacy chain / FIRST_BLOB index / ZBLOB compressed)
-        and the correct 20-byte reference layout, instead of the old single
-        legacy-chain walk that misread the reference fields."""
-        for c in cols:
-            if c.kind not in ("blob", "json", "geometry"):
+        class TablespacePages:
+            def page(self, number):
+                raw = scanner.page(number)
+                if (len(raw) != scanner.page_size
+                        or struct.unpack_from(">I", raw, 4)[0] != number
+                        or struct.unpack_from(">I", raw, 34)[0] != space):
+                    raise LobError("LOB page identity mismatch")
+                return raw
+
+        reader = TablespacePages()
+        for col in cols:
+            if col.name not in external:
                 continue
-            val = row.get(c.name)
-            if isinstance(val, bytes) and len(val) >= 20:
-                try:
-                    data = read_lob(self.scanner, val[:20], self.page_size)
-                    if data is None:
-                        continue
-                    if c.kind == "json":
-                        row[c.name] = decode_json(data)
-                    elif c.kind == "geometry":
-                        row[c.name] = decode_geometry(data)
-                    else:
-                        row[c.name] = data
-                except Exception as e:
-                    LOG.warning("blob recovery failed for %s on page %d: %s",
-                                c.name, page_no, e)
+            prefix, ref = row[col.name][:-20], row[col.name][-20:]
+            ref_space, _, _, size = struct.unpack(">IIIQ", ref)
+            if ref_space != space or not size:
+                raise LobError("invalid external reference for %s" % col.name)
+            tail = read_lob_checked(reader, ref, self.page_size,
+                                    max_lob_bytes=(256 << 20) - len(prefix))
+            row[col.name] = decode_value(col, prefix + tail)
 
 
 # ---------------------------------------------------------------------------

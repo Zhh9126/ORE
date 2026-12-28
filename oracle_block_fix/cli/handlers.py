@@ -2414,6 +2414,17 @@ def _unique_manifest_keys(pairs):
     return manifest
 
 
+def _mysql_file_recovery_status(result):
+    failures = result.get("issue_count", 0)
+    for issue in result.get("issues", ()):
+        origin = "" if issue["origin"] is None else " offset %d" % issue["origin"]
+        print("  page %d%s: %s" % (issue["page"], origin, issue["reason"]))
+    if failures:
+        print("recovery incomplete: %d page or row errors" % failures)
+        return C.EXIT_IO
+    return C.EXIT_OK
+
+
 def cmd_myrecover(args) -> int:
     """MySQL/Percona/MariaDB .ibd salvage, FGMDU-style (unload/scan/desc/recover).
 
@@ -2525,13 +2536,15 @@ def cmd_myrecover(args) -> int:
                            dict_dir=kw.get("DICTDIR", ""),
                            sdi_dir=kw.get("SDIDIR", ""),
                            rows_per_txn=rows_per_txn,
-                           include_deleted=(kw.get("INCLUDE_DELETED") == "1"))
+                           include_deleted=(kw.get("INCLUDE_DELETED") == "1"),
+                           blob_recovery=(kw.get("BLOB", "1") == "1"),
+                           target_index_id=(int(kw["INDEX_ID"]) if kw.get("INDEX_ID") else None))
             print("unload %s.%s: %d rows (%d live, %d deleted) -> %s"
                   % (r["db"], r["table"], r["rows"], r["live"], r["deleted"], r["out"]))
             if r.get("deleted_out"):
                 print("deleted rows -> %s (stale copies dropped: %d)"
                       % (r["deleted_out"], r.get("stale_dropped", 0)))
-            return C.EXIT_OK
+            return _mysql_file_recovery_status(r)
 
         if mode == "recover":
             r = rec.recover(out, columns=cols, pk=pk, db_name=db,
@@ -2550,8 +2563,9 @@ def cmd_myrecover(args) -> int:
                 print("deleted rows -> %s (stale copies dropped: %d)"
                       % (r["deleted_out"], r.get("stale_dropped", 0)))
             from core.audit import record as _ar
+            status = _mysql_file_recovery_status(r)
             _ar(action="mysql-recover", source="cli", user=_cli_user(),
-                target=path, ok=True,
+                target=path, ok=status == C.EXIT_OK,
                 detail={"db": r.get("db"), "table": r.get("table"),
                         "rows": r.get("rows"),
                         "conf100": r["confidence"][100],
@@ -2560,7 +2574,7 @@ def cmd_myrecover(args) -> int:
                         "output": r.get("out"),
                         "recover_deleted":
                             kw.get("RECOVER_DELETED", "1") == "1"})
-            return C.EXIT_OK
+            return status
 
         if mode == "droptab":
             # metadata-guided dropped-table recovery (ibd2sql --scan-device
