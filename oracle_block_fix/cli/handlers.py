@@ -2362,6 +2362,38 @@ def cmd_myfix(args) -> int:
     return C.EXIT_OK
 
 
+def cmd_mysqlverify(args) -> int:
+    """Compare source and recovered MySQL JSONL exports by primary key and row digest."""
+    import json
+    from mysqlrec.verify import verify_jsonl
+
+    kw = parse_kwargs(getattr(args, "kwargs", None), ("PK", "OUT", "SAMPLE"))
+    keys = _split_list(kw.get("PK", ""))
+    if not keys:
+        print("Error: PK=id[,column...] is required")
+        return C.EXIT_ARG
+    try:
+        sample_limit = int(kw.get("SAMPLE", "100") or 100)
+        report = verify_jsonl(args.source, args.target, keys,
+                              max_samples=sample_limit)
+        rendered = json.dumps(report, ensure_ascii=False, indent=2,
+                              sort_keys=True)
+        if kw.get("OUT"):
+            with open(kw["OUT"], "x", encoding="utf-8") as output:
+                output.write(rendered + "\n")
+            print("verification report written: %s" % kw["OUT"])
+            print("equal=%s source_rows=%d target_rows=%d mismatches=%d" %
+                  (report["equal"], report["source"]["rows"],
+                   report["target"]["rows"], report["missing_in_target"] +
+                   report["extra_in_target"] + report["row_mismatch"]))
+        else:
+            print(rendered)
+        return C.EXIT_OK if report["equal"] else C.EXIT_IO
+    except (OSError, ValueError, TypeError) as exc:
+        print("Error: %s" % exc)
+        return C.EXIT_ARG
+
+
 def cmd_myrecover(args) -> int:
     """MySQL/Percona/MariaDB .ibd salvage, FGMDU-style (unload/scan/desc/recover).
 
