@@ -4120,22 +4120,16 @@ def cmd_pgcarve(args) -> int:
 # ---------------------------------------------------------------------------
 def _dm_cols(spec: str) -> List[dict]:
     """COLS=id:int4,name:varchar,salary:float8,addr:char(20) -> dmrec spec."""
+    import re
     cols = []
-    for part in (spec or "").split(","):
-        part = part.strip()
-        if not part or ":" not in part:
-            continue
-        name, ctype = part.split(":", 1)
-        ctype = ctype.strip()
-        size = 0
-        if "(" in ctype:
-            base, rest = ctype.split("(", 1)
-            try:
-                size = int(rest.rstrip(")"))
-            except ValueError:
-                size = 0
-            ctype = base
-        cols.append({"name": name.strip(), "type": ctype, "size": size})
+    if not spec:
+        return cols
+    pattern = r"\s*([^:,]+?)\s*:\s*([A-Za-z][A-Za-z0-9_]*(?::[A-Za-z0-9_-]+)?)(?:\(([0-9]{1,5})\))?\s*"
+    for part in spec.split(","):
+        match = re.fullmatch(pattern, part)
+        if match is None or not match[1].strip() or (match[3] is not None and not int(match[3])):
+            raise ValueError("invalid DM column definition: %s" % part.strip())
+        cols.append(dict(name=match[1].strip(), type=match[2], size=int(match[3] or 0)))
     return cols
 
 
@@ -4262,6 +4256,20 @@ def _dm_segment_samples(path: str, samples: int = 8, *, segment=None):
     return out
 
 
+def _dm_incomplete_input(res, *, strict_values=False):
+    diagnostics = {
+        "trailing_bytes": res["trailing_bytes"],
+        "row_count_shortfall_pages": res["row_count_shortfalls"],
+        "rejected_data_pages": res["rejected_data_pages"],
+    }
+    if strict_values:
+        diagnostics["uncertain_rows"] = res["uncertain_rows"]
+    flags = ["%s=%d" % (key, count) for key, count in diagnostics.items() if count]
+    if flags:
+        print("Incomplete DM input: " + " ".join(flags))
+    return bool(flags)
+
+
 def _dmrecover_auto(path: str, dic, out: str, fmt: str,
                     layout: str, charset: str, *, segment=None,
                     deleted_only=False) -> int:
@@ -4356,7 +4364,9 @@ def _dmrecover_auto(path: str, dic, out: str, fmt: str,
         print("dictionary warning: %s" % w)
     if review:
         print("SQL review only (not inserted): %s" % review)
-    incomplete = bool(review or res["bad_rows"] or not res["rows"] or res["skipped_segs"])
+    incomplete_input = _dm_incomplete_input(res)
+    incomplete = bool(review or res["bad_rows"] or not res["rows"] or res["skipped_segs"]
+                      or incomplete_input)
     if incomplete:
         print("Recovery incomplete; inspect the segment and row diagnostics")
     from core.audit import record as _ar
@@ -4396,7 +4406,11 @@ def cmd_dmrecover(args) -> int:
     if layout not in ("real", "dmdul"):
         print("Error: LAYOUT must be real|dmdul")
         return C.EXIT_ARG
-    cols = _dm_cols(cols_spec)
+    try:
+        cols = _dm_cols(cols_spec)
+    except ValueError as exc:
+        print("Error: %s" % exc)
+        return C.EXIT_ARG
     salvage = getattr(args, "salvage", False)
     size = getattr(args, "page_size", None)
     options = {key: getattr(args, key, None) for key in
@@ -4518,12 +4532,11 @@ def cmd_dmrecover(args) -> int:
     print("written: %s" % p)
     if review:
         print("SQL review only (not inserted): %s" % review)
+    incomplete_input = False
+    if fmt == "sql" or strict:
+        incomplete_input = _dm_incomplete_input(res, strict_values=strict)
     incomplete = (fmt == "sql" or strict) and bool(
-        review or res["bad_rows"] or not res["rows"] or res.get("skipped_segs")
-        or res["trailing_bytes"] or res["row_count_shortfalls"])
-    if incomplete and (res["trailing_bytes"] or res["row_count_shortfalls"]):
-        print("Incomplete DM input: trailing_bytes=%d row_count_shortfall_pages=%d"
-              % (res["trailing_bytes"], res["row_count_shortfalls"]))
+        review or res["bad_rows"] or not res["rows"] or res.get("skipped_segs") or incomplete_input)
     from core.audit import record as _ar
     _ar(action="dmrecover", source="cli", user=_cli_user(), target=path,
         ok=not incomplete, detail={"live": res["live"], "deleted": res["deleted"],

@@ -7,7 +7,7 @@ import math
 import struct
 from typing import Callable, Dict, List, Optional
 
-from dmrec.pages import PAGE_KIND_NAMES, parse_page, VALID_PAGE_SIZES
+from dmrec.pages import PAGE_KIND_DATA, PAGE_KIND_NAMES, parse_page, VALID_PAGE_SIZES
 from dmrec.rows import decode_row, decode_row_real, DmRowError
 
 
@@ -539,10 +539,11 @@ def scan_file(path: str, cols: List[dict],
         skipped_segs = set()
         encountered_segments = set()
         row_count_shortfalls = 0
+        rejected_data_pages = 0
         protected = ps in (16384, 32768)
         def selected_pages():
             if not salvage:
-                for number, page in parse_stream(data, ps, protected):
+                for number, page in parse_stream(data, ps, protected, include_rejected=True):
                     yield number, page, None
                 return
             for number in range(begin, stop):
@@ -568,6 +569,17 @@ def scan_file(path: str, cols: List[dict],
                     yield number, page, image
 
         for i, pg, image in selected_pages():
+            if pg is None:
+                offset = i * ps
+                kind, = struct.unpack_from("<I", data, offset + 0x14)
+                file_id, = struct.unpack_from("<H", data, offset + 2)
+                count, = struct.unpack_from("<H", data, offset + 0x2C)
+                if kind == PAGE_KIND_DATA and file_id and count:
+                    storage, = struct.unpack_from("<I", data, offset + 0x3A)
+                    if segment is None or storage == segment:
+                        rejected_data_pages += 1
+                        encountered_segments.add(storage)
+                continue
             if salvage and i > next_page:
                 unparsed.append([next_page, i])
             next_page = i + 1
@@ -590,7 +602,7 @@ def scan_file(path: str, cols: List[dict],
                 if not spec and pg.rows:
                     skipped_segs.add(pg.storage_id)
             for r in (pg.rows if spec else ()):
-                if deleted_only and not salvage and not r["deleted"]:
+                if deleted_only and not r["deleted"]:
                     continue
                 try:
                     if layout == "real":
@@ -608,8 +620,6 @@ def scan_file(path: str, cols: List[dict],
                                                   seg=pg.storage_id, error=str(exc),
                                                   raw_hex=image[r["offset"]:r["offset"]+r["length"]].hex()))
                     bad += 1
-                    continue
-                if deleted_only and not deleted:
                     continue
                 vals = decoded["values"]
                 # The cluster guess is evidence, not a replacement for a stored value.
@@ -664,6 +674,11 @@ def scan_file(path: str, cols: List[dict],
                "id_fixed": 0, "matching_pages": matches,
                "encountered_segments": sorted(encountered_segments),
                "trailing_bytes": tail, "row_count_shortfalls": row_count_shortfalls,
+               "rejected_data_pages": rejected_data_pages,
+               "uncertain_rows": sum(bool(row.get("stale") or row.get("oversize")
+                                          or row.get("decode_warnings")
+                                          or any(_unresolved_value(v) for v in row["values"]))
+                                     for row in rows),
                "stale_rows": stale_rows, "oversize_rows": oversize,
                "skipped_segs": sorted(skipped_segs),
                "engine_note": ("dmrec-adaptive: page=%dB walk-chain guard="
@@ -698,10 +713,11 @@ def scan_file(path: str, cols: List[dict],
             data.close()                 # release the mmap
 
 
-def parse_stream(data: bytes, ps: int, protected: bool = False, *, salvage=False):
+def parse_stream(data: bytes, ps: int, protected: bool = False, *, salvage=False,
+                 include_rejected=False):
     for i in range(len(data) // ps):
         p = parse_page(data, i * ps, ps, protected, salvage=salvage)
-        if p is not None:
+        if p is not None or include_rejected:
             yield i, p
 
 
@@ -773,6 +789,11 @@ def write_csv(out: str, cols: List[dict], rows: List[dict]) -> str:
     return out
 
 
+def _unresolved_value(v):
+    return (isinstance(v, dict) or (isinstance(v, float) and not math.isfinite(v))
+            or (isinstance(v, str) and "\0" in v))
+
+
 def write_sql(out: str, table: str, cols: List[dict], rows: List[dict], *, review=None, inferred_table=False, encountered_segments=()) -> str:
     """Emit named inserts and single-line evidence for non-replayable rows."""
     def identifier(name):
@@ -818,8 +839,7 @@ def write_sql(out: str, table: str, cols: List[dict], rows: List[dict], *, revie
                 reason = "possible_migrated_row"
             elif r.get("stale") or r.get("decode_warnings") or len(values) != len(cols):
                 reason = "uncertain_row"
-            elif any(isinstance(v, dict) or (isinstance(v, float) and not math.isfinite(v))
-                     or (isinstance(v, str) and "\0" in v) for v in values):
+            elif any(_unresolved_value(v) for v in values):
                 reason = "unresolved_value"
             if reason:
                 if review is not None:
