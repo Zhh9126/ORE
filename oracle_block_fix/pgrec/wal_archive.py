@@ -22,7 +22,7 @@ import gzip
 import zlib
 from contextlib import ExitStack, contextmanager
 from collections import Counter
-from itertools import product
+from itertools import chain, combinations, islice, product
 import hashlib
 import json
 import os
@@ -222,6 +222,76 @@ def _layout_candidates(full, address):
                     yield "sector_move", b"".join(rest[:dst]+[sectors[src]]+rest[dst:])
 
 
+def _compound_page_candidates(full, address):
+    distinct = list(dict.fromkeys(full))
+    if len(distinct) >= 5 and len(distinct) % 2:
+        # The binary count planes hold independent per-bit votes.
+        planes = [0] * len(distinct).bit_length()
+        for data in distinct:
+            carry = int.from_bytes(data, "little")
+            for index, plane in enumerate(planes):
+                planes[index] = plane ^ carry
+                carry &= plane
+        majority = 0
+        threshold = len(distinct)//2
+        for index, plane in enumerate(planes):
+            majority = (majority & plane) if threshold & (1 << index) else (majority | plane)
+        yield "bit_majority", majority.to_bytes(BLOCKSZ, "little")
+
+    for data in distinct:
+        fixed = bytearray(BLOCKSZ)
+        fixed[1::2], fixed[::2] = data[:BLOCKSZ//2], data[BLOCKSZ//2:]
+        yield "odd_first_byte_lanes", fixed
+        fixed[::2], fixed[1::2] = data[1::2], data[::2]
+        for cut in range(512, BLOCKSZ, 512):
+            header = fixed[cut:cut+16]
+            if (int.from_bytes(header[:2], "little") in XLOG_PAGE_MAGIC_V
+                    and int.from_bytes(header[8:16], "little") == address):
+                yield "word_order_sector_rotation", fixed[cut:]+fixed[:cut]
+
+    if len(distinct) > 2:
+        for left, right in combinations(distinct, 2):
+            first = next(i for i in range(BLOCKSZ) if left[i] != right[i])
+            end = min(first+128, BLOCKSZ)
+            if left[end:] != right[end:]:
+                continue
+            last = next(i for i in range(end-1, first-1, -1) if left[i] != right[i])
+            for cut in range(first+1, last+1):
+                if left[cut-1] != right[cut-1]:
+                    yield "replica_torn_seam", left[:cut]+right[cut:]
+                    yield "replica_torn_seam", right[:cut]+left[cut:]
+
+
+def _slice_conflict_candidates(parts, cuts):
+    """Split overlapping slices at byte-level conflict boundaries."""
+    conflicts = set()
+    for (a, b, left, _), (c, d, right, _) in combinations(parts, 2):
+        start, end = max(a, c), min(b, d)
+        if start >= end or end-start == BLOCKSZ:
+            continue
+        differs = False
+        for pos in range(start, end):
+            mismatch = left[pos-a] != right[pos-c]
+            if mismatch != differs:
+                conflicts.add(pos)
+                if len(conflicts) > 16:
+                    return
+                differs = mismatch
+        if differs:
+            conflicts.add(end)
+            if len(conflicts) > 16:
+                return
+    if not conflicts.difference(cuts):
+        return
+    edges = sorted(set(cuts) | conflicts)
+    choices = []
+    for start, stop in zip(edges, edges[1:]):
+        variants = {data[start-a:stop-a] for a,b,data,_ in parts if a <= start and stop <= b}
+        choices.append(sorted(variants) if variants else [bytes(stop-start)])
+    for selection in product(*choices):
+        yield "slice_conflict_ranges", b"".join(selection)
+
+
 def _repair_pages(entry, out, sources, offsets, hashes, segment_base):
     """Bound raw copy fan-in and search work. No guessed bytes are published."""
     budget = 4096
@@ -229,6 +299,7 @@ def _repair_pages(entry, out, sources, offsets, hashes, segment_base):
     # existing sector assembly on subsequent pages.
     physical_budget = 4096
     layout_budget = 4096  # independent 32 MiB per segment
+    compound_budget = 4096
     with ExitStack() as stack:
         inputs = []
         for attempt in entry["attempts"]:
@@ -393,6 +464,16 @@ def _repair_pages(entry, out, sources, offsets, hashes, segment_base):
                     if hashlib.sha256(candidate).hexdigest() == digest:
                         page = candidate
                         break
+            if page is None and compound_budget:
+                search = chain(_compound_page_candidates(full, segment_base+start),
+                               _slice_conflict_candidates(parts, cuts))
+                for method, candidate in islice(search, min(256, compound_budget)):
+                    compound_budget -= 1
+                    if hashlib.sha256(candidate).hexdigest() == digest:
+                        page = candidate
+                        break
+            if page is None and not compound_budget:
+                entry["search_exhausted"] = True
             if page is None and not budget:
                 entry["search_exhausted"] = True
             if page is not None:
