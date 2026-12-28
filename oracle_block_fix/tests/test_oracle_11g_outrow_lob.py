@@ -32,6 +32,7 @@ from pathlib import Path
 from core import rowdata as R
 from recovery.outrow_lob import (BLOB_MARK, CLOB_MARK, LobResolver,
                                  is_outrow_locator, parse_locator)
+from core.oracle import OracleBlock
 
 CL1 = "005400010208800000020000000100000024d5e3"   # 'X' * 5000
 CB1 = "005400010108000000010000000100000024d5e4"   # 0x59 * 5000
@@ -1597,6 +1598,13 @@ class SecureFileNativeCatalogDiscoveryTest(unittest.TestCase):
         struct.pack_into("<I", data, 68, count)
         return bytes(data)
 
+    def _hash_bucket(self, number):
+        data = self._block(number, 0x3D)
+        ob = OracleBlock(bytes(data), BS, "<", layout="oracle")
+        ob.fix_tailchk()
+        ob.fix_checksum()
+        return ob.data
+
     def _secure_data(self, number, lob_id):
         data = self._block(number, 0x06)
         data[20] = 5
@@ -1618,7 +1626,7 @@ class SecureFileNativeCatalogDiscoveryTest(unittest.TestCase):
     def test_discovers_extent_segment_and_hash_bucket_chain(self):
         lob_id = bytes.fromhex("00010000000100000001")
         blocks = [bytes(BS)] * 2 + [self._extent(), self._block(3, 0x3F)]
-        blocks += [self._block(i, 0x3D) for i in range(4, 13)]
+        blocks += [self._hash_bucket(i) for i in range(4, 13)]
         blocks += [self._secure_data(13, lob_id), self._secure_data(14, lob_id)]
         result = LobResolver(self._io(blocks), forensic=True).discover_securefile_catalog(lob_id.hex())
         self.assertEqual(result["status"], "discovered")
@@ -1628,6 +1636,71 @@ class SecureFileNativeCatalogDiscoveryTest(unittest.TestCase):
         self.assertEqual(len(candidate["hash_buckets"]), 9)
         self.assertEqual([x["block"] for x in candidate["matching_data_blocks"]], [13, 14])
         self.assertFalse(result["logical_order_established"])
+
+    def test_classifies_nine_native_hash_buckets_only_in_canonical_order(self):
+        lob_id = bytes.fromhex("00010000000100000001")
+        blocks = [bytes(BS)] * 15
+        blocks[2:4] = [self._extent(), self._block(3, 0x3F)]
+        blocks[4:13] = [self._hash_bucket(i) for i in range(4, 13)]
+        blocks[13], blocks[14] = self._secure_data(13, lob_id), self._secure_data(14, lob_id)
+        result = LobResolver(self._io(blocks), forensic=True).discover_securefile_catalog(lob_id.hex())
+        candidate, = result["candidates"]
+        self.assertEqual(candidate["hash_bucket_layout_status"], "classified_initial_extent")
+        self.assertEqual([b["role"] for b in candidate["hash_buckets"][:2]], ["ufs", "ufs"])
+        self.assertEqual([b["minimum_chunk_bytes"] for b in candidate["hash_buckets"][2:]],
+                         [2048, 32768, 65536, 131072, 262144, 524288, 1048576])
+        self.assertTrue(all(b["tailchk_valid"] and b["checksum_valid"]
+                            for b in candidate["hash_buckets"]))
+
+    def test_bad_hash_bucket_tail_is_excluded_from_catalog(self):
+        lob_id = bytes.fromhex("00010000000100000001")
+        bad = bytearray(self._hash_bucket(4))
+        bad[-1] ^= 0x01
+        blocks = [bytes(BS)] * 15
+        blocks[2:5] = [self._extent(), self._block(3, 0x3F), bytes(bad)]
+        blocks[5:13] = [self._hash_bucket(i) for i in range(5, 13)]
+        blocks[13], blocks[14] = self._secure_data(13, lob_id), self._secure_data(14, lob_id)
+        candidate, = LobResolver(self._io(blocks), forensic=True).discover_securefile_catalog(lob_id.hex())["candidates"]
+        self.assertNotIn(4, [b["block"] for b in candidate["hash_buckets"]])
+        self.assertIn("tailchk", candidate["hash_bucket_issues"][0]["failed_checks"])
+
+    def test_bad_hash_bucket_checksum_is_excluded_from_catalog(self):
+        lob_id = bytes.fromhex("00010000000100000001")
+        bad = bytearray(self._hash_bucket(4))
+        bad[100] ^= 0x01
+        blocks = [bytes(BS)] * 15
+        blocks[2:5] = [self._extent(), self._block(3, 0x3F), bytes(bad)]
+        blocks[5:13] = [self._hash_bucket(i) for i in range(5, 13)]
+        blocks[13], blocks[14] = self._secure_data(13, lob_id), self._secure_data(14, lob_id)
+        candidate, = LobResolver(self._io(blocks), forensic=True).discover_securefile_catalog(lob_id.hex())["candidates"]
+        self.assertNotIn(4, [b["block"] for b in candidate["hash_buckets"]])
+        self.assertIn("checksum", candidate["hash_bucket_issues"][0]["failed_checks"])
+
+    def test_wrong_hash_bucket_rdba_is_excluded(self):
+        lob_id = bytes.fromhex("00010000000100000001")
+        bad = bytearray(self._hash_bucket(4))
+        struct.pack_into("<I", bad, 4, 0x800005)
+        ob = OracleBlock(bytes(bad), BS, "<", layout="oracle")
+        ob.fix_tailchk()
+        ob.fix_checksum()
+        blocks = [bytes(BS)] * 15
+        blocks[2:5] = [self._extent(), self._block(3, 0x3F), ob.data]
+        blocks[5:13] = [self._hash_bucket(i) for i in range(5, 13)]
+        blocks[13], blocks[14] = self._secure_data(13, lob_id), self._secure_data(14, lob_id)
+        candidate, = LobResolver(self._io(blocks), forensic=True).discover_securefile_catalog(lob_id.hex())["candidates"]
+        self.assertNotIn(4, [b["block"] for b in candidate["hash_buckets"]])
+        self.assertIn("rdba", candidate["hash_bucket_issues"][0]["failed_checks"])
+
+    def test_partial_hash_bucket_chain_is_not_assigned_size_classes(self):
+        lob_id = bytes.fromhex("00010000000100000001")
+        blocks = [bytes(BS)] * 14
+        blocks[2:4] = [self._extent(count=1), self._block(3, 0x3F)]
+        blocks[4:12] = [self._hash_bucket(i) for i in range(4, 12)]
+        blocks[13] = self._secure_data(13, lob_id)
+        candidate, = LobResolver(self._io(blocks), forensic=True).discover_securefile_catalog(lob_id.hex())["candidates"]
+        self.assertEqual(candidate["hash_bucket_layout_status"], "incomplete_or_noncanonical")
+        self.assertTrue(all(b["role"] == "unclassified" for b in candidate["hash_buckets"]))
+        self.assertNotIn("minimum_chunk_bytes", candidate["hash_buckets"][0])
 
     def test_rejects_conflicting_extent_header_copies(self):
         extent = bytearray(self._extent())

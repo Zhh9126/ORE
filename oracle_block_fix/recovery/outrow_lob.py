@@ -204,6 +204,7 @@ class LobResolver:
         self._secure_extent_headers = []
         self._secure_segment_headers = []
         self._secure_hash_buckets = []
+        self._secure_hash_bucket_issues = []
         self._chunks: Dict[int, List[Tuple[int, int, bytes, int]]] = {}
         self._index_blocks: List[bytes] = []
         self.last_error = ""
@@ -226,6 +227,7 @@ class LobResolver:
         self._secure_extent_headers.clear()
         self._secure_segment_headers.clear()
         self._secure_hash_buckets.clear()
+        self._secure_hash_bucket_issues.clear()
         self._index_blocks.clear()
         self.unreadable.clear()
         if self.chunk_bytes <= 0:
@@ -271,10 +273,35 @@ class LobResolver:
                     self._secure_segment_headers.append(dict(
                         block=bno, rdba=rdba, file_id=rdba >> 22))
             elif d[0] == _BLOCK_NGLOB_HASH:
-                rdba = struct.unpack_from(endian + "I", d, 4)[0]
-                if rdba and (rdba & 0x3fffff) == bno:
+                # A block-type byte alone is not sufficient evidence to use a
+                # SecureFile allocator bucket. Validate its physical DBA and
+                # KCBH tail/checksum before admitting it to the native catalog.
+                try:
+                    ob = OracleBlock(d, len(d), endian, layout="oracle")
+                    rdba = ob.rdba
+                    file_id = rdba >> 22
+                    checks = dict(
+                        rdba=ob.check_rdba(file_id, bno),
+                        tailchk=ob.check_tailchk(),
+                        checksum=ob.check_checksum(),
+                        sequence=ob.seq != 0xff,
+                    )
+                except (ValueError, ObfIOError, struct.error) as exc:
+                    rdba, file_id = 0, 0
+                    checks = dict(error=str(exc))
+                failed = [name for name, ok in checks.items() if ok is not True]
+                if not failed:
                     self._secure_hash_buckets.append(dict(
-                        block=bno, rdba=rdba, file_id=rdba >> 22))
+                        block=bno, rdba=rdba, file_id=file_id,
+                        tailchk_valid=True,
+                        checksum_checked=bool(ob.flg & 0x04),
+                        checksum_valid=True,
+                        block_sha256=hashlib.sha256(d).hexdigest()))
+                else:
+                    self._secure_hash_bucket_issues.append(dict(
+                        block=bno, rdba=rdba, file_id=file_id,
+                        failed_checks=failed))
+                    self.unreadable.append(bno)
             if self.expected_rfile is not None and d[0] in (_BLOCK_LOB_DATA, _BLOCK_INDEX):
                 if struct.unpack_from(endian+"I", d, 4)[0] != (self.expected_rfile << 22) + bno:
                     if d[0] == _BLOCK_LOB_DATA or d[20] in (_KTBBH_INDEX, 5):
@@ -339,7 +366,39 @@ class LobResolver:
                     for number in range(extent["block"] + 2, start):
                         bucket = buckets.get(number)
                         if bucket is not None and bucket["file_id"] == file_id:
-                            bucket_blocks.append(bucket)
+                            bucket_blocks.append(dict(bucket))
+                # Oracle SecureFile's initial extent uses two UFS buckets
+                # followed by seven CFS size classes. Assign those roles only
+                # when all nine validated blocks are physically contiguous
+                # immediately after the segment header; otherwise retain
+                # unclassified evidence and never infer a bucket ordinal.
+                size_classes = (
+                    (2048, 32768), (32768, 65536), (65536, 131072),
+                    (131072, 262144), (262144, 524288),
+                    (524288, 1048576), (1048576, 67108864),
+                )
+                expected_bucket_blocks = list(range(extent["block"] + 2,
+                                                     extent["block"] + 11))
+                canonical_bucket_layout = (
+                    segment is not None
+                    and [item["block"] for item in bucket_blocks] == expected_bucket_blocks
+                    and all(item["file_id"] == file_id for item in bucket_blocks)
+                )
+                if canonical_bucket_layout:
+                    for ordinal, bucket in enumerate(bucket_blocks):
+                        if ordinal < 2:
+                            bucket.update(role="ufs", ordinal=ordinal)
+                        else:
+                            minimum, maximum = size_classes[ordinal - 2]
+                            bucket.update(role="cfs", ordinal=ordinal - 2,
+                                          minimum_chunk_bytes=minimum,
+                                          maximum_chunk_bytes=maximum)
+                else:
+                    for bucket in bucket_blocks:
+                        bucket.update(role="unclassified")
+                bucket_issues = [dict(issue) for issue in reader._secure_hash_bucket_issues
+                                 if issue.get("file_id") == file_id
+                                 or (issue.get("rdba", 0) >> 22) == file_id]
                 data_blocks, lob_ids = [], set()
                 for number in range(start, end):
                     try:
@@ -364,6 +423,9 @@ class LobResolver:
                     mapped_file=reader.expected_rfile,
                     extent_header_block=extent["block"], extent_header_rdba=extent["rdba"],
                     segment_header=segment, hash_buckets=bucket_blocks,
+                    hash_bucket_layout_status=("classified_initial_extent"
+                        if canonical_bucket_layout else "incomplete_or_noncanonical"),
+                    hash_bucket_issues=bucket_issues,
                     data_range=dict(first_block=start, block_count=extent["block_count"]),
                     lob_ids=sorted(value.hex() for value in lob_ids),
                     matching_data_blocks=data_blocks,
