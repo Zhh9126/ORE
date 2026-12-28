@@ -408,13 +408,21 @@ def reconstruct_secondary_leaf_page(raw: bytes, frame: dict, *, index_is_cluster
         gap = 0
     if gap > 0 and index_is_clustered and trailing[0]:
         # The bounded clustered layout parser handles native two-byte
-        # variable-length encoding; allow long variable columns through it.
-        record_stream, existing = _append_inline(
-            record_stream, trailing[:len(trailing)-13*n_dense], physical_offsets,
-            descriptor, heap_top)
-        gap = expected_stream_length - len(record_stream)
-        if gap:
-            raise PageZipError("variable insertion geometry mismatch")
+        # variable-length encoding. A gap can also be entirely due to
+        # existing external references stored after the modification log.
+        try:
+            appended, first_new = _append_inline(
+                record_stream, trailing[:len(trailing)-13*n_dense], physical_offsets,
+                descriptor, heap_top)
+        except PageZipError:
+            if gap % 20 or len(trailing) <= gap + 13*n_dense:
+                raise
+            # The reconstruction below must account for every byte in
+            # the gap as a reference in a valid clustered record.
+        else:
+            if len(appended) != expected_stream_length:
+                raise PageZipError("variable insertion geometry mismatch")
+            record_stream, existing, gap = appended, first_new, 0
     if gap < 0 or (gap and not index_is_clustered) or gap % 20:
         raise PageZipError("invalid external reference geometry")
     if gap and len(trailing) <= gap + 13*n_dense:

@@ -2394,6 +2394,15 @@ def cmd_mysqlverify(args) -> int:
         return C.EXIT_ARG
 
 
+def _unique_manifest_keys(pairs):
+    manifest = {}
+    for key, value in pairs:
+        if key in manifest:
+            raise ValueError("duplicate manifest key: %s" % key)
+        manifest[key] = value
+    return manifest
+
+
 def cmd_myrecover(args) -> int:
     """MySQL/Percona/MariaDB .ibd salvage, FGMDU-style (unload/scan/desc/recover).
 
@@ -2428,6 +2437,7 @@ def cmd_myrecover(args) -> int:
             raise ValueError("page intervals require PAGEZIP=1")
         if "PAGEZIP" in kw:
             import mmap
+            from contextlib import ExitStack
             from mysqlrec.innodb import InnodbScanner
             if (kw["PAGEZIP"] != "1" or mode != "recover" or "OUT" in kw
                     or not all(kw.get(k) for k in ("PAGESIZE", "COLS", "INDEX_ID", "SPACE_ID"))):
@@ -2440,12 +2450,16 @@ def cmd_myrecover(args) -> int:
             manifest = None
             if "LEAF_MANIFEST" in kw:
                 with open(kw["LEAF_MANIFEST"], encoding="utf-8") as mf:
-                    manifest = json.load(mf)
+                    manifest = json.load(mf, object_pairs_hook=_unique_manifest_keys)
                 if not isinstance(manifest, dict):
                     raise ValueError("invalid leaf manifest")
             good = bad = 0
             stats = {}
-            with open(path, "rb") as fh, mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ) as image:
+            with ExitStack() as stack:
+                fh = stack.enter_context(open(path, "rb"))
+                image = b""
+                if os.fstat(fh.fileno()).st_size:
+                    image = stack.enter_context(mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ))
                 scanner = InnodbScanner.from_bytes(image, ps)
                 for item in scanner.iter_zip_evidence(
                         int(kw["INDEX_ID"]), int(kw["SPACE_ID"]), parse_columns(kw["COLS"]),
