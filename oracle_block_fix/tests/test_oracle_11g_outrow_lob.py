@@ -1612,7 +1612,7 @@ class SecureFileNativeCatalogDiscoveryTest(unittest.TestCase):
                 self.blocks = list(values)
                 self.block_size, self.endian = BS, "<"
             def num_blocks(self): return len(self.blocks)
-            def read_raw(self, n): return self.blocks[n]
+            def read_raw(self, n): return self.blocks[n] if 0 <= n < len(self.blocks) else b''
         return IO(blocks)
 
     def test_discovers_extent_segment_and_hash_bucket_chain(self):
