@@ -31,6 +31,7 @@ import zlib
 from typing import Optional
 
 FIL_PAGE_TYPE = 24
+_FIL_TRAILER_SIZE = 8
 
 # LOB-related page types
 PT_BLOB = 0x000A
@@ -382,8 +383,9 @@ def _zlob_candidates(raw, number):
 
 def _local_zlob_offsets(root, number):
     """Return the ordered offsets of an intact reciprocal local index."""
+    page_end = len(root) - _FIL_TRAILER_SIZE
     count, = struct.unpack_from(">I", root, 88)
-    if not 1 <= count <= (len(root)-136)//66:
+    if not 1 <= count <= (page_end-136)//66:
         raise LobError("invalid local ZLOB index size")
     link = struct.unpack_from(">IH", root, 92)
     prev = (UINT32_MAX, 0)
@@ -391,13 +393,13 @@ def _local_zlob_offsets(root, number):
     offsets = []
     for _ in range(count):
         pg, off = link
-        if (pg != number or off < 136 or (off-136)%66 or off+66 > len(root)
+        if (pg != number or off < 136 or (off-136)%66 or off+66 > page_end
                 or off in seen or struct.unpack_from(">IH", root, off) != prev):
             raise LobError("invalid local ZLOB index link")
         seen.add(off)
         offsets.append(off)
         prev, link = link, struct.unpack_from(">IH", root, off+6)
-    if prev != struct.unpack_from(">IH", root, 98) or link[0] != UINT32_MAX:
+    if prev != struct.unpack_from(">IH", root, 98) or link != (UINT32_MAX, 0):
         raise LobError("ZLOB index coverage mismatch")
     return offsets
 
@@ -423,7 +425,7 @@ def _zlob_link_candidates(raw, number, *, space, version=None,
             for off in range(136, len(raw)-66+1, 66):
                 start, slot, _, packed, revision = struct.unpack_from(">IHIII", raw, off+48)
                 if (start == number and slot == 65535 and 0 < revision <= version
-                        and 0 < packed <= len(raw)-off-66):
+                        and 0 < packed <= len(raw)-_FIL_TRAILER_SIZE-off-66):
                     yield "first_payload_length", raw[:54]+struct.pack(">I", packed)+raw[58:]
         if kind == PT_ZLOB_FIRST and logical_length is not None:
             try:
@@ -432,7 +434,7 @@ def _zlob_link_candidates(raw, number, *, space, version=None,
                 return
             successor, = struct.unpack_from(">I", raw, 12)
             first_bytes, = struct.unpack_from(">I", raw, 54)
-            available = len(raw) - max(offsets) - 66
+            available = len(raw) - _FIL_TRAILER_SIZE - max(offsets) - 66
             collisions = []
 
             def link_candidates(method, pos, old):
@@ -493,18 +495,24 @@ def _zlob_link_candidates(raw, number, *, space, version=None,
     if kind == PT_ZLOB_DATA:
         next_page, = struct.unpack_from(">I", raw, 12)
         stored, = struct.unpack_from(">I", raw, 39)
-        if fragment is None and 0 < remaining <= len(raw)-49:
+        capacity = len(raw)-_FIL_TRAILER_SIZE-49
+        if fragment is None and 0 < remaining <= capacity:
             if next_page == UINT32_MAX:
                 # The last DATA page owns the as-yet unread compressed bytes.
                 yield "data_payload_length", raw[:39]+struct.pack(">I", remaining)+raw[43:]
             elif stored == remaining:
                 yield "data_end_link", raw[:12]+struct.pack(">I", UINT32_MAX)+raw[16:]
-        if 0 < stored <= len(raw)-49 and stored < remaining:
+            else:
+                fixed = bytearray(raw)
+                struct.pack_into(">I", fixed, 12, UINT32_MAX)
+                struct.pack_into(">I", fixed, 39, remaining)
+                yield "data_terminal_length_link", fixed
+        if 0 < stored <= capacity and stored < remaining:
             for successor in islice(next_pages, 256):
                 if successor not in (0, number, next_page, UINT32_MAX):
                     yield "data_next_link", raw[:12]+struct.pack(">I", successor)+raw[16:]
         if next_page not in (0, number, UINT32_MAX) and next_page in next_pages:
-            limit = min(len(raw)-49, remaining-1)
+            limit = min(capacity, remaining-1)
             for length in range(1, limit+1):
                 if length != stored:
                     yield "data_intermediate_length", raw[:39]+struct.pack(">I", length)+raw[43:]
@@ -930,6 +938,7 @@ def _indexed_zlob(reader, root, number, space, version, length):
         raise LobError("unsupported ZLOB version")
     offsets = _local_zlob_offsets(root, number)
     payload_start = max(offsets)+66
+    payload_end = len(root) - _FIL_TRAILER_SIZE
     entries = []
     for off in offsets:
         start, frag, size, packed, revision = struct.unpack_from(">IHIII", root, off+48)
@@ -957,7 +966,10 @@ def _indexed_zlob(reader, root, number, space, version, length):
     unreadable = {}
     rejected_probes = {}
 
-    def decode(start, size, packed, frag, pages, part):
+    def decode(start, size, packed, frag, pages, part, prefix):
+        # Keep accepted DATA pages available if a sibling authenticates the
+        # final FRAG page later. These pages remain owned by this chunk.
+        replay = set(prefix)
         needs_slot = frag != 65535
         num = start
         chunks = bytearray()
@@ -977,20 +989,26 @@ def _indexed_zlob(reader, root, number, space, version, length):
                 previous["gap"] = "shared ZLOB chain page"
                 pages.append(num)
                 raise LobError("shared ZLOB chain page")
-            if not num or num in visited:
+            if not num or (num in visited and num not in replay):
                 raise LobError("ZLOB chain cycle")
+            replay.discard(num)
             visited[num] = part
             pages.append(num)
             if num == number:
                 root_len = word(root, 54)
-                if not 0 < root_len <= min(packed, len(root)-payload_start):
+                if not 0 < root_len <= min(packed, payload_end-payload_start):
                     raise LobError("invalid ZLOB first payload size")
-                page = root
+                prefix[num] = page = root
             else:
                 cached = num in shared
                 try:
-                    page = shared[num] if cached else reader.page(
-                        num, zlob=dict(space=space, remaining=context[1], fragment=context[2]))
+                    if num in prefix:
+                        page = prefix[num]
+                    elif cached:
+                        page = shared[num]
+                    else:
+                        page = reader.page(num, zlob=dict(
+                            space=space, remaining=context[1], fragment=context[2]))
                 except _PageDigestMismatch as exc:
                     # A later fragment can supply a different trusted extent
                     # or slot identity for this physical page.
@@ -1054,8 +1072,9 @@ def _indexed_zlob(reader, root, number, space, version, length):
                     break
                 check(page, num, PT_ZLOB_DATA)
                 n = word(page, 39)
-                if not 0 < n <= len(page)-49:
+                if not 0 < n <= len(page)-_FIL_TRAILER_SIZE-49:
                     raise LobError("invalid ZLOB data length")
+                prefix[num] = page
                 chunks.extend(page[49:49+n])
             if root_len + len(chunks) > packed:
                 raise LobError("excess ZLOB data")
@@ -1067,7 +1086,7 @@ def _indexed_zlob(reader, root, number, space, version, length):
         candidates = [0]
         if root_len:
             candidates = []
-            for i in range(payload_start, len(root)-root_len+1):
+            for i in range(payload_start, payload_end-root_len+1):
                 cmf = root[i]
                 if cmf & 15 != 8 or cmf > 120:
                     continue
@@ -1096,17 +1115,18 @@ def _indexed_zlob(reader, root, number, space, version, length):
     suspect = {(start, frag) for start, _, _, frag, issue in entries if issue}
     for start, size, packed, frag, issue in entries:
         pages = []
+        prefix = {}
         part = dict(offset=offset, length=size, pages=pages, start_page=start,
                     fragment=None if frag == 65535 else frag)
         try:
             if (start, frag) in suspect:
                 pages.append(number)
                 raise LobError(issue or "conflicting damaged ZLOB index entry")
-            data = decode(start, size, packed, frag, pages, part)
+            data = decode(start, size, packed, frag, pages, part, prefix)
         except _PageDigestMismatch as exc:
             part["gap"] = str(exc)
-            if frag != 65535 and pages == [start]:
-                deferred.append((part, start, size, packed, frag))
+            if frag != 65535:
+                deferred.append((part, start, size, packed, frag, prefix, str(exc)))
         except LobError as exc:
             part["gap"] = str(exc)
         else:
@@ -1115,13 +1135,13 @@ def _indexed_zlob(reader, root, number, space, version, length):
         pieces.append(part)
         offset += size
     # A sibling can authenticate a previously unreadable shared fragment
-    # page. Revisit only direct fragment claims, with no DATA ownership to undo.
-    for part, start, size, packed, frag in deferred:
-        if start not in shared:
+    # page. Preserve any ownership conflict found after the failed probe.
+    for part, start, size, packed, frag, prefix, cause in deferred:
+        if part["gap"] != cause or part["pages"][-1] not in shared:
             continue
         part["pages"].clear()
         try:
-            data = decode(start, size, packed, frag, part["pages"], part)
+            data = decode(start, size, packed, frag, part["pages"], part, prefix)
         except LobError as exc:
             part["gap"] = str(exc)
         else:

@@ -148,3 +148,107 @@ class NativeZlobIntegrityCliTests(unittest.TestCase):
         self.assertEqual(summary["failed_lob_pages"], [])
         self.assertEqual([(p["offset"], (self.root / "parts" / p["file"]).read_bytes())
                           for p in lob["exports"]], [(0, b"ABonemiddleend")])
+
+    def test_ordinary_zblob_rejects_overlong_stream_and_a_dangling_successor(self):
+        payload = zlib.compress(b"sample")
+        for case, size, successor in (("valid", 6, 0xffffffff),
+                                      ("overlong", 5, 0xffffffff),
+                                      ("dangling", 6, 6)):
+            with self.subTest(case=case):
+                page = bytearray(PAGE)
+                struct.pack_into(">I", page, 4, 5)
+                struct.pack_into(">I", page, 12, successor)
+                struct.pack_into(">H", page, 24, 11)
+                struct.pack_into(">I", page, 34, 9)
+                page[38:38+len(payload)] = payload
+                ref = struct.pack(">IIIQ", 9, 5, 38, size)
+                leaf = bytearray(index_page([compact(160, 7, b"AB"+ref, lengths=b"\x16\xc0")]))
+                struct.pack_into(">Q", leaf, 66, 42)
+                write_checksum(leaf)
+                out = self.root / (case+".sql")
+                result = self.run_cli(bytes(leaf)+bytes(4*PAGE)+page,
+                                      ["PAGESIZE=4096", "INDEX_ID=42", "BLOB=1",
+                                       "COLS=id:int!,v:blob!", f"OUT={out}"])
+                if case == "valid":
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertIn("(7, 'ABsample')", out.read_text())
+                else:
+                    self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                    if out.exists():
+                        self.assertNotIn("INSERT INTO", out.read_text())
+
+    def test_zlob_first_payload_cannot_consume_fil_trailer(self):
+        original, _ = lob_fixtures.CheckedLobReaderTests().indexed()
+        root = original[:ZIP]
+        struct.pack_into(">I", root, 34, 0)
+        packed = zlib.compress(b"sample")
+        root[900:900+len(packed)] = bytes(len(packed))
+        ref = struct.pack(">IIIQ", 0, 5, 1, 6)
+        for position, valid in ((ZIP-8-len(packed), True), (ZIP-len(packed), False)):
+            captured = bytearray(root)
+            captured[position:position+len(packed)] = packed
+            pages = {5: captured}
+            result, row, _ = self.pagezip(pages, pages, ref)
+            if valid:
+                self.assertEqual(result.returncode, 0, result.stdout)
+                self.assertEqual(row["values"]["v"], "ABsample")
+            else:
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertNotIn("values", row)
+
+    def test_rejects_index_end_pointer_with_nonzero_offset(self):
+        root, fragment, ref = lob_fixtures.CheckedLobReaderTests().shared()
+        struct.pack_into(">H", root, 278, 202)
+        pages = {5: root, 6: fragment}
+        result, row, _ = self.pagezip(pages, pages, ref)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertNotIn("values", row)
+        self.assertIn("index coverage mismatch", row["lobs"][0]["error"])
+
+    def test_recovers_terminal_data_with_torn_length_and_next_link(self):
+        original, _ = lob_fixtures.CheckedLobReaderTests().indexed()
+        root = original[:ZIP]
+        struct.pack_into(">I", root, 12, 6)
+        struct.pack_into(">I", root, 34, 0)
+        struct.pack_into(">I", root, 54, 4)
+        suffix = zlib.compress(b"sample")[4:]
+        data = bytearray(ZIP)
+        data[25] = 26
+        struct.pack_into(">I", data, 4, 6)
+        struct.pack_into(">I", data, 12, 0xffffffff)
+        struct.pack_into(">I", data, 39, len(suffix))
+        data[49:49+len(suffix)] = suffix
+        torn = bytearray(data)
+        struct.pack_into(">I", torn, 12, 8)
+        struct.pack_into(">I", torn, 39, 0)
+        expected = {5: root, 6: data}
+        result, row, _ = self.pagezip(expected, {5: root, 6: torn},
+                                      struct.pack(">IIIQ", 0, 5, 1, 6))
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(row["values"]["v"], "ABsample")
+        self.assertEqual(row["lobs"][0]["pages"][1]["repair"]["method"],
+                         "data_terminal_length_link")
+
+    def test_authenticated_shared_fragment_resumes_chunk_after_data_prefix(self):
+        root, fragment, ref = lob_fixtures.CheckedLobReaderTests().shared()
+        baseline_payload = zlib.compress(b"one")
+        first = bytearray(ZIP)
+        struct.pack_into(">I", first, 4, 8)
+        struct.pack_into(">I", first, 12, 6)
+        first[25] = 26
+        struct.pack_into(">I", first, 39, 4)
+        first[49:53] = baseline_payload[:4]
+        struct.pack_into(">I", root, 184, 8)
+        fragment[208:208+len(baseline_payload)-4] = baseline_payload[4:]
+        struct.pack_into(">H", fragment, 204, 8+len(baseline_payload)-4)
+        torn = bytearray(fragment)
+        struct.pack_into(">H", torn, 1010, 0)
+        struct.pack_into(">H", torn, 284, 65535)
+        expected = {5: root, 6: fragment, 8: first}
+        result, row, summary = self.pagezip(expected, {**expected, 6: torn}, ref)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(row["values"]["v"], "ABonemiddleend")
+        trace = row["lobs"][0]["pages"]
+        self.assertTrue(any(p["page"] == 6 and p["verified"] is False for p in trace))
+        self.assertEqual([p["page"] for p in trace].count(8), 1)
+        self.assertEqual(summary["failed_lob_pages"], [])
