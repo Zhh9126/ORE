@@ -335,38 +335,81 @@ class Ext4Undelete:
         return out
 
     def _indirect_blocks(self, inode: Inode) -> List[Tuple[int, int]]:
-        """Return list of (logical_block, physical_block) from the classic
-        12 direct + 3 indirect pointer layout (non-extent inodes)."""
+        """Return validated (logical, physical) mappings for classic ext2/3/4 inodes.
+
+        Damaged pointer blocks are untrusted input: reject cycles, aliases and
+        duplicate data-block mappings, and never walk pointer slots beyond EOF.
+        """
         bs = self.block_size
         ptrs = bs // 4
+        if bs < 512 or bs % 4 or len(inode.i_block) != 60:
+            raise ValueError("invalid ext4 indirect-pointer geometry")
+        if not isinstance(inode.size, int) or isinstance(inode.size, bool) or inode.size < 0:
+            raise ValueError("invalid ext4 inode size")
+        logical_limit = (inode.size + bs - 1) // bs
+        if logical_limit == 0:
+            return []
         result: List[Tuple[int, int]] = []
-        ib = inode.i_block
+        visited_indirect = set()
+        visited_data = set()
+        # The bound is derived from the maximum number of pointer blocks
+        # needed to describe the requested logical range at all three levels.
+        node_budget = sum((logical_limit + ptrs ** level - 1) // (ptrs ** level)
+                          for level in (1, 2, 3)) + 3
+        total_blocks = getattr(self, "s_blocks_count", None)
+
+        def data_pointer(block_no: int) -> None:
+            if block_no <= 0 or (total_blocks is not None and block_no >= total_blocks):
+                raise ValueError("ext4 indirect data pointer is outside filesystem")
+            if block_no in visited_data:
+                raise ValueError("duplicate ext4 indirect data-block mapping")
+            visited_data.add(block_no)
 
         def walk(block_no: int, level: int, logical_first: int) -> None:
+            if logical_first >= logical_limit:
+                return
+            if level not in (1, 2, 3):
+                raise ValueError("invalid ext4 indirect pointer depth")
+            if block_no <= 0 or (total_blocks is not None and block_no >= total_blocks):
+                raise ValueError("ext4 indirect metadata pointer is outside filesystem")
+            if block_no in visited_indirect:
+                raise ValueError("cyclic or aliased ext4 indirect metadata block")
+            if len(visited_indirect) >= node_budget:
+                raise ValueError("ext4 indirect metadata traversal limit exceeded")
+            visited_indirect.add(block_no)
             buf = self.read_block(block_no)
+            if len(buf) != bs:
+                raise ValueError("truncated ext4 indirect metadata block")
+            stride = ptrs ** (level - 1)
             for i in range(ptrs):
+                logical = logical_first + i * stride
+                if logical >= logical_limit:
+                    break
                 entry = _u32(buf, i * 4)
-                if entry == 0:
+                if not entry:
                     continue
-                logical = logical_first + i * (ptrs ** (level - 1))
                 if level == 1:
+                    data_pointer(entry)
                     result.append((logical, entry))
                 else:
                     walk(entry, level - 1, logical)
 
-        for i in range(12):
-            e = _u32(ib, i * 4)
+        for i in range(min(12, logical_limit)):
+            e = _u32(inode.i_block, i * 4)
             if e:
+                data_pointer(e)
                 result.append((i, e))
-        si = _u32(ib, 12 * 4)
+        si = _u32(inode.i_block, 12 * 4) if logical_limit > 12 else 0
         if si:
             walk(si, 1, 12)
-        di = _u32(ib, 13 * 4)
+        di_start = 12 + ptrs
+        di = _u32(inode.i_block, 13 * 4) if logical_limit > di_start else 0
         if di:
-            walk(di, 2, 12 + ptrs)
-        ti = _u32(ib, 14 * 4)
+            walk(di, 2, di_start)
+        ti_start = di_start + ptrs * ptrs
+        ti = _u32(inode.i_block, 14 * 4) if logical_limit > ti_start else 0
         if ti:
-            walk(ti, 3, 12 + ptrs + ptrs * ptrs)
+            walk(ti, 3, ti_start)
         return result
 
     # ----------------------------------------------------- file rebuild
