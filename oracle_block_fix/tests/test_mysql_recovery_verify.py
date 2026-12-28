@@ -70,6 +70,14 @@ class MySQLRecoveryVerifierTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Base64"):
             verify_jsonl(a, b, ["id"])
 
+    def test_binary_primary_key_is_supported_and_validated(self):
+        a, b = self.files([{"id": {"$binary_base64": "AQI="}, "v": "a"}],
+                          [{"id": {"$binary_base64": "AQI="}, "v": "a"}])
+        self.assertTrue(verify_jsonl(a, b, ["id"])["equal"])
+        Path(b).write_text('{"id":{"$binary_base64":"%%%"}, "v":"a"}\n', encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "Base64"):
+            verify_jsonl(a, b, ["id"])
+
     def test_primary_key_must_be_scalar(self):
         a, b = self.files([{"id": [1, 2]}], [{"id": [1, 2]}])
         with self.assertRaisesRegex(ValueError, "must be scalar"):
