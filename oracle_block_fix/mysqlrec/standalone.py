@@ -48,6 +48,11 @@ def selected_command(argv: Iterable[str]) -> Optional[str]:
 def main(argv: Optional[List[str]] = None, runner_class=None) -> int:
     """Dispatch an allow-listed command through the shared ORE CLI router."""
     args = list(sys.argv[1:] if argv is None else argv)
+    if "--version" in args:
+        if runner_class is None:
+            from cli.commands import CliRunner
+            runner_class = CliRunner
+        return int(runner_class(args).run())
     command = selected_command(args)
 
     if command in ("help", "mysql-help") or not args or command is None:
