@@ -16,10 +16,9 @@ class OracleBlock:
 
     def __init__(self, data: bytes, block_size: int, endian: str = ">",
                  layout: str = "legacy"):
-        try:
-            size = int(block_size)
-        except (TypeError, ValueError, OverflowError):
-            raise C.ObfIOError("invalid Oracle block size %r" % (block_size,))
+        if isinstance(block_size, bool) or not isinstance(block_size, int):
+            raise C.ObfIOError("Oracle block size must be an integer")
+        size = block_size
         if size not in C.BLOCK_SIZES:
             raise C.ObfIOError("unsupported Oracle block size %d" % size)
         if not isinstance(data, (bytes, bytearray, memoryview)):
@@ -147,11 +146,10 @@ class OracleBlock:
         """Expected RDBA for a 10-bit relative file and 22-bit block number."""
         if block_no is None:
             block_no = self.rdba & 0x3FFFFF
-        try:
-            rfile, block_no = int(rfile), int(block_no)
-        except (TypeError, ValueError, OverflowError):
+        if (isinstance(rfile, bool) or not isinstance(rfile, int)
+                or isinstance(block_no, bool) or not isinstance(block_no, int)):
             raise C.ObfIOError("RDBA file/block numbers must be integers")
-        if not 0 <= rfile <= 0x3FF:
+        if not 1 <= rfile <= 0x3FF:
             raise C.ObfIOError("RDBA relative file number out of range: %d" % rfile)
         if not 0 <= block_no <= 0x3FFFFF:
             raise C.ObfIOError("RDBA block number out of range: %d" % block_no)
