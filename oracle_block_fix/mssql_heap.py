@@ -462,7 +462,7 @@ def inspect_page(data, number, file_id, fields, *, ghosts=False, opaque_complex=
 
 
 def _pages(args, slots):
-    seen = set()
+    ranges = []
     for token in args.pages:
         if not re.fullmatch(r"[0-9]+(:[0-9]+)?",token):
             raise ValueError("invalid_page_range")
@@ -471,12 +471,9 @@ def _pages(args, slots):
         stop = int(right) if sep else start+1
         if not 0 <= start < stop <= 2**32:
             raise ValueError("invalid_page_range")
-        for n in range(start, stop):
-            if n not in seen:
-                seen.add(n)
-                yield n, slots
+        ranges.append(range(start, stop))
+    pending = {}
     if args.retry:
-        pending = {}
         with open(args.retry, encoding="utf-8") as prior:
             for line in prior:
                 entry = json.loads(line)
@@ -488,7 +485,9 @@ def _pages(args, slots):
                 if (entry.get("file_id") != args.file_id or entry.get("layout") != args.layout
                         or type(n) is not int or not 0 <= n < 2**32):
                     raise ValueError("retry_identity_mismatch")
-                if n not in seen and any(entry.get(k) for k in ("error","incomplete","rejected","warnings","export_error")):
+                if any(entry.get(k) for k in ("error", "incomplete", "rejected", "warnings", "export_error")):
+                    if any(n in pages for pages in ranges):
+                        continue
                     selection = slots
                     if not selection and "requested_slots" in entry:
                         requested = entry["requested_slots"]
@@ -516,7 +515,16 @@ def _pages(args, slots):
                         previous = pending[n]
                         selection = previous | selection if previous and selection else set()
                     pending[n] = selection
+    def requests():
+        seen = set()
+        for pages in ranges:
+            for n in pages:
+                if n not in seen:
+                    seen.add(n)
+                    yield n, slots
         yield from pending.items()
+
+    return requests()
 
 
 def _normalized_page_header(raw, identity=None):
@@ -915,6 +923,7 @@ def _structural_candidates(raw, number, file_id, fields):
     intervals = []
     count_candidates = []
     status_candidates = []
+    compound_status_candidates = []
     for pos,limit in zip(ordered,ordered[1:]+[boundary]):
         if pos+cursor > limit:
             continue
@@ -925,6 +934,8 @@ def _structural_candidates(raw, number, file_id, fields):
                 # Fixed layout and an intact slot independently locate
                 # the two status bytes, including ghost/version flags.
                 status_candidates.append(pos)
+            elif raw[pos] & ~0x40 not in (0x10, 0x30, 0x1c, 0x3c) or raw[pos+1]:
+                compound_status_candidates.append(pos)
             continue
         n = 0
         if raw[pos] & 0x20:
@@ -965,6 +976,12 @@ def _structural_candidates(raw, number, file_id, fields):
         for kind in (0x10, 0x30, 0x1c, 0x3c):
             for version in (0, 0x40):
                 yield "row_status", patch(pos, "BB", kind | version, 0)
+    for pos in islice(compound_status_candidates, 16):
+        for kind in (0x10, 0x30, 0x1c, 0x3c):
+            for version in (0, 0x40):
+                candidate = patch(pos, "BBH", kind | version, 0, fixed)
+                struct.pack_into("<H", candidate, pos+fixed, len(fields))
+                yield "row_status_layout", candidate
     for pos, stored, stop in count_candidates:
         needed = max((j+1 for j, index in enumerate(variables)
                       if not raw[pos+bitmap+index//8] & (1 << (index%8))), default=0)
@@ -1160,6 +1177,48 @@ def _sector_moves(full):
                     yield index, source, dest, b"".join(remaining[:dest]+[sector]+remaining[dest:])
 
 
+def _overlapping_slice_candidates(parts):
+    """Mix separated disagreement runs inside two complementary captures."""
+    from itertools import islice, permutations, product
+
+    pairs = ((left, right) for left, right in permutations(parts, 2)
+             if left[1] == 0 and 0 < right[1] < len(left[2]) < PAGE
+             and right[1] + len(right[2]) == PAGE)
+    for (a, _, left), (b, origin, right) in islice(pairs, 64):
+        runs = []
+        for pos in range(origin, len(left)):
+            if left[pos] != right[pos-origin]:
+                if runs and pos == runs[-1][1]:
+                    runs[-1][1] += 1
+                else:
+                    runs.append([pos, pos+1])
+                    if len(runs) > 8:
+                        break
+        if not 2 <= len(runs) <= 8:
+            continue
+        base = left + right[len(left)-origin:]
+        for choices in product((False, True), repeat=len(runs)):
+            if all(choices) or not any(choices):
+                continue
+            candidate = bytearray(base)
+            patches = [interval for interval, take in zip(runs, choices) if take]
+            for lo, hi in patches:
+                candidate[lo:hi] = right[lo-origin:hi-origin]
+            yield candidate, dict(method="slice_runs", inputs=[a, b], ranges_from_second=patches)
+
+
+def _sector_swaps(full):
+    from itertools import combinations
+
+    for index, raw in full:
+        sectors = [raw[i:i+512] for i in range(0, PAGE, 512)]
+        for a, b in combinations(range(len(sectors)), 2):
+            if sectors[a] != sectors[b]:
+                candidate = sectors.copy()
+                candidate[a], candidate[b] = sectors[b], sectors[a]
+                yield index, a, b, b"".join(candidate)
+
+
 def _read_page(sources, page, digest, attempts, file_id, fields):
     parts = []
     for index, stream, start, offset, carved in _page_locations(sources, page, attempts):
@@ -1181,9 +1240,13 @@ def _read_page(sources, page, digest, attempts, file_id, fields):
     try:
         data, detail = _repair(parts, digest, page, file_id)
     except ValueError:
-        # Independent 16 MiB hash budget keeps structural recovery available.
+        # Independent hash budgets keep physical and structural alternatives available.
         from itertools import islice
         for trial, (candidate, detail) in enumerate(islice(_layout_candidates(parts), 2048), 1):
+            if hashlib.sha256(candidate).hexdigest() == digest:
+                detail["trials"] = trial
+                return candidate, None, detail
+        for trial, (candidate, detail) in enumerate(islice(_overlapping_slice_candidates(parts), 256), 1):
             if hashlib.sha256(candidate).hexdigest() == digest:
                 detail["trials"] = trial
                 return candidate, None, detail
@@ -1203,6 +1266,10 @@ def _read_page(sources, page, digest, attempts, file_id, fields):
             if hashlib.sha256(candidate).hexdigest() == digest:
                 return candidate, None, dict(method="sector_move", inputs=[idx],
                                              sector=src, destination=dst, trials=trial)
+        if len(full) > 1:
+            for trial, (idx, a, b, candidate) in enumerate(islice(_sector_swaps(full), 1024), 1):
+                if hashlib.sha256(candidate).hexdigest() == digest:
+                    return candidate, None, dict(method="swap", inputs=[idx], sectors=[a, b], trials=trial)
         if limit_reached:
             raise ValueError("structural_search_limit")
         raise
@@ -1242,7 +1309,7 @@ def main():
     parser.add_argument("--export-pages", type=Path,
                         help="new directory for hash-verified, identity-checked physical pages")
     parser.add_argument("--hashes",help="trusted JSON with file_id and pages mapping decimal page to SHA-256; enables bounded heap structure repair")
-    args = parser.parse_args()
+    args = parser.parse_intermixed_args()
     if not 1 <= args.file_id <= 32767 or not (args.pages or args.retry):
         parser.error("expected valid file id and pages or --retry")
     if any(not 0 <= slot < (PAGE-HEADER)//9 for slot in args.slot):
@@ -1264,11 +1331,12 @@ def main():
                     or spec["file_id"] != args.file_id or not isinstance(spec.get("pages"),dict)):
                 raise ValueError("invalid_manifest")
             hashes = spec["pages"]
+        requests = _pages(args, slots)
         with ExitStack() as stack:
             sources = list(_sources(stack, args, hashes))
             if args.export_pages:
                 args.export_pages.mkdir(mode=0o700)
-            for page, page_slots in _pages(args, slots):
+            for page, page_slots in requests:
                 totals["pages"] += 1
                 attempts = []
                 try:
