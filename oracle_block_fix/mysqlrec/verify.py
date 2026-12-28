@@ -6,9 +6,10 @@ The verifier compares the complete row object, not only primary-key values.
 """
 from __future__ import annotations
 
+import base64
+import binascii
 import hashlib
 import json
-import math
 import os
 import sqlite3
 import struct
@@ -29,9 +30,27 @@ def _reject_constant(value):
     raise ValueError("non-finite JSON number is not valid recovery evidence: %s" % value)
 
 
+def _normalize(value: Any) -> Any:
+    if isinstance(value, dict):
+        if "$binary_base64" in value:
+            if set(value) != {"$binary_base64"} or not isinstance(value["$binary_base64"], str):
+                raise ValueError("binary JSON value must contain only a string $binary_base64 field")
+            try:
+                raw = base64.b64decode(value["$binary_base64"], validate=True)
+            except (binascii.Error, ValueError) as exc:
+                raise ValueError("invalid Base64 binary value") from exc
+            return {"__ore_binary__": [len(raw), hashlib.sha256(raw).hexdigest()]}
+        return {key: _normalize(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_normalize(item) for item in value]
+    if isinstance(value, float) and not math.isfinite(value):
+        raise ValueError("non-finite numeric value in row")
+    return value
+
+
 def _canonical(value: Any) -> str:
     try:
-        return json.dumps(value, ensure_ascii=False, sort_keys=True,
+        return json.dumps(_normalize(value), ensure_ascii=False, sort_keys=True,
                           separators=(",", ":"), allow_nan=False)
     except (TypeError, ValueError) as exc:
         raise ValueError("row contains a non-JSON value: %s" % exc) from exc
@@ -77,6 +96,9 @@ def _insert_rows(connection, table: str, path: str, primary_key: Tuple[str, ...]
                     if row[key] is None:
                         raise ValueError("%s:%d: primary-key column %s is NULL" %
                                          (path, line_no, key))
+                    if isinstance(row[key], (dict, list)):
+                        raise ValueError("%s:%d: primary-key column %s must be scalar" %
+                                         (path, line_no, key))
                     key_values.append(row[key])
                 key_json = _canonical(key_values)
                 row_json = _canonical(row)
@@ -113,6 +135,8 @@ def verify_jsonl(source_path: str, target_path: str, primary_key: Iterable[str],
     bounded sample of missing, extra, or changed rows.
     """
     source_path, target_path = os.fspath(source_path), os.fspath(target_path)
+    if os.path.realpath(source_path) == os.path.realpath(target_path):
+        raise ValueError("source and target exports must be different files")
     keys = tuple(primary_key)
     if not keys or any(not isinstance(k, str) or not k for k in keys):
         raise ValueError("at least one non-empty primary-key column is required")
