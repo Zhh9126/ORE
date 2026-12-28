@@ -430,6 +430,16 @@ class LobResolver:
         if not info.get("scan_limited"):
             self._pair_streams(info, pieces, remaining)
         info.update(pieces=pieces, ordered=False)
+        # Attach automatically discovered NGLOB metadata to the locator
+        # report. This is a physical catalog only; no hash-bucket traversal
+        # or logical chunk ordering is inferred here.
+        try:
+            info["native_catalog"] = self.discover_securefile_catalog(info.get("lob_id"))
+        except (ValueError, OSError, ObfIOError):
+            info["native_catalog"] = dict(status="unresolved",
+                                          discovery="native_nglob_catalog",
+                                          logical_order_established=False,
+                                          candidates=[])
         if any("stored_hex" in p for p in pieces):
             info.pop("error", None)
             info["status"] = "physical_candidates"
