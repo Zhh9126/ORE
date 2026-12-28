@@ -1652,6 +1652,19 @@ class SecureFileNativeCatalogDiscoveryTest(unittest.TestCase):
         self.assertEqual(result["status"], "unresolved")
         self.assertEqual(result["candidates"][0]["status"], "incomplete_metadata_chain")
 
+    def test_discovers_native_catalog_in_peer_datafile(self):
+        lob_id = bytes.fromhex("00010000000100000001")
+        blocks = [bytes(BS)] * 15
+        blocks[2:5] = [self._extent(), self._block(3, 0x3F), self._block(4, 0x3D)]
+        blocks[13], blocks[14] = self._secure_data(13, lob_id), self._secure_data(14, lob_id)
+        peer = self._io(blocks)
+        root = self._io([bytes(BS)] * 2)
+        result = LobResolver(root, forensic=True, files={2: peer}).discover_securefile_catalog(lob_id.hex())
+        candidate, = result["candidates"]
+        self.assertEqual(candidate["mapped_file"], 2)
+        self.assertEqual(candidate["file_id"], 2)
+        self.assertEqual(len(candidate["matching_data_blocks"]), 2)
+
     def test_lob_filter_does_not_mix_locator_ids(self):
         wanted = bytes.fromhex("00010000000100000001")
         other = bytes.fromhex("00010000000100000002")
