@@ -853,9 +853,12 @@ class InnodbScanner:
                                     continue
                                 logical = evidence["page"]
                                 if evidence.get("verified"):
+                                    if logical in failed:
+                                        failed.remove(logical)
+                                        stats["failed_lob_pages"].remove(logical)
                                     checked.add(logical)
                                     stats["lob_fallbacks"] += int(logical != evidence["source_page"])
-                                elif logical not in failed:
+                                elif logical not in checked and logical not in failed:
                                     failed.add(logical)
                                     stats["failed_lob_pages"].append(logical)
                             stats["verified_lob_pages"] = len(checked)
