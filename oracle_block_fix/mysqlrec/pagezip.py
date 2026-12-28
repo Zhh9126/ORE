@@ -37,7 +37,12 @@ PAGE_ZIP_START_MIN = PAGE_ZIP_START + 5
 
 
 def _decode_field_descriptor(prefix: bytes, *, leaf: bool) -> dict:
-    """Decode the compact index-field descriptor emitted as the second zlib block."""
+    """Decode and strictly validate the native Page-Zip field descriptor."""
+    if not isinstance(prefix, (bytes, bytearray, memoryview)):
+        raise PageZipError("Page-Zip field descriptor must be bytes-like")
+    prefix = bytes(prefix)
+    if len(prefix) < 3 or len(prefix) > 4096:
+        raise PageZipError("Page-Zip field descriptor length is outside bounds")
     position = 0
     tokens = 0
     while position < len(prefix):
@@ -51,20 +56,31 @@ def _decode_field_descriptor(prefix: bytes, *, leaf: bool) -> dict:
     if tokens < 2:
         raise PageZipError("Page-Zip field descriptor has no fields")
     field_count = tokens - 1
+    if field_count > 1024:
+        raise PageZipError("Page-Zip field descriptor has too many fields")
+
+    def read_token(cursor):
+        if cursor >= len(prefix):
+            raise PageZipError("truncated Page-Zip field descriptor token")
+        value = prefix[cursor]
+        cursor += 1
+        extended = bool(value & 0x80)
+        if extended:
+            if cursor >= len(prefix):
+                raise PageZipError("truncated Page-Zip extended field descriptor")
+            value = ((value & 0x7F) << 8) | prefix[cursor]
+            cursor += 1
+        return value, cursor, extended
+
     position = 0
     fields = []
     nullable_count = 0
     for _ in range(field_count):
-        value = prefix[position]
-        position += 1
-        large_fixed = bool(value & 0x80)
-        if large_fixed:
-            value = ((value & 0x7F) << 8) | prefix[position]
-            position += 1
+        value, position, extended = read_token(position)
         not_null = bool(value & 1)
         if not not_null:
             nullable_count += 1
-        if large_fixed:
+        if extended:
             field = {"kind": "fixed", "length": value >> 1}
         elif value >= 126:
             field = {"kind": "variable", "max_length": 0x7FFF}
@@ -72,13 +88,12 @@ def _decode_field_descriptor(prefix: bytes, *, leaf: bool) -> dict:
             field = {"kind": "variable", "max_length": 255}
         else:
             field = {"kind": "fixed", "length": value >> 1}
+        if field["kind"] == "fixed" and field["length"] <= 0:
+            raise PageZipError("Page-Zip fixed field has an invalid length")
         field["not_null"] = not_null
         fields.append(field)
-    final_value = prefix[position]
-    position += 1
-    if final_value & 0x80:
-        final_value = ((final_value & 0x7F) << 8) | prefix[position]
-        position += 1
+
+    final_value, position, _ = read_token(position)
     if position != len(prefix):
         raise PageZipError("Page-Zip field descriptor has trailing bytes")
     if leaf:
@@ -88,7 +103,7 @@ def _decode_field_descriptor(prefix: bytes, *, leaf: bool) -> dict:
                 "fields": fields, "field_count": field_count,
                 "field_marker": final_value,
                 "nullable_fields": nullable_count}
-    if final_value < nullable_count:
+    if final_value < nullable_count or final_value > field_count:
         raise PageZipError("Page-Zip nullable-field count is inconsistent")
     return {"fields": fields, "field_count": field_count,
             "field_marker": final_value, "nullable_fields": final_value}
@@ -257,6 +272,8 @@ def _apply_updates(page, log, offsets, layouts, extras, skips, descriptor,
         code = log[pos]
         pos += 1
         if not code:
+            if any(log[pos:]):
+                raise PageZipError("non-zero bytes follow modification-log terminator")
             if existing != len(offsets) or not cleared.issubset(free_offsets):
                 raise PageZipError("incomplete insertion or cleared live record")
             return history, inserted, sorted(offsets.index(o)+2 for o in cleared)
@@ -389,8 +406,9 @@ def reconstruct_secondary_leaf_page(raw: bytes, frame: dict, *, index_is_cluster
         existing -= gap // stride
         record_stream += bytes(gap)
         gap = 0
-    if (gap > 0 and index_is_clustered and trailing[0]
-            and not any(f.get("max_length", 0) > 255 for f in descriptor["fields"])):
+    if gap > 0 and index_is_clustered and trailing[0]:
+        # The bounded clustered layout parser handles native two-byte
+        # variable-length encoding; allow long variable columns through it.
         record_stream, existing = _append_inline(
             record_stream, trailing[:len(trailing)-13*n_dense], physical_offsets,
             descriptor, heap_top)
@@ -544,8 +562,10 @@ def reconstruct_secondary_leaf_page(raw: bytes, frame: dict, *, index_is_cluster
             end = offset + length
         if end < offset:
             raise PageZipError("Page-Zip record body has negative length")
+        record_raw = bytes(page[offset:end])
         records.append({"offset": offset, "deleted": slot["deleted"],
-                        "owned": slot["owned"], "raw": bytes(page[offset:end])})
+                        "owned": slot["owned"], "raw": record_raw,
+                        "sha256": hashlib.sha256(record_raw).hexdigest()})
         if index_is_clustered:
             records[-1]["external"] = [
                 dict(field_group=j, prefix=bytes(page[start:ptr]), ref=bytes(page[ptr:ptr+20]))
@@ -621,9 +641,11 @@ def decode_page_zip_frame(raw: bytes, *, logical_page_size: int = 16384,
         raise PageZipError("Page-Zip zlib stream is corrupt: %s" % exc) from exc
     if len(inflated) > limit:
         raise PageZipError("Page-Zip decompressed stream exceeds configured output limit")
-    if not decoder.eof:
+    if not decoder.eof or decoder.unconsumed_tail:
         raise PageZipError("Page-Zip zlib stream is truncated or exceeds output limit")
     modification_log = decoder.unused_data
+    if len(modification_log) > logical_page_size:
+        raise PageZipError("Page-Zip modification log exceeds logical page bounds")
     if not inflated:
         raise PageZipError("Page-Zip zlib stream contains no record metadata")
     field_prefix = _inflate_field_descriptor_block(
