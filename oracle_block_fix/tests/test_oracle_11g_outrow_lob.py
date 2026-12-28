@@ -1580,5 +1580,87 @@ class StrictIndexEntryTest(unittest.TestCase):
         self.assertIsNone(self.parse(nonempty))
 
 
+
+class SecureFileNativeCatalogDiscoveryTest(unittest.TestCase):
+    def _block(self, number, kind):
+        data = bytearray(BS)
+        data[0] = kind
+        struct.pack_into("<I", data, 4, 0x800000 + number)
+        return data
+
+    def _extent(self, number=2, first=13, count=2, objid=454499):
+        data = self._block(number, 0x45)
+        struct.pack_into("<I", data, 20, 0x800000 + first)
+        struct.pack_into("<I", data, 24, count)
+        struct.pack_into("<I", data, 52, objid)
+        struct.pack_into("<I", data, 64, 0x800000 + first)
+        struct.pack_into("<I", data, 68, count)
+        return bytes(data)
+
+    def _secure_data(self, number, lob_id):
+        data = self._block(number, 0x06)
+        data[20] = 5
+        data[76:78] = bytes([32, 0])
+        data[84:94] = lob_id
+        struct.pack_into("<H", data, 124, 4)
+        data[128:132] = b"DATA"
+        return bytes(data)
+
+    def _io(self, blocks):
+        class IO(_FakeIO):
+            def __init__(self, values):
+                self.blocks = list(values)
+                self.block_size, self.endian = BS, "<"
+            def num_blocks(self): return len(self.blocks)
+            def read_raw(self, n): return self.blocks[n]
+        return IO(blocks)
+
+    def test_discovers_extent_segment_and_hash_bucket_chain(self):
+        lob_id = bytes.fromhex("00010000000100000001")
+        blocks = [bytes(BS)] * 2 + [self._extent(), self._block(3, 0x3F)]
+        blocks += [self._block(i, 0x3D) for i in range(4, 13)]
+        blocks += [self._secure_data(13, lob_id), self._secure_data(14, lob_id)]
+        result = LobResolver(self._io(blocks), forensic=True).discover_securefile_catalog(lob_id.hex())
+        self.assertEqual(result["status"], "discovered")
+        candidate, = result["candidates"]
+        self.assertEqual(candidate["object_id"], 454499)
+        self.assertEqual(candidate["segment_header"]["block"], 3)
+        self.assertEqual(len(candidate["hash_buckets"]), 9)
+        self.assertEqual([x["block"] for x in candidate["matching_data_blocks"]], [13, 14])
+        self.assertFalse(result["logical_order_established"])
+
+    def test_rejects_conflicting_extent_header_copies(self):
+        extent = bytearray(self._extent())
+        struct.pack_into("<I", extent, 68, 3)
+        result = LobResolver(self._io([bytes(BS)]*2 + [bytes(extent)]),
+                             forensic=True).discover_securefile_catalog()
+        self.assertEqual(result["status"], "unresolved")
+        self.assertEqual(result["candidates"], [])
+
+    def test_rejects_wrong_physical_rdba(self):
+        extent = bytearray(self._extent())
+        struct.pack_into("<I", extent, 4, 0x800003)
+        result = LobResolver(self._io([bytes(BS)]*2 + [bytes(extent)]),
+                             forensic=True).discover_securefile_catalog()
+        self.assertEqual(result["status"], "unresolved")
+
+    def test_requires_segment_and_bucket_evidence(self):
+        lob_id = bytes.fromhex("00010000000100000001")
+        blocks = [bytes(BS)]*2 + [self._extent(), self._block(3, 0x3F),
+                                  self._secure_data(13, lob_id), self._secure_data(14, lob_id)]
+        result = LobResolver(self._io(blocks), forensic=True).discover_securefile_catalog()
+        self.assertEqual(result["status"], "unresolved")
+        self.assertEqual(result["candidates"][0]["status"], "incomplete_metadata_chain")
+
+    def test_lob_filter_does_not_mix_locator_ids(self):
+        wanted = bytes.fromhex("00010000000100000001")
+        other = bytes.fromhex("00010000000100000002")
+        blocks = [bytes(BS)]*2 + [self._extent(), self._block(3, 0x3F),
+            self._block(4, 0x3D), self._secure_data(13, wanted), self._secure_data(14, other)]
+        result = LobResolver(self._io(blocks), forensic=True).discover_securefile_catalog(wanted.hex())
+        candidate, = result["candidates"]
+        self.assertEqual([x["lob_id"] for x in candidate["matching_data_blocks"]], [wanted.hex()])
+
+
 if __name__ == "__main__":
     unittest.main()
