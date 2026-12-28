@@ -347,6 +347,8 @@ class Ext4Undelete:
         if not isinstance(inode.size, int) or isinstance(inode.size, bool) or inode.size < 0:
             raise ValueError("invalid ext4 inode size")
         logical_limit = (inode.size + bs - 1) // bs
+        if logical_limit > 12 + ptrs + ptrs ** 2 + ptrs ** 3:
+            raise ValueError("ext4 inode exceeds indirect addressing capacity")
         if logical_limit == 0:
             return []
         result: List[Tuple[int, int]] = []
@@ -361,6 +363,8 @@ class Ext4Undelete:
         def data_pointer(block_no: int) -> None:
             if block_no <= 0 or (total_blocks is not None and block_no >= total_blocks):
                 raise ValueError("ext4 indirect data pointer is outside filesystem")
+            if block_no in visited_indirect:
+                raise ValueError("ext4 data pointer aliases indirect metadata")
             if block_no in visited_data:
                 raise ValueError("duplicate ext4 indirect data-block mapping")
             visited_data.add(block_no)
@@ -372,6 +376,8 @@ class Ext4Undelete:
                 raise ValueError("invalid ext4 indirect pointer depth")
             if block_no <= 0 or (total_blocks is not None and block_no >= total_blocks):
                 raise ValueError("ext4 indirect metadata pointer is outside filesystem")
+            if block_no in visited_data:
+                raise ValueError("ext4 indirect metadata aliases data pointer")
             if block_no in visited_indirect:
                 raise ValueError("cyclic or aliased ext4 indirect metadata block")
             if len(visited_indirect) >= node_budget:
