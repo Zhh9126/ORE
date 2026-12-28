@@ -922,3 +922,63 @@ class ArchiveTests(unittest.TestCase):
         code, report, output = self.run_capture(spec, inputs, salvage=True)
         self.assertEqual(code, 1, report)
         self.assertNotIn(first, output)
+
+    def test_compound_page_capture_cli(self):
+        import bz2
+        import gzip
+        import lzma
+        import zlib
+
+        first, second, raw, tail, spec = self.capture_inputs()
+        block = 8192
+        start = len(raw)-block
+        page = raw[start:]
+        hashes = [hashlib.sha256(raw[i:i+block]).hexdigest() for i in range(0, len(raw), block)]
+        spec["page_hashes"] = {first: hashes}
+
+        def damaged(lo, hi, mask):
+            return page[:lo]+bytes(v ^ mask for v in page[lo:hi])+page[hi:]
+
+        rotated = page[512:]+page[:512]
+        cases = {
+            "bit_majority": {
+                first+f".{start}.slice"+suffix: data
+                for suffix, data in zip(("", ".gz", ".bz2", ".xz", ".zlib"), (
+                    damaged(100,101,3),
+                    gzip.compress(damaged(100,101,6)),
+                    bz2.compress(damaged(100,101,12)),
+                    lzma.compress(damaged(100,101,24)),
+                    zlib.compress(damaged(100,101,17)),
+                ))
+            },
+            "replica_torn_seam": {
+                first+".partial": raw[:start]+damaged(150,190,255),
+                first+f".{start}.slice": damaged(110,150,255),
+                first+f".{start}.slice.gz": gzip.compress(damaged(0,block,170)),
+            },
+            "slice_conflict_ranges": {
+                first+".partial": raw[:start]+damaged(120,122,255)[:800],
+                first+f".{start+64}.slice": damaged(145,147,255)[64:],
+            },
+            "odd_first_byte_lanes": {
+                first+f".{start}.slice": page[1::2]+page[::2],
+            },
+            "word_order_sector_rotation": {
+                first+f".{start}.slice": bytes(v for pair in zip(rotated[1::2], rotated[::2]) for v in pair),
+            },
+        }
+        for method, captures in cases.items():
+            with self.subTest(method=method):
+                inputs = {first: raw[:start], second: tail, **captures}
+                code, report, output = self.run_capture(spec, inputs)
+                self.assertEqual((code, report.get("records")), (0, 2), report.get("gaps"))
+                self.assertEqual(output, {first: raw, second: tail})
+                self.assertEqual(report["segments"][0]["page_runs"][-1]["source"],
+                                 "reconstructed:"+method)
+                hashes[-1] = "0"*64
+                try:
+                    code, _, output = self.run_capture(spec, inputs)
+                    self.assertEqual(code, 1)
+                    self.assertNotIn(first, output)
+                finally:
+                    hashes[-1] = hashlib.sha256(page).hexdigest()
