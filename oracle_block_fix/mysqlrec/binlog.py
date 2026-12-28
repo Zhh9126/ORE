@@ -647,7 +647,7 @@ class BinlogReader:
     # --------------------------------------------------------------- iterate
     def events(self, start_pos: int = 4, stop_pos: Optional[int] = None
                ) -> Iterator[BinlogEvent]:
-        """Yield every event between start_pos and stop_pos (default: EOF)."""
+        """Yield complete events in [start_pos, stop_pos), ending at EOF by default."""
         if self.fh is None:
             raise BinlogError("reader is not open")
         pos = max(int(start_pos or 4), 4)
@@ -655,6 +655,8 @@ class BinlogReader:
         self.framing_error = None
         self.fh.seek(pos)
         while stop_pos is None or pos < stop_pos:
+            if stop_pos is not None and stop_pos - pos < self.header_len:
+                break
             hdr = self.fh.read(self.header_len)
             if not hdr:
                 break
@@ -665,6 +667,8 @@ class BinlogReader:
                 "<IBIIIH", hdr[:19])
             if size < self.header_len + self.checksum_len:
                 self.framing_error = "invalid event size %d at position %d" % (size, pos)
+                break
+            if stop_pos is not None and pos + size > stop_pos:
                 break
             if size > self.file_size-pos:
                 self.framing_error = "truncated event at position %d" % pos
@@ -701,7 +705,8 @@ class BinlogReader:
                 self.decode_errors = getattr(self, "decode_errors", 0) + 1
                 LOG.warning("binlog: cannot decode %s at %d: %s",
                             ev.type_name, pos, e)
-            if (code in (XID_EVENT, GTID_LOG_EVENT, ANONYMOUS_GTID_LOG_EVENT, ROTATE_EVENT)
+            if (code in (XID_EVENT, GTID_LOG_EVENT, ANONYMOUS_GTID_LOG_EVENT,
+                         STOP_EVENT, ROTATE_EVENT, FORMAT_DESCRIPTION_EVENT)
                     or (code in ROW_EVENT_KIND and len(body) >= 8 and body[6] & 1)):
                 # Table IDs identify tables only within a row statement.
                 self._table_maps.clear()

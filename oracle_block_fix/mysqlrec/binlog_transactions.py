@@ -12,9 +12,10 @@ import re
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from mysqlrec.binlog import (
-    ANONYMOUS_GTID_LOG_EVENT, GTID_LOG_EVENT, QUERY_EVENT, XID_EVENT, transaction_completion,
+    ANONYMOUS_GTID_LOG_EVENT, FORMAT_DESCRIPTION_EVENT, GTID_LOG_EVENT, QUERY_EVENT,
+    ROTATE_EVENT, STOP_EVENT, XID_EVENT, transaction_completion,
 )
-from mysqlrec.flashback import resolve_names, undo_sql
+from mysqlrec.flashback import matches_table, resolve_names, undo_sql
 
 
 _SAVEPOINT = re.compile(
@@ -100,6 +101,11 @@ def group_transactions(events: Iterable[Any]) -> Dict[str, Any]:
             gtid = getattr(ev, "gtid", None)
             begin(_gtid_token(ev), gtid)
             blocked_until_boundary = False
+            continue
+        if code in (STOP_EVENT, ROTATE_EVENT, FORMAT_DESCRIPTION_EVENT):
+            if current is not None:
+                reject("binlog file boundary before a commit marker")
+                blocked_until_boundary = True
             continue
         if code == QUERY_EVENT:
             raw_statement = getattr(ev, "statement", "") or ""
@@ -235,6 +241,9 @@ def build_committed_undo(events: Iterable[Any], *, table: str = "",
             ncol = len(getattr(ev, "column_types", []) or [])
             if not ncol:
                 ncol = max((len(before or after or []) for before, after in rows), default=0)
+            if cols is not None and matches_table(ev, table, schema) and len(cols) != ncol:
+                image_error = "COLS column count does not match row image"
+                break
             names = resolve_names(ev, ncol, cols)
             if not ncol or len(names) != ncol:
                 image_error = "column identity is incomplete; provide FULL row metadata or exact COLS"

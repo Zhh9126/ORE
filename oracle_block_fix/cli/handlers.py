@@ -1803,7 +1803,12 @@ def cmd_myflash(args) -> int:
 
     kw = parse_kwargs(getattr(args, "kwargs", None),
                       ("TABLE", "SCHEMA", "COLS", "OUT", "POS", "END",
-                       "MODE", "CHARSET"))
+                       "MODE", "CHARSET", "STRICT"))
+    mode = (kw.get("MODE") or "undo").lower()
+    if kw.get("STRICT", "0") not in ("0", "1") or (
+            kw.get("STRICT") == "1" and mode not in ("undo", "committed-undo")):
+        print("Error: STRICT=1 requires undo or committed-undo")
+        return C.EXIT_ARG
     try:
         reader = BinlogReader(args.file, charset=kw.get("CHARSET") or "utf-8")
         reader.open()
@@ -1820,7 +1825,6 @@ def cmd_myflash(args) -> int:
     finally:
         reader.close()
     cols = _split_list(kw.get("COLS", "")) or None
-    mode = (kw.get("MODE") or "undo").lower()
     row_events = [e for e in events if e.is_row_event()]
     if framing_error and mode in ("forward", "undo-unsafe"):
         print("Error: %s; refusing to emit SQL from an incomplete binlog stream" %
@@ -1847,6 +1851,11 @@ def cmd_myflash(args) -> int:
     else:
         print("Error: MODE must be undo|committed-undo|forward|undo-unsafe")
         return C.EXIT_ARG
+    rejected = report.get("rejected_transactions", [])
+    warnings = report.get("stream_warnings", [])
+    incomplete = kw.get("STRICT") == "1" and (
+        warnings or any(tx["reason"] != "transaction explicitly rolled back" for tx in rejected))
+    failed = bool(framing_error or incomplete)
     st = stats(row_events, kw.get("TABLE", ""), kw.get("SCHEMA", ""))
     output = "\n".join(stmts)
     out = kw.get("OUT")
@@ -1860,29 +1869,31 @@ def cmd_myflash(args) -> int:
         print("row changes: insert=%d update=%d delete=%d" %
               (st["insert"], st["update"], st["delete"]))
         print("transaction summary: %s" % report.get("summary", {}))
-        print("rejected transactions: %d" % len(report.get("rejected_transactions", [])))
-        for warning in report.get("stream_warnings", []):
+        print("rejected transactions: %d" % len(rejected))
+        for item in rejected:
+            print("quarantined %s: %s" % (item.get("token"), item.get("reason")))
+        for warning in warnings:
             print("stream warning: %s" % warning)
         print("written: %s" % out)
     else:
         print(output)
         print("-- transaction report: %s" % report.get("summary", {}))
-        for item in report.get("rejected_transactions", []):
+        for item in rejected:
             print("-- QUARANTINED %s: %s" % (item.get("token"), item.get("reason")))
-        for warning in report.get("stream_warnings", []):
+        for warning in warnings:
             print("-- STREAM WARNING: %s" % warning)
     if framing_error:
         print("Error: %s" % framing_error)
     from core.audit import record as _ar
     _ar(action="myflash", source="cli", user=_cli_user(), target=args.file,
-        ok=not reader.framing_error, detail={"table": kw.get("TABLE", "") or None,
+        ok=not failed, detail={"table": kw.get("TABLE", "") or None,
                          "schema": kw.get("SCHEMA", "") or None,
                          "insert": st["insert"], "update": st["update"],
                          "delete": st["delete"], "out": out or None,
                          "transaction_summary": report.get("summary", {}),
-                         "rejected_transactions": len(report.get("rejected_transactions", [])),
+                         "rejected_transactions": len(rejected),
                          "mode": mode})
-    return C.EXIT_IO if reader.framing_error else C.EXIT_OK
+    return C.EXIT_IO if failed else C.EXIT_OK
 
 def cmd_mypitr(args) -> int:
     """Locate TRUNCATE / DROP and emit a PITR recovery plan."""

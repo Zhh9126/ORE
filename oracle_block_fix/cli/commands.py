@@ -371,7 +371,10 @@ class CliRunner:
         sp.add_argument("file")
         sp.add_argument("kwargs", nargs="*")
         sp = sub.add_parser("myflash",
-                            help="generate flashback SQL for DELETE/INSERT")
+                            help="generate flashback SQL for row events",
+                            epilog="END=<position> excludes events crossing the boundary. "
+                                   "STRICT=1 returns a failure status for quarantined input "
+                                   "in committed undo mode.")
         sp.add_argument("file")
         sp.add_argument("kwargs", nargs="*")
         sp = sub.add_parser("mypitr",
