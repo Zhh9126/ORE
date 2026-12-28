@@ -82,6 +82,7 @@ class CliRunner:
         "mycarve": H.cmd_mycarve,
         "myfix": H.cmd_myfix,
         "mysql-recover": H.cmd_myrecover,
+        "mysql-verify": H.cmd_mysqlverify,
         # linux filesystem-level recovery
         "linux-recover": H.cmd_linuxrecover,
         "disk-recover": H.cmd_diskrecover,
@@ -392,6 +393,11 @@ class CliRunner:
         sp = sub.add_parser("myfix",
                             help="recompute a damaged page checksum")
         sp.add_argument("file")
+        sp.add_argument("kwargs", nargs="*")
+        sp = sub.add_parser("mysql-verify",
+                            help="compare source and recovered MySQL JSONL row exports")
+        sp.add_argument("source")
+        sp.add_argument("target")
         sp.add_argument("kwargs", nargs="*")
         sp = sub.add_parser("mysql-recover",
                             help="MySQL/Percona/MariaDB .ibd salvage "
