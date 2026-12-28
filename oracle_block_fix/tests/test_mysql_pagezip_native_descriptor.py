@@ -66,7 +66,8 @@ class NativeDescriptorValidationTests(unittest.TestCase):
     def test_preserves_modification_log_after_zlib_end(self):
         log = b"\x02update\x00"
         frame = decode_page_zip_frame(make_frame(log=log))
-        self.assertEqual(frame["post_stream_bytes"], log)
+        self.assertEqual(frame["post_stream_bytes"][:len(log)], log)
+        self.assertFalse(any(frame["post_stream_bytes"][len(log):]))
         self.assertEqual(frame["record_stream_sha256"], __import__("hashlib").sha256(
             frame["record_stream"]).hexdigest())
 

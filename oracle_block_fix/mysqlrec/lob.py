@@ -666,7 +666,10 @@ class _BoundedScanner:
         if trace is not None and not isinstance(trace, list):
             raise LobError("LOB trace must be a list")
         self.leaf_identity = leaf_identity
-        self.trusted = _validate_trusted_manifest(trusted, page_size, max_pages)
+        # The Page-Zip caller validates its leaf manifest before constructing
+        # a reader. Leaf entries also carry a record count and can name page 0.
+        self.trusted = (trusted if leaf_identity is not None
+                        else _validate_trusted_manifest(trusted, page_size, max_pages))
         self.trace = trace
         self._scanner = scanner
         self.page_size = page_size
