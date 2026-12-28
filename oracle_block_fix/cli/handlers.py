@@ -812,17 +812,21 @@ def _dump_generic(args, kind: str) -> int:
             print("  CREATE TABLE %s (at offset %d)" % (t["name"], t["offset"]))
         if res.get("note"):
             print("note: %s" % res["note"])
-        if kw.get("OUTPUT"):
-            print("csv: %s" % kw["OUTPUT"])
-        return C.EXIT_OK
-    if kind == "dumppump" and magic.startswith(EXP_MAGIC):
-        print("Note: this is a classic exp dump (EXPORT:V); use dumpexp.")
+        if res.get("csv"):
+            print("csv: %s" % res["csv"])
+        if res.get("undecodable_identifiers"):
+            print("warning: %d table identifiers could not be decoded" % res["undecodable_identifiers"])
+            return C.EXIT_IO
         return C.EXIT_OK
     parser = ExpParser(args.file, output=kw.get("OUTPUT", ""))
     res = parser.parse()
     print("%s done: %d tables OK, %d failed, output dir %s"
           % (kind, res["tables_ok"], res["tables_failed"], res["output"]))
-    return C.EXIT_OK
+    for failure in res["failures"]:
+        print("  table %s: %s" % (failure["name"], failure["reason"]))
+        if failure["csv"]:
+            print("  partial csv: %s" % failure["csv"])
+    return C.EXIT_IO if res["tables_failed"] else C.EXIT_OK
 
 
 def cmd_dumpexp(args) -> int:
