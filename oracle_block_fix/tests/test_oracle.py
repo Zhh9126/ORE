@@ -235,5 +235,58 @@ class HelperTest(unittest.TestCase):
         self.assertEqual(C.parse_size("4096"), 4096)
 
 
+
+class OracleBlockBoundaryValidationTest(unittest.TestCase):
+    def test_rejects_short_and_oversized_block_buffers(self):
+        for raw in (bytes(4095), bytes(4097)):
+            with self.assertRaises(C.ObfIOError):
+                OracleBlock(raw, 4096, ">")
+
+    def test_rejects_unsupported_block_sizes(self):
+        for size in (0, 1024, 2048, 8193, -4096):
+            with self.assertRaises(C.ObfIOError):
+                OracleBlock(bytes(max(size, 20)), size, ">")
+
+    def test_rejects_unknown_byte_order_and_layout(self):
+        with self.assertRaises(C.ObfIOError):
+            OracleBlock(bytes(4096), 4096, "!")
+        with self.assertRaises(C.ObfIOError):
+            OracleBlock(bytes(4096), 4096, ">", layout="guess")
+
+    def test_normalizes_mutable_input_to_immutable_bytes(self):
+        raw = bytearray(make_block(4096))
+        ob = OracleBlock(raw, 4096, ">")
+        raw[20] ^= 0xff
+        self.assertIsInstance(ob.data, bytes)
+        self.assertTrue(ob.check_checksum())
+
+    def test_rejects_rfile_outside_ten_bit_field(self):
+        ob = OracleBlock(make_block(4096), 4096, ">")
+        for rfile in (-1, 1024):
+            with self.assertRaises(C.ObfIOError):
+                ob.expected_rdba(rfile, 1)
+            self.assertFalse(ob.check_rdba(rfile, 1))
+
+    def test_rejects_block_number_outside_22_bit_field(self):
+        ob = OracleBlock(make_block(4096), 4096, ">")
+        for number in (-1, 0x400000):
+            with self.assertRaises(C.ObfIOError):
+                ob.expected_rdba(1, number)
+            self.assertFalse(ob.check_rdba(1, number))
+
+    def test_invalid_rdba_repair_does_not_mutate_buffer(self):
+        ob = OracleBlock(make_block(4096), 4096, ">")
+        before = ob.data
+        with self.assertRaises(C.ObfIOError):
+            ob.fix_rdba(1024, 0)
+        self.assertEqual(ob.data, before)
+
+    def test_rdba_repair_refreshes_parsed_header(self):
+        ob = OracleBlock(make_block(4096, block_no=5), 4096, ">")
+        ob.fix_rdba(2, 17)
+        self.assertEqual(ob.rdba, (2 << 22) | 17)
+        self.assertTrue(ob.check_rdba(2, 17))
+
+
 if __name__ == "__main__":
     unittest.main()
