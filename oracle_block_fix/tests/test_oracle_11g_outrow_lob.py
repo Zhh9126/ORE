@@ -1533,5 +1533,52 @@ class FragmentTest(unittest.TestCase):
             self.assertEqual(path.read_bytes(), source)
 
 
+
+class StrictIndexEntryTest(unittest.TestCase):
+    def setUp(self):
+        self.key = 0x24d5e3
+        self.r1 = 0x02c0008c
+        self.r2 = 0x02c0008d
+
+    def parse(self, *blocks):
+        resolver = LobResolver(_FakeIO([]), forensic=True)
+        return resolver._index_entry(self.key, list(blocks))
+
+    def test_conflicting_index_copies_are_rejected_in_all_modes(self):
+        a = _index_block([(self.key, 100, [self.r1, self.r2])])
+        b = _index_block([(self.key, 200, [self.r1, self.r2])])
+        for forensic in (False, True):
+            resolver = LobResolver(_FakeIO([]), forensic=forensic)
+            self.assertIsNone(resolver._index_entry(self.key, [a, b]))
+
+    def test_identical_index_copies_remain_usable(self):
+        block = _index_block([(self.key, 100, [self.r1, self.r2])])
+        self.assertEqual(self.parse(block, block), (100, [self.r1, self.r2]))
+
+    def test_duplicate_chunk_addresses_are_rejected(self):
+        block = _index_block([(self.key, 100, [self.r1, self.r1])])
+        self.assertIsNone(self.parse(block))
+
+    def test_missing_address_terminator_is_rejected(self):
+        block = bytearray(_index_block([(self.key, 100, [self.r1])]))
+        p = block.find(self.key.to_bytes(4, "big"))
+        block[p-19:p-4] = b"\\x01" * 15
+        self.assertIsNone(self.parse(bytes(block)))
+
+    def test_zero_final_length_with_chunks_is_rejected(self):
+        block = _index_block([(self.key, 0, [self.r1])])
+        self.assertIsNone(self.parse(block))
+
+    def test_oversized_final_length_is_rejected(self):
+        block = _index_block([(self.key, CHUNK_BYTES + 1, [self.r1])])
+        self.assertIsNone(self.parse(block))
+
+    def test_empty_lob_requires_zero_length_and_no_addresses(self):
+        empty = _index_block([(self.key, 0, [])])
+        self.assertEqual(self.parse(empty), (0, []))
+        nonempty = _index_block([(self.key, 1, [])])
+        self.assertIsNone(self.parse(nonempty))
+
+
 if __name__ == "__main__":
     unittest.main()
