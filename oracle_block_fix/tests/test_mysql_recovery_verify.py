@@ -66,7 +66,7 @@ class MySQLRecoveryVerifierTests(unittest.TestCase):
         a, b = self.files([{"id": 1, "blob": {"$binary_base64": "YQ=="}}],
                           [{"id": 1, "blob": {"$binary_base64": "YQ=="}}])
         self.assertTrue(verify_jsonl(a, b, ["id"])["equal"])
-        b.write_text('{"id":1,"blob":{"$binary_base64":"%%%"}}\n', encoding="utf-8")
+        Path(b).write_text('{"id":1,"blob":{"$binary_base64":"%%%"}}\n', encoding="utf-8")
         with self.assertRaisesRegex(ValueError, "Base64"):
             verify_jsonl(a, b, ["id"])
 
