@@ -231,7 +231,14 @@ class ClusteredTest(unittest.TestCase):
 
     def test_replay_status_is_not_claimed_for_failed_or_unterminated_log(self):
         from mysqlrec.innodb import InnoDBError
-        for log in (b"\x02new1XX", b"\x06"):
+        # A zero-filled tail is itself a valid terminator. Fill every byte
+        # up to the system trailer with complete clear/rewrite operations.
+        capacity = len(decode_page_zip_frame(self.frame())["post_stream_bytes"]) - 26
+        count, clears = divmod(capacity, 7)
+        update = b"\x02new1XX"
+        full = (b"\x03"+update)*clears + update*(count-clears)
+        self.assertEqual(len(full), capacity)
+        for log in (full, b"\x06"):
             with self.subTest(log=log), self.assertRaises(InnoDBError):
                 self.read(self.frame(modification_log=log))
 

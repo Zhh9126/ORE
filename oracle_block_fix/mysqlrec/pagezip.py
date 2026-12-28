@@ -217,54 +217,8 @@ def _cluster_layout(page, offset, floor, descriptor, lengths=None):
     return trx, total, external, pos + 1
 
 
-def _append_inline(stream, log, offsets, descriptor, heap_top):
-    """Expand a packed suffix whose initial images lead the modification log."""
-    out = bytearray(stream)
-    pos = 0
-    first = None
-    while pos < len(log):
-        code = log[pos]
-        pos += 1
-        if code & 128:
-            if pos == len(log):
-                break
-            code = ((code & 127) << 8) | log[pos]
-            pos += 1
-        idx = (code >> 1) - 1
-        if first is None:
-            first = idx
-        if code & 1 or not 0 <= idx < len(offsets):
-            break
-        start = PAGE_ZIP_START + len(out) + idx*18
-        span = offsets[idx] - start - 5
-        if not 0 <= span <= 3*descriptor["field_count"] or pos+span >= len(log):
-            break
-        meta = log[pos:pos+span][::-1]
-        _, size, external, base = _cluster_layout(meta + bytes(5), span+5, 0, descriptor)
-        if base or external or offsets[idx]+size > heap_top:
-            break
-        pos += span
-        if pos + size-13 >= len(log):
-            break
-        out.extend(meta)
-        out.extend(log[pos:pos+size-13])
-        pos += size-13
-        if idx+1 == len(offsets):
-            if offsets[idx]+size == heap_top:
-                return bytes(out), first
-            break
-        if pos >= len(log):
-            break
-        nxt = log[pos]
-        if nxt & 128 and pos+1 < len(log):
-            nxt = ((nxt & 127) << 8) | log[pos+1]
-        if nxt != 2*(idx+2):
-            break
-    raise PageZipError("incomplete variable heap allocation")
-
-
-def _apply_updates(page, log, offsets, layouts, extras, skips, descriptor,
-                   heap_top, free_offsets, existing):
+def _apply_updates(page, log, offsets, layouts, extras, descriptor,
+                   heap_top, free_offsets, existing, refs, allocated):
     """Apply heap operations in log order, validating physical capacity."""
     pos = 0
     history, inserted, cleared = [], [], set()
@@ -272,13 +226,23 @@ def _apply_updates(page, log, offsets, layouts, extras, skips, descriptor,
         code = log[pos]
         pos += 1
         if not code:
-            if any(log[pos:]):
+            # Only the final live images own entries in the reverse BLOB array.
+            end = len(log)
+            for off in offsets:
+                if off in free_offsets:
+                    continue
+                for _, _, pointer in refs[off]:
+                    end -= 20
+                    if end < pos:
+                        raise PageZipError("external references overlap modification log")
+                    page[pointer:pointer+20] = log[end:end+20]
+            if any(log[pos:end]):
                 raise PageZipError("non-zero bytes follow modification-log terminator")
-            if existing != len(offsets) or not cleared.issubset(free_offsets):
+            if allocated != heap_top or existing != len(offsets) or not cleared.issubset(free_offsets):
                 raise PageZipError("incomplete insertion or cleared live record")
             return history, inserted, sorted(offsets.index(o)+2 for o in cleared)
         if code & 128:
-            if pos >= len(log):
+            if pos >= len(log) or (code == 128 and not log[pos]):
                 raise PageZipError("truncated modification identifier")
             code = ((code & 127) << 8) | log[pos]
             pos += 1
@@ -287,52 +251,53 @@ def _apply_updates(page, log, offsets, layouts, extras, skips, descriptor,
             raise PageZipError("invalid or skipped heap number")
         off = offsets[index]
         if code & 1:
-            if index == existing or len(skips[off]) != 1 or off in cleared:
+            if index == existing or off in cleared:
                 raise PageZipError("unsupported or repeated clear target")
             size = layouts[off][0]
             page[off:off+size] = bytes(size)
+            refs[off] = []
             cleared.add(off)
             history.append(index + 2)
             continue
+        # Read a complete reverse compact header for every image. Earlier
+        # versions can have different NULL bits, prefixes and pointer counts.
+        target = off - REC_N_NEW_EXTRA_BYTES
+        prev = offsets[index-1] if index else None
+        floor = prev + layouts[prev][0] if prev else PAGE_ZIP_START
+        span = min(target-floor, len(log)-pos, 3*descriptor["field_count"])
+        if span < 0:
+            raise PageZipError("overlapping record metadata")
+        scratch = log[pos:pos+span][::-1] + bytes(5)
+        trx, size, external, first = _cluster_layout(scratch, span+5, 0, descriptor)
+        extra = scratch[first:span][::-1]
         if index == existing:
+            if target-len(extra) != allocated:
+                raise PageZipError("non-contiguous new heap allocation")
+            allocated = off + size
             inserted.append(index+2)
             existing += 1
+        limit = allocated
+        if index+1 < existing:
+            nxt = offsets[index+1]
+            limit = nxt - REC_N_NEW_EXTRA_BYTES - len(extras[nxt])
+        if off+size > limit or allocated > heap_top:
+            raise PageZipError("overlapping modification record")
         cleared.discard(off)
-        extra = extras[off]
-        if log[pos:pos+len(extra)] != extra:
-            if len(skips[off]) != 1:
-                raise PageZipError("external layout change")
-            prev = offsets[index-1] if index else None
-            floor = prev + layouts[prev][0] if prev else PAGE_ZIP_START
-            target = off - REC_N_NEW_EXTRA_BYTES
-            # Metadata is stored in reverse address order in the log.
-            span = min(target-floor, len(log)-pos, 3*descriptor["field_count"])
-            if span < 0:
-                raise PageZipError("overlapping record metadata")
-            scratch = bytearray(span+5)
-            scratch[:span] = log[pos:pos+span][::-1]
-            trx, size, external, first = _cluster_layout(scratch, span+5, 0, descriptor)
-            limit = heap_top
-            if index+1 < len(offsets):
-                nxt = offsets[index+1]
-                limit = nxt - REC_N_NEW_EXTRA_BYTES - len(extras[nxt])
-            if external or off+size > limit:
-                raise PageZipError("unsupported external or overlapping update")
-            extra = bytes(scratch[first:span])[::-1]
-            page[target-len(extra):target] = extra[::-1]
-            extras[off] = extra
-            layouts[off] = (size, layouts[off][1])
-            skips[off] = [(off+trx, 13)]
+        page[target-len(extra):target] = extra[::-1]
+        extras[off] = extra
+        layouts[off] = (size, layouts[off][1])
+        refs[off] = [(j, off+a-span-5, off+b-span-5) for j, a, b in external]
+        skips = [(off+trx, 13)] + [(ptr, 20) for _, _, ptr in refs[off]]
         pos += len(extra)
         start = off
-        for end, width in skips[off] + [(off + layouts[off][0], 0)]:
+        for end, width in skips + [(off + layouts[off][0], 0)]:
             length = end - start
             if length < 0 or pos + length >= len(log):
                 raise PageZipError("truncated modification record")
             page[start:end] = log[pos:pos+length]
             pos += length
             start = end + width
-        system_at = skips[off][0][0]
+        system_at = off + trx
         page[system_at:system_at+13] = layouts[off][1]
         history.append(index + 2)
     raise PageZipError("unterminated modification log")
@@ -397,40 +362,8 @@ def reconstruct_secondary_leaf_page(raw: bytes, frame: dict, *, index_is_cluster
     record_stream = inflated[descriptor_length:]
     gap = expected_stream_length - len(record_stream)
     existing = n_dense
-    if (gap > 0 and index_is_clustered and trailing[0]
-            and all(f["kind"] == "fixed" and f["not_null"] for f in descriptor["fields"])):
-        # A packed fixed-width suffix may exist only in the modification log.
-        width = sum(f["length"] for f in descriptor["fields"])
-        stride = width - 13
-        if (stride <= 0 or gap % stride or gap > n_dense * stride
-                or heap_top != PAGE_ZIP_START + n_dense*(width+5)
-                or any(off != PAGE_ZIP_START_MIN + j*(width+5)
-                       for j, off in enumerate(physical_offsets))):
-            raise PageZipError("ambiguous newly allocated heap records")
-        existing -= gap // stride
-        record_stream += bytes(gap)
-        gap = 0
-    if gap > 0 and index_is_clustered and trailing[0]:
-        # The bounded clustered layout parser handles native two-byte
-        # variable-length encoding. A gap can also be entirely due to
-        # existing external references stored after the modification log.
-        try:
-            appended, first_new = _append_inline(
-                record_stream, trailing[:len(trailing)-13*n_dense], physical_offsets,
-                descriptor, heap_top)
-        except PageZipError:
-            if gap % 20 or len(trailing) <= gap + 13*n_dense:
-                raise
-            # The reconstruction below must account for every byte in
-            # the gap as a reference in a valid clustered record.
-        else:
-            if len(appended) != expected_stream_length:
-                raise PageZipError("variable insertion geometry mismatch")
-            record_stream, existing, gap = appended, first_new, 0
-    if gap < 0 or (gap and not index_is_clustered) or gap % 20:
-        raise PageZipError("invalid external reference geometry")
-    if gap and len(trailing) <= gap + 13*n_dense:
-        raise PageZipError("external references overlap stream")
+    if gap < 0 or (gap and not index_is_clustered):
+        raise PageZipError("invalid record stream geometry")
     page_size = frame["logical_page_size"]
     page = bytearray(page_size)
     page[:PAGE_DATA] = raw[:PAGE_DATA]
@@ -443,10 +376,9 @@ def reconstruct_secondary_leaf_page(raw: bytes, frame: dict, *, index_is_cluster
     current_out = PAGE_ZIP_START
     heap_status = PAGE_HEAP_NO_USER_LOW << REC_HEAP_NO_SHIFT
     layouts = {}
-    skips, extras, refs = {}, {}, {}
+    extras, refs = {}, {}
     free_offsets = {s["offset"] for s in slots[n_records:]}
-    trailer = frame["directory_start"] - 13*n_dense
-    remaining = gap
+    allocated = heap_top
     floor = current_out
     if heap_top > page_size - PAGE_DIR_TRAILER_SIZE - n_slots*2:
         raise PageZipError("heap overlaps sparse directory")
@@ -455,6 +387,19 @@ def reconstruct_secondary_leaf_page(raw: bytes, frame: dict, *, index_is_cluster
         if (offset < PAGE_ZIP_START_MIN or offset > heap_top or
                 target < current_out or target > heap_top):
             raise PageZipError("Page-Zip record offset overlaps or exceeds heap top")
+        # The compressed stream ends at the original heap top. New slots
+        # receive their first complete image later, in modification order.
+        if index_is_clustered and (ordinal >= existing or
+                (gap and trailing[0] and cursor + floor-current_out == len(record_stream))):
+            if ordinal < existing:
+                existing = ordinal
+                allocated = floor
+            struct.pack_into(">H", page, offset - 4, heap_status)
+            heap_status += 1 << REC_HEAP_NO_SHIFT
+            stop = frame["directory_start"] - ordinal*13
+            layouts[offset] = (0, raw[stop-13:stop])
+            refs[offset] = []
+            continue
         length = target - current_out
         if cursor + length > len(record_stream):
             raise PageZipError("short record stream")
@@ -467,7 +412,6 @@ def reconstruct_secondary_leaf_page(raw: bytes, frame: dict, *, index_is_cluster
         if index_is_clustered:
             trx, total, external, first = _cluster_layout(page, offset, floor, descriptor)
             extras[offset] = bytes(page[first:target])[::-1]
-            skips[offset] = [(offset + trx, 13)]
             refs[offset] = []
             floor = offset + total
             if floor > heap_top or cursor + trx > len(record_stream):
@@ -481,32 +425,25 @@ def reconstruct_secondary_leaf_page(raw: bytes, frame: dict, *, index_is_cluster
             current_out += trx + 13
             for field, start, pointer in external:
                 length = pointer - current_out
-                if (offset in free_offsets or remaining < 20 or length < 0
-                        or cursor + length > len(record_stream)):
+                if length < 0 or cursor + length > len(record_stream):
                     raise PageZipError("unsupported or incomplete external field")
                 page[current_out:pointer] = record_stream[cursor:cursor+length]
                 cursor += length
-                trailer -= 20
-                remaining -= 20
-                page[pointer:pointer+20] = raw[trailer:trailer+20]
-                skips[offset].append((pointer, 20))
                 refs[offset].append((field, start, pointer))
                 current_out = pointer + 20
-    if remaining:
-        raise PageZipError("unmatched external reference bytes")
-    tail_length = heap_top - current_out
+    tail_length = allocated - current_out
     if cursor + tail_length != len(record_stream):
         raise PageZipError("invalid heap tail")
-    page[current_out:heap_top] = record_stream[cursor:cursor + tail_length]
+    page[current_out:allocated] = record_stream[cursor:cursor + tail_length]
     cursor += tail_length
     if cursor != len(record_stream):
         raise PageZipError("Page-Zip record stream was not consumed exactly")
     history, inserted, cleared = [], [], []
     if index_is_clustered:
-        log = trailing[:len(trailing)-13*n_dense-gap]
+        log = trailing[:len(trailing)-13*n_dense]
         history, inserted, cleared = _apply_updates(
-            page, log, physical_offsets, layouts, extras, skips, descriptor,
-            heap_top, free_offsets, existing)
+            page, log, physical_offsets, layouts, extras, descriptor,
+            heap_top, free_offsets, existing, refs, allocated)
     live_slots = slots[:n_records]
     free_slots = slots[n_records:]
     if bool(free_slots) != bool(free_head):
