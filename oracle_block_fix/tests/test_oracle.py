@@ -288,5 +288,23 @@ class OracleBlockBoundaryValidationTest(unittest.TestCase):
         self.assertTrue(ob.check_rdba(2, 17))
 
 
+
+    def test_rejects_non_integer_block_size_without_truncation(self):
+        for size in (4096.5, "4096", True):
+            with self.assertRaises(C.ObfIOError):
+                OracleBlock(bytes(4096), size, ">")
+
+    def test_rejects_non_integer_rdba_fields_without_truncation(self):
+        ob = OracleBlock(make_block(4096), 4096, ">")
+        for rfile, number in ((1.5, 1), (1, 2.5), (True, 1), (1, False)):
+            with self.assertRaises(C.ObfIOError):
+                ob.expected_rdba(rfile, number)
+
+    def test_rejects_zero_relative_file_number(self):
+        ob = OracleBlock(make_block(4096), 4096, ">")
+        with self.assertRaises(C.ObfIOError):
+            ob.expected_rdba(0, 1)
+        self.assertFalse(ob.check_rdba(0, 1))
+
 if __name__ == "__main__":
     unittest.main()
