@@ -663,6 +663,8 @@ class InnodbScanner:
                                                 max_lob_bytes=max_lob_bytes, zip_space=space,
                                                 trace=field["pages"], trusted=trusted_lobs)
                         field["value"] = field["prefix"] + tail
+                        field["length"] = len(field["value"])
+                        field["sha256"] = hashlib.sha256(field["value"]).hexdigest()
                         max_lob_bytes -= len(tail)
                     except LobError as exc:
                         field["error"] = str(exc)
