@@ -62,6 +62,24 @@ class MySQLRecoveryVerifierTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "non-finite"):
             verify_jsonl(str(a), str(b), ["id"])
 
+    def test_binary_base64_is_compared_by_decoded_bytes(self):
+        a, b = self.files([{"id": 1, "blob": {"$binary_base64": "YQ=="}}],
+                          [{"id": 1, "blob": {"$binary_base64": "YQ=="}}])
+        self.assertTrue(verify_jsonl(a, b, ["id"])["equal"])
+        b.write_text('{"id":1,"blob":{"$binary_base64":"%%%"}}\n', encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "Base64"):
+            verify_jsonl(a, b, ["id"])
+
+    def test_primary_key_must_be_scalar(self):
+        a, b = self.files([{"id": [1, 2]}], [{"id": [1, 2]}])
+        with self.assertRaisesRegex(ValueError, "must be scalar"):
+            verify_jsonl(a, b, ["id"])
+
+    def test_source_and_target_must_be_distinct_files(self):
+        a, _ = self.files([{"id": 1}], [{"id": 1}])
+        with self.assertRaisesRegex(ValueError, "different files"):
+            verify_jsonl(a, a, ["id"])
+
     def test_sample_limit_is_bounded(self):
         a, b = self.files([{"id": i} for i in range(4)], [])
         report = verify_jsonl(a, b, ["id"], max_samples=2)
