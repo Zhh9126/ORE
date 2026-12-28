@@ -1562,7 +1562,7 @@ class StrictIndexEntryTest(unittest.TestCase):
     def test_missing_address_terminator_is_rejected(self):
         block = bytearray(_index_block([(self.key, 100, [self.r1])]))
         p = block.find(self.key.to_bytes(4, "big"))
-        block[p-19:p-4] = b"\\x01" * 15
+        block[p-19:p-4] = bytes([1]) * 15
         self.assertIsNone(self.parse(bytes(block)))
 
     def test_zero_final_length_with_chunks_is_rejected(self):
