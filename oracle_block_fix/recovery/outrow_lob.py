@@ -277,7 +277,7 @@ class LobResolver:
             for number in range(start, end):
                 try:
                     page = self.io.read_raw(number)
-                except (OSError, ObfIOError):
+                except (OSError, ObfIOError, IndexError):
                     continue
                 if len(page) != self.block_size or page[0] != 0x06:
                     continue
