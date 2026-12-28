@@ -254,53 +254,58 @@ class LobResolver:
         wanted = bytes.fromhex(lob_id) if isinstance(lob_id, str) else lob_id
         if wanted is not None and (not isinstance(wanted, bytes) or len(wanted) != 10):
             raise ValueError("lob_id must be a 10-byte value or 20 hex characters")
-        endian = getattr(self.io, "endian", ">")
-        if endian not in ("<", ">"):
-            endian = ">"
-        segments = {item["block"]: item for item in self._secure_segment_headers}
-        buckets = {item["block"]: item for item in self._secure_hash_buckets}
         output = []
-        for extent in self._secure_extent_headers:
-            start = extent["first_rdba"] & 0x3fffff
-            end = start + extent["block_count"]
-            file_id = extent["file_id"]
-            segment = segments.get(extent["block"] + 1)
-            if segment is not None and segment["file_id"] != file_id:
-                segment = None
-            bucket_blocks = []
-            if segment is not None:
-                for number in range(extent["block"] + 2, start):
-                    bucket = buckets.get(number)
-                    if bucket is not None and bucket["file_id"] == file_id:
-                        bucket_blocks.append(bucket)
-            data_blocks, lob_ids = [], set()
-            for number in range(start, end):
-                try:
-                    page = self.io.read_raw(number)
-                except (OSError, ObfIOError, IndexError):
+        for reader in [self, *self.peers.values()]:
+            reader._scan()
+            endian = getattr(reader.io, "endian", ">")
+            if endian not in ("<", ">"):
+                endian = ">"
+            segments = {item["block"]: item for item in reader._secure_segment_headers}
+            buckets = {item["block"]: item for item in reader._secure_hash_buckets}
+            for extent in reader._secure_extent_headers:
+                file_id = extent["file_id"]
+                if reader.expected_rfile is not None and file_id != reader.expected_rfile:
                     continue
-                if len(page) != self.block_size or page[0] != 0x06:
+                start = extent["first_rdba"] & 0x3fffff
+                end = start + extent["block_count"]
+                segment = segments.get(extent["block"] + 1)
+                if segment is not None and segment["file_id"] != file_id:
+                    segment = None
+                bucket_blocks = []
+                if segment is not None:
+                    for number in range(extent["block"] + 2, start):
+                        bucket = buckets.get(number)
+                        if bucket is not None and bucket["file_id"] == file_id:
+                            bucket_blocks.append(bucket)
+                data_blocks, lob_ids = [], set()
+                for number in range(start, end):
+                    try:
+                        page = reader.io.read_raw(number)
+                    except (OSError, ObfIOError, IndexError):
+                        continue
+                    if len(page) != reader.block_size or page[0] != 0x06:
+                        continue
+                    rdba = struct.unpack_from(endian + "I", page, 4)[0]
+                    if rdba and (rdba >> 22 != file_id or (rdba & 0x3fffff) != number):
+                        continue
+                    if len(page) >= 94 and page[20] == 5:
+                        key = bytes(page[84:94])
+                        if any(key):
+                            lob_ids.add(key)
+                            if wanted is None or key == wanted:
+                                data_blocks.append(dict(block=number, rdba=rdba,
+                                    lob_id=key.hex(), block_sha256=hashlib.sha256(page).hexdigest()))
+                if wanted is not None and not data_blocks:
                     continue
-                rdba = struct.unpack_from(endian + "I", page, 4)[0]
-                if rdba and (rdba >> 22 != file_id or (rdba & 0x3fffff) != number):
-                    continue
-                if len(page) >= 94 and page[20] == 5:
-                    key = bytes(page[84:94])
-                    if any(key):
-                        lob_ids.add(key)
-                        if wanted is None or key == wanted:
-                            data_blocks.append(dict(block=number, rdba=rdba,
-                                lob_id=key.hex(), block_sha256=hashlib.sha256(page).hexdigest()))
-            if wanted is not None and not data_blocks:
-                continue
-            output.append(dict(object_id=extent["object_id"], file_id=file_id,
-                extent_header_block=extent["block"], extent_header_rdba=extent["rdba"],
-                segment_header=segment, hash_buckets=bucket_blocks,
-                data_range=dict(first_block=start, block_count=extent["block_count"]),
-                lob_ids=sorted(value.hex() for value in lob_ids),
-                matching_data_blocks=data_blocks,
-                status=("candidate" if segment is not None and bucket_blocks
-                        else "incomplete_metadata_chain")))
+                output.append(dict(object_id=extent["object_id"], file_id=file_id,
+                    mapped_file=reader.expected_rfile,
+                    extent_header_block=extent["block"], extent_header_rdba=extent["rdba"],
+                    segment_header=segment, hash_buckets=bucket_blocks,
+                    data_range=dict(first_block=start, block_count=extent["block_count"]),
+                    lob_ids=sorted(value.hex() for value in lob_ids),
+                    matching_data_blocks=data_blocks,
+                    status=("candidate" if segment is not None and bucket_blocks
+                            else "incomplete_metadata_chain")))
         return dict(storage="SecureFile", discovery="native_nglob_catalog",
             logical_order_established=False, candidates=output,
             status=("discovered" if any(x["status"] == "candidate" for x in output)
