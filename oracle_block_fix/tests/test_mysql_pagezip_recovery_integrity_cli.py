@@ -141,3 +141,59 @@ class PageZipRecoveryIntegrityCliTests(unittest.TestCase):
         files = list(destination.iterdir())
         self.assertEqual([item.name for item in files], [second["lobs"][0]["exports"][0]["file"]])
         self.assertEqual(files[0].read_bytes(), b"ABhello")
+
+    def replay(self, slots, top, stream, log, pointers=0):
+        leaf = bytearray(fixtures.ClusteredTest().frame(
+            slots=slots, records=len(slots), heap_top=top, stream=stream,
+            descriptor=bytes([9, 27, 127, 1]), modification_log=log+b"\0"))
+        end = len(leaf)-15*len(slots)
+        for _ in range(pointers):
+            leaf[end-20:end] = struct.pack(">IIIQ", 0, 1, 12, 5)
+            end -= 20
+        image = self.external_image()[:-1024] + leaf
+        rc, output = self.recover(image, "BLOB=1", columns="id:int4!,v:blob!")
+        self.assertEqual(rc, 0, output)
+        *rows, summary = map(json.loads, output.splitlines())
+        self.assertEqual(summary.get("lob_resolved", 0), pointers)
+        return [row["values"]["v"] for row in rows]
+
+    def test_update_before_variable_allocation(self):
+        self.assertEqual(self.replay((126, 151), 171, b"\x02key1AA",
+            b"\x02\x01key1Z\x04\x03key2abc"), ["Z", "abc"])
+
+    def test_interleaved_allocations_in_key_order(self):
+        self.assertEqual(self.replay((151, 126), 171, b"",
+            b"\x02\x02key1AA\x02\x01key1Z\x04\x03key2abc"), ["abc", "Z"])
+
+    def test_allocate_external_from_log(self):
+        self.assertEqual(self.replay((127,), 166, b"", b"\x02\xc0\x16key1AB", 1), ["ABhello"])
+
+    def test_external_prefix_resize(self):
+        self.assertEqual(self.replay((127,), 166, b"\x16\xc0key1AB",
+            b"\x02\xc0\x15key1Z", 1), ["Zhello"])
+
+    def test_materialize_external_to_inline(self):
+        self.assertEqual(self.replay((127,), 166, b"\x16\xc0key1AB",
+            b"\x02\x03key1abc"), ["abc"])
+
+    def test_external_base_and_new_pointer(self):
+        self.assertEqual(self.replay((173, 127), 212, b"\x16\xc0key1AB",
+            b"\x04\xc0\x16key2CD", 2), ["CDhello", "ABhello"])
+
+    def test_distinct_pointer_order_after_insert(self):
+        leaf = bytearray(fixtures.ClusteredTest().frame(
+            slots=(173, 127), records=2, heap_top=212, stream=b"\x16\xc0key1AB",
+            descriptor=bytes([9, 27, 127, 1]), modification_log=b"\x04\xc0\x16key2CD\0"))
+        leaf[-50:-30] = struct.pack(">IIIQ", 0, 1, 12, 5)
+        leaf[-70:-50] = struct.pack(">IIIQ", 0, 2, 12, 5)
+        image = bytearray(self.external_image())
+        second = self.set_page(image[1024:2048], 2)
+        compressed = zlib.compress(b"world")
+        second[38:38+len(compressed)] = compressed
+        image[2048:3072] = second
+        image[-1024:] = leaf
+        rc, output = self.recover(image, "BLOB=1", columns="id:int4!,v:blob!")
+        self.assertEqual(rc, 0, output)
+        first, second, summary = map(json.loads, output.splitlines())
+        self.assertEqual([r["values"]["v"] for r in (first, second)], ["CDworld", "ABhello"])
+        self.assertEqual(summary["lob_resolved"], 2)
