@@ -97,7 +97,9 @@ def _insert_rows(connection, table: str, path: str, primary_key: Tuple[str, ...]
                     if row[key] is None:
                         raise ValueError("%s:%d: primary-key column %s is NULL" %
                                          (path, line_no, key))
-                    if isinstance(row[key], (dict, list)):
+                    if isinstance(row[key], list) or (
+                            isinstance(row[key], dict)
+                            and set(row[key]) != {"$binary_base64"}):
                         raise ValueError("%s:%d: primary-key column %s must be scalar" %
                                          (path, line_no, key))
                     key_values.append(row[key])
