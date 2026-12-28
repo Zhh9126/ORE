@@ -1815,16 +1815,25 @@ def cmd_myflash(args) -> int:
         # would make commit/rollback and truncated-tail detection impossible.
         events = list(reader.events(start_pos=int(kw.get("POS", "4") or 4),
                                     stop_pos=(int(kw["END"]) if kw.get("END") else None)))
+        framing_error = reader.framing_error
         source = os.fstat(reader.fh.fileno())
     finally:
         reader.close()
     cols = _split_list(kw.get("COLS", "")) or None
     mode = (kw.get("MODE") or "undo").lower()
     row_events = [e for e in events if e.is_row_event()]
+    if framing_error and mode in ("forward", "undo-unsafe"):
+        print("Error: %s; refusing to emit SQL from an incomplete binlog stream" %
+              framing_error)
+        return C.EXIT_IO
     if mode in ("undo", "committed-undo"):
         report = build_committed_undo(events, cols=cols, table=kw.get("TABLE", ""),
                                       schema=kw.get("SCHEMA", ""))
         stmts = report["sql"]
+        if framing_error:
+            warning = "incomplete binlog stream: %s" % framing_error
+            report.setdefault("stream_warnings", []).append(warning)
+            stmts.insert(0, "-- WARNING: " + warning)
     elif mode == "forward":
         stmts = forward_sql(row_events, cols=cols, table=kw.get("TABLE", ""),
                             schema=kw.get("SCHEMA", ""))
@@ -1852,6 +1861,8 @@ def cmd_myflash(args) -> int:
               (st["insert"], st["update"], st["delete"]))
         print("transaction summary: %s" % report.get("summary", {}))
         print("rejected transactions: %d" % len(report.get("rejected_transactions", [])))
+        for warning in report.get("stream_warnings", []):
+            print("stream warning: %s" % warning)
         print("written: %s" % out)
     else:
         print(output)
@@ -1860,8 +1871,8 @@ def cmd_myflash(args) -> int:
             print("-- QUARANTINED %s: %s" % (item.get("token"), item.get("reason")))
         for warning in report.get("stream_warnings", []):
             print("-- STREAM WARNING: %s" % warning)
-    if reader.framing_error and (out or mode not in ("undo", "committed-undo")):
-        print("Error: %s" % reader.framing_error)
+    if framing_error:
+        print("Error: %s" % framing_error)
     from core.audit import record as _ar
     _ar(action="myflash", source="cli", user=_cli_user(), target=args.file,
         ok=not reader.framing_error, detail={"table": kw.get("TABLE", "") or None,

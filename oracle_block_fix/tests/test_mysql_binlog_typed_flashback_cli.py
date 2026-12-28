@@ -13,7 +13,7 @@ from mysqlrec import binlog as B
 
 
 class TypedFlashbackCliTests(unittest.TestCase):
-    def flashback(self, *cases):
+    def flashback(self, *cases, mode=None, truncate=0, expected_rc=0):
         def tx(kind, meta, value):
             table_map = table + b"\x02db\0\x01t\0\x02" + bytes([kind, B.TYPE_LONG])
             table_map += bytes([len(meta)]) + meta + b"\0"
@@ -33,15 +33,38 @@ class TypedFlashbackCliTests(unittest.TestCase):
             size = 19 + len(body) + 4
             event = struct.pack("<IBIIIH", 100, code, 1, size, len(binary)+size, 0) + body
             binary += event + struct.pack("<I", zlib.crc32(event))
+        if truncate:
+            binary = binary[:-truncate]
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "bin.000001"
             path.write_bytes(binary)
+            original = bytes(binary)
             output, errors = io.StringIO(), io.StringIO()
+            argv = ["myflash", str(path), "TABLE=t", "SCHEMA=db", "COLS=v,tail"]
+            if mode:
+                argv.append("MODE=" + mode)
             with contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors):
-                rc = CliRunner(["myflash", str(path), "TABLE=t", "SCHEMA=db", "COLS=v,tail"]).run()
-            self.assertEqual(path.read_bytes(), binary)
-        self.assertEqual(rc, 0, errors.getvalue())
-        return output.getvalue()
+                rc = CliRunner(argv).run()
+            self.assertEqual(path.read_bytes(), original)
+        self.assertEqual(rc, expected_rc, errors.getvalue())
+        return output.getvalue() + errors.getvalue()
+
+    def test_truncated_tail_warns_and_keeps_only_prior_committed_transactions(self):
+        result = self.flashback(
+            (B.TYPE_LONG, b"", struct.pack("<i", 11)),
+            (B.TYPE_LONG, b"", struct.pack("<i", 22)),
+            mode="committed-undo", truncate=3, expected_rc=1)
+        self.assertIn("VALUES (11, 73);", result)
+        self.assertNotIn("VALUES (22, 73);", result)
+        self.assertIn("incomplete binlog stream", result)
+        self.assertIn("truncated event", result)
+
+    def test_truncated_tail_blocks_ungated_forward_sql(self):
+        result = self.flashback(
+            (B.TYPE_LONG, b"", struct.pack("<i", 11)),
+            mode="forward", truncate=3, expected_rc=1)
+        self.assertNotIn("INSERT INTO", result)
+        self.assertIn("refusing to emit SQL", result)
 
     def test_signed_legacy_time(self):
         result = self.flashback((B.TYPE_TIME, b"", (-10203).to_bytes(3, "little", signed=True)))
