@@ -425,11 +425,20 @@ def decode_value(ctype: int, meta: bytes, buf: bytes, pos: int,
         return _as_text(buf[start:end], charset), end
     if ctype in (TYPE_TINY_BLOB, TYPE_MEDIUM_BLOB, TYPE_LONG_BLOB, TYPE_BLOB,
                  TYPE_GEOMETRY):
-        nbytes = meta[0] if meta else 1
-        nbytes = min(max(nbytes, 1), 4)
-        ln = int.from_bytes(buf[pos:pos + nbytes], "little")
-        pos += nbytes
-        return _as_text(buf[pos:pos + ln], charset), pos + ln
+        # TABLE_MAP stores the exact length-prefix width. Clamping malformed
+        # metadata (0 or >4) changes the row boundary and can decode following
+        # columns as part of this value, producing a plausible but wrong row.
+        if len(meta) != 1 or meta[0] not in (1, 2, 3, 4):
+            raise BinlogError("invalid BLOB/GEOMETRY length-prefix width")
+        nbytes = meta[0]
+        start = pos + nbytes
+        if start > n:
+            raise BinlogError("truncated BLOB/GEOMETRY length prefix")
+        length = int.from_bytes(buf[pos:start], "little")
+        end = start + length
+        if end > n:
+            raise BinlogError("truncated BLOB/GEOMETRY payload")
+        return _as_text(buf[start:end], charset), end
     if ctype == TYPE_STRING:
         # metadata = (real type, packed length).  ENUM/SET are transmitted as
         # STRING with the real type in meta[0] and are *integer indexes* in
@@ -437,8 +446,17 @@ def decode_value(ctype: int, meta: bytes, buf: bytes, pos: int,
         # it back to the member), while reading it as text produced "" / \x02.
         real = meta[0] if len(meta) >= 1 else 0
         if real in (TYPE_ENUM, TYPE_SET):
-            size = min(max(int(meta[1]) if len(meta) >= 2 else 1, 1), 8)
-            return int.from_bytes(buf[pos:pos + size], "little"), pos + size
+            if len(meta) != 2:
+                raise BinlogError("invalid ENUM/SET storage metadata")
+            size = meta[1]
+            valid = (1, 2) if real == TYPE_ENUM else tuple(range(1, 9))
+            if size not in valid:
+                raise BinlogError("invalid %s storage width" %
+                                  ("ENUM" if real == TYPE_ENUM else "SET"))
+            end = pos + size
+            if end > n:
+                raise BinlogError("truncated ENUM/SET value")
+            return int.from_bytes(buf[pos:end], "little"), end
         # The first metadata byte carries the inverted high bits of the
         # maximum length. Wide CHAR columns have a two-byte row prefix
         # even when a particular value is short.
@@ -453,9 +471,17 @@ def decode_value(ctype: int, meta: bytes, buf: bytes, pos: int,
             raise BinlogError("invalid CHAR payload length")
         return _as_text(buf[start:end], charset), end
     if ctype in (TYPE_ENUM, TYPE_SET):
-        size = meta[1] if len(meta) >= 2 else 1
-        v = int.from_bytes(buf[pos:pos + size], "little")
-        return v, pos + size
+        if len(meta) != 2:
+            raise BinlogError("invalid ENUM/SET storage metadata")
+        size = meta[1]
+        valid = (1, 2) if ctype == TYPE_ENUM else tuple(range(1, 9))
+        if size not in valid:
+            raise BinlogError("invalid %s storage width" %
+                              ("ENUM" if ctype == TYPE_ENUM else "SET"))
+        end = pos + size
+        if end > n:
+            raise BinlogError("truncated ENUM/SET value")
+        return int.from_bytes(buf[pos:end], "little"), end
     if ctype == TYPE_BIT:
         remainder, whole = meta
         width = whole * 8 + remainder
