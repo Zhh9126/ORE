@@ -70,6 +70,29 @@ class PageZipFrameTests(unittest.TestCase):
         self.assertEqual(struct.unpack_from(">H", page, len(page) - 14)[0], 112)
         self.assertEqual(page[-8:], bytes(8))
 
+
+    def test_secondary_rejects_nonzero_bytes_after_log_terminator(self):
+        raw = pagezip_frame(stream=b"abcdefghijklmno", heap_top=140,
+                            slots=(0x4000 | 130,), records=1, heap=3,
+                            page_dir_slots=3, modification_log=b"\\0\\x01")
+        frame = decode_page_zip_frame(raw)
+        if not frame["field_descriptor_decoded"]:
+            self.skipTest("system zlib Z_BLOCK ABI is unavailable")
+        with self.assertRaisesRegex(PageZipError, "secondary Page-Zip page"):
+            reconstruct_secondary_leaf_page(raw, frame, index_is_clustered=False)
+
+    def test_secondary_rejects_frame_metadata_from_different_image(self):
+        raw = pagezip_frame(stream=b"abcdefghijklmno", heap_top=140,
+                            slots=(0x4000 | 130,), records=1, heap=3,
+                            page_dir_slots=3)
+        frame = decode_page_zip_frame(raw)
+        if not frame["field_descriptor_decoded"]:
+            self.skipTest("system zlib Z_BLOCK ABI is unavailable")
+        stale = dict(frame)
+        stale["page_number"] += 1
+        with self.assertRaisesRegex(PageZipError, "frame metadata"):
+            reconstruct_secondary_leaf_page(raw, stale, index_is_clustered=False)
+
     def test_rejects_wrong_fil_page_type(self):
         raw = bytearray(pagezip_frame())
         struct.pack_into(">H", raw, 24, 0x000E)
@@ -178,6 +201,21 @@ class ClusteredTest(unittest.TestCase):
         self.assertEqual(row["raw"][:300], key)
         with self.assertRaisesRegex(InnoDBError, "external"):
             self.read(self.frame(stream=bytes([44, 193])+key, **options))
+
+
+    def test_empty_clustered_modification_log_is_reported_as_replayed(self):
+        result = self.read(self.frame(modification_log=b"\\0"))
+        self.assertTrue(result["modification_log_replayed"])
+        self.assertTrue(result["modification_log_terminated"])
+        self.assertEqual(result["modification_log_operation_count"], 0)
+        self.assertEqual(result["frame"]["modification_log_replay_status"], "replayed")
+        self.assertTrue(result["frame"]["modification_log_decoded"])
+
+    def test_clustered_replay_count_is_exposed_in_frame(self):
+        result = self.read(self.frame(modification_log=b"\\x02new1XX\\0"))
+        self.assertEqual(result["modification_log_operation_count"], 1)
+        self.assertEqual(result["frame"]["modification_log_operation_count"], 1)
+        self.assertTrue(result["frame"]["modification_log_terminated"])
 
     def test_replay(self):
         log = b"\x02new1XX\x04new2YY\x02end1ZZ\0"
