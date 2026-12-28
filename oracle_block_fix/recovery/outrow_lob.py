@@ -846,7 +846,7 @@ class LobResolver:
         repair_trials, repair_bytes = 8192, 64 << 20
         block_digest_trials = 8192
 
-        def repair_extent_header(data, addr, endian, expected):
+        def repair_extent_header(data, addr, endian, expected, *, search=True):
             nonlocal block_digest_trials
             page = bytearray(data)
             fields = ((0, b"\x06", "block_type"), (20, b"\x05", "segment_type"),
@@ -860,6 +860,8 @@ class LobResolver:
                     changed.append(name)
             if changed and hashlib.sha256(page).hexdigest() == expected:
                 return bytes(page), changed
+            if not search:
+                return None
             # Bound the full-page hashing work across all extents of the locator.
             # The original full-block digest authorizes the exact used length.
             old = struct.unpack_from(endian+"H", page, 124)[0]
@@ -1158,7 +1160,7 @@ class LobResolver:
                     if not isinstance(edge, dict):
                         children.append(edge)
                         continue
-                    infer_span = (enabled and "length" not in edge and count == 1
+                    infer_span = ("length" not in edge and count == 1
                                   and "offset" in edge and valid_digest(edge.get("sha256")))
                     if not infer_span and (type(edge.get("length")) is not int or edge["length"] <= 0):
                         raise ValueError("invalid edge length")
@@ -1189,7 +1191,16 @@ class LobResolver:
                         boundary = (successor.get("offset") if isinstance(successor, dict)
                                     else end if index+1 == len(children) else None)
                         if boundary is not None and len(output) < boundary <= (end or size):
-                            visit(child, boundary-len(output))
+                            span = boundary-len(output)
+                            if isinstance(child, str) and child not in nodes:
+                                visits += 1
+                                if visits > 4096:
+                                    raise ValueError("index traversal limit")
+                                trace.append(dict(node=child, parent=key, offset=len(output),
+                                                  length=span, gap="missing_index_subtree"))
+                                output.extend(bytes(span))
+                            else:
+                                visit(child, span)
                         else:
                             visit(child)
                         continue
@@ -1197,8 +1208,10 @@ class LobResolver:
                     target = child.get("node")
                     span = child.get("length")
                     begin = len(output)
-                    if span is None and positioned:
-                        next_offset = children[index+1]["offset"] if index+1 < len(children) else end
+                    if span is None:
+                        successor = children[index+1] if index+1 < len(children) else None
+                        next_offset = (successor.get("offset") if isinstance(successor, dict)
+                                       else end if index+1 == len(children) else None)
                         if next_offset is not None and (end is None or next_offset <= end):
                             span = next_offset - begin
                     if (not isinstance(target, str) or type(span) is not int
@@ -1243,7 +1256,7 @@ class LobResolver:
                             if len(output) != begin + span:
                                 raise ValueError("subtree extent mismatch")
                         except (ValueError, KeyError, TypeError) as exc:
-                            if not enabled or expected is None or visits > 4096:
+                            if expected is None or visits > 4096:
                                 raise
                             active.intersection_update(ancestors)
                             traversal_error = str(exc)
@@ -1338,6 +1351,7 @@ class LobResolver:
                     raise
                 data = b""
             digest_matches = len(data) == 8192 and hashlib.sha256(data).hexdigest() == expected
+            alternative = b""
             if fallback_allowed and not digest_matches:
                 try:
                     alternative = self.io.read_raw(physical_block)
@@ -1347,13 +1361,30 @@ class LobResolver:
                     data, io = alternative, self.io
                     primary_fallback = True
                     digest_matches = True
-            if len(data) != 8192:
-                raise ValueError("mapped block identity mismatch")
             changed = []
             if not digest_matches:
                 if not repair:
                     raise ValueError("mapped block identity mismatch")
-                data, changed = repair_extent_header(data, addr, io.endian, expected)
+                # Try cheap field reconstruction on both captures before
+                # spending the locator-wide budget on a damaged used length.
+                choices = [(data, io)]
+                if fallback_allowed:
+                    choices.append((alternative, self.io))
+                choices = [(raw, capture) for raw, capture in choices if len(raw) == 8192]
+                if not choices:
+                    raise ValueError("mapped block identity mismatch")
+                for raw, capture in choices:
+                    result = repair_extent_header(raw, addr, capture.endian, expected, search=False)
+                    if result is not None:
+                        data, changed = result
+                        primary_fallback = capture is self.io and fallback_allowed
+                        io = capture
+                        break
+                else:
+                    raw, capture = choices[0]
+                    data, changed = repair_extent_header(raw, addr, capture.endian, expected)
+                    primary_fallback = capture is self.io and fallback_allowed
+                    io = capture
             if (data[0] != 6 or data[20] != 5
                     or data[76:78] != bytes([32,0]) or data[100] not in (0,16)):
                 raise ValueError("mapped block identity mismatch")
@@ -1542,7 +1573,7 @@ class LobResolver:
             return bytes(packed)
 
         root = spec["root"]
-        if enabled and isinstance(root, str) and root not in nodes:
+        if isinstance(root, str) and root not in nodes:
             alias = find_alias(spec["sha256"], size)
             match = ((alias[1], dict(alias[2], catalog_alias=alias[0]))
                      if alias else mine(size, spec["sha256"]))

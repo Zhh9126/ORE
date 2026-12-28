@@ -404,6 +404,91 @@ class FragmentTest(unittest.TestCase):
             self.assertEqual(db.read_bytes(), image)
             self.assertEqual(peer.read_bytes(), bytes(3*BS))
 
+    def test_securefile_mixed_index_and_peer_recovery_cli(self):
+        import hashlib
+        import json
+        import subprocess
+        import sys
+        from test_heap_mine import page
+
+        def digest(data):
+            return hashlib.sha256(data).hexdigest()
+
+        for mode in ("mixed_implicit_edge", "missing_root_catalog_only", "peer_primary_header",
+                     "bounded_bad_subtree", "positioned_missing_child"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
+                resolver, spec, expected = self.mapped()
+                nodes = spec["nodes"]
+                peer_image = bytes(5*BS)
+                if mode == "mixed_implicit_edge":
+                    nodes["root"]["children"][1] = dict(node="branch", offset=5,
+                                                        sha256=digest(expected[5:]))
+                elif mode == "missing_root_catalog_only":
+                    del nodes["root"]
+                    donor = self.secure_page(expected, 5)
+                    resolver.io.blocks.append(donor)
+                    nodes["donor"] = dict(codec="raw", sha256=digest(expected),
+                                          blocks=[dict(rdba=0x800005, block_sha256=digest(donor))])
+                elif mode == "peer_primary_header":
+                    spec.update(mine_missing=True, mine_repair=True)
+                    blocks = [bytearray(b) for b in resolver.io.blocks[2:]]
+                    blocks[0][200] ^= 1
+                    peer_image = bytes(2*BS)+b"".join(blocks)
+                    resolver.io.blocks[2][4:8] = bytes(4)
+                elif mode == "bounded_bad_subtree":
+                    nodes["root"]["children"][1] = dict(node="branch", offset=5, length=6000,
+                                                        sha256=digest(expected[5:]))
+                    nodes["branch"]["children"].append("branch")
+                else:
+                    nodes["root"]["children"] = ["missing", dict(node="branch", offset=5, length=6000)]
+
+                heap = page()
+                row = bytes([44, 0, 2, len(self.locator)])+self.locator+b"\xff"
+                heap[8006:8006+len(row)] = row
+                db, mapping, peer = (Path(tmp)/name for name in ("copy.dbf", "map.json", "peer.dbf"))
+                image = bytes(heap)+bytes(BS)+b"".join(resolver.io.blocks[2:])
+                db.write_bytes(image)
+                peer.write_bytes(peer_image)
+                args = [sys.executable, "-m", "core.heap_mine", str(db), "0",
+                        "--columns", "2", "--lob", "--secure-map", str(mapping)]
+                if mode == "peer_primary_header":
+                    args += ["--chain-file", f"2={peer}"]
+
+                def recover():
+                    mapping.write_text(json.dumps(resolver.secure_maps))
+                    run = subprocess.run(args, capture_output=True, check=True,
+                                         cwd=Path(__file__).resolve().parents[1])
+                    self.assertEqual(db.read_bytes(), image)
+                    self.assertEqual(peer.read_bytes(), peer_image)
+                    return json.loads(run.stdout)["rows"][1]["lobs"]["1"]
+
+                lob = recover()
+                if mode in ("bounded_bad_subtree", "positioned_missing_child"):
+                    self.assertEqual(lob["status"], "partial", lob)
+                    self.assertNotIn("hex", lob)
+                    problem = next(p for p in lob["pieces"] if "gap" in p)
+                    if mode == "bounded_bad_subtree":
+                        self.assertEqual(lob["recovered_bytes"], 5)
+                        self.assertEqual(lob["chunks"], {"raw": b"start".hex()})
+                        self.assertEqual((problem["offset"], problem["length"], problem["gap"]),
+                                         (5, 6000, "invalid_index_subtree"))
+                    else:
+                        self.assertEqual(lob["recovered_bytes"], 6000)
+                        self.assertEqual(lob["chunks"], {"z": expected[5:3005].hex()})
+                        self.assertEqual((problem["offset"], problem["length"], problem["gap"]),
+                                         (0, 5, "missing_index_subtree"))
+                    continue
+                self.assertEqual(lob["status"], "mapped_verified", lob.get("error"))
+                self.assertEqual(bytes.fromhex(lob["hex"]), expected)
+                if mode == "peer_primary_header":
+                    source = lob["trace"][1]["sources"][0]
+                    self.assertEqual(source["source_file"], "primary")
+                    self.assertEqual(source["repaired_header_fields"], ["rdba"])
+                elif mode == "missing_root_catalog_only":
+                    self.assertEqual(lob["trace"][0]["catalog_alias"], "donor")
+                spec["sha256"] = digest(b"not the recovered LOB")
+                self.assertNotIn("hex", recover())
+
     def test_index_extents(self):
         import hashlib
         resolver, spec, out = self.mapped()
