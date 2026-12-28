@@ -124,6 +124,9 @@ class ClusteredTest(unittest.TestCase):
         self.assertEqual(a["raw"], b"key1" + (101).to_bytes(6, "big") + bytes([1])*7 + b"AA")
         self.assertEqual(b["trx_id"], 102)
         self.assertEqual(b["roll_ptr"], bytes([2])*7)
+        import hashlib
+        self.assertEqual(a["sha256"], hashlib.sha256(a["raw"]).hexdigest())
+        self.assertEqual(b["sha256"], hashlib.sha256(b["raw"]).hexdigest())
         self.assertTrue(b["deleted"])
         self.assertEqual(struct.unpack_from(">h", result["page"], 147)[0], -24)
 
@@ -145,6 +148,18 @@ class ClusteredTest(unittest.TestCase):
                        dict(descriptor=bytes([9, 31, 0]))]:
             with self.subTest(kwargs=kwargs), self.assertRaises(InnoDBError):
                 self.read(self.frame(**kwargs))
+
+    def test_rejects_sparse_directory_owned_slot_count_mismatch(self):
+        from mysqlrec.innodb import InnoDBError
+        raw = self.frame(page_dir_slots=3)
+        with self.assertRaisesRegex(InnoDBError, "sparse directory slot count"):
+            self.read(raw)
+
+    def test_rejects_free_list_head_that_disagrees_with_dense_directory(self):
+        from mysqlrec.innodb import InnoDBError
+        raw = self.frame(records=1, free_head=149, slots=(149, 125))
+        with self.assertRaisesRegex(InnoDBError, "free-list head"):
+            self.read(raw)
 
     def test_changed_trailer(self):
         raw = self.frame()
@@ -172,6 +187,17 @@ class ClusteredTest(unittest.TestCase):
         self.assertEqual(a["raw"][:4] + a["raw"][-2:], b"end1ZZ")
         self.assertEqual(b["raw"][:4], b"new2")
         self.assertEqual(b["trx_id"], 102)
+
+    def test_rejects_nonzero_bytes_after_modification_log_terminator(self):
+        from mysqlrec.innodb import InnoDBError
+        log = b"\x02new1XX\0\x01"
+        with self.assertRaisesRegex(InnoDBError, "non-zero bytes follow modification-log terminator"):
+            self.read(self.frame(modification_log=log))
+
+    def test_allows_zero_padding_after_modification_log_terminator(self):
+        result = self.read(self.frame(modification_log=b"\x02new1XX\0\0\0"))
+        self.assertEqual(result["updated_heap_numbers"], [2])
+        self.assertEqual(result["records"][0]["raw"][:4], b"new1")
 
     def test_reject_clear_or_unknown(self):
         from mysqlrec.innodb import InnoDBError
@@ -203,7 +229,10 @@ class ClusteredTest(unittest.TestCase):
             if space:
                 self.assertIn("error", field)
             else:
+                import hashlib
                 self.assertEqual(field["value"], b"CDhello")
+                self.assertEqual(field["length"], 7)
+                self.assertEqual(field["sha256"], hashlib.sha256(b"CDhello").hexdigest())
 
     def test_log_variable_layout(self):
         params = dict(slots=(126,), records=1, heap_top=142,
