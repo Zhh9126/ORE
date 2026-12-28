@@ -221,10 +221,11 @@ class WalManifestError(WalError):
 
 
 class WalRecord:
-    __slots__ = ("lsn", "xid", "rmid", "info", "op", "blocks", "main_data")
+    __slots__ = ("lsn", "end_lsn", "xid", "rmid", "info", "op", "blocks", "main_data")
 
     def __init__(self, lsn: int, xid: int, rmid: int, info: int):
         self.lsn = lsn
+        self.end_lsn = lsn
         self.xid = xid
         self.rmid = rmid
         self.info = info
@@ -384,7 +385,7 @@ class WalReader:
         previous_page = None
         previous_record = None
 
-        def finish(raw, lsn):
+        def finish(raw, lsn, end_lsn):
             nonlocal previous_record
             if verify_records:
                 from pgrec.wal_integrity import validate_record
@@ -395,7 +396,10 @@ class WalReader:
                 except ValueError as exc:
                     raise WalError("%s at LSN %X" % (exc, lsn)) from exc
                 previous_record = lsn
-            return self._finish_record(raw, lsn)
+            rec = self._finish_record(raw, lsn)
+            if rec is not None:
+                rec.end_lsn = end_lsn
+            return rec
 
         for data in pages:
             page_start = 0
@@ -439,7 +443,7 @@ class WalReader:
                 if rem < rem_len:
                     continue
                 if pending:
-                    rec = finish(bytes(pending), pending_lsn)
+                    rec = finish(bytes(pending), pending_lsn, pageaddr + pos - page_start)
                     if rec:
                         self.records.append(rec)
                     pending.clear()
@@ -467,11 +471,12 @@ class WalReader:
                         data[pos:min(page_start + BLOCKSZ, len(data))])
                     pending_lsn = pageaddr + (pos - page_start)
                     break                              # continuation
-                rec = finish(data[pos:end],
-                                          pageaddr + (pos - page_start))
+                next_pos = pos + ((tot_len + 7) & ~7)
+                rec = finish(data[pos:end], pageaddr + pos - page_start,
+                             pageaddr + next_pos - page_start)
                 if rec:
                     self.records.append(rec)
-                pos += (tot_len + 7) & ~7
+                pos = next_pos
         if pending:
             self.warnings.append("WAL record continues beyond available segment")
         if verify_records and (self.warnings or previous_record is None):
