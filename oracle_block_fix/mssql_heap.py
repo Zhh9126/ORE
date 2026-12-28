@@ -1177,12 +1177,41 @@ def _sector_moves(full):
                     yield index, source, dest, b"".join(remaining[:dest]+[sector]+remaining[dest:])
 
 
-def _overlapping_slice_candidates(parts):
+def _compound_layout_candidates(full, number, file_id):
+    """Propose capture layouts for independently authenticated heap pages."""
+    identity = struct.pack("<IH", number, file_id)
+    for index, raw in full:
+        fixed = bytearray(PAGE)
+        fixed[1::2], fixed[::2] = raw[:PAGE//2], raw[PAGE//2:]
+        yield fixed, dict(method="odd_first_byte_lanes", inputs=[index])
+
+        sectors = [raw[i:i+512] for i in range(0, PAGE, 512)]
+        width = len(sectors)//4
+        yield b"".join(sectors[lane*width+i] for i in range(width) for lane in range(4)), dict(
+            method="four_sector_stripes", inputs=[index])
+
+        fixed[::2], fixed[1::2] = raw[1::2], raw[::2]
+        for cut in range(512, PAGE, 512):
+            if fixed[cut:cut+2] == b"\x01\x01" and fixed[cut+32:cut+38] == identity:
+                yield fixed[cut:]+fixed[:cut], dict(
+                    method="word_swap_sector_rotation", inputs=[index], left_bytes=cut)
+
+        wrapped = raw+raw[:len(identity)-1]
+        pos = wrapped.find(identity)
+        while pos >= 0:
+            cut = (pos-32) % PAGE
+            if cut % 512 and wrapped[cut:cut+2] == b"\x01\x01":
+                yield raw[cut:]+raw[:cut], dict(method="byte_rotation", inputs=[index], left_bytes=cut)
+            pos = wrapped.find(identity, pos+1)
+
+
+def _overlapping_slice_candidates(parts, *, complete_prefix=False):
     """Mix separated disagreement runs inside two complementary captures."""
     from itertools import islice, permutations, product
 
     pairs = ((left, right) for left, right in permutations(parts, 2)
-             if left[1] == 0 and 0 < right[1] < len(left[2]) < PAGE
+             if left[1] == 0 and 0 < right[1] < len(left[2])
+             and (len(left[2]) == PAGE) == complete_prefix
              and right[1] + len(right[2]) == PAGE)
     for (a, _, left), (b, origin, right) in islice(pairs, 64):
         runs = []
@@ -1253,6 +1282,12 @@ def _read_page(sources, page, digest, attempts, file_id, fields):
         # Existing recovery candidates retain their budget and precedence.
         limit_reached = False
         full = [(idx, raw) for idx, start, raw in parts if not start and len(raw) == PAGE]
+        for search in (_compound_layout_candidates(full, page, file_id),
+                       _overlapping_slice_candidates(parts, complete_prefix=True)):
+            for trial, (candidate, detail) in enumerate(islice(search, 256), 1):
+                if hashlib.sha256(candidate).hexdigest() == digest:
+                    detail["trials"] = trial
+                    return candidate, None, detail
         for generator, limit in ((_structural_candidates, 1024), (_metadata_candidates, 2048)):
             candidates = ((idx, method, candidate) for idx, raw in full
                           for method, candidate in generator(raw, page, file_id, fields))
