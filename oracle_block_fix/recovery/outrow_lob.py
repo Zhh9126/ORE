@@ -43,6 +43,8 @@ have a different layout and are not claimed here.
 """
 from __future__ import annotations
 
+from bisect import bisect_right
+from collections import Counter
 import struct
 import hashlib
 import zlib
@@ -263,7 +265,7 @@ class LobResolver:
                 if (rdba and (rdba & 0x3fffff) == bno and first == first_copy
                         and count == count_copy and 0 < count <= 1_000_000
                         and objid and first >> 22 == rdba >> 22
-                        and (first & 0x3fffff) > bno):
+                        and bno < (first & 0x3fffff) <= (1 << 22) - count):
                     self._secure_extent_headers.append(dict(
                         block=bno, rdba=rdba, first_rdba=first, block_count=count,
                         object_id=objid, file_id=rdba >> 22))
@@ -353,7 +355,27 @@ class LobResolver:
                 endian = ">"
             segments = {item["block"]: item for item in reader._secure_segment_headers}
             buckets = {item["block"]: item for item in reader._secure_hash_buckets}
+            # Partition the declared ranges once per source. Blocks claimed by
+            # two headers cannot establish native ownership for either extent.
+            edges = {}
             for extent in reader._secure_extent_headers:
+                start = extent["first_rdba"] & 0x3fffff
+                counts = edges.setdefault(extent["file_id"], Counter())
+                counts[start] += 1
+                counts[start + extent["block_count"]] -= 1
+            overlaps = {}
+            for file_id, counts in edges.items():
+                active = 0
+                boundaries = overlaps[file_id] = []
+                for number, change in sorted(counts.items()):
+                    previous = active
+                    active += change
+                    if (previous > 1) != (active > 1):
+                        boundaries.append(number)
+
+            captured_blocks = reader.io.num_blocks()
+            extent_blocks = [extent["block"] for extent in reader._secure_extent_headers]
+            for index, extent in enumerate(reader._secure_extent_headers):
                 file_id = extent["file_id"]
                 if reader.expected_rfile is not None and file_id != reader.expected_rfile:
                     continue
@@ -362,12 +384,10 @@ class LobResolver:
                 segment = segments.get(extent["block"] + 1)
                 if segment is not None and segment["file_id"] != file_id:
                     segment = None
-                bucket_blocks = []
-                if segment is not None:
-                    for number in range(extent["block"] + 2, start):
-                        bucket = buckets.get(number)
-                        if bucket is not None and bucket["file_id"] == file_id:
-                            bucket_blocks.append(dict(bucket))
+                prefix_start = extent["block"] + 2
+                prefix_end = min(start, extent_blocks[index + 1]) if index + 1 < len(extent_blocks) else start
+                bucket_blocks = [dict(bucket) for number, bucket in buckets.items()
+                                 if prefix_start <= number < prefix_end and bucket["file_id"] == file_id]
                 # Oracle SecureFile's initial extent uses two UFS buckets
                 # followed by seven CFS size classes. Assign those roles only
                 # when all nine validated blocks are physically contiguous
@@ -398,26 +418,49 @@ class LobResolver:
                     for bucket in bucket_blocks:
                         bucket.update(role="unclassified")
                 bucket_issues = [dict(issue) for issue in reader._secure_hash_bucket_issues
-                                 if issue.get("file_id") == file_id
-                                 or (issue.get("rdba", 0) >> 22) == file_id]
-                data_blocks, lob_ids = [], set()
-                for number in range(start, end):
+                                 if prefix_start <= issue["block"] < prefix_end]
+                bucket_issues.extend(dict(block=number, rdba=bucket["rdba"],
+                                          file_id=bucket["file_id"], failed_checks=["file_id"])
+                                     for number, bucket in buckets.items()
+                                     if prefix_start <= number < prefix_end and bucket["file_id"] != file_id)
+                bucket_issues.sort(key=lambda issue: issue["block"])
+                data_blocks, lob_ids, data_gaps = [], set(), []
+
+                def gap(first, stop, reason):
+                    if data_gaps and data_gaps[-1]["reason"] == reason and data_gaps[-1]["end_block"] == first:
+                        data_gaps[-1]["end_block"] = stop
+                    else:
+                        data_gaps.append(dict(first_block=first, end_block=stop, reason=reason))
+
+                for number in range(start, min(end, captured_blocks)):
+                    if bisect_right(overlaps[file_id], number) % 2:
+                        gap(number, number + 1, "overlapping_extents")
+                        continue
                     try:
                         page = reader.io.read_raw(number)
                     except (OSError, ObfIOError, IndexError):
+                        gap(number, number + 1, "unreadable_block")
                         continue
-                    if len(page) != reader.block_size or page[0] != 0x06:
+                    if len(page) != reader.block_size:
+                        gap(number, number + 1, "short_block")
+                        continue
+                    if len(page) != 8192 or page[0] != 0x06 or page[20] != 5 or page[76:78] != b"\x20\x00":
                         continue
                     rdba = struct.unpack_from(endian + "I", page, 4)[0]
-                    if rdba and (rdba >> 22 != file_id or (rdba & 0x3fffff) != number):
+                    if rdba != (file_id << 22) + number:
+                        gap(number, number + 1, "data_address_mismatch")
                         continue
-                    if len(page) >= 94 and page[20] == 5:
-                        key = bytes(page[84:94])
-                        if any(key):
-                            lob_ids.add(key)
-                            if wanted is None or key == wanted:
-                                data_blocks.append(dict(block=number, rdba=rdba,
-                                    lob_id=key.hex(), block_sha256=hashlib.sha256(page).hexdigest()))
+                    if page[15] & 4 and not OracleBlock(page, len(page), endian).check_checksum():
+                        gap(number, number + 1, "data_checksum_mismatch")
+                        continue
+                    key = bytes(page[84:94])
+                    if any(key):
+                        lob_ids.add(key)
+                        if wanted is None or key == wanted:
+                            data_blocks.append(dict(block=number, rdba=rdba,
+                                lob_id=key.hex(), block_sha256=hashlib.sha256(page).hexdigest()))
+                if end > captured_blocks:
+                    gap(max(start, captured_blocks), end, "outside_capture")
                 if wanted is not None and not data_blocks:
                     continue
                 output.append(dict(object_id=extent["object_id"], file_id=file_id,
@@ -429,7 +472,7 @@ class LobResolver:
                     hash_bucket_issues=bucket_issues,
                     data_range=dict(first_block=start, block_count=extent["block_count"]),
                     lob_ids=sorted(value.hex() for value in lob_ids),
-                    matching_data_blocks=data_blocks,
+                    matching_data_blocks=data_blocks, data_gaps=data_gaps,
                     status=("candidate" if segment is not None and bucket_blocks
                             else "incomplete_metadata_chain")))
         return dict(storage="SecureFile", discovery="native_nglob_catalog",

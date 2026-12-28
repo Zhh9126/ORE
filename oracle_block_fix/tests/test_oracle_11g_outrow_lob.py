@@ -1765,6 +1765,91 @@ class SecureFileNativeCatalogDiscoveryTest(unittest.TestCase):
         candidate, = result["candidates"]
         self.assertEqual([x["lob_id"] for x in candidate["matching_data_blocks"]], [wanted.hex()])
 
+    def _native_cli(self, blocks):
+        import json
+        import subprocess
+        import sys
+
+        from test_heap_mine import page
+
+        table = page()
+        locator = FragmentTest.locator
+        row = bytes([44, 0, 2, len(locator)]) + locator + bytes([255])
+        table[8006:8006+len(row)] = row
+        image = bytes(table) + b"".join(blocks[1:])
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "capture.dbf"
+            path.write_bytes(image)
+            run = subprocess.run([sys.executable, "-m", "core.heap_mine", str(path),
+                                  "0", "--columns", "2", "--lob", "--summary"],
+                                 cwd=Path(__file__).resolve().parents[1],
+                                 capture_output=True, text=True, timeout=15)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            self.assertEqual(path.read_bytes(), image)
+        lob = json.loads(run.stdout.splitlines()[0])["rows"][1]["lobs"]["1"]
+        self.assertNotIn("hex", lob)
+        return lob["native_catalog"]
+
+    def _capture(self, count=2, pages=15):
+        blocks = [bytes(BS)] * pages
+        blocks[2:4] = [self._extent(count=count), self._block(3, 0x3F)]
+        blocks[4:13] = [self._hash_bucket(n) for n in range(4, 13)]
+        for n in range(13, pages):
+            blocks[n] = self._secure_data(n, FragmentTest.locator[10:20])
+        return blocks
+
+    def test_cli_ignores_unrelated_block_resembling_locator_id(self):
+        blocks = self._capture(count=3, pages=16)
+        unrelated = bytearray(blocks[14])
+        unrelated[76:78] = b"\x00\x00"
+        blocks[14] = unrelated
+        torn = bytearray(blocks[15])
+        struct.pack_into("<I", torn, 4, 0)
+        blocks[15] = torn
+        entry, = self._native_cli(blocks)["candidates"]
+        self.assertEqual([p["block"] for p in entry["matching_data_blocks"]], [13])
+        self.assertEqual(entry["data_gaps"], [
+            dict(first_block=15, end_block=16, reason="data_address_mismatch")])
+
+    def test_cli_reports_truncated_extent_without_scanning_missing_pages(self):
+        entry, = self._native_cli(self._capture(count=80))["candidates"]
+        self.assertEqual([p["block"] for p in entry["matching_data_blocks"]], [13, 14])
+        self.assertEqual(entry["data_gaps"], [
+            dict(first_block=15, end_block=93, reason="outside_capture")])
+
+    def test_cli_overlapping_extents_keep_only_unambiguous_data(self):
+        blocks = self._capture(pages=16)
+        blocks[6] = self._extent(number=6, first=14, objid=454500)
+        blocks[7] = self._block(7, 0x3F)
+        entries = self._native_cli(blocks)["candidates"]
+        self.assertEqual([[p["block"] for p in e["matching_data_blocks"]] for e in entries],
+                         [[13], [15]])
+        self.assertEqual([b["block"] for b in entries[0]["hash_buckets"]], [4, 5])
+        for entry in entries:
+            self.assertEqual(entry["data_gaps"], [
+                dict(first_block=14, end_block=15, reason="overlapping_extents")])
+
+    def test_cli_scopes_bad_bucket_evidence_to_its_physical_prefix(self):
+        blocks = self._capture(pages=21)
+        blocks[15:17] = [self._extent(number=15, first=19, objid=454500),
+                         self._block(16, 0x3F)]
+        for n, claimed_file in [(4, 2), (17, 3)]:
+            bad = bytearray(self._hash_bucket(n))
+            struct.pack_into("<I", bad, 4, (claimed_file << 22) + n + 1)
+            blocks[n] = bad
+        entries = self._native_cli(blocks)["candidates"]
+        self.assertEqual([[b["block"] for b in e["hash_bucket_issues"]] for e in entries],
+                         [[4], [17]])
+
+    def test_cli_keeps_unclassified_buckets_when_segment_header_is_missing(self):
+        blocks = self._capture()
+        blocks[3] = bytes(BS)
+        entry, = self._native_cli(blocks)["candidates"]
+        self.assertIsNone(entry["segment_header"])
+        self.assertEqual(entry["status"], "incomplete_metadata_chain")
+        self.assertEqual([b["block"] for b in entry["hash_buckets"]], list(range(4, 13)))
+        self.assertTrue(all(b["role"] == "unclassified" for b in entry["hash_buckets"]))
+
 
 if __name__ == "__main__":
     unittest.main()
