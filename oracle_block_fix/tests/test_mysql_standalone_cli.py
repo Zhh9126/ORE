@@ -41,6 +41,10 @@ class MySQLStandaloneCliTests(unittest.TestCase):
         self.assertEqual(FakeRunner.calls,
                          [["myflash", "bin.000001", "TABLE=t"]])
 
+    def test_version_flag_is_forwarded(self):
+        self.assertEqual(main(["--version"], FakeRunner), 17)
+        self.assertEqual(FakeRunner.calls, [["--version"]])
+
     def test_empty_args_print_help_without_dispatch(self):
         self.assertEqual(main([], FakeRunner), 0)
         self.assertEqual(FakeRunner.calls, [])
