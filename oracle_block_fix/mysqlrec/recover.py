@@ -40,7 +40,7 @@ from mysqlrec.innodb import (
     decode_value, page_report, parse_columns,
 )
 from mysqlrec.sdi import SdiError, SdiExtractor
-from mysqlrec.lob import LobError, PT_ZLOB_FIRST, read_lob_checked
+from mysqlrec.lob import LobError, PT_ZBLOB, PT_ZBLOB2, PT_ZLOB_FIRST, read_lob_checked
 from mysqlrec import rowfmt
 from mysqlrec.flashback import sql_literal as _fb_sql_literal
 from mysqlrec.pagereader import (FIL_PAGE_COMPRESSED, find_leaf_from_root,
@@ -615,9 +615,10 @@ class MysqlRecovery:
             reader = TablespacePages()
             first = reader.page(root)
             reader.first = (root, first)
-            indexed_zlob = struct.unpack_from(">H", first, 24)[0] == PT_ZLOB_FIRST
+            compressed_lob = struct.unpack_from(">H", first, 24)[0] in (
+                PT_ZBLOB, PT_ZBLOB2, PT_ZLOB_FIRST)
             tail = read_lob_checked(reader, ref, self.page_size, max_lob_bytes=maximum,
-                                    zip_space=space if indexed_zlob else None)
+                                    zip_space=space if compressed_lob else None)
             row[col.name] = decode_value(col, prefix + tail)
 
 
