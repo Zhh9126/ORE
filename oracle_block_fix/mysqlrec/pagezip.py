@@ -287,8 +287,8 @@ def _apply_updates(page, log, offsets, layouts, extras, skips, descriptor,
             raise PageZipError("invalid or skipped heap number")
         off = offsets[index]
         if code & 1:
-            if index == existing or len(skips[off]) != 1:
-                raise PageZipError("unsupported clear target")
+            if index == existing or len(skips[off]) != 1 or off in cleared:
+                raise PageZipError("unsupported or repeated clear target")
             size = layouts[off][0]
             page[off:off+size] = bytes(size)
             cleared.add(off)
