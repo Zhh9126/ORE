@@ -13,9 +13,33 @@ from pgrec.catalog import Column
 from pgrec.redo import TableSpec
 from pgrec.wal import BLOCKSZ
 from pgrec.wal_integrity import crc32c
+from pgrec.redo import parse_lsn
 from test_pgwal_replica_identity_cli import NODE, finish, insert, record
 from test_wal_segments import segment
 
+
+
+class LsnInputBoundsTests(unittest.TestCase):
+    def test_accepts_maximum_unsigned_64_bit_decimal_and_hex_lsns(self):
+        maximum = 0xFFFFFFFFFFFFFFFF
+        self.assertEqual(parse_lsn(str(maximum)), maximum)
+        self.assertEqual(parse_lsn("FFFFFFFF/FFFFFFFF"), maximum)
+        self.assertEqual(parse_lsn("1/28"), (1 << 32) | 0x28)
+
+    def test_rejects_negative_signed_and_overflow_decimal_lsns(self):
+        for value in ("-1", "+1", str(1 << 64), "18446744073709551616"):
+            with self.subTest(value=value):
+                self.assertIsNone(parse_lsn(value))
+
+    def test_rejects_malformed_or_out_of_range_hex_lsn_halves(self):
+        for value in ("1/", "/1", "1/2/3", "+1/0", "0/-1",
+                      "100000000/0", "0/100000000", "0x1/2"):
+            with self.subTest(value=value):
+                self.assertIsNone(parse_lsn(value))
+
+    def test_rejects_non_ascii_decimal_digits(self):
+        self.assertIsNone(parse_lsn("１２３"))
+        self.assertIsNone(parse_lsn("12a3"))
 
 class RecoveryBoundaryTests(unittest.TestCase):
     def setUp(self):
