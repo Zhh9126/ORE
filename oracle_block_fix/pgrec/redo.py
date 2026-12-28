@@ -81,18 +81,22 @@ def parse_lsn(s: str) -> Optional[int]:
     if not s:
         return None
     if "/" in s:
-        hi, _, lo = s.partition("/")
-        try:
-            high, low = int(hi, 16), int(lo, 16)
-            if 0 <= high < 2**32 and 0 <= low < 2**32:
-                return (high << 32) | low
+        if s.count("/") != 1:
             return None
-        except ValueError:
+        hi, lo = s.split("/", 1)
+        hexdigits = "0123456789abcdefABCDEF"
+        if (not hi or not lo or any(ch not in hexdigits for ch in hi + lo)
+                or len(hi) > 8 or len(lo) > 8):
             return None
+        high, low = int(hi, 16), int(lo, 16)
+        return (high << 32) | low
+    if not s or any(ch < "0" or ch > "9" for ch in s):
+        return None
     try:
-        return int(s)
+        value = int(s, 10)
     except ValueError:
         return None
+    return value if value <= 0xFFFFFFFFFFFFFFFF else None
 
 
 def _decode_img(chunk: bytes, leading: int, overflow: bytes = b""):
