@@ -29,10 +29,26 @@ bash build_mysql_offline.sh
 ## 暴露的命令
 
 - mysql-recover
+- mysql-verify SOURCE.jsonl TARGET.jsonl PK=id[,column...]
 - myscan / mycheck / mycarve / myfix
 - mybinlog / myflash / mypitr
 
 PostgreSQL、Oracle、达梦和其他引擎命令会被独立入口拒绝。完整 ORE CLI 不受影响。
+
+## 恢复后数据验收
+
+使用 mysql-verify 比较源端和恢复目标端的 JSONL 行导出。每行是包含列名的 JSON 对象，
+主键通过 PK 指定；行顺序不影响结果。工具按主键集合比对，并对完整行生成 SHA-256，
+报告缺失行、多余行、内容不一致行、行数及表级摘要。二进制值应以稳定的 Base64 JSON
+对象表示。验证过程使用临时 SQLite 索引控制内存，不修改源文件或目标文件。
+
+示例：
+
+```sh
+ore-mysql mysql-verify source.jsonl recovered.jsonl PK=id
+```
+
+该功能验收的是导出数据；连接真实 MySQL、自动导出、对象/权限/索引联合验收仍需后续接入。
 
 ## 验收边界
 
