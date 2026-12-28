@@ -204,7 +204,7 @@ class ClusteredTest(unittest.TestCase):
 
 
     def test_empty_clustered_modification_log_is_reported_as_replayed(self):
-        result = self.read(self.frame(modification_log=b"\\0"))
+        result = self.read(self.frame(modification_log=b"\0"))
         self.assertTrue(result["modification_log_replayed"])
         self.assertTrue(result["modification_log_terminated"])
         self.assertEqual(result["modification_log_operation_count"], 0)
@@ -212,10 +212,28 @@ class ClusteredTest(unittest.TestCase):
         self.assertTrue(result["frame"]["modification_log_decoded"])
 
     def test_clustered_replay_count_is_exposed_in_frame(self):
-        result = self.read(self.frame(modification_log=b"\\x02new1XX\\0"))
+        result = self.read(self.frame(modification_log=b"\x02new1XX\0"))
         self.assertEqual(result["modification_log_operation_count"], 1)
         self.assertEqual(result["frame"]["modification_log_operation_count"], 1)
         self.assertTrue(result["frame"]["modification_log_terminated"])
+
+    def test_rejects_repeated_clear_of_same_heap_record(self):
+        from mysqlrec.innodb import InnoDBError
+        # Clear heap number 2 twice; the second operation must not silently
+        # replay against an already-free record.
+        with self.assertRaisesRegex(InnoDBError, "repeated clear target"):
+            self.read(self.frame(modification_log=b"\x03\x03\0"))
+
+    def test_rejects_truncated_extended_modification_identifier(self):
+        from mysqlrec.innodb import InnoDBError
+        with self.assertRaisesRegex(InnoDBError, "truncated modification identifier"):
+            self.read(self.frame(modification_log=b"\x80"))
+
+    def test_replay_status_is_not_claimed_for_failed_or_unterminated_log(self):
+        from mysqlrec.innodb import InnoDBError
+        for log in (b"\x02new1XX", b"\x06"):
+            with self.subTest(log=log), self.assertRaises(InnoDBError):
+                self.read(self.frame(modification_log=log))
 
     def test_replay(self):
         log = b"\x02new1XX\x04new2YY\x02end1ZZ\0"
