@@ -4,7 +4,7 @@ import struct
 import tempfile
 import unittest
 from pathlib import Path
-from linux_recovery.ext4_undelete import Ext4Undelete, EXTENT_MAGIC
+from linux_recovery.ext4_undelete import Ext4Undelete, EXTENT_MAGIC, Inode
 
 
 def superblock(block_size=4096, feature64=False, ro=0, desc_size=64):
@@ -98,3 +98,73 @@ class Ext4FormatTests(unittest.TestCase):
                 raw = struct.pack('<HHHHIIHHI', EXTENT_MAGIC, 1, 4, 0, 0,
                                   0, encoded, 0, 42)
                 self.assertEqual(reader._walk_extents(raw), [(0, length, 42, initialized)])
+
+
+    def _indirect_reader(self, size, blocks):
+        reader = object.__new__(Ext4Undelete)
+        reader.block_size = 1024
+        reader.s_blocks_count = 128
+
+        def read_block(number, count=1):
+            if number < 0 or number + count > reader.s_blocks_count:
+                raise ValueError("ext4 block range exceeds filesystem")
+            raw = blocks.get(number, bytes(reader.block_size * count))
+            if len(raw) != reader.block_size * count:
+                raise IOError("short fixture block")
+            return raw
+
+        reader.read_block = read_block
+        inode = Inode(1, 0x8000, size, 0, 1, 0, 0, bytes(60))
+        return reader, inode
+
+    @staticmethod
+    def _pointer_block(*entries):
+        raw = bytearray(1024)
+        for index, value in enumerate(entries):
+            struct.pack_into("<I", raw, index * 4, value)
+        return bytes(raw)
+
+    def test_single_indirect_stops_at_eof(self):
+        reader, inode = self._indirect_reader(14 * 1024, {
+            20: self._pointer_block(40, 41, 0xFFFFFFFF),
+        })
+        inode.i_block = bytes(48) + struct.pack("<I", 20) + bytes(8)
+        self.assertEqual(reader._indirect_blocks(inode), [(12, 40), (13, 41)])
+
+    def test_direct_pointers_after_eof_are_not_followed(self):
+        reader, inode = self._indirect_reader(1, {})
+        inode.i_block = struct.pack("<15I", 5, 0xFFFFFFFF, *([0] * 13))
+        self.assertEqual(reader._indirect_blocks(inode), [(0, 5)])
+
+    def test_double_indirect_cycle_is_rejected(self):
+        reader, inode = self._indirect_reader((12 + 256 + 1) * 1024, {
+            30: self._pointer_block(30),
+        })
+        inode.i_block = bytes(52) + struct.pack("<I", 30) + bytes(4)
+        with self.assertRaisesRegex(ValueError, "cyclic or aliased"):
+            reader._indirect_blocks(inode)
+
+    def test_reused_indirect_child_is_rejected(self):
+        reader, inode = self._indirect_reader((12 + 256 + 257) * 1024, {
+            30: self._pointer_block(31, 31),
+            31: self._pointer_block(40),
+        })
+        inode.i_block = bytes(52) + struct.pack("<I", 30) + bytes(4)
+        with self.assertRaisesRegex(ValueError, "cyclic or aliased"):
+            reader._indirect_blocks(inode)
+
+    def test_duplicate_data_block_mapping_is_rejected(self):
+        reader, inode = self._indirect_reader(14 * 1024, {
+            20: self._pointer_block(40, 40),
+        })
+        inode.i_block = bytes(48) + struct.pack("<I", 20) + bytes(8)
+        with self.assertRaisesRegex(ValueError, "duplicate ext4 indirect data-block"):
+            reader._indirect_blocks(inode)
+
+    def test_out_of_range_indirect_data_pointer_is_rejected(self):
+        reader, inode = self._indirect_reader(13 * 1024, {
+            20: self._pointer_block(128),
+        })
+        inode.i_block = bytes(48) + struct.pack("<I", 20) + bytes(8)
+        with self.assertRaisesRegex(ValueError, "outside filesystem"):
+            reader._indirect_blocks(inode)
