@@ -341,8 +341,8 @@ def _apply_updates(page, log, offsets, layouts, extras, skips, descriptor,
 def reconstruct_secondary_leaf_page(raw: bytes, frame: dict, *, index_is_clustered: bool) -> dict:
     """Compatibility entry for both leaf layouts, with bounded clustered updates."""
     raw = bytes(raw)
-    if index_is_clustered and decode_page_zip_frame(raw) != frame:
-        raise PageZipError("clustered frame no longer matches input")
+    if decode_page_zip_frame(raw) != frame:
+        raise PageZipError("Page-Zip frame metadata no longer matches input")
     if not isinstance(frame, dict) or frame.get("format") != "innodb-page-zip-v1":
         raise PageZipError("validated Page-Zip frame metadata is required")
     if not frame.get("field_descriptor_decoded"):
@@ -353,8 +353,12 @@ def reconstruct_secondary_leaf_page(raw: bytes, frame: dict, *, index_is_cluster
     if struct.unpack_from(">H", raw, PAGE_LEVEL_OFFSET)[0] != 0:
         raise PageZipError("only index leaf pages are supported by this reconstruction path")
     trailing = frame.get("post_stream_bytes", b"")
-    if not trailing or (not index_is_clustered and trailing[0] != 0):
-        raise PageZipError("non-empty Page-Zip modification log replay is not supported")
+    if not isinstance(trailing, bytes):
+        raise PageZipError("Page-Zip modification log evidence must be bytes")
+    if not trailing:
+        raise PageZipError("Page-Zip modification log terminator is missing")
+    if not index_is_clustered and any(trailing):
+        raise PageZipError("secondary Page-Zip page has non-zero modification-log bytes")
     if len(raw) != frame.get("physical_page_size"):
         raise PageZipError("Page-Zip physical frame size changed after validation")
     if (struct.unpack_from(">I", raw, 4)[0] != frame.get("page_number") or
@@ -587,7 +591,10 @@ def reconstruct_secondary_leaf_page(raw: bytes, frame: dict, *, index_is_cluster
             "verified": True, "page": bytes(page),
             "record_count": len(records), "records": records,
             "record_bodies_reconstructed": True, "sql_rows_decoded": False,
-            "modification_log_replayed": bool(history), "updated_heap_numbers": history,
+            "modification_log_replayed": bool(index_is_clustered),
+            "modification_log_terminated": bool(index_is_clustered),
+            "modification_log_operation_count": len(history),
+            "updated_heap_numbers": history,
             "inserted_heap_numbers": inserted, "cleared_heap_numbers": cleared}
 
 

@@ -676,6 +676,17 @@ class InnodbScanner:
                             for part in exc.pieces:
                                 part["offset"] += len(field["prefix"])
                                 max_lob_bytes -= part["length"]
+        # The frame decoder only locates the zlib trailing bytes. Mark the
+        # log as decoded only after record reconstruction has validated its
+        # terminator and every operation against the reconstructed heap.
+        replayed = bool(result.get("modification_log_replayed"))
+        frame["modification_log_decoded"] = replayed
+        frame["modification_log_replay_status"] = (
+            "replayed" if replayed else "not_applicable")
+        frame["modification_log_terminated"] = bool(
+            result.get("modification_log_terminated"))
+        frame["modification_log_operation_count"] = int(
+            result.get("modification_log_operation_count", 0))
         result["frame"] = frame
         return result
     def iter_zip_evidence(self, index_id, space_id, cols, pk_count=1,
