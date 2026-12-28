@@ -293,15 +293,23 @@ def _assemble_capture(parts, expected, budgets, expected_columns, conflict_edges
         candidate = b"".join(data for data, _ in selection)
         method = "capture_zero_gaps" if gaps else "capture_fragments"
         if hashlib.sha256(candidate).hexdigest() != expected:
-            if gaps or not mixed or candidate[16:20] == PAGE_PROFILE:
+            if not (gaps or mixed) or candidate[16:20] == PAGE_PROFILE:
                 continue
             candidate = candidate[:16] + PAGE_PROFILE + candidate[20:]
             if hashlib.sha256(candidate).hexdigest() != expected:
                 continue
-            method = "capture_fragments_profile"
+            method = "capture_zero_gaps_profile" if gaps else "capture_fragments_profile"
         sources = list(dict.fromkeys(name for _, name in selection if name is not None))
         detail = dict(method=method, sources=sources)
-        if gaps:
+        if method == "capture_zero_gaps_profile":
+            # The profile bytes are known metadata, separate from zero fill.
+            detail["profile_range"] = [16, 20]
+            detail["zero_gaps"] = [
+                [start, end] for lo, hi in gaps
+                for start, end in ((lo, min(hi, 16)), (max(lo, 20), hi))
+                if start < end
+            ]
+        elif gaps:
             detail["zero_gaps"] = gaps
         return candidate, detail
     if not gaps and not mixed:
@@ -409,26 +417,33 @@ def _capture_corrections(full):
 
 def _capture_layout_corrections(full):
     """Try acquisition layout hypotheses for validation by the page digest."""
-    if len(full) == 3:
-        a, b, c = (int.from_bytes(data, "little") for _, data in full)
-        candidate = ((a & b) | (a & c) | (b & c)).to_bytes(BLOCKSZ, "little")
-        yield candidate, dict(method="capture_bit_majority", sources=[name for name, _ in full])
+    if len(full) >= 3 and len(full) % 2:
+        # Count all per-bit votes in parallel using binary count planes.
+        planes = [0] * len(full).bit_length()
+        for _, data in full:
+            carry = int.from_bytes(data, "little")
+            for index, plane in enumerate(planes):
+                planes[index] = plane ^ carry
+                carry &= plane
+        majority = 0
+        threshold = len(full) // 2
+        for index, plane in enumerate(planes):
+            if threshold & (1 << index):
+                majority &= plane
+            else:
+                majority |= plane
+        yield majority.to_bytes(BLOCKSZ, "little"), dict(
+            method="capture_bit_majority", sources=[name for name, _ in full])
     for name, data in full:
         swapped = bytearray(BLOCKSZ)
         swapped[::2], swapped[1::2] = data[1::2], data[::2]
         yield swapped, dict(method="capture_word_swap", source=name)
+        if data[16:20] == PAGE_PROFILE[::-1]:
+            for lane in range(4):
+                swapped[lane::4] = data[3-lane::4]
+            yield swapped, dict(method="capture_dword_swap", source=name)
     if len(full) == 2:
-        (first_name, first), (second_name, second) = full
-        # A small mismatching window permits testing exact byte seams
-        # without spending the search budget on a whole page.
-        changed = [pos for pos, (a, b) in enumerate(zip(first, second)) if a != b]
-        if 1 < len(changed) <= 128 and changed[-1]-changed[0] < 128:
-            for pos in changed[:-1]:
-                cut = pos+1
-                yield first[:cut]+second[cut:], dict(method="capture_torn_seam",
-                      sources=[first_name, second_name], cut=cut)
-                yield second[:cut]+first[cut:], dict(method="capture_torn_seam",
-                      sources=[second_name, first_name], cut=cut)
+        yield from _capture_torn_seams(full)
     for name, data in full:
         sectors = [data[i:i+512] for i in range(0, BLOCKSZ, 512)]
         for left, right in combinations(range(len(sectors)), 2):
@@ -437,7 +452,26 @@ def _capture_layout_corrections(full):
                 candidate[left], candidate[right] = candidate[right], candidate[left]
                 yield b"".join(candidate), dict(method="capture_sector_swap",
                                                source=name, sectors=[left, right])
+    if len(full) > 2:
+        yield from _capture_torn_seams(full)
 
+
+def _capture_torn_seams(full):
+    for (first_name, first), (second_name, second) in combinations(full, 2):
+        # Allow a byte-level seam inside one narrow mismatch window.
+        changed = []
+        for pos, (a, b) in enumerate(zip(first, second)):
+            if a != b:
+                if changed and pos-changed[0] >= 128:
+                    break
+                changed.append(pos)
+        else:
+            for pos in changed[:-1]:
+                cut = pos+1
+                yield first[:cut]+second[cut:], dict(method="capture_torn_seam",
+                      sources=[first_name, second_name], cut=cut)
+                yield second[:cut]+first[cut:], dict(method="capture_torn_seam",
+                      sources=[second_name, first_name], cut=cut)
 
 def _recover_capture(primary, sources, images, offset, expected, budgets, expected_columns,
                      capture_budget, layout_budget):
@@ -474,7 +508,7 @@ def _recover_capture(primary, sources, images, offset, expected, budgets, expect
                 method = "displaced_capture_profile"
             if hashlib.sha256(data).hexdigest() == expected:
                 return data, dict(method=method, source=src.name, source_offset=pos)
-    if len(parts) > 1:
+    if len(parts) > 1 or (parts and parts[0][1] > 0):
         page, detail = _assemble_capture(parts, expected, budgets, expected_columns)
         if page is not None:
             return page, detail

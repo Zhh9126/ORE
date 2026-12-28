@@ -13,7 +13,7 @@ from test_astore import page, row
 
 
 class CaptureRecoveryCliTests(unittest.TestCase):
-    def recover(self, original, primary, method, *, donor=None, offset=None, slot=None):
+    def recover(self, original, primary, method, *, donor=None, offset=None, slot=None, evidence=None):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             src, manifest, dest = root / "main", root / "digest.json", root / "export"
@@ -48,6 +48,8 @@ class CaptureRecoveryCliTests(unittest.TestCase):
                     self.assertEqual([r["values"] for r in rows], [[42]])
                     self.assertEqual(rows[0]["page_repair"]["method"], method)
                     self.assertEqual(rows[0]["page_sha256"], digest)
+                    for key, expected in (evidence or {}).items():
+                        self.assertEqual(rows[0]["page_repair"][key], expected)
                     self.assertEqual((export / "0.page").read_bytes(), original)
 
     def test_dangling_redirect_to_unused_slot(self):
@@ -148,3 +150,38 @@ class CaptureRecoveryCliTests(unittest.TestCase):
         damaged = bytearray(original[:-117])
         damaged[16:20] = b"XXXX"
         self.recover_mirrors(original, [damaged], "zero_tail_profile")
+
+    def test_slice_recovers_page_with_missing_zero_prefix(self):
+        original = page((4096, 1, row(struct.pack("<i", 42))))
+        original[:12] = bytes(12)
+        self.recover(original, b"", "capture_zero_gaps",
+                     donor=original[8:], offset=8, evidence={"zero_gaps": [[0, 8]]})
+
+    def test_sparse_capture_recovers_zero_gap_and_missing_profile(self):
+        original = page((4096, 1, row(struct.pack("<i", 42))))
+        self.recover(original, original[:16], "capture_zero_gaps_profile",
+                     donor=original[24:], offset=24,
+                     evidence={"zero_gaps": [[20, 24]], "profile_range": [16, 20]})
+
+    def test_reverse_bytes_in_each_four_byte_word(self):
+        original = page((4096, 1, row(struct.pack("<i", 42))))
+        swapped = b"".join(original[i:i+4][::-1] for i in range(0, len(original), 4))
+        self.recover_mirrors(original, [swapped], "capture_dword_swap")
+
+    def test_bit_majority_across_five_distinct_captures(self):
+        original = page((4096, 1, row(struct.pack("<i", 42))))
+        captures = []
+        for mask in (3, 6, 12, 24, 17):
+            damaged = bytearray(original)
+            damaged[4103] ^= mask
+            captures.append(damaged)
+        self.recover_mirrors(original, captures, "capture_bit_majority")
+
+    def test_torn_seam_with_third_capture_present(self):
+        original = page((4096, 1, row(struct.pack("<i", 42))))
+        first, second = bytearray(original), bytearray(original)
+        cut = 4173
+        first[cut:cut+32] = bytes(v ^ 0xff for v in first[cut:cut+32])
+        second[cut-32:cut] = bytes(v ^ 0xff for v in second[cut-32:cut])
+        third = bytes(v ^ 0xaa for v in original)
+        self.recover_mirrors(original, [third, first, second], "capture_torn_seam")
