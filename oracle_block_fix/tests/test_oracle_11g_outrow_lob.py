@@ -1652,6 +1652,23 @@ class SecureFileNativeCatalogDiscoveryTest(unittest.TestCase):
         self.assertTrue(all(b["tailchk_valid"] and b["checksum_valid"]
                             for b in candidate["hash_buckets"]))
 
+    def test_hash_bucket_without_optional_checksum_is_marked_not_present(self):
+        lob_id = bytes.fromhex("00010000000100000001")
+        bucket = bytearray(self._hash_bucket(4))
+        bucket[15] &= ~0x04
+        ob = OracleBlock(bytes(bucket), BS, "<", layout="oracle")
+        ob.fix_tailchk()
+        blocks = [bytes(BS)] * 15
+        blocks[2:13] = [self._extent(), self._block(3, 0x3F),
+                        ob.data] + [self._hash_bucket(i) for i in range(5, 13)]
+        blocks[13], blocks[14] = self._secure_data(13, lob_id), self._secure_data(14, lob_id)
+        candidate, = LobResolver(self._io(blocks), forensic=True).discover_securefile_catalog(lob_id.hex())["candidates"]
+        item = next(x for x in candidate["hash_buckets"] if x["block"] == 4)
+        self.assertFalse(item["checksum_checked"])
+        self.assertIsNone(item["checksum_valid"])
+        self.assertEqual(item["checksum_status"], "not_present")
+        self.assertTrue(item["tailchk_valid"])
+
     def test_bad_hash_bucket_tail_is_excluded_from_catalog(self):
         lob_id = bytes.fromhex("00010000000100000001")
         bad = bytearray(self._hash_bucket(4))

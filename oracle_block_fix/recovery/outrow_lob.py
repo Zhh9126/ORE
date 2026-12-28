@@ -295,7 +295,8 @@ class LobResolver:
                         block=bno, rdba=rdba, file_id=file_id,
                         tailchk_valid=True,
                         checksum_checked=bool(ob.flg & 0x04),
-                        checksum_valid=True,
+                        checksum_valid=(True if ob.flg & 0x04 else None),
+                        checksum_status=("valid" if ob.flg & 0x04 else "not_present"),
                         block_sha256=hashlib.sha256(d).hexdigest()))
                 else:
                     self._secure_hash_bucket_issues.append(dict(
