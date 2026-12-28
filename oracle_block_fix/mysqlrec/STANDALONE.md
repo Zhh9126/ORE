@@ -57,3 +57,21 @@ ore-mysql mysql-verify source.jsonl recovered.jsonl PK=id
 - 源数据文件保持只读；不要把候选修复或解析报告当作已经写回修复。
 - PyInstaller 构建、Linux 目标机运行、真实 MySQL 5.7/8.0 表空间和 Binlog
   端到端验收均需单独执行并记录结果。
+
+
+## Python API
+
+服务或自动化调用方可以直接导入 mysqlrec.api，复用同一套恢复引擎：
+
+\`\`\`python
+from mysqlrec.api import (
+    recover_pagezip_page,
+    recover_external_lob,
+    build_binlog_recovery,
+    verify_recovery_exports,
+)
+\`\`\`
+
+API_VERSION 当前为 1。该接口提供 Page-Zip 页恢复、外置 LOB 读取、
+事务门控 Binlog 反向 SQL 构建和 JSONL 恢复验收。它是 Python 集成 API，
+不是独立 HTTP 服务；REST 服务端点和数据库连接器自动导出仍属于后续工作。
