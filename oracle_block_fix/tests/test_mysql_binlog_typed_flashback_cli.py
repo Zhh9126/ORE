@@ -14,9 +14,9 @@ from mysqlrec import binlog as B
 
 class TypedFlashbackCliTests(unittest.TestCase):
     def flashback(self, *cases, mode=None, truncate=0, expected_rc=0):
-        def tx(kind, meta, value):
+        def tx(kind, meta, value, optional=b""):
             table_map = table + b"\x02db\0\x01t\0\x02" + bytes([kind, B.TYPE_LONG])
-            table_map += bytes([len(meta)]) + meta + b"\0"
+            table_map += bytes([len(meta)]) + meta + b"\0" + optional
             delete = table + b"\x02\0\x02\x03\0" + value + struct.pack("<i", 73)
             return [(B.QUERY_EVENT, bytes(8)+b"\x02"+bytes(4)+b"db\0BEGIN"),
                     (B.TABLE_MAP_EVENT, table_map), (B.DELETE_ROWS_EVENT, delete),
@@ -169,3 +169,42 @@ class TypedFlashbackCliTests(unittest.TestCase):
                 self.assertIn("invalid VARCHAR payload length", result)
                 self.assertIn("VALUES ('ok', 73);", result)
                 self.assertEqual(result.count("INSERT INTO"), 1)
+
+    def test_default_latin1(self):
+        result = self.flashback((B.TYPE_VARCHAR, b"\x08\0", b"\x02\xc3\xa9", bytes([2, 1, 8])))
+        self.assertIn("VALUES ('Ã©', 73);", result)
+
+    def test_charset_exception(self):
+        result = self.flashback((B.TYPE_STRING, b"\xfe\x08", b"\x02\xd6\xd0", bytes([2, 3, 45, 0, 28])))
+        self.assertIn("VALUES ('中', 73);", result)
+
+    def test_binary_collation(self):
+        result = self.flashback((B.TYPE_BLOB, b"\x01", b"\x02ok", bytes([3, 1, 63])))
+        self.assertIn("VALUES (x'6f6b', 73);", result)
+
+    def test_column_charset_utf16(self):
+        result = self.flashback((B.TYPE_VARCHAR, b"\x08\0", b"\x02\x4e\x2d", bytes([3, 1, 54])))
+        self.assertIn("VALUES ('中', 73);", result)
+
+    def test_member_domains(self):
+        for kind, tag, valid, invalid in [(B.TYPE_ENUM, 6, 2, 3), (B.TYPE_SET, 5, 3, 4)]:
+            meta = bytes([kind, 1])
+            domain = bytes([tag, 5, 2, 1, 65, 1, 66])
+            result = self.flashback((B.TYPE_STRING, meta, bytes([invalid]), domain),
+                                    (B.TYPE_STRING, meta, bytes([valid]), domain))
+            self.assertIn("outside table_map domain", result)
+            self.assertIn(f"VALUES ({valid}, 73);", result)
+            self.assertNotIn(f"VALUES ({invalid}, 73);", result)
+
+    def test_geometry_bytes(self):
+        point = bytes(4) + struct.pack("<BIdd", 1, 1, 0, 0)
+        result = self.flashback((B.TYPE_GEOMETRY, b"\x04", struct.pack("<I", len(point)) + point))
+        self.assertIn(f"VALUES (x'{point.hex()}', 73);", result)
+
+    def test_mixed_column_ordinals(self):
+        kinds = [B.TYPE_LONG, B.TYPE_STRING, B.TYPE_VARCHAR, B.TYPE_LONG, B.TYPE_BLOB]
+        codecs, domains = {}, {}
+        B._column_metadata(2, bytes([8, 1, 63]), kinds, codecs, domains)
+        self.assertEqual(codecs, {1: "latin1", 2: "binary", 4: "latin1"})
+        with self.assertRaises(B.BinlogError):
+            B._column_metadata(3, bytes([8, 63]), kinds, {}, {})
