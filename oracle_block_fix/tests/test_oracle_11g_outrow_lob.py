@@ -1655,8 +1655,9 @@ class SecureFileNativeCatalogDiscoveryTest(unittest.TestCase):
     def test_lob_filter_does_not_mix_locator_ids(self):
         wanted = bytes.fromhex("00010000000100000001")
         other = bytes.fromhex("00010000000100000002")
-        blocks = [bytes(BS)]*2 + [self._extent(), self._block(3, 0x3F),
-            self._block(4, 0x3D), self._secure_data(13, wanted), self._secure_data(14, other)]
+        blocks = [bytes(BS)]*15
+        blocks[2:5] = [self._extent(), self._block(3, 0x3F), self._block(4, 0x3D)]
+        blocks[13], blocks[14] = self._secure_data(13, wanted), self._secure_data(14, other)
         result = LobResolver(self._io(blocks), forensic=True).discover_securefile_catalog(wanted.hex())
         candidate, = result["candidates"]
         self.assertEqual([x["lob_id"] for x in candidate["matching_data_blocks"]], [wanted.hex()])
