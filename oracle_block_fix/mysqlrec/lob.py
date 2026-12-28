@@ -238,6 +238,37 @@ def read_lob(scanner, ref: bytes, page_size: int = 16384) -> Optional[bytes]:
 
 
 
+def _zlob_index_link_seam(raw, number):
+    """Join the surviving prefix and suffix of a reciprocal local index."""
+    end = len(raw) - _FIL_TRAILER_SIZE
+    count, = struct.unpack_from(">I", raw, 88)
+    if not 2 <= count <= (end-136)//66:
+        return
+
+    def walk(anchor, direction):
+        chain = []
+        seen = set()
+        link = struct.unpack_from(">IH", raw, anchor)
+        while len(chain) < count:
+            page, pos = link
+            if (page != number or pos < 136 or (pos-136) % 66
+                    or pos+66 > end or pos in seen):
+                break
+            seen.add(pos)
+            chain.append(pos)
+            link = struct.unpack_from(">IH", raw, pos+direction)
+        return chain
+
+    first, last = walk(92, 6), walk(98, 0)
+    ordered = first + last[::-1]
+    if not first or not last or len(ordered) != count or len(set(ordered)) != count:
+        return
+    fixed = bytearray(raw)
+    struct.pack_into(">IH", fixed, first[-1]+6, number, last[-1])
+    struct.pack_into(">IH", fixed, last[-1], number, first[-1])
+    yield "index_link_seam", fixed
+
+
 def _zlob_candidates(raw, number):
     """Page-local hypotheses only. Caller must verify a trusted page digest."""
     kind = _page_type(raw)
@@ -272,6 +303,7 @@ def _zlob_candidates(raw, number):
                 yield ("index_count_links" if links_changed else "index_count"), fixed
             elif links_changed:
                 yield "links", fixed
+        yield from _zlob_index_link_seam(raw, number)
     if kind != PT_ZLOB_FRAG:
         return
     end = len(raw)-10
@@ -404,6 +436,33 @@ def _local_zlob_offsets(root, number):
     return offsets
 
 
+def _zlob_fragment_count_extent(raw, fragment, remaining):
+    """Infer a directory prefix with the active fragment's trusted extent."""
+    end = len(raw)-10
+    stored, = struct.unpack_from(">H", raw, end)
+    highest = 64
+    for slot in range((end-64)//2):
+        loc = end-2*(slot+1)
+        pos, = struct.unpack_from(">H", raw, loc)
+        if not 64 <= pos <= loc-8:
+            break
+        extent, identity = struct.unpack_from(">HH", raw, pos+4)
+        if slot == fragment:
+            if extent == remaining+8:
+                # The page-local count repair handles an intact active extent.
+                return
+            active = pos
+            extent = remaining+8
+        if identity != slot or extent <= 8 or max(highest, pos+extent) > loc:
+            break
+        highest = max(highest, pos+extent)
+        if slot >= fragment and slot+1 != stored:
+            fixed = bytearray(raw)
+            struct.pack_into(">H", fixed, end, slot+1)
+            struct.pack_into(">H", fixed, active+4, remaining+8)
+            yield "fragment_count_extent", fixed
+
+
 def _zlob_link_candidates(raw, number, *, space, version=None,
                           remaining=None, fragment=None, logical_length=None,
                           next_pages=()):
@@ -443,12 +502,27 @@ def _zlob_link_candidates(raw, number, *, space, version=None,
                             method != "first_next_link" or candidate != number):
                         yield method, raw[:pos]+struct.pack(">I", candidate)+raw[pos+4:]
 
+            lengths = [struct.unpack_from(">I", raw, off+54)[0] for off in offsets]
+            delta = logical_length - sum(lengths)
+            invalid = [i for i, length in enumerate(lengths) if not 0 < length <= 131072]
+            if delta and len(invalid) <= 1:
+                for i in invalid or range(len(lengths)):
+                    length = lengths[i] + delta
+                    if 0 < length <= 131072:
+                        pos = offsets[i]+54
+                        yield "index_logical_length", raw[:pos]+struct.pack(">I", length)+raw[pos+4:]
             for off in offsets:
                 start, slot, plain, packed, revision = struct.unpack_from(">IHIII", raw, off+48)
                 if not 0 < plain <= 131072:
                     continue
                 if version and not 0 < revision <= version:
                     yield "index_chunk_revision", raw[:off+62]+struct.pack(">I", version)+raw[off+66:]
+                if (start == number and slot == 65535 and 0 < revision <= version
+                        and successor != UINT32_MAX and 0 < packed <= available):
+                    fixed = bytearray(raw)
+                    struct.pack_into(">I", fixed, 12, UINT32_MAX)
+                    struct.pack_into(">I", fixed, 54, packed)
+                    yield "first_terminal_length_link", fixed
                 if start == number and 0 < first_bytes <= available:
                     if slot == 65535 and successor == UINT32_MAX and packed != first_bytes:
                         yield ("index_packed_length",
@@ -466,14 +540,6 @@ def _zlob_link_candidates(raw, number, *, space, version=None,
                         collisions.append(link)
                     else:
                         yield from link_candidates(*link)
-            lengths = [struct.unpack_from(">I", raw, off+54)[0] for off in offsets]
-            invalid = [i for i, length in enumerate(lengths) if not 0 < length <= 131072]
-            if len(invalid) == 1:
-                i = invalid[0]
-                length = logical_length - (sum(lengths)-lengths[i])
-                if 0 < length <= 131072:
-                    pos = offsets[i]+54
-                    yield "index_logical_length", raw[:pos]+struct.pack(">I", length)+raw[pos+4:]
             # A listed page number can still be the wrong target. Search
             # those alternatives after the deterministic repairs above.
             for link in collisions:
@@ -523,8 +589,9 @@ def _zlob_link_candidates(raw, number, *, space, version=None,
         if fragment < count and boundary >= 64:
             location = end-2*(fragment+1)
             pos, = struct.unpack_from(">H", raw, location)
-            if 64 <= pos and 0 < remaining <= boundary-pos-8:
-                identity, = struct.unpack_from(">H", raw, pos+6)
+            plausible = 64 <= pos and 0 < remaining <= boundary-pos-8
+            if plausible:
+                extent, identity = struct.unpack_from(">HH", raw, pos+4)
                 if identity == fragment:
                     # The remaining bytes include only the suffix, so this
                     # also works when FRAG has no zlib header of its own.
@@ -533,16 +600,17 @@ def _zlob_link_candidates(raw, number, *, space, version=None,
                 else:
                     yield ("fragment_slot_header",
                            raw[:pos+4]+struct.pack(">HH", remaining+8, fragment)+raw[pos+8:])
-            elif 0 < remaining <= boundary-72:
-                # A missing directory entry can hide the suffix header.
-                # Rebind only this index-selected slot and use its known extent.
+            if (not plausible or identity != fragment or extent != remaining+8) and remaining > 0:
+                # Even an in-range directory pointer can point into a sibling.
                 for candidate in range(64, boundary-remaining-7):
-                    if struct.unpack_from(">H", raw, candidate+6)[0] != fragment:
+                    if candidate == pos or struct.unpack_from(">H", raw, candidate+6)[0] != fragment:
                         continue
                     fixed = bytearray(raw)
                     struct.pack_into(">H", fixed, location, candidate)
                     struct.pack_into(">H", fixed, candidate+4, remaining+8)
                     yield "fragment_directory_offset", fixed
+        if 0 < remaining <= end-72:
+            yield from _zlob_fragment_count_extent(raw, fragment, remaining)
 
 
 def _physical_candidates(images, number, kinds=(PT_ZLOB_FIRST, PT_ZLOB_DATA, PT_ZLOB_FRAG)):

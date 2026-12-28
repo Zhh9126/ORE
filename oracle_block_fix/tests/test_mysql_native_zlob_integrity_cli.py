@@ -252,3 +252,61 @@ class NativeZlobIntegrityCliTests(unittest.TestCase):
         self.assertTrue(any(p["page"] == 6 and p["verified"] is False for p in trace))
         self.assertEqual([p["page"] for p in trace].count(8), 1)
         self.assertEqual(summary["failed_lob_pages"], [])
+
+    def assert_reassembled(self, root, fragment, ref, page, damaged, method, value):
+        expected = {5: root}
+        if fragment is not None:
+            expected[6] = fragment
+        captured = {**expected, page: damaged}
+        result, row, summary = self.pagezip(expected, captured, ref)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(row["values"]["v"], value)
+        self.assertTrue(any(p.get("repair", {}).get("method") == method
+                            for p in row["lobs"][0]["pages"]))
+        self.assertEqual(summary["failed_lob_pages"], [])
+
+        wrong = bytearray(expected[page])
+        # The trusted copy deliberately differs outside all repaired fields.
+        wrong[28:32] = b"gone"
+        result, row, _ = self.pagezip({**expected, page: wrong}, captured, ref)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertNotIn("values", row)
+
+    def test_reconstructs_local_index_from_two_damaged_directions(self):
+        root, fragment, ref = lob_fixtures.CheckedLobReaderTests().shared()
+        damaged = bytearray(root)
+        struct.pack_into(">IH", damaged, 142, 31, 113)
+        struct.pack_into(">IH", damaged, 202, 32, 115)
+        self.assert_reassembled(root, fragment, ref, 5, damaged, "index_link_seam", "ABonemiddleend")
+
+    def test_reconstructs_plausible_but_wrong_index_logical_length(self):
+        root, fragment, ref = lob_fixtures.CheckedLobReaderTests().shared()
+        damaged = bytearray(root)
+        struct.pack_into(">I", damaged, 256, 63)
+        self.assert_reassembled(root, fragment, ref, 5, damaged, "index_logical_length", "ABonemiddleend")
+
+    def test_recovers_terminal_first_payload_with_torn_length_and_link(self):
+        original, _ = lob_fixtures.CheckedLobReaderTests().indexed()
+        root = original[:ZIP]
+        struct.pack_into(">I", root, 34, 0)
+        damaged = bytearray(root)
+        struct.pack_into(">I", damaged, 12, 11)
+        struct.pack_into(">I", damaged, 54, 0)
+        ref = struct.pack(">IIIQ", 0, 5, 1, 6)
+        self.assert_reassembled(root, None, ref, 5, damaged, "first_terminal_length_link", "ABsample")
+
+    def test_recovers_fragment_pointing_to_a_plausible_sibling_offset(self):
+        root, fragment, ref = lob_fixtures.CheckedLobReaderTests().shared()
+        damaged = bytearray(fragment)
+        struct.pack_into(">H", damaged, 1012, 280)
+        struct.pack_into(">H", damaged, 204, 65535)
+        self.assert_reassembled(root, fragment, ref, 6, damaged,
+                                "fragment_directory_offset", "ABonemiddleend")
+
+    def test_recovers_fragment_count_and_active_extent_together(self):
+        root, fragment, ref = lob_fixtures.CheckedLobReaderTests().shared()
+        damaged = bytearray(fragment)
+        struct.pack_into(">H", damaged, 1014, 0)
+        struct.pack_into(">H", damaged, 204, 65535)
+        self.assert_reassembled(root, fragment, ref, 6, damaged,
+                                "fragment_count_extent", "ABonemiddleend")
