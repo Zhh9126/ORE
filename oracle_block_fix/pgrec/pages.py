@@ -97,10 +97,11 @@ class Page:
     """One parsed 8 KB heap page."""
 
     __slots__ = ("data", "lower", "upper", "special", "flags", "version", "items",
-                 "shift")
+                 "shift", "slot_issues")
 
     def __init__(self, data: bytes):
         self.data = data
+        self.slot_issues = []
         self.items: List[Tuple[int, int, int]] = []   # (lp_off, lp_len, lp_flags)
         if len(data) < BLOCKSZ:
             raise PageError("page too small: %d" % len(data))
@@ -156,15 +157,21 @@ class Page:
                 cands[1].append((hi & 0x7FFF, lo, LP_NORMAL)
                                 if hi & 0x8000 else (0, 0, LP_UNUSED))
 
-            def _valid(items):
-                n = 0
-                for lp_off, lp_len, _ in items:
-                    if lp_off and lp_len and lp_off >= upper and \
-                            lp_off + lp_len <= BLOCKSZ:
-                        n += 1
-                return n
+            def valid(item):
+                offset, length, _ = item
+                return upper <= offset and 23 <= length <= special - offset
 
-            self.items = max(cands, key=_valid) if n_items else []
+            counts = [sum(valid(item) for item in items) for items in cands]
+            selected = int(counts[1] > counts[0])
+            tied = counts[0] == counts[1] and counts[0] > 0
+            self.items = cands[selected]
+            for i, (primary, other) in enumerate(zip(cands[selected], cands[1-selected])):
+                # The slot format is page-wide. Preserve the valid majority,
+                # and never relabel bytes from the incompatible layout as live.
+                suspect = other if valid(other) else primary if tied and valid(primary) else None
+                if suspect is not None:
+                    self.items[i] = (0, 0, LP_UNUSED)
+                    self.slot_issues.append((i+1, suspect[0], suspect[1]))
             # the single flag bit does not carry the PG LP_DEAD state
             # (deleted rows keep it 0 - deletion is read from t_xmax),
             # so every used slot is treated as LP_NORMAL
