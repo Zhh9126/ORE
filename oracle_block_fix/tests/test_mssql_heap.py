@@ -1216,3 +1216,105 @@ class HeapTest(unittest.TestCase):
                         self.assertEqual(list(dest.iterdir()), [])
                 for path, raw in inputs.items():
                     self.assertEqual(path.read_bytes(), raw)
+
+
+class RecoveryBoundaryCliTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.spec = "i32,nvarchar,var,raw:2,var"
+        self.source = self.root / "source.mdf"
+        self.manifest = self.root / "manifest.json"
+        self.good = bytes(fixture())
+
+    def cli(self, *args, pages=()):
+        return subprocess.run([sys.executable, "-m", "mssql_heap", str(self.source),
+                               *pages, "--file-id", "3", *args],
+                              cwd=Path(__file__).resolve().parents[1],
+                              capture_output=True, text=True, timeout=15)
+
+    def assert_repaired(self, inputs, options, method):
+        import hashlib
+
+        for path, data in inputs.items():
+            path.write_bytes(data)
+        for valid in (True, False):
+            digest = hashlib.sha256(self.good).hexdigest() if valid else "f" * 64
+            self.manifest.write_text(json.dumps(dict(file_id=3, pages={"1": digest})))
+            target = self.root / str(valid)
+            run = self.cli("--layout", self.spec, "--hashes", str(self.manifest),
+                           "--export-pages", str(target), *options, pages=("1",))
+            self.assertEqual(run.returncode, int(not valid), run.stdout + run.stderr)
+            report = json.loads(run.stdout)
+            if valid:
+                self.assertEqual(report["repair"]["method"], method)
+                self.assertEqual([row["values"][1] for row in report["rows"]], ["数据库"] * 2)
+                self.assertEqual((target / "3-1.page").read_bytes(), self.good)
+            else:
+                self.assertNotIn("rows", report)
+                self.assertEqual(list(target.iterdir()), [])
+            for path, data in inputs.items():
+                self.assertEqual(path.read_bytes(), data)
+
+    def test_swapped_sectors_can_be_recovered_with_nonmatching_mirror(self):
+        page = bytearray(self.good)
+        for index in range(1, 16):
+            page[index*512+64] = index
+        self.good = bytes(page)
+        a, b = 4*512, 11*512
+        page[a:a+512], page[b:b+512] = page[b:b+512], page[a:a+512]
+        mirror = self.root / "mirror.mdf"
+        self.assert_repaired({self.source: bytes(PAGE) + page, mirror: bytes(PAGE*2)},
+                             ["--mirror", str(mirror)], "swap")
+
+    def test_combines_disjoint_damage_inside_overlapping_fragments(self):
+        left = bytearray(self.good[:5200])
+        origin = 1800
+        right = bytearray(self.good[origin:])
+        for pos in (2201, 2261):
+            left[pos] ^= 0x18
+        right[2230-origin] ^= 0x19
+        fragment = self.root / "suffix.bin"
+        self.assert_repaired({self.source: bytes(PAGE) + left, fragment: right},
+                             ["--slice", str(PAGE+origin), str(fragment)], "slice_runs")
+
+    def test_repairs_row_status_and_fixed_header_together(self):
+        page = bytearray(self.good)
+        struct.pack_into("<BBH", page, 100, 0xff, 0x88, 0xffff)
+        self.assert_repaired({self.source: bytes(PAGE) + page}, [], "row_status_layout")
+
+    def test_page_targets_can_follow_named_options(self):
+        second = bytearray(self.good)
+        struct.pack_into("<I", second, 32, 2)
+        data = bytes(PAGE) + self.good + second
+        self.source.write_bytes(data)
+        run = self.cli("--layout", self.spec, "--slot", "0", "2", pages=("1",))
+        self.assertEqual(run.returncode, 0, run.stderr)
+        reports = [json.loads(line) for line in run.stdout.splitlines()]
+        self.assertEqual([(r["page"], [row["slot"] for row in r["rows"]]) for r in reports],
+                         [(1, [0]), (2, [0])])
+        self.assertEqual(self.source.read_bytes(), data)
+
+    def test_bad_retry_is_rejected_before_exporting_explicit_pages(self):
+        import hashlib
+
+        data = bytes(PAGE) + self.good
+        self.source.write_bytes(data)
+        self.manifest.write_text(json.dumps(dict(file_id=3, pages={
+            "1": hashlib.sha256(self.good).hexdigest()})))
+        prior, dest = self.root / "retry.jsonl", self.root / "export"
+        prior.write_text(json.dumps(dict(page=2, file_id=4, layout=self.spec, incomplete=True)))
+        # Put the positional page directly after the input to isolate preflight
+        # from the interspersed argument regression.
+        run = subprocess.run([sys.executable, "-m", "mssql_heap", str(self.source), "1",
+                              "--file-id", "3", "--layout", self.spec,
+                              "--hashes", str(self.manifest), "--export-pages", str(dest),
+                              "--retry", str(prior)],
+                             cwd=Path(__file__).resolve().parents[1],
+                             capture_output=True, text=True, timeout=15)
+        self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
+        self.assertIn("retry_identity_mismatch", run.stderr)
+        self.assertEqual(run.stdout, "")
+        self.assertFalse(dest.exists())
+        self.assertEqual(self.source.read_bytes(), data)
