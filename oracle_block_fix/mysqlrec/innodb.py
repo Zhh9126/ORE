@@ -1122,12 +1122,13 @@ yields parsed rows lazily so callers can write them out incrementally instead of
 
     # --------------------------------------------------------------- parse
     def parse_record(self, page_no: int, origin: int,
-                     cols: Sequence[Column], pk_count: int = 1
+                     cols: Sequence[Column], pk_count: int = 1, *,
+                     page_image=None, external_fields=None
                      ) -> Optional[Dict[str, Any]]:
         """Decode one record into {column: value} using the column spec.
 
         Dispatches on row format (COMPACT/DYNAMIC vs REDUNDANT)."""
-        pg = self.view_page(page_no)
+        pg = self.view_page(page_no) if page_image is None else page_image
         if origin <= 0 or origin >= self.page_size:
             return None
         try:
@@ -1137,11 +1138,13 @@ yields parsed rows lazily so callers can write them out incrementally instead of
             fmt = "compact"
         if fmt == "redundant":
             return self._parse_record_redundant(pg, origin, cols, pk_count)
-        return self._parse_record_compact(pg, origin, cols, pk_count)
+        return self._parse_record_compact(pg, origin, cols, pk_count,
+                                          external_fields=external_fields)
 
     def _parse_record_compact(self, pg: bytes, origin: int,
                               cols: Sequence[Column], pk_count: int = 1,
-                              *, end=None, lob_limits=None) -> Optional[Dict[str, Any]]:
+                              *, end=None, lob_limits=None,
+                              external_fields=None) -> Optional[Dict[str, Any]]:
         """Decode reversed lengths, consuming entries only for non-NULL fields."""
         end = len(pg) if end is None else end
         bitmap_bytes = (sum(c.nullable for c in cols) + 7) // 8
@@ -1183,6 +1186,8 @@ yields parsed rows lazily so callers can write them out incrementally instead of
             pos += length
             if external:
                 if lob_limits is None:
+                    if external_fields is not None:
+                        external_fields.add(col.name)
                     out[col.name] = raw
                     continue
                 raw = self._restore_compact_lob(raw, pg, *lob_limits)
