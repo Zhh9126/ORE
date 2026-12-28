@@ -83,7 +83,10 @@ def parse_lsn(s: str) -> Optional[int]:
     if "/" in s:
         hi, _, lo = s.partition("/")
         try:
-            return (int(hi, 16) << 32) | int(lo, 16)
+            high, low = int(hi, 16), int(lo, 16)
+            if 0 <= high < 2**32 and 0 <= low < 2**32:
+                return (high << 32) | low
+            return None
         except ValueError:
             return None
     try:
@@ -602,7 +605,7 @@ def dump_records_json(path: str, records: Iterable, *, exclusive=False) -> None:
     with open(path, "x" if exclusive else "w", encoding="utf-8") as fh:
         for rec in records:
             fh.write(json.dumps({
-                "lsn": "0/%x" % rec.lsn, "xid": rec.xid,
+                "lsn": "%X/%X" % (rec.lsn >> 32, rec.lsn & 0xffffffff), "xid": rec.xid,
                 "rmgr_id": rec.rmid, "info": "0x%02x" % rec.info,
                 "blocks": [{"id": b.get("id"),
                             "rnode": list(b["rnode"])

@@ -3882,9 +3882,10 @@ def cmd_pgwal(args) -> int:
     pgdata = getattr(args, "pgdata", "") or ""
     dbspec = getattr(args, "db", "") or ""
 
+    def scoped_tables(tables):
+        return {key: spec for key, spec in tables.items() if key in aliases} if aliases else tables
+
     def committed_redo(tables, *, manual_layout=False):
-        if aliases:
-            tables = {key: spec for key, spec in tables.items() if key in aliases}
         ops, report = collect_committed_ops(
             r.records, tables, kes=r.kes, start_lsn=start_lsn,
             end_lsn=end_lsn, xid=xid_f)
@@ -3896,14 +3897,15 @@ def cmd_pgwal(args) -> int:
         print("transaction outcomes: committed=%d aborted=%d prepared=%d excluded_records=%d"
               % (len(report["committed_xids"]), len(report["aborted_xids"]),
                  len(report["prepared_xids"]), report["excluded_record_count"]))
-        if report["conflicting_xids"] or report["malformed_xact_lsns"]:
+        suspect_outcomes = bool(report["conflicting_xids"] or report["malformed_xact_lsns"])
+        if suspect_outcomes:
             print("WARNING: excluded conflicting XIDs=%d; malformed XACT records=%d"
                   % (len(report["conflicting_xids"]), len(report["malformed_xact_lsns"])))
         incomplete = incomplete_redo_xids(ops)
         if incomplete:
             print("WARNING: quarantined %d transaction(s): incomplete row images or inconsistent WAL scope"
                   % len(incomplete))
-        return ops, bool(incomplete)
+        return ops, bool(incomplete) or suspect_outcomes
 
     # ---- catalog mode: resolve tables + columns from the data dictionary
     tables = {}
@@ -3925,6 +3927,10 @@ def cmd_pgwal(args) -> int:
         if not tables:
             print("Error: no user tables resolved%s"
                   % (" for %s" % table if table else ""))
+            return C.EXIT_ARG
+        tables = scoped_tables(tables)
+        if not tables:
+            print("Error: --rnode does not match any table in the selected catalog")
             return C.EXIT_ARG
         print("catalog mode : %d table(s)%s" % (
             len(tables), " (filtered: %s)" % table if table else ""))
@@ -3985,6 +3991,10 @@ def cmd_pgwal(args) -> int:
             print("auto-catalog : no user tables registered in this WAL "
                   "window (need the CREATE TABLE + DML in-window)")
             return C.EXIT_ARG
+        tables = scoped_tables(tables)
+        if not tables:
+            print("Error: --rnode does not match any table mined from WAL")
+            return C.EXIT_ARG
         summ = cat.summary()
         print("auto-catalog : %d table(s) mined from WAL "
               "(rels=%d attrs=%d types=%d)" % (
@@ -4016,10 +4026,8 @@ def cmd_pgwal(args) -> int:
         for rec in r.records:
             if (xid_f and rec.xid != xid_f) or rec.lsn < start_lsn or (end_lsn and rec.lsn > end_lsn):
                 continue
-            if want_rnode is not None:
-                rns = [b.get("rnode") for b in rec.blocks if b.get("rnode")]
-                if not rns or want_rnode not in rns:
-                    continue
+            if aliases and not any(b.get("rnode") in aliases for b in rec.blocks):
+                continue
             for wr in extract_rows(rec, columns, kes=kes):
                 # WAL rows carry op/xid/lsn, not page/state: adapt them to
                 # the write_csv shape (regression: this path crashed with

@@ -638,7 +638,8 @@ class CliRunner:
                         help="only this transaction")
         pw.add_argument("--start-lsn", default="",
                         help="LSN range start (0/28009BE8)")
-        pw.add_argument("--end-lsn", default="", help="LSN range end")
+        pw.add_argument("--end-lsn", default="",
+                        help="LSN range end (SQL/COPY require the complete commit record)")
         pw.add_argument("--format", default="csv",
                         help="csv (COLS mode) | sql | copy | json "
                              "(catalog mode)")
