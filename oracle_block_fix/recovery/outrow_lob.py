@@ -284,7 +284,6 @@ class LobResolver:
                         rdba=ob.check_rdba(file_id, bno),
                         tailchk=ob.check_tailchk(),
                         checksum=ob.check_checksum(),
-                        checksum_present=bool(ob.flg & 0x04),
                         sequence=ob.seq != 0xff,
                     )
                 except (ValueError, ObfIOError, struct.error) as exc:
