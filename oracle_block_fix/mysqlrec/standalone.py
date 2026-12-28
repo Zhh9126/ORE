@@ -10,7 +10,7 @@ from typing import Iterable, List, Optional
 
 MYSQL_COMMANDS = frozenset((
     "mybinlog", "myflash", "mypitr", "myscan", "mycheck", "mycarve",
-    "myfix", "mysql-recover",
+    "myfix", "mysql-recover", "mysql-verify",
 ))
 
 _USAGE = """ORE MySQL Recovery CLI
@@ -20,6 +20,7 @@ Usage:
 
 Commands:
   mysql-recover   Recover rows and external LOBs from InnoDB tablespaces
+  mysql-verify    Compare source and recovered JSONL row exports by primary key
   myscan          Scan InnoDB pages and extract recoverable rows
   mycheck         Check MySQL datafile structures
   mycarve         Carve MySQL records from damaged pages
