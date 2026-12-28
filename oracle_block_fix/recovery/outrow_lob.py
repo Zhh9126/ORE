@@ -57,7 +57,10 @@ BLOB_MARK = 0x01
 
 _BLOCK_LOB_DATA = 0x28          # kcbh.type of a BASICFILE LOB data block
 _BLOCK_INDEX = 0x06             # kcbh.type of a LOB index block
-_KTBBH_INDEX = 0x02             # ktbbh.typ == 2 (index, not table)
+_KTBBH_INDEX = 0x02             # ktbbh.typ == 2 (BASICFILE index, not table)
+_BLOCK_NGLOB_HASH = 0x3D
+_BLOCK_NGLOB_SEGMENT = 0x3F
+_BLOCK_NGLOB_EXTENT = 0x45
 _LOCATOR_ID_OFF = 16
 _CHUNK_ID_OFF = 30
 _CHUNK_SEQ_OFF = 44
@@ -135,6 +138,9 @@ class LobResolver:
         self.io = io
         self._scanned = False
         self._secure_blocks = {}
+        self._secure_extent_headers = []
+        self._secure_segment_headers = []
+        self._secure_hash_buckets = []
         self._chunks: Dict[int, List[Tuple[int, int, bytes, int]]] = {}
         self._index_blocks: List[bytes] = []
         self.last_error = ""
@@ -154,6 +160,9 @@ class LobResolver:
         self._fingerprints = {}
         self._chunks.clear()
         self._secure_blocks.clear()
+        self._secure_extent_headers.clear()
+        self._secure_segment_headers.clear()
+        self._secure_hash_buckets.clear()
         self._index_blocks.clear()
         self.unreadable.clear()
         if self.chunk_bytes <= 0:
@@ -174,6 +183,35 @@ class LobResolver:
                     raise
                 self.unreadable.append(bno)
                 continue
+            # SecureFile NGLOB metadata is distinct from BASICFILE LOBINDEX
+            # blocks. The 0x45 extent-header layout is corroborated by public
+            # Oracle block dumps: first data DBA/count at 20/24, object id at
+            # 52, and a duplicate DBA/count pair at 64/68. Require both copies
+            # and the physical block address to agree.
+            if d[0] == _BLOCK_NGLOB_EXTENT and len(d) >= 72:
+                rdba = struct.unpack_from(endian + "I", d, 4)[0]
+                first = struct.unpack_from(endian + "I", d, 20)[0]
+                count = struct.unpack_from(endian + "I", d, 24)[0]
+                objid = struct.unpack_from(endian + "I", d, 52)[0]
+                first_copy = struct.unpack_from(endian + "I", d, 64)[0]
+                count_copy = struct.unpack_from(endian + "I", d, 68)[0]
+                if (rdba and (rdba & 0x3fffff) == bno and first == first_copy
+                        and count == count_copy and 0 < count <= 1_000_000
+                        and objid and first >> 22 == rdba >> 22
+                        and (first & 0x3fffff) > bno):
+                    self._secure_extent_headers.append(dict(
+                        block=bno, rdba=rdba, first_rdba=first, block_count=count,
+                        object_id=objid, file_id=rdba >> 22))
+            elif d[0] == _BLOCK_NGLOB_SEGMENT:
+                rdba = struct.unpack_from(endian + "I", d, 4)[0]
+                if rdba and (rdba & 0x3fffff) == bno:
+                    self._secure_segment_headers.append(dict(
+                        block=bno, rdba=rdba, file_id=rdba >> 22))
+            elif d[0] == _BLOCK_NGLOB_HASH:
+                rdba = struct.unpack_from(endian + "I", d, 4)[0]
+                if rdba and (rdba & 0x3fffff) == bno:
+                    self._secure_hash_buckets.append(dict(
+                        block=bno, rdba=rdba, file_id=rdba >> 22))
             if self.expected_rfile is not None and d[0] in (_BLOCK_LOB_DATA, _BLOCK_INDEX):
                 if struct.unpack_from(endian+"I", d, 4)[0] != (self.expected_rfile << 22) + bno:
                     if d[0] == _BLOCK_LOB_DATA or d[20] in (_KTBBH_INDEX, 5):
@@ -202,6 +240,76 @@ class LobResolver:
                     continue
                 self._index_blocks.append(d)
         self._scanned = True
+
+    def discover_securefile_catalog(self, lob_id=None):
+        """Discover native SecureFile segment/extent/hash-bucket metadata.
+
+        SecureFiles do not use the BASICFILE per-LOB RDBA index format. This
+        inventory starts at validated NGLOB 0x45 extent headers, checks the
+        adjacent 0x3f segment-header candidate, enumerates 0x3d hash buckets
+        in the metadata prefix, and correlates data ranges with 0x06 KDLICH
+        pages. It reports physical evidence only; it never infers chunk order.
+        """
+        self._scan()
+        wanted = bytes.fromhex(lob_id) if isinstance(lob_id, str) else lob_id
+        if wanted is not None and (not isinstance(wanted, bytes) or len(wanted) != 10):
+            raise ValueError("lob_id must be a 10-byte value or 20 hex characters")
+        output = []
+        for reader in [self, *self.peers.values()]:
+            reader._scan()
+            endian = getattr(reader.io, "endian", ">")
+            if endian not in ("<", ">"):
+                endian = ">"
+            segments = {item["block"]: item for item in reader._secure_segment_headers}
+            buckets = {item["block"]: item for item in reader._secure_hash_buckets}
+            for extent in reader._secure_extent_headers:
+                file_id = extent["file_id"]
+                if reader.expected_rfile is not None and file_id != reader.expected_rfile:
+                    continue
+                start = extent["first_rdba"] & 0x3fffff
+                end = start + extent["block_count"]
+                segment = segments.get(extent["block"] + 1)
+                if segment is not None and segment["file_id"] != file_id:
+                    segment = None
+                bucket_blocks = []
+                if segment is not None:
+                    for number in range(extent["block"] + 2, start):
+                        bucket = buckets.get(number)
+                        if bucket is not None and bucket["file_id"] == file_id:
+                            bucket_blocks.append(bucket)
+                data_blocks, lob_ids = [], set()
+                for number in range(start, end):
+                    try:
+                        page = reader.io.read_raw(number)
+                    except (OSError, ObfIOError, IndexError):
+                        continue
+                    if len(page) != reader.block_size or page[0] != 0x06:
+                        continue
+                    rdba = struct.unpack_from(endian + "I", page, 4)[0]
+                    if rdba and (rdba >> 22 != file_id or (rdba & 0x3fffff) != number):
+                        continue
+                    if len(page) >= 94 and page[20] == 5:
+                        key = bytes(page[84:94])
+                        if any(key):
+                            lob_ids.add(key)
+                            if wanted is None or key == wanted:
+                                data_blocks.append(dict(block=number, rdba=rdba,
+                                    lob_id=key.hex(), block_sha256=hashlib.sha256(page).hexdigest()))
+                if wanted is not None and not data_blocks:
+                    continue
+                output.append(dict(object_id=extent["object_id"], file_id=file_id,
+                    mapped_file=reader.expected_rfile,
+                    extent_header_block=extent["block"], extent_header_rdba=extent["rdba"],
+                    segment_header=segment, hash_buckets=bucket_blocks,
+                    data_range=dict(first_block=start, block_count=extent["block_count"]),
+                    lob_ids=sorted(value.hex() for value in lob_ids),
+                    matching_data_blocks=data_blocks,
+                    status=("candidate" if segment is not None and bucket_blocks
+                            else "incomplete_metadata_chain")))
+        return dict(storage="SecureFile", discovery="native_nglob_catalog",
+            logical_order_established=False, candidates=output,
+            status=("discovered" if any(x["status"] == "candidate" for x in output)
+                    else "unresolved"))
 
     # --------------------------------------------------------------- index
     def _index_entry(self, lob_id: int, blocks=None) -> Optional[Tuple[int, List[int]]]:
@@ -327,6 +435,16 @@ class LobResolver:
         if not info.get("scan_limited"):
             self._pair_streams(info, pieces, remaining)
         info.update(pieces=pieces, ordered=False)
+        # Attach automatically discovered NGLOB metadata to the locator
+        # report. This is a physical catalog only; no hash-bucket traversal
+        # or logical chunk ordering is inferred here.
+        try:
+            info["native_catalog"] = self.discover_securefile_catalog(info.get("lob_id"))
+        except (ValueError, OSError, ObfIOError):
+            info["native_catalog"] = dict(status="unresolved",
+                                          discovery="native_nglob_catalog",
+                                          logical_order_established=False,
+                                          candidates=[])
         if any("stored_hex" in p for p in pieces):
             info.pop("error", None)
             info["status"] = "physical_candidates"
