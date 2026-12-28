@@ -40,14 +40,17 @@ def _valid_name(raw: bytes) -> bool:
     z = raw.find(b"\x00")
     if z <= 0 or z >= _NAME_LEN:
         return False
-    return all(0x20 <= c < 0x7F for c in raw[:z])
+    try:
+        return raw[:z].decode("utf-8").isprintable()
+    except UnicodeDecodeError:
+        return False
 
 
 def read_filenode_map(path: str) -> Dict[int, int]:
     out: Dict[int, int] = {}
     try:
         with open(path, "rb") as fh:
-            data = fh.read()
+            data = fh.read(8 + 8 * 10000)
     except OSError:
         return out
     if len(data) < 8:
@@ -57,8 +60,12 @@ def read_filenode_map(path: str) -> Dict[int, int]:
     # identical (oid, filenode) pair layout - accept both.
     if magic != RELMAP_MAGIC and magic != 0x00592717:
         return out
-    for i in range(min(cnt, 10000)):
+    if cnt > 10000 or 8 + cnt * 8 > len(data):
+        return out
+    for i in range(cnt):
         oid, fn = struct.unpack_from("<I I", data, 8 + i * 8)
+        if not oid or not fn or (oid in out and out[oid] != fn):
+            return {}
         out[oid] = fn
     return out
 
@@ -67,21 +74,17 @@ def catalog_file(pgdata: str, dboid: int, cat_oid: int) -> Optional[str]:
     """Locate a catalog heap file: relfilenode map first, then heuristics."""
     d = os.path.join(pgdata, "global") if dboid == 0 else \
         os.path.join(pgdata, "base", str(dboid))
-    # KingBase V9 renames pg_filenode.map -> sys_filenode.map
-    mapf = os.path.join(d, "pg_filenode.map")
-    if not os.path.exists(mapf):
-        alt = os.path.join(d, "sys_filenode.map")
-        if os.path.exists(alt):
-            mapf = alt
-    mp = read_filenode_map(mapf)
-    if cat_oid in mp:
-        p = os.path.join(d, str(mp[cat_oid]))
-        if os.path.exists(p):
-            return p
-    for cand in (str(cat_oid),):
-        p = os.path.join(d, cand)
-        if os.path.exists(p):
-            return p
+    # Both filenames can be present in an offline copy. Try each map
+    # for this catalog OID before falling back to the numeric filename.
+    for name in ("pg_filenode.map", "sys_filenode.map"):
+        node = read_filenode_map(os.path.join(d, name)).get(cat_oid)
+        if node is not None:
+            p = os.path.join(d, str(node))
+            if os.path.isfile(p):
+                return p
+    p = os.path.join(d, str(cat_oid))
+    if os.path.isfile(p):
+        return p
     return None
 
 
@@ -107,7 +110,10 @@ def load_tuples(path: str, include_deleted: bool = False) -> List:
             continue
         for _pn, pg in iter_pages(data):
             for item in pg.tuples(include_deleted=include_deleted):
-                out.append(item["tuple"])
+                tup = item["tuple"]
+                # Every catalog parser needs at least the leading oid.
+                if 23 <= tup.hoff <= len(tup.raw) - 4:
+                    out.append(tup)
     return out
 
 
