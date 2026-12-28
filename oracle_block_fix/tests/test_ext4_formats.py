@@ -168,3 +168,20 @@ class Ext4FormatTests(unittest.TestCase):
         inode.i_block = bytes(48) + struct.pack("<I", 20) + bytes(8)
         with self.assertRaisesRegex(ValueError, "outside filesystem"):
             reader._indirect_blocks(inode)
+
+    def test_metadata_as_data_rejected(self):
+        reader, inode = self._indirect_reader(13 * 1024, {20: self._pointer_block(20)})
+        inode.i_block = bytes(48) + struct.pack("<I", 20) + bytes(8)
+        with self.assertRaisesRegex(ValueError, "aliases indirect metadata"):
+            reader._indirect_blocks(inode)
+
+    def test_data_as_metadata_rejected(self):
+        reader, inode = self._indirect_reader(13 * 1024, {})
+        inode.i_block = struct.pack("<15I", 20, *([0] * 11), 20, 0, 0)
+        with self.assertRaisesRegex(ValueError, "aliases data pointer"):
+            reader._indirect_blocks(inode)
+
+    def test_impossible_inode_size_rejected(self):
+        reader, inode = self._indirect_reader((13 + 256 + 256**2 + 256**3) * 1024, {})
+        with self.assertRaisesRegex(ValueError, "addressing capacity"):
+            reader._indirect_blocks(inode)
