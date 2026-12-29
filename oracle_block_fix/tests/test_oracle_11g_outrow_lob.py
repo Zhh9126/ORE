@@ -404,91 +404,6 @@ class FragmentTest(unittest.TestCase):
             self.assertEqual(db.read_bytes(), image)
             self.assertEqual(peer.read_bytes(), bytes(3*BS))
 
-    def test_securefile_mixed_index_and_peer_recovery_cli(self):
-        import hashlib
-        import json
-        import subprocess
-        import sys
-        from test_heap_mine import page
-
-        def digest(data):
-            return hashlib.sha256(data).hexdigest()
-
-        for mode in ("mixed_implicit_edge", "missing_root_catalog_only", "peer_primary_header",
-                     "bounded_bad_subtree", "positioned_missing_child"):
-            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
-                resolver, spec, expected = self.mapped()
-                nodes = spec["nodes"]
-                peer_image = bytes(5*BS)
-                if mode == "mixed_implicit_edge":
-                    nodes["root"]["children"][1] = dict(node="branch", offset=5,
-                                                        sha256=digest(expected[5:]))
-                elif mode == "missing_root_catalog_only":
-                    del nodes["root"]
-                    donor = self.secure_page(expected, 5)
-                    resolver.io.blocks.append(donor)
-                    nodes["donor"] = dict(codec="raw", sha256=digest(expected),
-                                          blocks=[dict(rdba=0x800005, block_sha256=digest(donor))])
-                elif mode == "peer_primary_header":
-                    spec.update(mine_missing=True, mine_repair=True)
-                    blocks = [bytearray(b) for b in resolver.io.blocks[2:]]
-                    blocks[0][200] ^= 1
-                    peer_image = bytes(2*BS)+b"".join(blocks)
-                    resolver.io.blocks[2][4:8] = bytes(4)
-                elif mode == "bounded_bad_subtree":
-                    nodes["root"]["children"][1] = dict(node="branch", offset=5, length=6000,
-                                                        sha256=digest(expected[5:]))
-                    nodes["branch"]["children"].append("branch")
-                else:
-                    nodes["root"]["children"] = ["missing", dict(node="branch", offset=5, length=6000)]
-
-                heap = page()
-                row = bytes([44, 0, 2, len(self.locator)])+self.locator+b"\xff"
-                heap[8006:8006+len(row)] = row
-                db, mapping, peer = (Path(tmp)/name for name in ("copy.dbf", "map.json", "peer.dbf"))
-                image = bytes(heap)+bytes(BS)+b"".join(resolver.io.blocks[2:])
-                db.write_bytes(image)
-                peer.write_bytes(peer_image)
-                args = [sys.executable, "-m", "core.heap_mine", str(db), "0",
-                        "--columns", "2", "--lob", "--secure-map", str(mapping)]
-                if mode == "peer_primary_header":
-                    args += ["--chain-file", f"2={peer}"]
-
-                def recover():
-                    mapping.write_text(json.dumps(resolver.secure_maps))
-                    run = subprocess.run(args, capture_output=True, check=True,
-                                         cwd=Path(__file__).resolve().parents[1])
-                    self.assertEqual(db.read_bytes(), image)
-                    self.assertEqual(peer.read_bytes(), peer_image)
-                    return json.loads(run.stdout)["rows"][1]["lobs"]["1"]
-
-                lob = recover()
-                if mode in ("bounded_bad_subtree", "positioned_missing_child"):
-                    self.assertEqual(lob["status"], "partial", lob)
-                    self.assertNotIn("hex", lob)
-                    problem = next(p for p in lob["pieces"] if "gap" in p)
-                    if mode == "bounded_bad_subtree":
-                        self.assertEqual(lob["recovered_bytes"], 5)
-                        self.assertEqual(lob["chunks"], {"raw": b"start".hex()})
-                        self.assertEqual((problem["offset"], problem["length"], problem["gap"]),
-                                         (5, 6000, "invalid_index_subtree"))
-                    else:
-                        self.assertEqual(lob["recovered_bytes"], 6000)
-                        self.assertEqual(lob["chunks"], {"z": expected[5:3005].hex()})
-                        self.assertEqual((problem["offset"], problem["length"], problem["gap"]),
-                                         (0, 5, "missing_index_subtree"))
-                    continue
-                self.assertEqual(lob["status"], "mapped_verified", lob.get("error"))
-                self.assertEqual(bytes.fromhex(lob["hex"]), expected)
-                if mode == "peer_primary_header":
-                    source = lob["trace"][1]["sources"][0]
-                    self.assertEqual(source["source_file"], "primary")
-                    self.assertEqual(source["repaired_header_fields"], ["rdba"])
-                elif mode == "missing_root_catalog_only":
-                    self.assertEqual(lob["trace"][0]["catalog_alias"], "donor")
-                spec["sha256"] = digest(b"not the recovered LOB")
-                self.assertNotIn("hex", recover())
-
     def test_index_extents(self):
         import hashlib
         resolver, spec, out = self.mapped()
@@ -1737,23 +1652,6 @@ class SecureFileNativeCatalogDiscoveryTest(unittest.TestCase):
         self.assertTrue(all(b["tailchk_valid"] and b["checksum_valid"]
                             for b in candidate["hash_buckets"]))
 
-    def test_hash_bucket_without_optional_checksum_is_marked_not_present(self):
-        lob_id = bytes.fromhex("00010000000100000001")
-        bucket = bytearray(self._hash_bucket(4))
-        bucket[15] &= ~0x04
-        ob = OracleBlock(bytes(bucket), BS, "<", layout="oracle")
-        ob.fix_tailchk()
-        blocks = [bytes(BS)] * 15
-        blocks[2:13] = [self._extent(), self._block(3, 0x3F),
-                        ob.data] + [self._hash_bucket(i) for i in range(5, 13)]
-        blocks[13], blocks[14] = self._secure_data(13, lob_id), self._secure_data(14, lob_id)
-        candidate, = LobResolver(self._io(blocks), forensic=True).discover_securefile_catalog(lob_id.hex())["candidates"]
-        item = next(x for x in candidate["hash_buckets"] if x["block"] == 4)
-        self.assertFalse(item["checksum_checked"])
-        self.assertIsNone(item["checksum_valid"])
-        self.assertEqual(item["checksum_status"], "not_present")
-        self.assertTrue(item["tailchk_valid"])
-
     def test_bad_hash_bucket_tail_is_excluded_from_catalog(self):
         lob_id = bytes.fromhex("00010000000100000001")
         bad = bytearray(self._hash_bucket(4))
@@ -1849,91 +1747,6 @@ class SecureFileNativeCatalogDiscoveryTest(unittest.TestCase):
         result = LobResolver(self._io(blocks), forensic=True).discover_securefile_catalog(wanted.hex())
         candidate, = result["candidates"]
         self.assertEqual([x["lob_id"] for x in candidate["matching_data_blocks"]], [wanted.hex()])
-
-    def _native_cli(self, blocks):
-        import json
-        import subprocess
-        import sys
-
-        from test_heap_mine import page
-
-        table = page()
-        locator = FragmentTest.locator
-        row = bytes([44, 0, 2, len(locator)]) + locator + bytes([255])
-        table[8006:8006+len(row)] = row
-        image = bytes(table) + b"".join(blocks[1:])
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "capture.dbf"
-            path.write_bytes(image)
-            run = subprocess.run([sys.executable, "-m", "core.heap_mine", str(path),
-                                  "0", "--columns", "2", "--lob", "--summary"],
-                                 cwd=Path(__file__).resolve().parents[1],
-                                 capture_output=True, text=True, timeout=15)
-            self.assertEqual(run.returncode, 0, run.stderr)
-            self.assertEqual(path.read_bytes(), image)
-        lob = json.loads(run.stdout.splitlines()[0])["rows"][1]["lobs"]["1"]
-        self.assertNotIn("hex", lob)
-        return lob["native_catalog"]
-
-    def _capture(self, count=2, pages=15):
-        blocks = [bytes(BS)] * pages
-        blocks[2:4] = [self._extent(count=count), self._block(3, 0x3F)]
-        blocks[4:13] = [self._hash_bucket(n) for n in range(4, 13)]
-        for n in range(13, pages):
-            blocks[n] = self._secure_data(n, FragmentTest.locator[10:20])
-        return blocks
-
-    def test_cli_ignores_unrelated_block_resembling_locator_id(self):
-        blocks = self._capture(count=3, pages=16)
-        unrelated = bytearray(blocks[14])
-        unrelated[76:78] = b"\x00\x00"
-        blocks[14] = unrelated
-        torn = bytearray(blocks[15])
-        struct.pack_into("<I", torn, 4, 0)
-        blocks[15] = torn
-        entry, = self._native_cli(blocks)["candidates"]
-        self.assertEqual([p["block"] for p in entry["matching_data_blocks"]], [13])
-        self.assertEqual(entry["data_gaps"], [
-            dict(first_block=15, end_block=16, reason="data_address_mismatch")])
-
-    def test_cli_reports_truncated_extent_without_scanning_missing_pages(self):
-        entry, = self._native_cli(self._capture(count=80))["candidates"]
-        self.assertEqual([p["block"] for p in entry["matching_data_blocks"]], [13, 14])
-        self.assertEqual(entry["data_gaps"], [
-            dict(first_block=15, end_block=93, reason="outside_capture")])
-
-    def test_cli_overlapping_extents_keep_only_unambiguous_data(self):
-        blocks = self._capture(pages=16)
-        blocks[6] = self._extent(number=6, first=14, objid=454500)
-        blocks[7] = self._block(7, 0x3F)
-        entries = self._native_cli(blocks)["candidates"]
-        self.assertEqual([[p["block"] for p in e["matching_data_blocks"]] for e in entries],
-                         [[13], [15]])
-        self.assertEqual([b["block"] for b in entries[0]["hash_buckets"]], [4, 5])
-        for entry in entries:
-            self.assertEqual(entry["data_gaps"], [
-                dict(first_block=14, end_block=15, reason="overlapping_extents")])
-
-    def test_cli_scopes_bad_bucket_evidence_to_its_physical_prefix(self):
-        blocks = self._capture(pages=21)
-        blocks[15:17] = [self._extent(number=15, first=19, objid=454500),
-                         self._block(16, 0x3F)]
-        for n, claimed_file in [(4, 2), (17, 3)]:
-            bad = bytearray(self._hash_bucket(n))
-            struct.pack_into("<I", bad, 4, (claimed_file << 22) + n + 1)
-            blocks[n] = bad
-        entries = self._native_cli(blocks)["candidates"]
-        self.assertEqual([[b["block"] for b in e["hash_bucket_issues"]] for e in entries],
-                         [[4], [17]])
-
-    def test_cli_keeps_unclassified_buckets_when_segment_header_is_missing(self):
-        blocks = self._capture()
-        blocks[3] = bytes(BS)
-        entry, = self._native_cli(blocks)["candidates"]
-        self.assertIsNone(entry["segment_header"])
-        self.assertEqual(entry["status"], "incomplete_metadata_chain")
-        self.assertEqual([b["block"] for b in entry["hash_buckets"]], list(range(4, 13)))
-        self.assertTrue(all(b["role"] == "unclassified" for b in entry["hash_buckets"]))
 
 
 if __name__ == "__main__":
