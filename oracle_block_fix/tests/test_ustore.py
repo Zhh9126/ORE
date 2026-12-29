@@ -73,3 +73,45 @@ class UHeapTests(unittest.TestCase):
             row, = json.loads(out.getvalue())["rows"]
             self.assertEqual(row["file_offset"], 8192 + 8152)
             self.assertEqual(bytes.fromhex(row["tuple_hex"]), self.page[8152:8168])
+
+    def test_signed_and_oid(self):
+        self.page[8188:] = b'\xff'*4
+        for layout, expected in (("x:int4:0", -1), ("x:oid:0", 4294967295)):
+            row, = extract(self.page, 160, slot=1, layout=layout)["rows"]
+            self.assertEqual(row["physical_values"]["x"], expected)
+
+    def test_padding_and_bool(self):
+        self.page[8188:] = b'\xfe\xffX\x01'
+        row, = extract(self.page, 160, slot=1, layout="i:int2:0,b:bool:3")["rows"]
+        self.assertEqual(row["physical_values"]["i"], -2)
+        self.assertIs(row["physical_values"]["b"], True)
+
+    def test_int8(self):
+        struct.pack_into("<I", self.page, 164, 8152 | 32768 | (20 << 17))
+        struct.pack_into("<q", self.page, 8164, -(2**60))
+        row, = extract(self.page, 160, slot=2, layout="v:int8:0")["rows"]
+        self.assertEqual(row["physical_values"]["v"], -(2**60))
+
+    def test_layout_errors(self):
+        for spec in ("x:int2:0,x:int2:2", "a:int4:0,b:bool:3", "x:text:0",
+                     "x:int2:-1", "x:int8:8190", "bad"):
+            with self.assertRaises(ValueError):
+                extract(self.page, 160, layout=spec)
+
+    def test_keep_raw_on_decode_failure(self):
+        for spec in ("x:int2:0", "x:int8:0", "x:int2:0,b:bool:3"):
+            row, = extract(self.page, 160, slot=1, layout=spec)["rows"]
+            self.assertIn("decode_error", row)
+            self.assertNotIn("physical_values", row)
+            self.assertEqual(bytes.fromhex(row["payload_hex"]), b"DATA")
+
+    def test_partial_decode_cli(self):
+        self.page[-1] = 0
+        with tempfile.NamedTemporaryFile() as source, redirect_stdout(io.StringIO()) as out:
+            source.write(self.page)
+            source.flush()
+            self.assertEqual(main([source.name, "--directory-offset", "160",
+                                   "--layout", "b:bool:3"]), 1)
+            first, second = json.loads(out.getvalue())["rows"]
+            self.assertIs(first["physical_values"]["b"], False)
+            self.assertIn("decode_error", second)

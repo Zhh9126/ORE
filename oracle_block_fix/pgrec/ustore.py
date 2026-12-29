@@ -13,10 +13,48 @@ BLOCK = 8192
 HEADER = struct.Struct("<IBBHHB")
 
 
-def extract(page, directory_offset, block=0, slot=None, sha256=None):
+_FORMATS = {"int2": "h", "int4": "i", "int8": "q", "oid": "I", "bool": "B"}
+
+
+def _layout(spec):
+    """Parse an explicit non-null physical layout relative to hoff."""
+    fields = []
+    end = 0
+    names = set()
+    for item in spec.split(","):
+        name, kind, position = item.split(":")
+        if not name.isidentifier() or name in names or kind not in _FORMATS:
+            raise ValueError("invalid field name, duplicate name or unsupported type")
+        offset = int(position)
+        codec = struct.Struct("<" + _FORMATS[kind])
+        if offset < end or offset + codec.size > BLOCK:
+            raise ValueError("fields must be ordered, disjoint and within a block")
+        fields.append((name, kind, offset, codec))
+        names.add(name)
+        end = offset + codec.size
+    return fields
+
+
+def _decode(raw, hoff, fields):
+    name, kind, offset, codec = fields[-1]
+    if len(raw) != hoff + offset + codec.size:
+        raise ValueError("payload length differs from supplied layout")
+    values = {}
+    for name, kind, offset, codec in fields:
+        value, = codec.unpack_from(raw, hoff + offset)
+        if kind == "bool":
+            if value > 1:
+                raise ValueError("invalid boolean in " + name)
+            value = bool(value)
+        values[name] = value
+    return values
+
+
+def extract(page, directory_offset, block=0, slot=None, sha256=None, layout=None):
     """Return normal physical tuples and rejected slots for one relation block."""
     if len(page) != BLOCK or block < 0:
         raise ValueError("expected a complete 8 KiB block and nonnegative block number")
+    fields = _layout(layout) if layout is not None else None
     digest = hashlib.sha256(page).hexdigest()
     if sha256 is not None and digest != sha256.lower():
         raise ValueError("page digest mismatch")
@@ -65,7 +103,12 @@ def extract(page, directory_offset, block=0, slot=None, sha256=None):
                          locker_byte=locker, flags=flags, flags2=flags2,
                          hoff=hoff, payload_hex=raw[hoff:].hex(), tuple_hex=raw.hex(),
                          tuple_sha256=hashlib.sha256(raw).hexdigest()))
-    return dict(block=block, page_sha256=digest, page_version=version,
+        if fields:
+            try:
+                rows[-1]["physical_values"] = _decode(raw, hoff, fields)
+            except ValueError as exc:
+                rows[-1]["decode_error"] = str(exc)
+    return dict(layout=layout, block=block, page_sha256=digest, page_version=version,
                 td_count=count, xid_base=base, multi_base=multi,
                 directory_offset=directory_offset, slot_count=size,
                 visibility="unknown", rows=rows,
@@ -80,16 +123,19 @@ def main(argv=None):
     parser.add_argument("--page", type=int, default=0)
     parser.add_argument("--slot", type=int)
     parser.add_argument("--sha256", help="expected digest of this block")
+    parser.add_argument("--layout", help="Known fixed non-null fields only, e.g. "
+                        "id:int4:0,active:bool:4. Byte offsets from payload start. "
+                        "Types: int2,int4,int8,oid,bool. No null bitmap interpretation.")
     args = parser.parse_args(argv)
     try:
         with open(args.relation, "rb") as source:
             source.seek(args.page * BLOCK)
             page = source.read(BLOCK)
-        report = extract(page, args.directory_offset, args.page, args.slot, args.sha256)
+        report = extract(page, args.directory_offset, args.page, args.slot, args.sha256, args.layout)
     except (ValueError, OSError, OverflowError) as exc:
         parser.error(str(exc))
     print(json.dumps(report))
-    return int(bool(report["rejected"]))
+    return int(bool(report["rejected"]) or any("decode_error" in r for r in report["rows"]))
 
 
 if __name__ == "__main__":
