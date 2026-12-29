@@ -40,6 +40,7 @@ free_end)`` and the rows tile it exactly - which is what
 """
 from __future__ import annotations
 
+import mmap
 import struct
 from dataclasses import dataclass, field
 from typing import List, Optional, Tuple
@@ -338,13 +339,16 @@ def parse_page(data: bytes, off: int, page_size: int,
     # bool is an int subclass in Python and must not silently select page 0/1.
     if (type(off) is not int or off < 0
             or type(page_size) is not int or page_size not in VALID_PAGE_SIZES
-            or not isinstance(data, (bytes, bytearray, memoryview))
-            or off + ROW_AREA_START > len(data)):
+            or not isinstance(data, (bytes, bytearray, memoryview, mmap.mmap))):
         return None
     try:
-        view = memoryview(data).cast("B")
-        pg = view[off:off + page_size]
-    except (TypeError, ValueError):
+        # Byte offsets also apply to typed views. Detach this page so recovered
+        # row bodies are immutable bytes and cannot pin the source mapping.
+        with memoryview(data).cast("B") as view:
+            if off + ROW_AREA_START > len(view):
+                return None
+            pg = bytes(view[off:off + page_size])
+    except (TypeError, ValueError, BufferError):
         return None
     partial = len(pg) < page_size
     if partial and not (salvage and allow_partial):

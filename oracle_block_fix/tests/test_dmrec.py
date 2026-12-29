@@ -134,6 +134,31 @@ class RowsTest(unittest.TestCase):
 
 
 class PageTest(unittest.TestCase):
+    def test_mapped_rows_survive_source_close(self):
+        import mmap
+        import tempfile
+        page = _mk_page([_mk_row((1, "张三", 8500.5, "普通员工"))])
+        with tempfile.TemporaryFile() as stream:
+            stream.write(bytes(PS) + page)
+            stream.flush()
+            with mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as source:
+                parsed = parse_page(source, PS, PS)
+        body = parsed.rows[0]["body"]
+        self.assertIsInstance(body, bytes)
+        self.assertEqual(decode_row(body, COLS)["values"][1], "张三")
+        self.assertIsNone(parse_page(source, 0, PS))
+
+    def test_typed_offsets_and_mutable_source(self):
+        page = _mk_page([_mk_row((1, "李四", 9200.0, "离职"), deleted=True)])
+        data = bytearray(bytes(PS) + page)
+        view = memoryview(data).cast("I")
+        parsed = parse_page(view, PS, PS)
+        view.release()
+        data.clear()
+        self.assertTrue(parsed.rows[0]["deleted"])
+        self.assertEqual(decode_row(parsed.rows[0]["body"], COLS)["values"][1], "李四")
+        self.assertIsNone(parse_page(view, 0, PS))
+
     def test_parse_page_and_rows(self):
         rows = [_mk_row((1, "张三", 8500.5, "普通员工")),
                 _mk_row((2, "李四", 9200.0, "离职"), deleted=True)]
