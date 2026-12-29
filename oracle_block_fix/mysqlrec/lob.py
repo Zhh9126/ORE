@@ -41,7 +41,9 @@ PT_LOB_FIRST = 0x0018
 PT_ZLOB_FIRST = 0x0019
 PT_LOB_DATA = 0x0017
 PT_ZLOB_DATA = 0x001A
-PT_ZLOB_FRAG = 0x001B
+PT_ZLOB_INDEX = 0x001B
+PT_ZLOB_FRAG = 0x001B  # historical capture profile, data path only
+PT_ZLOB_FRAG_NATIVE = 0x001C
 PT_LOB_INDEX = 0x0016
 
 UINT32_MAX = 0xFFFFFFFF
@@ -991,8 +993,57 @@ class PartialZlobError(LobError):
         self.pieces = pieces
 
 
+def _zlob_index_entries(reader, root, number, space, length):
+    """Follow 6-byte FIL addresses in list order, including external pages.
+
+    Keep the root's local slot alignment rule. External nodes are addressed
+    by the links themselves, never by scanning for plausible compressed data.
+    """
+    null = (UINT32_MAX, 0)
+    count, = struct.unpack_from(">I", root, 88)
+    if not 1 <= count <= min(length, 65536):
+        raise LobError("invalid ZLOB index count")
+    link = struct.unpack_from(">IH", root, 92)
+    last = struct.unpack_from(">IH", root, 98)
+    pages = {number: root}
+    occupied = {number: set()}
+    prev = null
+    entries = []
+    for _ in range(count):
+        pg, off = link
+        if pg in (0, UINT32_MAX) or off+66 > len(root)-_FIL_TRAILER_SIZE:
+            raise LobError("invalid ZLOB index address")
+        if pg == number:
+            if off < 136 or (off-136) % 66:
+                raise LobError("invalid local ZLOB index link")
+        elif off < 39:
+            raise LobError("external ZLOB index overlaps page header")
+        if pg not in pages:
+            page = reader.page(pg)
+            if (_page_type(page) != PT_ZLOB_INDEX or page[38] != 0
+                    or struct.unpack_from(">I", page, 4)[0] != pg
+                    or struct.unpack_from(">I", page, 34)[0] != space):
+                raise LobError("external ZLOB index identity mismatch")
+            pages[pg] = page
+            occupied[pg] = set()
+            if reader.trace is not None:
+                reader.trace[-1]["role"] = "zlob_index"
+        page = pages[pg]
+        # A 66-byte interval can conflict only with starts in this window.
+        if any(i in occupied[pg] for i in range(off-65, off+66)):
+            raise LobError("cyclic or overlapping ZLOB index nodes")
+        if struct.unpack_from(">IH", page, off) != prev:
+            raise LobError("nonreciprocal ZLOB index link")
+        occupied[pg].add(off)
+        entries.append(struct.unpack_from(">IHIII", page, off+48))
+        prev, link = link, struct.unpack_from(">IH", page, off+6)
+    if prev != last or link != null:
+        raise LobError("ZLOB index coverage mismatch")
+    return entries, max(occupied[number], default=70)+66, set(pages)-{number}
+
+
 def _indexed_zlob(reader, root, number, space, version, length):
-    """Current version only. Local index, data chains and shared fragment slots."""
+    """Current version only. Linked index, data chains and shared fragment slots."""
     def word(page, off):
         return struct.unpack_from(">I", page, off)[0]
 
@@ -1004,12 +1055,10 @@ def _indexed_zlob(reader, root, number, space, version, length):
     check(root, number, PT_ZLOB_FIRST)
     if not version or word(root, 40) != version:
         raise LobError("unsupported ZLOB version")
-    offsets = _local_zlob_offsets(root, number)
-    payload_start = max(offsets)+66
+    nodes, payload_start, index_pages = _zlob_index_entries(reader, root, number, space, length)
     payload_end = len(root) - _FIL_TRAILER_SIZE
     entries = []
-    for off in offsets:
-        start, frag, size, packed, revision = struct.unpack_from(">IHIII", root, off+48)
+    for start, frag, size, packed, revision in nodes:
         issue = None
         if not 0 < revision <= version:
             issue = "unsupported ZLOB chunk revision"
@@ -1043,6 +1092,8 @@ def _indexed_zlob(reader, root, number, space, version, length):
         chunks = bytearray()
         root_len = 0
         while num != UINT32_MAX:
+            if num in index_pages:
+                raise LobError("ZLOB index page reused as payload")
             context = (num, packed-root_len-len(chunks), frag if needs_slot else None)
             if num not in shared and context in rejected_probes:
                 pages.append(num)
@@ -1088,8 +1139,10 @@ def _indexed_zlob(reader, root, number, space, version, length):
                     # Keep the original cause for every dependent fragment.
                     unreadable[num] = str(exc)
                     raise
-                if _page_type(page) == PT_ZLOB_FRAG:
-                    check(page, num, PT_ZLOB_FRAG)
+                if _page_type(page) in (PT_ZLOB_FRAG, PT_ZLOB_FRAG_NATIVE):
+                    if index_pages and _page_type(page) == PT_ZLOB_INDEX:
+                        raise LobError("unexpected ZLOB index in data chain")
+                    check(page, num, _page_type(page))
                     # A damaged slot must not poison independent siblings.
                     del visited[num]
                     shared[num] = page
@@ -1133,7 +1186,7 @@ def _indexed_zlob(reader, root, number, space, version, length):
                                 fragment_length=remaining)
                     if reader.trace is not None:
                         if cached:
-                            reader.trace.append(dict(page=num, page_type=PT_ZLOB_FRAG,
+                            reader.trace.append(dict(page=num, page_type=_page_type(page),
                                                      cached=True, sha256=hashlib.sha256(page).hexdigest()))
                         reader.trace[-1].update(fragment=frag, offset=pos+8, length=remaining)
                     needs_slot = False
