@@ -50,10 +50,70 @@ def _decode(raw, hoff, fields):
     return values
 
 
-def extract(page, directory_offset, block=0, slot=None, sha256=None, layout=None):
+def _columns(spec):
+    columns = []
+    names = set()
+    for item in spec.split(","):
+        name, kind = item.split(":")
+        if not name.isidentifier() or name in names:
+            raise ValueError("invalid or duplicate column name")
+        if kind not in _FORMATS and kind not in ("text", "varchar", "bytea"):
+            raise ValueError("unsupported packed type")
+        columns.append((name, kind))
+        names.add(name)
+    return columns
+
+
+def _packed(raw, hoff, columns):
+    """Explicit packed profile only. Bitmap immediately follows the fixed header."""
+    from .types import DecodeError, varlena_read
+
+    if HEADER.unpack_from(raw)[4] != len(columns):
+        raise ValueError("expected plain column count in flags2")
+    bitmap = raw[HEADER.size:hoff]
+    if bitmap and len(bitmap) != (len(columns) + 7) // 8:
+        raise ValueError("unexpected bitmap size or extended header")
+    values = {}
+    pos = hoff
+    for i, (name, kind) in enumerate(columns):
+        if bitmap and not bitmap[i // 8] & (1 << (i % 8)):
+            values[name] = None
+            continue
+        if kind in _FORMATS:
+            codec = struct.Struct("<" + _FORMATS[kind])
+            if pos + codec.size > len(raw):
+                raise ValueError("truncated fixed field " + name)
+            value, = codec.unpack_from(raw, pos)
+            if kind == "bool":
+                if value > 1:
+                    raise ValueError("invalid boolean in " + name)
+                value = bool(value)
+            pos += codec.size
+        else:
+            if pos >= len(raw):
+                raise ValueError("missing datum " + name)
+            first = raw[pos]
+            if first == 1 or first & 3 == 2:
+                raise ValueError("external or compressed datum " + name)
+            try:
+                body, consumed = varlena_read(raw, pos)
+            except DecodeError as exc:
+                raise ValueError(f"{name}: {exc}") from exc
+            value = body.hex() if kind == "bytea" else body.decode("utf-8")
+            pos += consumed
+        values[name] = value
+    if pos != len(raw):
+        raise ValueError("unconsumed bytes after packed columns")
+    return values
+
+
+def extract(page, directory_offset, block=0, slot=None, sha256=None, layout=None, packed=None):
     """Return normal physical tuples and rejected slots for one relation block."""
     if len(page) != BLOCK or block < 0:
         raise ValueError("expected a complete 8 KiB block and nonnegative block number")
+    if packed is not None and layout is not None:
+        raise ValueError("choose one physical layout")
+    columns = _columns(packed) if packed is not None else None
     fields = _layout(layout) if layout is not None else None
     digest = hashlib.sha256(page).hexdigest()
     if sha256 is not None and digest != sha256.lower():
@@ -103,12 +163,13 @@ def extract(page, directory_offset, block=0, slot=None, sha256=None, layout=None
                          locker_byte=locker, flags=flags, flags2=flags2,
                          hoff=hoff, payload_hex=raw[hoff:].hex(), tuple_hex=raw.hex(),
                          tuple_sha256=hashlib.sha256(raw).hexdigest()))
-        if fields:
+        if fields or columns:
             try:
-                rows[-1]["physical_values"] = _decode(raw, hoff, fields)
+                rows[-1]["physical_values"] = (
+                    _packed(raw, hoff, columns) if columns else _decode(raw, hoff, fields))
             except ValueError as exc:
                 rows[-1]["decode_error"] = str(exc)
-    return dict(layout=layout, block=block, page_sha256=digest, page_version=version,
+    return dict(packed=packed, layout=layout, block=block, page_sha256=digest, page_version=version,
                 td_count=count, xid_base=base, multi_base=multi,
                 directory_offset=directory_offset, slot_count=size,
                 visibility="unknown", rows=rows,
@@ -123,7 +184,11 @@ def main(argv=None):
     parser.add_argument("--page", type=int, default=0)
     parser.add_argument("--slot", type=int)
     parser.add_argument("--sha256", help="expected digest of this block")
-    parser.add_argument("--layout", help="Known fixed non-null fields only, e.g. "
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--packed", help="Explicit unaligned profile, e.g. id:int4,label:text. "
+                       "Header extension must be absent or exactly one presence bitmap "
+                       "(LSB first, 1=present). Inline UTF-8 text/varchar and bytea (hex).")
+    group.add_argument("--layout", help="Known fixed non-null fields only, e.g. "
                         "id:int4:0,active:bool:4. Byte offsets from payload start. "
                         "Types: int2,int4,int8,oid,bool. No null bitmap interpretation.")
     args = parser.parse_args(argv)
@@ -131,7 +196,7 @@ def main(argv=None):
         with open(args.relation, "rb") as source:
             source.seek(args.page * BLOCK)
             page = source.read(BLOCK)
-        report = extract(page, args.directory_offset, args.page, args.slot, args.sha256, args.layout)
+        report = extract(page, args.directory_offset, args.page, args.slot, args.sha256, args.layout, args.packed)
     except (ValueError, OSError, OverflowError) as exc:
         parser.error(str(exc))
     print(json.dumps(report))
