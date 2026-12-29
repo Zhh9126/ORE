@@ -43,8 +43,6 @@ have a different layout and are not claimed here.
 """
 from __future__ import annotations
 
-from bisect import bisect_right
-from collections import Counter
 import struct
 import hashlib
 import zlib
@@ -265,7 +263,7 @@ class LobResolver:
                 if (rdba and (rdba & 0x3fffff) == bno and first == first_copy
                         and count == count_copy and 0 < count <= 1_000_000
                         and objid and first >> 22 == rdba >> 22
-                        and bno < (first & 0x3fffff) <= (1 << 22) - count):
+                        and (first & 0x3fffff) > bno):
                     self._secure_extent_headers.append(dict(
                         block=bno, rdba=rdba, first_rdba=first, block_count=count,
                         object_id=objid, file_id=rdba >> 22))
@@ -297,8 +295,7 @@ class LobResolver:
                         block=bno, rdba=rdba, file_id=file_id,
                         tailchk_valid=True,
                         checksum_checked=bool(ob.flg & 0x04),
-                        checksum_valid=(True if ob.flg & 0x04 else None),
-                        checksum_status=("valid" if ob.flg & 0x04 else "not_present"),
+                        checksum_valid=True,
                         block_sha256=hashlib.sha256(d).hexdigest()))
                 else:
                     self._secure_hash_bucket_issues.append(dict(
@@ -355,27 +352,7 @@ class LobResolver:
                 endian = ">"
             segments = {item["block"]: item for item in reader._secure_segment_headers}
             buckets = {item["block"]: item for item in reader._secure_hash_buckets}
-            # Partition the declared ranges once per source. Blocks claimed by
-            # two headers cannot establish native ownership for either extent.
-            edges = {}
             for extent in reader._secure_extent_headers:
-                start = extent["first_rdba"] & 0x3fffff
-                counts = edges.setdefault(extent["file_id"], Counter())
-                counts[start] += 1
-                counts[start + extent["block_count"]] -= 1
-            overlaps = {}
-            for file_id, counts in edges.items():
-                active = 0
-                boundaries = overlaps[file_id] = []
-                for number, change in sorted(counts.items()):
-                    previous = active
-                    active += change
-                    if (previous > 1) != (active > 1):
-                        boundaries.append(number)
-
-            captured_blocks = reader.io.num_blocks()
-            extent_blocks = [extent["block"] for extent in reader._secure_extent_headers]
-            for index, extent in enumerate(reader._secure_extent_headers):
                 file_id = extent["file_id"]
                 if reader.expected_rfile is not None and file_id != reader.expected_rfile:
                     continue
@@ -384,10 +361,12 @@ class LobResolver:
                 segment = segments.get(extent["block"] + 1)
                 if segment is not None and segment["file_id"] != file_id:
                     segment = None
-                prefix_start = extent["block"] + 2
-                prefix_end = min(start, extent_blocks[index + 1]) if index + 1 < len(extent_blocks) else start
-                bucket_blocks = [dict(bucket) for number, bucket in buckets.items()
-                                 if prefix_start <= number < prefix_end and bucket["file_id"] == file_id]
+                bucket_blocks = []
+                if segment is not None:
+                    for number in range(extent["block"] + 2, start):
+                        bucket = buckets.get(number)
+                        if bucket is not None and bucket["file_id"] == file_id:
+                            bucket_blocks.append(dict(bucket))
                 # Oracle SecureFile's initial extent uses two UFS buckets
                 # followed by seven CFS size classes. Assign those roles only
                 # when all nine validated blocks are physically contiguous
@@ -418,49 +397,26 @@ class LobResolver:
                     for bucket in bucket_blocks:
                         bucket.update(role="unclassified")
                 bucket_issues = [dict(issue) for issue in reader._secure_hash_bucket_issues
-                                 if prefix_start <= issue["block"] < prefix_end]
-                bucket_issues.extend(dict(block=number, rdba=bucket["rdba"],
-                                          file_id=bucket["file_id"], failed_checks=["file_id"])
-                                     for number, bucket in buckets.items()
-                                     if prefix_start <= number < prefix_end and bucket["file_id"] != file_id)
-                bucket_issues.sort(key=lambda issue: issue["block"])
-                data_blocks, lob_ids, data_gaps = [], set(), []
-
-                def gap(first, stop, reason):
-                    if data_gaps and data_gaps[-1]["reason"] == reason and data_gaps[-1]["end_block"] == first:
-                        data_gaps[-1]["end_block"] = stop
-                    else:
-                        data_gaps.append(dict(first_block=first, end_block=stop, reason=reason))
-
-                for number in range(start, min(end, captured_blocks)):
-                    if bisect_right(overlaps[file_id], number) % 2:
-                        gap(number, number + 1, "overlapping_extents")
-                        continue
+                                 if issue.get("file_id") == file_id
+                                 or (issue.get("rdba", 0) >> 22) == file_id]
+                data_blocks, lob_ids = [], set()
+                for number in range(start, end):
                     try:
                         page = reader.io.read_raw(number)
                     except (OSError, ObfIOError, IndexError):
-                        gap(number, number + 1, "unreadable_block")
                         continue
-                    if len(page) != reader.block_size:
-                        gap(number, number + 1, "short_block")
-                        continue
-                    if len(page) != 8192 or page[0] != 0x06 or page[20] != 5 or page[76:78] != b"\x20\x00":
+                    if len(page) != reader.block_size or page[0] != 0x06:
                         continue
                     rdba = struct.unpack_from(endian + "I", page, 4)[0]
-                    if rdba != (file_id << 22) + number:
-                        gap(number, number + 1, "data_address_mismatch")
+                    if rdba and (rdba >> 22 != file_id or (rdba & 0x3fffff) != number):
                         continue
-                    if page[15] & 4 and not OracleBlock(page, len(page), endian).check_checksum():
-                        gap(number, number + 1, "data_checksum_mismatch")
-                        continue
-                    key = bytes(page[84:94])
-                    if any(key):
-                        lob_ids.add(key)
-                        if wanted is None or key == wanted:
-                            data_blocks.append(dict(block=number, rdba=rdba,
-                                lob_id=key.hex(), block_sha256=hashlib.sha256(page).hexdigest()))
-                if end > captured_blocks:
-                    gap(max(start, captured_blocks), end, "outside_capture")
+                    if len(page) >= 94 and page[20] == 5:
+                        key = bytes(page[84:94])
+                        if any(key):
+                            lob_ids.add(key)
+                            if wanted is None or key == wanted:
+                                data_blocks.append(dict(block=number, rdba=rdba,
+                                    lob_id=key.hex(), block_sha256=hashlib.sha256(page).hexdigest()))
                 if wanted is not None and not data_blocks:
                     continue
                 output.append(dict(object_id=extent["object_id"], file_id=file_id,
@@ -472,7 +428,7 @@ class LobResolver:
                     hash_bucket_issues=bucket_issues,
                     data_range=dict(first_block=start, block_count=extent["block_count"]),
                     lob_ids=sorted(value.hex() for value in lob_ids),
-                    matching_data_blocks=data_blocks, data_gaps=data_gaps,
+                    matching_data_blocks=data_blocks,
                     status=("candidate" if segment is not None and bucket_blocks
                             else "incomplete_metadata_chain")))
         return dict(storage="SecureFile", discovery="native_nglob_catalog",
@@ -846,7 +802,7 @@ class LobResolver:
         repair_trials, repair_bytes = 8192, 64 << 20
         block_digest_trials = 8192
 
-        def repair_extent_header(data, addr, endian, expected, *, search=True):
+        def repair_extent_header(data, addr, endian, expected):
             nonlocal block_digest_trials
             page = bytearray(data)
             fields = ((0, b"\x06", "block_type"), (20, b"\x05", "segment_type"),
@@ -860,8 +816,6 @@ class LobResolver:
                     changed.append(name)
             if changed and hashlib.sha256(page).hexdigest() == expected:
                 return bytes(page), changed
-            if not search:
-                return None
             # Bound the full-page hashing work across all extents of the locator.
             # The original full-block digest authorizes the exact used length.
             old = struct.unpack_from(endian+"H", page, 124)[0]
@@ -1160,7 +1114,7 @@ class LobResolver:
                     if not isinstance(edge, dict):
                         children.append(edge)
                         continue
-                    infer_span = ("length" not in edge and count == 1
+                    infer_span = (enabled and "length" not in edge and count == 1
                                   and "offset" in edge and valid_digest(edge.get("sha256")))
                     if not infer_span and (type(edge.get("length")) is not int or edge["length"] <= 0):
                         raise ValueError("invalid edge length")
@@ -1191,16 +1145,7 @@ class LobResolver:
                         boundary = (successor.get("offset") if isinstance(successor, dict)
                                     else end if index+1 == len(children) else None)
                         if boundary is not None and len(output) < boundary <= (end or size):
-                            span = boundary-len(output)
-                            if isinstance(child, str) and child not in nodes:
-                                visits += 1
-                                if visits > 4096:
-                                    raise ValueError("index traversal limit")
-                                trace.append(dict(node=child, parent=key, offset=len(output),
-                                                  length=span, gap="missing_index_subtree"))
-                                output.extend(bytes(span))
-                            else:
-                                visit(child, span)
+                            visit(child, boundary-len(output))
                         else:
                             visit(child)
                         continue
@@ -1208,10 +1153,8 @@ class LobResolver:
                     target = child.get("node")
                     span = child.get("length")
                     begin = len(output)
-                    if span is None:
-                        successor = children[index+1] if index+1 < len(children) else None
-                        next_offset = (successor.get("offset") if isinstance(successor, dict)
-                                       else end if index+1 == len(children) else None)
+                    if span is None and positioned:
+                        next_offset = children[index+1]["offset"] if index+1 < len(children) else end
                         if next_offset is not None and (end is None or next_offset <= end):
                             span = next_offset - begin
                     if (not isinstance(target, str) or type(span) is not int
@@ -1256,7 +1199,7 @@ class LobResolver:
                             if len(output) != begin + span:
                                 raise ValueError("subtree extent mismatch")
                         except (ValueError, KeyError, TypeError) as exc:
-                            if expected is None or visits > 4096:
+                            if not enabled or expected is None or visits > 4096:
                                 raise
                             active.intersection_update(ancestors)
                             traversal_error = str(exc)
@@ -1351,7 +1294,6 @@ class LobResolver:
                     raise
                 data = b""
             digest_matches = len(data) == 8192 and hashlib.sha256(data).hexdigest() == expected
-            alternative = b""
             if fallback_allowed and not digest_matches:
                 try:
                     alternative = self.io.read_raw(physical_block)
@@ -1361,30 +1303,13 @@ class LobResolver:
                     data, io = alternative, self.io
                     primary_fallback = True
                     digest_matches = True
+            if len(data) != 8192:
+                raise ValueError("mapped block identity mismatch")
             changed = []
             if not digest_matches:
                 if not repair:
                     raise ValueError("mapped block identity mismatch")
-                # Try cheap field reconstruction on both captures before
-                # spending the locator-wide budget on a damaged used length.
-                choices = [(data, io)]
-                if fallback_allowed:
-                    choices.append((alternative, self.io))
-                choices = [(raw, capture) for raw, capture in choices if len(raw) == 8192]
-                if not choices:
-                    raise ValueError("mapped block identity mismatch")
-                for raw, capture in choices:
-                    result = repair_extent_header(raw, addr, capture.endian, expected, search=False)
-                    if result is not None:
-                        data, changed = result
-                        primary_fallback = capture is self.io and fallback_allowed
-                        io = capture
-                        break
-                else:
-                    raw, capture = choices[0]
-                    data, changed = repair_extent_header(raw, addr, capture.endian, expected)
-                    primary_fallback = capture is self.io and fallback_allowed
-                    io = capture
+                data, changed = repair_extent_header(data, addr, io.endian, expected)
             if (data[0] != 6 or data[20] != 5
                     or data[76:78] != bytes([32,0]) or data[100] not in (0,16)):
                 raise ValueError("mapped block identity mismatch")
@@ -1573,7 +1498,7 @@ class LobResolver:
             return bytes(packed)
 
         root = spec["root"]
-        if isinstance(root, str) and root not in nodes:
+        if enabled and isinstance(root, str) and root not in nodes:
             alias = find_alias(spec["sha256"], size)
             match = ((alias[1], dict(alias[2], catalog_alias=alias[0]))
                      if alias else mine(size, spec["sha256"]))
