@@ -94,15 +94,13 @@ def transaction_outcomes(records: Iterable[Any], *, end_lsn: int = 0) -> Dict[st
     confirmations: Dict[int, Tuple[int, set[int]]] = {}
     aborted: set[int] = set()
     prepared: set[int] = set()
-    ordinary_finishes: set[int] = set()
-    prepared_finishes: set[int] = set()
     conflicts: set[int] = set()
     assignments: Dict[int, int] = {}
     assignment_records = 0
     observed: set[int] = set()
     malformed = []
     for rec in records:
-        if end_lsn and getattr(rec, "end_lsn", rec.lsn) > end_lsn:
+        if end_lsn and rec.lsn > end_lsn:
             continue
         if rec.xid:
             observed.add(rec.xid)
@@ -130,15 +128,9 @@ def transaction_outcomes(records: Iterable[Any], *, end_lsn: int = 0) -> Dict[st
                 if (magic != 0x57F94534 or size != len(payload)+4
                         or xid < 3 or (rec.xid and rec.xid != xid)):
                     raise ValueError("invalid XACT prepare record")
-                if xid in prepared or xid in prepared_finishes:
-                    conflicts.add(xid)
                 prepared.add(xid)
             else:
                 xid, children = _finish_record(payload, rec.info, rec.xid)
-                if code in (XLOG_XACT_COMMIT, XLOG_XACT_ABORT):
-                    ordinary_finishes.add(xid)
-                else:
-                    prepared_finishes.add(xid)
                 if code in (XLOG_XACT_COMMIT, XLOG_XACT_COMMIT_PREPARED):
                     if xid in confirmations:
                         conflicts.add(xid)
@@ -151,7 +143,6 @@ def transaction_outcomes(records: Iterable[Any], *, end_lsn: int = 0) -> Dict[st
             if rec.xid:
                 conflicts.add(rec.xid)
 
-    conflicts.update(ordinary_finishes & (prepared | prepared_finishes))
     owners: Dict[int, int] = {}
     for root, (_, children) in confirmations.items():
         for xid in {root, *children}:
@@ -185,36 +176,26 @@ def collect_committed_ops(records: Iterable[Any], tables: Dict[tuple, Any],
                           end_lsn: int = 0, xid: int = 0
                           ) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
     """Decode rows in WAL order, then export each transaction in commit order."""
-    from pgrec.redo import RM_HEAP_ID, RM_HEAP2_ID, collect_ops
+    from pgrec.redo import collect_ops
 
     records = list(records)
     outcomes = transaction_outcomes(records, end_lsn=end_lsn)
     owners = outcomes["commit_owners"]
     commits = outcomes["commit_lsns"]
     eligible = [r for r in records if r.xid in owners and r.lsn < commits[owners[r.xid]]]
-    ops = collect_ops(eligible, tables, kes=kes, end_lsn=end_lsn)
-    selected_root = owners.get(xid) if xid else None
-    before_range = {owners[op["xid"]] for op in ops if op["lsn"] < start_lsn}
-    heap_managers = (13, 12) if kes else (RM_HEAP_ID, RM_HEAP2_ID)
-    after_commit = {owners[r.xid] for r in records
-                    if r.rmid in heap_managers and r.xid in owners
-                    and r.lsn > commits[owners[r.xid]] and (not end_lsn or getattr(r, "end_lsn", r.lsn) <= end_lsn)}
+    ops = collect_ops(eligible, tables, kes=kes, start_lsn=start_lsn,
+                      end_lsn=end_lsn, xid=0)
     selected = []
     for op in ops:
         row_xid = op["xid"]
         root = owners[row_xid]
-        if op["lsn"] < start_lsn or (xid and root != selected_root):
+        if xid and xid not in (row_xid, root):
             continue
         op["source_xid"] = row_xid
         op["xid"] = root
-        if root in before_range:
-            op["quarantine_reason"] = "transaction crosses the start LSN"
-        elif root in after_commit:
-            op["quarantine_reason"] = "heap record follows its transaction commit"
         selected.append(op)
     selected.sort(key=lambda op: commits[op["xid"]])
-    eligible_count = sum(start_lsn <= r.lsn and (not xid or owners[r.xid] == selected_root)
-                         for r in eligible)
+    eligible_count = sum(not xid or xid in (r.xid, owners[r.xid]) for r in eligible)
     outcome = {
         **outcomes,
         "eligible_record_count": eligible_count,
