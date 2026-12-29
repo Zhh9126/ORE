@@ -115,3 +115,51 @@ class UHeapTests(unittest.TestCase):
             first, second = json.loads(out.getvalue())["rows"]
             self.assertIs(first["physical_values"]["b"], False)
             self.assertIn("decode_error", second)
+
+    def packed_row(self, spec, payload, bitmap=b""):
+        page = self.page.copy()
+        page[12:16] = struct.pack("<HH", 164, 8000)
+        header = struct.pack("<IBBHHB", 12, 1, 0, int(bool(bitmap)),
+                             len(spec.split(",")), 11 + len(bitmap))
+        raw = header + bitmap + payload
+        struct.pack_into("<I", page, 160, 8000 | 32768 | (len(raw) << 17))
+        page[8000:8000+len(raw)] = raw
+        return extract(page, 160, packed=spec)["rows"][0]
+
+    def test_packed_null_then_short(self):
+        row = self.packed_row("a:int4,b:text,c:int2", b"\x09" + "金".encode() + b"\xff\xff", b"\x06")
+        self.assertEqual(row["physical_values"], {"a": None, "b": "金", "c": -1})
+
+    def test_packed_long_and_empty(self):
+        raw = struct.pack("<I", 134 << 2) + b"\xff"*130 + b"\x03"
+        row = self.packed_row("a:bytea,b:varchar", raw)
+        self.assertEqual(row["physical_values"], {"a": "ff"*130, "b": ""})
+
+    def test_bitmap_boundary(self):
+        spec = ",".join(f"c{i}:bool" for i in range(9))
+        values = self.packed_row(spec, b"\x00", b"\x00\x01")["physical_values"]
+        self.assertIs(values["c8"], False)
+        self.assertEqual(list(values.values()).count(None), 8)
+        self.assertIn("decode_error", self.packed_row(spec, b"", b"\x00"))
+
+    def test_all_null(self):
+        self.assertEqual(self.packed_row("x:text", b"", b"\x00")["physical_values"], {"x": None})
+
+    def test_bad_varlena_preserves_evidence(self):
+        for data in (b"", b"\x01"+bytes(17), b"\x12\0\0\0", b"\x09x",
+                     b"\x05\xff", b"\x03x", b"\x20\0\0\0"):
+            row = self.packed_row("a:int2,b:text", bytes(2)+data)
+            self.assertIn("decode_error", row)
+            self.assertNotIn("physical_values", row)
+            self.assertEqual(row["payload_hex"], (bytes(2)+data).hex())
+
+    def test_packed_schema(self):
+        for spec in ("x:text,x:int4", "x:unknown", "x"):
+            with self.assertRaises(ValueError):
+                extract(self.page, 160, packed=spec)
+        with self.assertRaises(ValueError):
+            extract(self.page, 160, packed="x:text", layout="x:int4:0")
+
+    def test_wrong_column_count(self):
+        row = extract(self.page, 160, slot=1, packed="x:int2,y:int2")["rows"][0]
+        self.assertIn("column count", row["decode_error"])
