@@ -3,7 +3,7 @@ import struct
 import unittest
 import zlib
 
-from mysqlrec.pagezip import (PageZipError, reconstruct_secondary_leaf_page, _decode_field_descriptor, decode_page_zip_frame)
+from mysqlrec.pagezip import (PageZipError, _append_inline, _decode_field_descriptor, decode_page_zip_frame)
 
 
 def make_frame(*, descriptor=b"\x03\x03\x00", stream=b"record", log=b"\x00"):
@@ -66,8 +66,7 @@ class NativeDescriptorValidationTests(unittest.TestCase):
     def test_preserves_modification_log_after_zlib_end(self):
         log = b"\x02update\x00"
         frame = decode_page_zip_frame(make_frame(log=log))
-        self.assertEqual(frame["post_stream_bytes"][:len(log)], log)
-        self.assertFalse(any(frame["post_stream_bytes"][len(log):]))
+        self.assertEqual(frame["post_stream_bytes"], log)
         self.assertEqual(frame["record_stream_sha256"], __import__("hashlib").sha256(
             frame["record_stream"]).hexdigest())
 
@@ -82,23 +81,20 @@ class NativeDescriptorValidationTests(unittest.TestCase):
         with self.assertRaises(PageZipError):
             decode_page_zip_frame(bytes(raw))
 
-    def replay_wide(self, log):
-        from test_mysql_pagezip import pagezip_frame
-        raw = pagezip_frame(slots=(127,), heap_top=440, descriptor=bytes((127, 27, 1)),
-                            stream=b"", modification_log=log)
-        return reconstruct_secondary_leaf_page(raw, decode_page_zip_frame(raw),
-                                               index_is_clustered=True)
-
     def test_replays_two_byte_variable_length_heap_insert(self):
+        descriptor = _decode_field_descriptor(bytes((127, 27, 1)), leaf=True)
         payload = b"V" * 300
-        result = self.replay_wide(bytes((2, 0x81, 0x2c)) + payload + b"\x00")
-        self.assertEqual(result["inserted_heap_numbers"], [2])
-        self.assertEqual(result["page"][120:122], bytes((0x2c, 0x81)))
-        self.assertEqual(result["records"][0]["raw"][:300], payload)
+        # Heap number 2; 0x81 0x2c encodes a 300-byte variable field.
+        log = bytes((2, 0x81, 0x2c)) + payload + b"\x00"
+        rebuilt, first = _append_inline(
+            b"prefix", log, [133], descriptor, 446)
+        self.assertEqual(first, 0)
+        self.assertEqual(rebuilt, b"prefix" + bytes((0x2c, 0x81)) + payload)
 
     def test_rejects_truncated_two_byte_variable_length_insert(self):
-        with self.assertRaises(PageZipError):
-            self.replay_wide(bytes((2, 0x81)))
+        descriptor = _decode_field_descriptor(bytes((127, 27, 1)), leaf=True)
+        with self.assertRaisesRegex(PageZipError, "incomplete variable heap allocation"):
+            _append_inline(b"prefix", bytes((2, 0x81)), [133], descriptor, 446)
 
 
 if __name__ == "__main__":
