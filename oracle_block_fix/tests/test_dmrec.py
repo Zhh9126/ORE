@@ -209,6 +209,24 @@ class DamageTest(unittest.TestCase):
         struct.pack_into(">H", b, off, PS-off)
         self.assertFalse(parse_page(b, 0, PS, salvage=True).rows)
 
+    def test_rejects_invalid_page_parser_arguments(self):
+        page = self.broken()
+        for off, size, data in (
+            (True, PS, page), (1.0, PS, page), (-1, PS, page),
+            (0, True, page), (0, 1234, page), (0, PS, None),
+            (0, PS, object()),
+        ):
+            with self.subTest(off=off, size=size, data_type=type(data).__name__):
+                self.assertIsNone(parse_page(data, off, size, salvage=True))
+
+    def test_accepts_bytes_like_page_buffers(self):
+        page = self.broken()
+        for data in (page, bytearray(page), memoryview(page)):
+            with self.subTest(data_type=type(data).__name__):
+                parsed = parse_page(data, 0, PS, salvage=True)
+                self.assertIsNotNone(parsed)
+                self.assertEqual(parsed.page_size, PS)
+
     def test_bounds(self):
         b = self.broken()
         for offset, size in [(-1, PS), (0, 16), (1, PS)]:
