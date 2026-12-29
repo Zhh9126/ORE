@@ -334,7 +334,7 @@ class LobResolver:
                 self._index_blocks.append(d)
         self._scanned = True
 
-    def discover_securefile_catalog(self, lob_id=None):
+    def discover_securefile_catalog(self, lob_id=None, *, _route_extents=None):
         """Discover native SecureFile segment/extent/hash-bucket metadata.
 
         SecureFiles do not use the BASICFILE per-LOB RDBA index format. This
@@ -461,9 +461,7 @@ class LobResolver:
                                 lob_id=key.hex(), block_sha256=hashlib.sha256(page).hexdigest()))
                 if end > captured_blocks:
                     gap(max(start, captured_blocks), end, "outside_capture")
-                if wanted is not None and not data_blocks:
-                    continue
-                output.append(dict(object_id=extent["object_id"], file_id=file_id,
+                candidate = dict(object_id=extent["object_id"], file_id=file_id,
                     mapped_file=reader.expected_rfile,
                     extent_header_block=extent["block"], extent_header_rdba=extent["rdba"],
                     segment_header=segment, hash_buckets=bucket_blocks,
@@ -474,7 +472,11 @@ class LobResolver:
                     lob_ids=sorted(value.hex() for value in lob_ids),
                     matching_data_blocks=data_blocks, data_gaps=data_gaps,
                     status=("candidate" if segment is not None and bucket_blocks
-                            else "incomplete_metadata_chain")))
+                            else "incomplete_metadata_chain"))
+                if _route_extents is not None and bucket_blocks:
+                    _route_extents.append(candidate)
+                if wanted is None or data_blocks:
+                    output.append(candidate)
         return dict(storage="SecureFile", discovery="native_nglob_catalog",
             logical_order_established=False, candidates=output,
             status=("discovered" if any(x["status"] == "candidate" for x in output)
@@ -609,16 +611,27 @@ class LobResolver:
             self._split_members(info, pieces, remaining - held)
         info.update(pieces=pieces, ordered=False)
         # Attach automatically discovered NGLOB metadata to the locator
-        # report. This is a physical catalog only; no hash-bucket traversal
-        # or logical chunk ordering is inferred here.
+        # report. Address matches remain untrusted until digest verification.
+        route_extents = []
         try:
-            info["native_catalog"] = self.discover_securefile_catalog(info.get("lob_id"))
+            info["native_catalog"] = self.discover_securefile_catalog(
+                info.get("lob_id"), _route_extents=route_extents)
         except (ValueError, OSError, ObfIOError):
+            route_extents.clear()
             info["native_catalog"] = dict(status="unresolved",
                                           discovery="native_nglob_catalog",
                                           logical_order_established=False,
                                           candidates=[])
         if any("stored_hex" in p for p in pieces):
+            from recovery.securefile_routes import discover
+            # A root extent can be metadata-only; its leaves can live in a
+            # different file. Keep the public locator filter unchanged.
+            matches = info["native_catalog"]["candidates"]
+            objects = {c["object_id"] for c in matches}
+            roots = [c for c in route_extents if not c["matching_data_blocks"]
+                     and c["object_id"] in objects]
+            info["bucket_word_evidence"] = discover(
+                matches + roots, {None: self, **self.peers}, pieces)
             info.pop("error", None)
             info["status"] = "physical_candidates"
         return info
@@ -822,7 +835,7 @@ class LobResolver:
         if found:
             info["split_member_candidates"] = list(found.values())
 
-    def _mine_pool(self, lob_id):
+    def _mine_pool(self, lob_id, routes=None):
         """Build content candidates for one locator. No ordering by block number."""
         evidence = self._secure_fragments(dict(lob_id=lob_id))
         pool = {}
@@ -853,7 +866,12 @@ class LobResolver:
                 path = item["paths"][0]
                 add(item["hex"], "split_member", [p["rdba"] for p in path])
                 pool[data]["ranges"] = path
-        return pool, any(evidence.get(k) for k in
+        graph = evidence.get("bucket_word_evidence")
+        if graph and routes is not None:
+            from recovery.securefile_routes import candidates
+            for value, source in candidates(graph, evidence["pieces"]):
+                routes.setdefault((len(value), hashlib.sha256(value).hexdigest()), (value, source))
+        return pool, bool(graph and graph["limited"]) or any(evidence.get(k) for k in
                          ("scan_limited","member_scan_limited","pair_scan_limited","split_scan_limited"))
 
     def _mapped_secure(self, spec, lob_id=None):
@@ -891,6 +909,7 @@ class LobResolver:
                 by_hash.setdefault(leaf["sha256"], []).append(name)
 
         pool = None
+        routes = {}
         missing_claims = {}
         trials, work = 4096, 64 << 20
         limited = False
@@ -900,7 +919,10 @@ class LobResolver:
             if not enabled or not valid_digest(digest):
                 return None
             if pool is None:
-                pool, limited = self._mine_pool(lob_id)
+                pool, limited = self._mine_pool(lob_id, routes)
+            if (length, digest) in routes:
+                data, source = routes[length, digest]
+                return data, dict(mined_sources=[source], sha256=digest, tail_ok=source["tail_ok"])
             from itertools import product
             options = [p for p in pool if len(p) <= length]
             if not options:
