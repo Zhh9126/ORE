@@ -1,0 +1,79 @@
+import hashlib
+import struct
+import tempfile
+import unittest
+from pathlib import Path
+
+from mssql_forward import recover
+from mssql_heap import PAGE, layout
+
+
+def image(fid, row):
+    data = bytearray(PAGE)
+    data[:2] = bytes([1, 1])
+    struct.pack_into("<H", data, 22, 1)
+    struct.pack_into("<HIH", data, 30, 96+len(row), 1, fid)
+    struct.pack_into("<H", data, PAGE-2, 96)
+    data[96:96+len(row)] = row
+    return data
+
+
+class Forward(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.files = {n: Path(tmp.name)/str(n) for n in (1, 2)}
+        self.stub = bytearray(struct.pack("<BIHH", 4, 1, 2, 0))
+        self.row = bytearray(struct.pack("<BBHiHBHHH", 50, 0, 8, 77, 2, 0, 2, 20, 32798)
+                             + b"abc" + bytes(2) + struct.pack("<IHH", 1, 1, 0))
+
+    def read(self, bad=False):
+        hashes = {}
+        for fid, row in enumerate((self.stub, self.row), 1):
+            data = image(fid, row)
+            self.files[fid].write_bytes(bytes(PAGE)+data)
+            hashes[fid, 1] = hashlib.sha256(data).hexdigest()
+        if bad:
+            hashes[2, 1] = "0"*64
+        return recover(self.files, hashes, (1, 1, 0), layout("i32,utf8"))
+
+    def test_cross_file(self):
+        result = self.read()
+        self.assertEqual(result["values"], [77, "abc"])
+        self.assertEqual(result["record_hex"], self.row.hex())
+
+    def test_backlink(self):
+        self.row[-1] ^= 1
+        with self.assertRaisesRegex(ValueError, "nonreciprocal"):
+            self.read()
+
+    def test_digest(self):
+        with self.assertRaisesRegex(ValueError, "digest"):
+            self.read(True)
+
+    def test_self(self):
+        self.stub[5] = 1
+        with self.assertRaisesRegex(ValueError, "self"):
+            self.read()
+
+    def test_truncated(self):
+        self.row.pop()
+        with self.assertRaisesRegex(ValueError, "layout"):
+            self.read()
+
+    def test_damaged_target_reassembled(self):
+        hashes = {}
+        copies = []
+        for fid, row in enumerate((self.stub, self.row), 1):
+            data = image(fid, row)
+            hashes[fid, 1] = hashlib.sha256(data).hexdigest()
+            self.files[fid].write_bytes(bytes(PAGE)+data)
+        for i in range(3):
+            path = self.files[2] if i == 0 else self.files[2].with_suffix(".%d" % i)
+            damaged = data.copy()
+            damaged[100+i] ^= 1
+            path.write_bytes(bytes(PAGE)+damaged)
+            copies.append(path)
+        result = recover(self.files, hashes, (1, 1, 0), layout("i32,utf8"), mirrors={2: copies[1:]})
+        self.assertEqual(result["values"], [77, "abc"])
+        self.assertEqual(result["pages"][1]["repair"]["method"], "vote")
