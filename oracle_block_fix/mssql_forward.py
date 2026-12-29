@@ -59,10 +59,11 @@ def _read(files, hashes, rid, mirrors, repairs):
     return data[pos:limit], pos
 
 
-def recover(files, hashes, source, fields, *, mirrors=None):
+def recover(files, hashes, source, fields, *, mirrors=None, opaque_complex=False,
+            allow_short_layout=False):
     """Require a reciprocal RID in the last complex variable field.
 
-    Only the 10-byte backlink variant and unversioned records are considered.
+    Support the 10-byte backlink variant with or without a 14-byte version tag.
     Preserve the evidence separately from the normalized user column image.
     """
     repairs = []
@@ -74,12 +75,15 @@ def recover(files, hashes, source, fields, *, mirrors=None):
     if target == source:
         raise ValueError("self reference")
     row, offset = _read(files, hashes, target, mirrors or {}, repairs)
-    if len(row) < 7 or row[:2] != b"\x32\0":
+    if len(row) < 7 or row[:2] not in (b"\x32\0", b"\x72\0"):
         raise ValueError("unsupported forwarded record")
     fixed = u16(row, 2)
-    if fixed < 4 or fixed+2 > len(row) or u16(row, fixed) != len(fields):
+    if fixed < 4 or fixed+2 > len(row):
         raise ValueError("forwarded layout mismatch")
-    count_at = fixed + 2 + (len(fields)+7)//8
+    stored = u16(row, fixed)
+    if not 0 < stored <= len(fields) or (stored != len(fields) and not allow_short_layout):
+        raise ValueError("forwarded layout mismatch")
+    count_at = fixed + 2 + (stored+7)//8
     if count_at+2 > len(row):
         raise ValueError("missing variable directory")
     count = u16(row, count_at)
@@ -88,26 +92,34 @@ def recover(files, hashes, source, fields, *, mirrors=None):
         raise ValueError("invalid variable directory")
     final = u16(row, last)
     end = final & 0x7fff
-    start = u16(row, last-2) if count > 1 else last+2
+    start = (u16(row, last-2) & 0x7fff) if count > 1 else last+2
     if not final & 0x8000 or not last+2 <= start == end-10 or end > len(row):
         raise ValueError("unsupported backlink layout")
     if row[end-8:end] != struct.pack("<IHH", source[1], source[0], source[2]):
         raise ValueError("nonreciprocal forwarding RID")
+    record_end = end + (14 if row[0] & 0x40 else 0)
+    if record_end > len(row):
+        raise ValueError("truncated forwarded version tag")
     # Removing the hidden directory entry moves all variable offsets by two.
     user = bytearray(row[:last] + row[last+2:start])
     user[0] = 0x30
     struct.pack_into("<H", user, count_at, count-1)
     for at in range(count_at+2, last, 2):
-        stop = u16(row, at)
+        entry = u16(row, at)
+        stop = entry & 0x7fff
         if not last+2 <= stop <= start:
             raise ValueError("invalid user variable range")
-        struct.pack_into("<H", user, at, stop-2)
-    values, consumed = decode(bytes(user), fields)
+        struct.pack_into("<H", user, at, (entry & 0x8000) | (stop-2))
+    values, consumed = decode(bytes(user), fields, opaque_complex=opaque_complex,
+                              allow_short_layout=allow_short_layout)
     if consumed != len(user):
         raise ValueError("unclaimed record bytes")
     return dict(status="forwarded_candidate", pages=repairs, source=source, target=target,
                 source_offset=origin, target_offset=offset, values=values,
-                stub_hex=stub[:9].hex(), record_hex=row[:end].hex(),
+                stub_hex=stub[:9].hex(), record_hex=row[:record_end].hex(),
+                version_tag=row[end:record_end].hex() if record_end > end else None,
+                stored_columns=stored, warnings=[i+1 for i, v in enumerate(values)
+                                                if isinstance(v, dict) and "warning" in v],
                 source_sha256=hashes[source[:2]], target_sha256=hashes[target[:2]])
 
 
@@ -117,6 +129,10 @@ def main():
     parser.add_argument("--file", nargs=3, action="append", required=True)
     parser.add_argument("--layout", required=True)
     parser.add_argument("--mirror", nargs=2, action="append", default=[], metavar=("ID", "PATH"))
+    parser.add_argument("--opaque-complex", action="store_true",
+                        help="retain complex column bytes with a warning")
+    parser.add_argument("--allow-short-layout", action="store_true",
+                        help="mark trailing columns absent from older rows as not stored")
     args = parser.parse_args()
     files, hashes = {}, {}
     try:
@@ -130,7 +146,9 @@ def main():
         mirrors = {}
         for fid, path in args.mirror:
             mirrors.setdefault(int(fid), []).append(path)
-        print(json.dumps(recover(files, hashes, tuple(args.rid), layout(args.layout), mirrors=mirrors)))
+        print(json.dumps(recover(files, hashes, tuple(args.rid), layout(args.layout),
+                                 mirrors=mirrors, opaque_complex=args.opaque_complex,
+                                 allow_short_layout=args.allow_short_layout)))
     except (ValueError, OSError, struct.error) as exc:
         parser.error(str(exc))
 
