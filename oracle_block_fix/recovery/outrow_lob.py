@@ -603,6 +603,10 @@ class LobResolver:
                         part["inflate"] = "trailing" if dec.eof else "incomplete"
         if not info.get("scan_limited"):
             self._pair_streams(info, pieces, remaining)
+            held = sum(len(x["hex"]) // 2 for k in ("stream_candidates", "replica_candidates")
+                       for x in info.get(k, []))
+            held += sum(m["length"] for p in pieces for m in p.get("members", []))
+            self._split_members(info, pieces, remaining - held)
         info.update(pieces=pieces, ordered=False)
         # Attach automatically discovered NGLOB metadata to the locator
         # report. This is a physical catalog only; no hash-bucket traversal
@@ -739,6 +743,85 @@ class LobResolver:
                 remaining -= len(plain)
                 pos = end
 
+    @staticmethod
+    def _split_members(info, pieces, remaining):
+        """Find wrapped streams starting/ending inside physical payloads.
+
+        Keep alternative paths as witnesses only. No concatenation order is
+        trusted until exact_mine verifies the requested logical digest.
+        """
+        blocks = {p["rdba"]: bytes.fromhex(p["stored_hex"]) for p in pieces
+                  if "stored_hex" in p}
+        work, trials = 32 << 20, 2048
+        found = {}
+
+        def feed(dec, buf):
+            nonlocal work, trials
+            cap = min(work, remaining)
+            if trials <= 0 or cap <= 0:
+                raise OverflowError
+            trials -= 1
+            try:
+                plain = dec.decompress(buf, cap + 1)
+            except zlib.error:
+                work -= min(cap, 1032 * len(buf))
+                return None
+            work -= len(plain)
+            if len(plain) > cap:
+                info["split_scan_limited"] = True
+                return None
+            return plain
+
+        def follow(dec, route, output, codec):
+            nonlocal remaining
+            for addr, buf in blocks.items():
+                if any(a == addr for a, _, _ in route):
+                    continue
+                branch = dec.copy()
+                chunk = feed(branch, buf)
+                if chunk is None:
+                    continue
+                used = len(buf) - len(branch.unused_data)
+                path = route + ((addr, 128, used),)
+                if not branch.eof:
+                    if len(path) < 4:
+                        follow(branch, path, output + (chunk,), codec)
+                    else:
+                        info["split_scan_limited"] = True
+                    continue
+                if route[0][1] == 128 and not branch.unused_data:
+                    continue  # handled by whole-block pairing
+                if sum(map(len, output)) + len(chunk) > remaining:
+                    info["split_scan_limited"] = True
+                    continue
+                data = b"".join(output + (chunk,))
+                if not data:
+                    continue
+                if data not in found:
+                    found[data] = dict(codec=codec, length=len(data), hex=data.hex(),
+                                       sha256=hashlib.sha256(data).hexdigest(), paths=[])
+                    remaining -= len(data)
+                found[data]["paths"].append([
+                    dict(rdba=a, offset_in_block=off, stored_length=n)
+                    for a, off, n in path])
+
+        if len(blocks) < 2:
+            return
+        try:
+            for addr, buf in blocks.items():
+                for pos in range(len(buf)):
+                    codec = _wrapper(buf[pos:pos+2])
+                    if not codec:
+                        continue
+                    dec = zlib.decompressobj(47)
+                    plain = feed(dec, buf[pos:])
+                    if plain is not None and not dec.eof:
+                        follow(dec, ((addr, 128+pos, len(buf)-pos),), (plain,), codec)
+        except OverflowError:
+            info["split_scan_limited"] = True
+        if found:
+            info["split_member_candidates"] = list(found.values())
+
     def _mine_pool(self, lob_id):
         """Build content candidates for one locator. No ordering by block number."""
         evidence = self._secure_fragments(dict(lob_id=lob_id))
@@ -764,8 +847,14 @@ class LobResolver:
             add(stream["hex"], "stream", stream["rdbas"])
         for replica in evidence.get("replica_candidates", []):
             add(replica["hex"], "replica", replica["paths"][0])
+        for item in evidence.get("split_member_candidates", []):
+            data = bytes.fromhex(item["hex"])
+            if data not in pool:
+                path = item["paths"][0]
+                add(item["hex"], "split_member", [p["rdba"] for p in path])
+                pool[data]["ranges"] = path
         return pool, any(evidence.get(k) for k in
-                         ("scan_limited","member_scan_limited","pair_scan_limited"))
+                         ("scan_limited","member_scan_limited","pair_scan_limited","split_scan_limited"))
 
     def _mapped_secure(self, spec, lob_id=None):
         """Follow an independently supplied index, never infer ordering from RDBA."""
