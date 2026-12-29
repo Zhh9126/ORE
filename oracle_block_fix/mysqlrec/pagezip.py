@@ -309,7 +309,8 @@ def _apply_updates(page, log, offsets, layouts, extras, descriptor,
 def reconstruct_secondary_leaf_page(raw: bytes, frame: dict, *, index_is_clustered: bool) -> dict:
     """Compatibility entry for both leaf layouts, with bounded clustered updates."""
     raw = bytes(raw)
-    if decode_page_zip_frame(raw) != frame:
+    logical = frame.get("logical_page_size") if isinstance(frame, dict) else None
+    if decode_page_zip_frame(raw, logical_page_size=logical) != frame:
         raise PageZipError("Page-Zip frame metadata no longer matches input")
     if not isinstance(frame, dict) or frame.get("format") != "innodb-page-zip-v1":
         raise PageZipError("validated Page-Zip frame metadata is required")
@@ -573,8 +574,8 @@ def decode_page_zip_frame(raw: bytes, *, logical_page_size: int = 16384,
         raise PageZipError("physical Page-Zip page size must be a power of two")
     if len(raw) not in (1024, 2048, 4096, 8192):
         raise PageZipError("unsupported physical Page-Zip key-block size")
-    if logical_page_size != 16384:
-        raise PageZipError("ROW_FORMAT=COMPRESSED Page-Zip currently requires a 16KB logical page")
+    if type(logical_page_size) is not int or logical_page_size not in (4096, 8192, 16384):
+        raise PageZipError("ROW_FORMAT=COMPRESSED Page-Zip requires a 4, 8 or 16 KiB logical page")
     if len(raw) >= logical_page_size:
         raise PageZipError("physical compressed page must be smaller than logical page")
     if struct.unpack_from(">H", raw, FIL_PAGE_TYPE_OFFSET)[0] != FIL_PAGE_INDEX:
