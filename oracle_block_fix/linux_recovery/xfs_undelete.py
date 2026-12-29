@@ -145,21 +145,6 @@ def verify_xfs_crc32c(raw: bytes, crc_offset: int) -> bool:
     checked[crc_offset:crc_offset + 4] = bytes(4)
     return _crc32c(checked) == expected
 
-XFS_SB_FEAT_RO_COMPAT_RMAPBT = 1 << 0
-XFS_SB_FEAT_RO_COMPAT_REFLINK = 1 << 2
-
-def decode_superblock_features(sb: bytes) -> Dict[str, object]:
-    """Decode v5 read-only-compatible feature flags used by recovery."""
-    if len(sb) < 224 or _be32(sb, 0) != XFS_SB_MAGIC:
-        raise ValueError("invalid XFS superblock feature buffer")
-    version = _be16(sb, 100) & 0x0F
-    features = _be32(sb, 212) if version == 5 else 0
-    return {"version": version, "features_ro_compat": features,
-            "rmap_enabled": bool(features & XFS_SB_FEAT_RO_COMPAT_RMAPBT),
-            "reflink_enabled": bool(features & XFS_SB_FEAT_RO_COMPAT_REFLINK),
-            "refcount_btree_required": bool(features & XFS_SB_FEAT_RO_COMPAT_REFLINK),
-            "refcount_btree_verified": False}
-
 def validate_inode_candidate(raw: bytes, inode_size: int, max_size: int = 1 << 40) -> None:
     """Validate an XFS inode core and inline fork before admitting a scan candidate."""
     if (not isinstance(raw, (bytes, bytearray)) or isinstance(inode_size, bool)
@@ -275,10 +260,6 @@ class XfsUndelete:
                 self.sb_inopblock != self.sb_blocksize // self.sb_inodesize):
             raise ValueError("invalid XFS sector or inode size")
         self.sb_version = self.sb_versionnum & 0x0F
-        feature_info = decode_superblock_features(sb)
-        self.sb_features_ro_compat = feature_info['features_ro_compat']
-        self.reflink_enabled = feature_info['reflink_enabled']
-        self.rmap_enabled = feature_info['rmap_enabled']
         if self.sb_version not in (4, 5):
             raise ValueError("unsupported XFS superblock version")
         if self.sb_version == 5 and self.sb_inodesize < 512:
@@ -349,20 +330,14 @@ class XfsUndelete:
         capacity = (end - base - 4) // 16  # 8-byte key plus 8-byte pointer
         if not 1 <= level <= 64 or not 1 <= count <= capacity:
             raise ValueError("invalid XFS B-tree root level or count")
-        keys = [_be64(raw, base + 4 + index * 8) for index in range(count)]
-        if any(keys[index] >= keys[index + 1] for index in range(len(keys) - 1)):
-            raise ValueError("XFS B-tree root keys are not strictly increasing")
         pointers = base + 4 + capacity * 8
         seen = set()
         sibling_blocks = {}
         result = []
         for index in range(count):
             pointer = _be64(raw, pointers + index * 8)
-            child = self._read_bmbt_child(pointer, level - 1, seen,
-                                          expected_owner, sibling_blocks)
-            if child and min(item[0] for item in child) != keys[index]:
-                raise ValueError("XFS B-tree root separator key does not match child")
-            result += child
+            result += self._read_bmbt_child(pointer, level - 1, seen,
+                                             expected_owner, sibling_blocks)
         nullfsblock = (1 << 64) - 1
         for tree_level, blocks in sibling_blocks.items():
             for index, (block, left, right) in enumerate(blocks):
@@ -419,33 +394,20 @@ class XfsUndelete:
             raise ValueError("invalid XFS B-tree level or record count")
         if level == 0:
             result = []
-            previous_end = 0
             for index in range(count):
                 offset = header + index * 16
                 logical, block, length, flag = decode_bmbt_rec(blk[offset:offset + 16])
                 if not length:
                     raise ValueError("zero-length XFS B-tree extent")
-                if logical < previous_end:
-                    raise ValueError("XFS B-tree leaf extents overlap or are out of order")
-                previous_end = logical + length
                 if not flag:
                     result.append((logical, block, length))
             return result
-        keys = [_be64(blk, header + index * 8) for index in range(count)]
-        if any(keys[index] >= keys[index + 1] for index in range(len(keys) - 1)):
-            raise ValueError("XFS B-tree internal keys are not strictly increasing")
         pointers = header + capacity * 8
         seen = seen if seen is not None else set()
         result = []
         for index in range(count):
-            pointer = _be64(blk, pointers + index * 8)
-            if pointer in (0, (1 << 64) - 1):
-                raise ValueError("XFS B-tree contains an invalid child pointer")
-            child_extents = self._read_bmbt_child(
-                pointer, level - 1, seen, expected_owner, sibling_blocks)
-            if child_extents and min(item[0] for item in child_extents) != keys[index]:
-                raise ValueError("XFS B-tree separator key does not match child extent")
-            result += child_extents
+            result += self._read_bmbt_child(_be64(blk, pointers + index * 8),
+                                             level - 1, seen, expected_owner, sibling_blocks)
         return result
 
     def inode_extents(self, ino: XfsInode,
@@ -476,8 +438,7 @@ class XfsUndelete:
     # --------------------------------------------------------- file content
     def read_file_data(self, ino: XfsInode,
                        nextents: Optional[int] = None,
-                       max_size: int = 8 * 1024 * 1024 * 1024,
-                       refcount_inventory=None) -> bytes:
+                       max_size: int = 8 * 1024 * 1024 * 1024) -> bytes:
         """Reconstruct file bytes from an extent map."""
         if _be16(ino.raw, 90) & 1:
             raise ValueError("XFS realtime data requires the separate realtime device")
@@ -503,17 +464,6 @@ class XfsUndelete:
             previous_end = so + bc
             if so * bs >= size or sb == 0:
                 continue
-            if refcount_inventory is not None:
-                agno = sb >> self.sb_agblklog
-                agbno = sb & ((1 << self.sb_agblklog) - 1)
-                extent_end = agbno + bc
-                for cow_record in refcount_inventory.get("records", []):
-                    if cow_record.get("agno") != agno or not cow_record.get("cow_staging"):
-                        continue
-                    cow_start = cow_record["startblock"]
-                    cow_end = cow_start + cow_record["blockcount"]
-                    if max(agbno, cow_start) < min(extent_end, cow_end):
-                        raise ValueError("inode BMAP extent overlaps XFS COW staging; staging blocks are not recoverable file data")
             physical = self._physical_block(sb, bc)
             if self._in_log_region(physical, bc):
                 raise ValueError("XFS data extent overlaps internal log")
@@ -619,209 +569,9 @@ class XfsUndelete:
             latest[ino.ino] = ino        # scan is in ascending log order
         return list(latest.values())
 
-    def scan_refcount_btrees(self, *, strict=False):
-        """Validate every AG refcount tree on reflink-enabled v5 filesystems."""
-        rmap_enabled = getattr(self, 'rmap_enabled', False)
-        if not self.reflink_enabled and not rmap_enabled:
-            return {'enabled': False, 'verified': True, 'records': [], 'errors': [],
-                    'rmap_enabled': False, 'rmap_verified': False,
-                    'rmap_records': [], 'rmap_errors': []}
-        from linux_recovery.xfs_refcount import parse_agf, walk_refcount_tree
-        records, errors = [], []
-        rmap_records, rmap_errors = [], []
-        for agno in range(self.sb_agcount):
-            ag_start = agno * self.sb_agblocks
-            expected_length = min(self.sb_agblocks, self.sb_dblocks - ag_start)
-            try:
-                agf_offset = (ag_start + 1) * self.block_size
-                agf_raw = self.read_bytes(agf_offset, self.sb_sectsize)
-                agf = parse_agf(agf_raw, agno=agno, expected_uuid=self.sb_uuid,
-                                sector_size=self.sb_sectsize,
-                                expected_length=expected_length)
-                if getattr(self, 'rmap_enabled', False) and not agf.get('rmap_levels', 0):
-                    rmap_errors.append({'agno': agno, 'reason': 'AGF rmap root is missing'})
-                if getattr(self, 'rmap_enabled', False) and agf.get('rmap_levels', 0):
-                    from linux_recovery.xfs_rmap import walk_rmap_tree
-                    try:
-                        rmap_records.extend(walk_rmap_tree(
-                            lambda group, block: self.read_block(self._physical_block(
-                                (group << self.sb_agblklog) | block)),
-                            root=agf['rmap_root'], levels=agf['rmap_levels'],
-                            agno=agno, ag_length=expected_length,
-                            block_size=self.block_size, expected_uuid=self.sb_uuid,
-                            agblklog=self.sb_agblklog))
-                    except (ValueError, OSError) as exc:
-                        rmap_errors.append({'agno': agno, 'reason': str(exc)})
-                        if strict:
-                            raise
-                if not self.reflink_enabled or agf['levels'] == 0:
-                    continue
-                ag_records = walk_refcount_tree(
-                    lambda group, block: self.read_block(self._physical_block(
-                        (group << self.sb_agblklog) | block)),
-                    root=agf['root'], levels=agf['levels'], agno=agno,
-                    ag_length=expected_length, block_size=self.block_size,
-                    expected_uuid=self.sb_uuid, agblklog=self.sb_agblklog)
-                records.extend(ag_records)
-            except (ValueError, OSError) as exc:
-                if self.reflink_enabled:
-                    errors.append({"agno": agno, "reason": str(exc)})
-                if rmap_enabled:
-                    rmap_errors.append({"agno": agno, "reason": str(exc)})
-                if strict:
-                    raise
-        return {'enabled': self.reflink_enabled, 'verified': not errors,
-                'records': records, 'errors': errors,
-                'rmap_enabled': getattr(self, 'rmap_enabled', False),
-                'rmap_verified': getattr(self, 'rmap_enabled', False) and not rmap_errors,
-                'rmap_records': rmap_records, 'rmap_errors': rmap_errors,
-                'allocation_groups_checked': self.sb_agcount}
-
-    def shared_extent_ranges(self, ino: XfsInode, inventory=None):
-        """Map an inode's physical extents to refcounted shared block ranges."""
-        inventory = inventory or self.scan_refcount_btrees()
-        if (not inventory.get('enabled') or not inventory.get('verified') or
-                not inventory.get('records')):
-            return []
-        by_ag = {}
-        for record in inventory['records']:
-            if record['refcount'] > 1 and not record['cow_staging']:
-                by_ag.setdefault(record['agno'], []).append(record)
-        output = []
-        for logical, physical, count in self.inode_extents(ino):
-            agno = physical >> self.sb_agblklog
-            agbno = physical & ((1 << self.sb_agblklog) - 1)
-            end = agbno + count
-            for record in by_ag.get(agno, []):
-                left = max(agbno, record['startblock'])
-                right = min(end, record['startblock'] + record['blockcount'])
-                if left < right:
-                    output.append({"logical_block": logical + left - agbno,
-                                   "agno": agno, "startblock": left,
-                                   "blockcount": right - left,
-                                   "refcount": record['refcount']})
-        return output
-
-    def audit_reflink_extents(self, ino: XfsInode, inventory=None):
-        """Cross-check inode BMAP ranges against refcount and reverse-map metadata.
-
-        COW staging ranges are reported separately and are never exposed as
-        recovered file data. Missing or inconsistent rmap ownership lowers
-        the audit result instead of silently accepting a shared extent.
-        """
-        inventory = inventory or self.scan_refcount_btrees()
-        if not inventory.get('enabled') or not inventory.get('verified'):
-            return {'verified': False, 'reason': 'refcount inventory is incomplete',
-                    'extents': [], 'owner_mismatches': []}
-        if not inventory.get('rmap_enabled') or not inventory.get('rmap_verified'):
-            return {'verified': False, 'reason': 'rmap inventory is unavailable or incomplete',
-                    'extents': [], 'owner_mismatches': []}
-        ref_by_ag, rmap_by_ag = {}, {}
-        for record in inventory.get('records', []):
-            ref_by_ag.setdefault(record['agno'], []).append(record)
-        for record in inventory.get('rmap_records', []):
-            rmap_by_ag.setdefault(record['agno'], []).append(record)
-        results, mismatches, reverse_mismatches, cow_mismatches = [], [], [], []
-        inode_number = ino.ino
-        attr_flag, bmbt_flag, unwritten_flag = 1 << 63, 1 << 62, 1 << 61
-        bmap_ranges = []
-        for logical, physical, count in self.inode_extents(ino):
-            agno = physical >> self.sb_agblklog
-            agbno = physical & ((1 << self.sb_agblklog) - 1)
-            end = agbno + count
-            bmap_ranges.append({'agno': agno, 'startblock': agbno, 'endblock': end,
-                                'logical': logical})
-            shared, cow, owners = [], [], []
-            for record in ref_by_ag.get(agno, []):
-                left = max(agbno, record['startblock'])
-                right = min(end, record['startblock'] + record['blockcount'])
-                if left >= right:
-                    continue
-                item = {'startblock': left, 'blockcount': right - left,
-                        'refcount': record['refcount']}
-                (cow if record['cow_staging'] else shared).append(item)
-            if cow:
-                cow_mismatches.append({'agno': agno, 'startblock': agbno,
-                                       'blockcount': count,
-                                       'reason': 'BMAP overlaps COW staging and cannot be emitted as file data'})
-            for record in rmap_by_ag.get(agno, []):
-                if record['owner'] != inode_number or record['flags'] & (attr_flag | bmbt_flag | unwritten_flag):
-                    continue
-                left = max(agbno, record['startblock'])
-                right = min(end, record['startblock'] + record['blockcount'])
-                if left < right:
-                    mapped_logical = record['logical_offset'] + left - record['startblock']
-                    expected_logical = logical + left - agbno
-                    owners.append({'startblock': left, 'blockcount': right - left,
-                                   'logical_offset': mapped_logical,
-                                   'expected_logical_offset': expected_logical,
-                                   'offset_matches': mapped_logical == expected_logical})
-            intervals = sorted((item['startblock'], item['startblock'] + item['blockcount']) for item in owners)
-            covered = 0
-            union_end = agbno
-            contiguous = bool(intervals) and intervals[0][0] <= agbno
-            for left, right in intervals:
-                if left > union_end:
-                    contiguous = False
-                if right > union_end:
-                    covered += right - max(left, union_end)
-                    union_end = right
-            owner_ok = (contiguous and union_end >= end and
-                        all(item['offset_matches'] for item in owners))
-            if not owner_ok:
-                mismatches.append({'agno': agno, 'startblock': agbno,
-                                   'blockcount': count, 'reason':
-                                   'rmap does not fully attribute extent to this inode'})
-            results.append({'logical_block': logical, 'agno': agno,
-                            'startblock': agbno, 'blockcount': count,
-                            'shared_ranges': shared, 'cow_staging_ranges': cow,
-                            'rmap_owner_ranges': owners,
-                            'rmap_owner_covered_blocks': covered,
-                            'rmap_owner_verified': owner_ok})
-        for agno, records in rmap_by_ag.items():
-            for record in records:
-                if (record['owner'] != inode_number or
-                        record['flags'] & (attr_flag | bmbt_flag | unwritten_flag)):
-                    continue
-                start = record['startblock']
-                end = start + record['blockcount']
-                intersections = []
-                offset_matches = True
-                for bmap in bmap_ranges:
-                    if bmap['agno'] != agno:
-                        continue
-                    left = max(start, bmap['startblock'])
-                    right = min(end, bmap['endblock'])
-                    if left >= right:
-                        continue
-                    intersections.append((left, right))
-                    mapped = record['logical_offset'] + left - start
-                    expected = bmap['logical'] + left - bmap['startblock']
-                    if mapped != expected:
-                        offset_matches = False
-                intersections.sort()
-                cursor = start
-                for left, right in intersections:
-                    if left > cursor:
-                        break
-                    cursor = max(cursor, right)
-                if cursor < end or not offset_matches:
-                    reverse_mismatches.append({
-                        'agno': agno, 'startblock': start,
-                        'blockcount': record['blockcount'],
-                        'reason': 'rmap data ownership is not represented by inode BMAP'})
-        return {'verified': not mismatches and not reverse_mismatches and not cow_mismatches,
-                'reason': 'COW staging overlaps an inode data extent' if cow_mismatches else '',
-                'inode': inode_number, 'extents': results,
-                'owner_mismatches': mismatches,
-                'rmap_orphan_ranges': reverse_mismatches,
-                'cow_staging_mismatches': cow_mismatches,
-                'rmap_cross_check': 'bidirectional'}
-
-
     # ---------------------------------------------------------------- scan
-    def scan(self, outdir: str, progress: Optional[callable] = None,
-             report_path: Optional[str] = None) -> List[Dict[str, object]]:
+    def scan(self, outdir: str, progress: Optional[callable] = None
+             ) -> List[Dict[str, object]]:
         """Recover files into outdir.
 
         1. live regular files (mode!=0, nlink>0, size>0) from their
@@ -834,7 +584,6 @@ class XfsUndelete:
         out.mkdir(parents=True, exist_ok=True)
         results: List[Dict[str, object]] = []
 
-        refcount_inventory = self.scan_refcount_btrees()
         disk = self._scan_inodes_disk()
         live = [i for i in disk if i.is_regular and i.nlink > 0
                 and i.size > 0]
@@ -856,17 +605,13 @@ class XfsUndelete:
                 "error": "freed on disk: extent fork zeroed by xfs_ifree; "
                          "data blocks carved separately if signature known",
                 "source": "disk",
-                "reflink_enabled": self.reflink_enabled,
-                "refcount_btree_verified": refcount_inventory["verified"],
-                "refcount_errors": refcount_inventory["errors"],
             })
 
         for ino in live:
             name = out / ("rec_%d.bin" % (ino.ino or ino.offset))
             try:
-                data = self.read_file_data(ino, refcount_inventory=refcount_inventory)
-                from disk_recovery.integrity import write_verified
-                integrity = write_verified(name, data)
+                data = self.read_file_data(ino)
+                name.write_bytes(data)
                 ok, err = True, ""
             except Exception as e:  # noqa: BLE001 - keep scanning
                 ok, err = False, str(e)
@@ -879,19 +624,10 @@ class XfsUndelete:
                 "output": str(name) if ok else "",
                 "error": err,
                 "source": "disk",
-                **(integrity if ok else {}),
-                "reflink_enabled": self.reflink_enabled,
-                "refcount_btree_verified": refcount_inventory["verified"],
-                "shared_extents": self.shared_extent_ranges(ino, refcount_inventory),
-                "reflink_extent_audit": (self.audit_reflink_extents(ino, refcount_inventory)
-                                        if self.reflink_enabled else None),
-                "rmap_errors": refcount_inventory.get("rmap_errors", []),
-                "refcount_errors": refcount_inventory["errors"],
             })
 
         # deleted: log images whose current on-disk inode is freed
-        log_inodes = self.scan_log()
-        for lino in log_inodes:
+        for lino in self.scan_log():
             if lino.size <= 0 or lino.ino == 0:
                 continue
             if lino.ino not in freed_inos:
@@ -899,12 +635,11 @@ class XfsUndelete:
                 continue
             name = out / ("rec_log_%d.bin" % lino.ino)
             try:
-                data = self.read_file_data(lino, refcount_inventory=refcount_inventory)
+                data = self.read_file_data(lino)
                 # freed extents may be zeroed/overwritten; a file whose
                 # content came back all-zero carries no information
                 if data and not all(c == 0 for c in data):
-                    from disk_recovery.integrity import write_verified
-                    integrity = write_verified(name, data)
+                    name.write_bytes(data)
                     ok, err = True, ""
                 else:
                     ok, err = False, "data blocks overwritten/zeroed"
@@ -919,16 +654,5 @@ class XfsUndelete:
                 "output": str(name) if ok else "",
                 "error": err,
                 "source": "log",
-                **(integrity if ok else {}),
-                "reflink_enabled": self.reflink_enabled,
-                "refcount_btree_verified": refcount_inventory["verified"],
-                "shared_extents": self.shared_extent_ranges(lino, refcount_inventory),
-                "refcount_errors": refcount_inventory["errors"],
             })
-        if report_path:
-            from disk_recovery.recovery_report import build_recovery_report, write_recovery_report
-            write_recovery_report(
-                report_path,
-                build_recovery_report("xfs", self.path, results,
-                                      records_seen=len(disk) + len(log_inodes)))
         return results
