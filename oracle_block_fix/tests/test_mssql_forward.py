@@ -27,7 +27,7 @@ class Forward(unittest.TestCase):
         self.row = bytearray(struct.pack("<BBHiHBHHH", 50, 0, 8, 77, 2, 0, 2, 20, 32798)
                              + b"abc" + bytes(2) + struct.pack("<IHH", 1, 1, 0))
 
-    def read(self, bad=False):
+    def read(self, bad=False, spec="i32,utf8", **options):
         hashes = {}
         for fid, row in enumerate((self.stub, self.row), 1):
             data = image(fid, row)
@@ -35,7 +35,7 @@ class Forward(unittest.TestCase):
             hashes[fid, 1] = hashlib.sha256(data).hexdigest()
         if bad:
             hashes[2, 1] = "0"*64
-        return recover(self.files, hashes, (1, 1, 0), layout("i32,utf8"))
+        return recover(self.files, hashes, (1, 1, 0), layout(spec), **options)
 
     def test_cross_file(self):
         result = self.read()
@@ -77,3 +77,34 @@ class Forward(unittest.TestCase):
         result = recover(self.files, hashes, (1, 1, 0), layout("i32,utf8"), mirrors={2: copies[1:]})
         self.assertEqual(result["values"], [77, "abc"])
         self.assertEqual(result["pages"][1]["repair"]["method"], "vote")
+
+    def test_versioned_row(self):
+        self.row[0] |= 64
+        self.row.extend(bytes(range(14)))
+        report = self.read()
+        self.assertEqual(report["version_tag"], bytes(range(14)).hex())
+        self.assertEqual(report["record_hex"], self.row.hex())
+        self.assertEqual(report["values"], [77, "abc"])
+
+    def test_short_tag(self):
+        self.row[0] |= 64
+        self.row.extend(bytes(13))
+        with self.assertRaisesRegex(ValueError, "version tag"):
+            self.read()
+
+    def test_opaque_neighbor(self):
+        self.row[14] |= 128
+        with self.assertRaisesRegex(ValueError, "complex_variable"):
+            self.read()
+        report = self.read(opaque_complex=True)
+        self.assertEqual(report["warnings"], [2])
+        self.assertEqual(report["values"], [77, dict(hex="616263", warning="opaque_complex")])
+
+    def test_added_columns_cross_bitmap_byte(self):
+        spec = "i32,utf8" + ",i32"*7
+        with self.assertRaisesRegex(ValueError, "layout"):
+            self.read(spec=spec)
+        report = self.read(spec=spec, allow_short_layout=True)
+        self.assertEqual(report["values"][:2], [77, "abc"])
+        self.assertEqual(report["warnings"], list(range(3, 10)))
+        self.assertEqual(report["values"][-1], {"warning": "not_stored"})
