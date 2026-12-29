@@ -334,9 +334,18 @@ def parse_page(data: bytes, off: int, page_size: int,
                protected: bool = False, *, salvage=False, allow_partial=False) -> Optional[DMPage]:
     """Parse one DM page at ``off``.  Returns None when the header does
     not look like a plausible DM page (used by the carver)."""
-    if off < 0 or page_size not in VALID_PAGE_SIZES or off + ROW_AREA_START > len(data):
+    # Treat offsets and sizes as untrusted caller input.  In particular,
+    # bool is an int subclass in Python and must not silently select page 0/1.
+    if (type(off) is not int or off < 0
+            or type(page_size) is not int or page_size not in VALID_PAGE_SIZES
+            or not isinstance(data, (bytes, bytearray, memoryview))
+            or off + ROW_AREA_START > len(data)):
         return None
-    pg = data[off:off + page_size]
+    try:
+        view = memoryview(data).cast("B")
+        pg = view[off:off + page_size]
+    except (TypeError, ValueError):
+        return None
     partial = len(pg) < page_size
     if partial and not (salvage and allow_partial):
         return None
