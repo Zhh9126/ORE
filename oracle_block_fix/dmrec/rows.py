@@ -470,25 +470,12 @@ def calibrate_layout(bodies: Sequence[bytes], cols: List[dict],
 
 
 def decode_row_real(body: bytes, cols: List[dict],
-                    charset: str = "gbk", *, salvage=False) -> dict:
+                    charset: str = "gbk") -> dict:
     """Decode one row body in the REAL DM8 layout (auto-fit).
 
-    Prefer the typed decoder when the calibrated rollback sentinel anchors
-    the transaction tail. Other layouts remain available as review evidence.
+    The layout is searched (bitmap size, column start, column order) and
+    the candidate whose columns end with a plausible transaction tail wins.
     """
-    if len(body) >= TRX_TAIL_SIZE and body[-13:-6] == b"\xff\xff\xff\xff\x7f\xff\xff":
-        try:
-            decoded = decode_row(body, cols, charset, salvage=salvage)
-        except DmRowError:
-            # A row may have a cluster prefix or a different column layout.
-            # Keep the heuristic result separate from a fully closed layout.
-            pass
-        else:
-            meta_size = (len(cols) + 3) // 4
-            decoded.update(tail=body[-TRX_TAIL_SIZE:].hex(), tail_len=TRX_TAIL_SIZE,
-                           layout=dict(meta_bytes=meta_size, off0=meta_size,
-                                       off=len(body)-TRX_TAIL_SIZE, viol=0))
-            return decoded
     best = None
     for order in physical_orders(cols):
         for meta, off0, states in _layout_candidates(order):
@@ -512,7 +499,6 @@ def decode_row_real(body: bytes, cols: List[dict],
     logical = {id(col): i for i,col in enumerate(cols,1)}
     out["warnings"] = [dict(w, column=logical[id(order[w["column"]-1])])
                        for w in dec.get("warnings", [])]
-    out["warnings"].append({"error": "layout_not_verified"})
     out["layout"] = {"meta_bytes": meta, "off": dec["layout"]["off"],
                      "viol": key[0], "off0": off0}
     return out
@@ -527,9 +513,6 @@ def decode_row(body: bytes, cols: List[dict],
     carry ``size`` (storage bytes, blank-padded); everything else fixed is
     machine-width. Explicit physical types include signed int1/short,
     binary(N), varbinary, decimal and varchar:gbk/utf-8/gb18030.
-    For known application binary layouts only: uuid_be, epoch_ms_le (UTC),
-    ymd_le (unsigned YYYYMMDD), flag8 (0/1), utf16le(N) and bcd:S(N)
-    where N counts bytes including the packed sign and S is decimal scale.
     The first n_fixed columns are the fixed block (storage
     order), the rest the variable block.
 
@@ -586,56 +569,10 @@ def _legacy_decimal(payload, index, warnings):
     return _warning_value(warnings, index, "invalid_decimal", payload)
 
 
-# Opt-in interpretations of application binary fields, not native DM type IDs.
-_BINARY_WIDTHS = {"uuid_be":16, "epoch_ms_le":8, "ymd_le":4, "flag8":1}
-
-
-def _business_value(kind, payload):
-    from datetime import date, datetime, timedelta
-    from uuid import UUID
-
-    if kind == "uuid_be":
-        return str(UUID(bytes=bytes(payload)))
-    if kind == "epoch_ms_le":
-        millis = int.from_bytes(payload, "little", signed=True)
-        instant = datetime(1970,1,1) + timedelta(milliseconds=millis)
-        return instant.isoformat(timespec="milliseconds")+"Z"
-    if kind == "ymd_le":
-        year, md = divmod(int.from_bytes(payload, "little"), 10000)
-        return date(year, md//100, md%100).isoformat()
-    if kind == "flag8":
-        if payload[0] > 1:
-            raise ValueError("invalid flag")
-        return payload[0]
-    if kind == "utf16le":
-        return payload.decode("utf-16-le", "strict")
-    # Packed decimal, trailing C/F positive or D negative sign nibble.
-    digits, sign = payload.hex()[:-1], payload[-1] & 15
-    if not digits.isdecimal() or sign not in (12,13,15):
-        raise ValueError("invalid packed decimal")
-    scale = int(kind[4:])
-    whole = (digits[:len(digits)-scale]).lstrip("0") or "0"
-    prefix = "-" if sign == 13 and digits.strip("0") else ""
-    return prefix + whole + ("."+digits[-scale:] if scale else "")
-
-
 def _legacy_values(area, cols, meta, charset, reserved, *, salvage=False):
     widths = []
     for col, state in zip(cols, meta):
-        kind = col["type"]
-        if kind in _BINARY_WIDTHS:
-            width = _BINARY_WIDTHS[kind]
-        elif kind == "utf16le" or kind.startswith("bcd:"):
-            width = int(col.get("size") or 0)
-            if kind == "utf16le":
-                if not 2 <= width <= 32768 or width % 2:
-                    raise DmRowError("utf16le requires even byte width")
-            else:
-                scale = kind[4:]
-                if (not 1 <= width <= 20 or not 1 <= len(scale) <= 2
-                        or not scale.isdecimal() or int(scale) > 2*width-1):
-                    raise DmRowError("invalid packed decimal width or scale")
-        elif kind == "binary":
+        if col["type"] == "binary":
             width = int(col.get("size") or 0)
             if width <= 0:
                 raise DmRowError("binary requires positive byte width")
@@ -678,11 +615,6 @@ def _legacy_values(area, cols, meta, charset, reserved, *, salvage=False):
         elif state == META_LOB:
             value = {"_lob": payload.hex()}
             warnings.append(dict(column=i+1, error="unresolved_lob", hex=payload.hex()))
-        elif kind in _BINARY_WIDTHS or kind == "utf16le" or kind.startswith("bcd:"):
-            try:
-                value = _business_value(kind, payload)
-            except (ValueError, OverflowError):
-                value = _warning_value(warnings, i, "invalid_"+kind, payload)
         elif kind in ("numeric","decimal","number","dec"):
             value = _legacy_decimal(payload, i, warnings)
         elif kind in ("char","varchar","text") or kind.startswith(("varchar:", "text:")):
