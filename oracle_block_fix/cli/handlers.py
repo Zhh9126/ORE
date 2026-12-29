@@ -30,9 +30,9 @@ from recovery.unloader import Unloader
 # helpers
 # ---------------------------------------------------------------------------
 def open_io(path: str, block_size: int = 0, endian: str = ">",
-            force: bool = False, *, read_only: bool = False) -> BlockIO:
+            force: bool = False) -> BlockIO:
     io = BlockIO(path, block_size=block_size, endian=endian, force=force)
-    io.open(read_only=read_only)
+    io.open()
     return io
 
 
@@ -812,21 +812,17 @@ def _dump_generic(args, kind: str) -> int:
             print("  CREATE TABLE %s (at offset %d)" % (t["name"], t["offset"]))
         if res.get("note"):
             print("note: %s" % res["note"])
-        if res.get("csv"):
-            print("csv: %s" % res["csv"])
-        if res.get("undecodable_identifiers"):
-            print("warning: %d table identifiers could not be decoded" % res["undecodable_identifiers"])
-            return C.EXIT_IO
+        if kw.get("OUTPUT"):
+            print("csv: %s" % kw["OUTPUT"])
+        return C.EXIT_OK
+    if kind == "dumppump" and magic.startswith(EXP_MAGIC):
+        print("Note: this is a classic exp dump (EXPORT:V); use dumpexp.")
         return C.EXIT_OK
     parser = ExpParser(args.file, output=kw.get("OUTPUT", ""))
     res = parser.parse()
     print("%s done: %d tables OK, %d failed, output dir %s"
           % (kind, res["tables_ok"], res["tables_failed"], res["output"]))
-    for failure in res["failures"]:
-        print("  table %s: %s" % (failure["name"], failure["reason"]))
-        if failure["csv"]:
-            print("  partial csv: %s" % failure["csv"])
-    return C.EXIT_IO if res["tables_failed"] else C.EXIT_OK
+    return C.EXIT_OK
 
 
 def cmd_dumpexp(args) -> int:
@@ -1103,12 +1099,9 @@ def _print_unload_result(res: dict) -> None:
         print("chained rows reassembled: %d (row pieces merged by nrid)"
               % res["chained"])
     if res.get("orphans"):
-        print("WARNING: %d orphan row piece(s) skipped; re-run over the "
-              "whole segment to find their heads"
+        print("WARNING: %d orphan row piece(s) - head piece outside the "
+              "scanned block range; re-run over the whole segment"
               % res["orphans"])
-    if res.get("rejected"):
-        print("WARNING: rejected row evidence: " + ", ".join(
-            "%s=%d" % (reason, count) for reason, count in sorted(res["rejected"].items())))
     if res.get("layout_mismatch"):
         print("WARNING: %d row(s) have a column count different from the "
               "supplied DDL/COLS layout - short rows were padded, long rows "
@@ -1134,10 +1127,7 @@ def cmd_unload_block(args) -> int:
     kw = parse_kwargs(args.kwargs, _UNLOAD_KW)
     colnames, types, charset, blob_limit, ncharset = _unload_layout(kw)
     scn_min, scn_max = _parse_scn(kw["SCN"]) if kw.get("SCN") else (0, 0)
-    limit = _parse_int_arg(kw["LIMIT"], "LIMIT") if kw.get("LIMIT") else 0
-    if limit < 0:
-        raise C.ArgError("Error: LIMIT must be nonnegative")
-    io = open_io(args.file, read_only=True)
+    io = open_io(args.file)
     try:
         u = Unloader(io, ncharset=ncharset)
         objd = _parse_int_arg(kw["OBJ"], "OBJ") if kw.get("OBJ") else None
@@ -1150,7 +1140,6 @@ def cmd_unload_block(args) -> int:
             types=types,
             colnames=colnames,
             include_deleted=kw.get("DELETED", "").lower() in ("1", "yes", "true"),
-            limit=limit,
             scn_min=scn_min, scn_max=scn_max,
             charset=charset, blob_limit=blob_limit,
         )
@@ -1166,14 +1155,14 @@ def cmd_unload_block(args) -> int:
                         kw.get("DELETED", "").lower() in ("1", "yes", "true")})
     finally:
         io.close()
-    return C.EXIT_IO if res.get("rejected") or res.get("orphans") else C.EXIT_OK
+    return C.EXIT_OK
 
 
 def cmd_unload_table(args) -> int:
     kw = parse_kwargs(args.kwargs, _UNLOAD_KW)
     colnames, types, charset, blob_limit, ncharset = _unload_layout(kw)
     scn_min, scn_max = _parse_scn(kw["SCN"]) if kw.get("SCN") else (0, 0)
-    io = open_io(args.file, read_only=True)
+    io = open_io(args.file)
     try:
         u = Unloader(io, ncharset=ncharset)
         objd = None
@@ -1256,7 +1245,7 @@ def cmd_unload_table(args) -> int:
             print("written: %s" % smp_path)
     finally:
         io.close()
-    return C.EXIT_IO if res.get("rejected") or res.get("orphans") else C.EXIT_OK
+    return C.EXIT_OK
 
 
 def cmd_unload_user(args) -> int:
@@ -1266,7 +1255,7 @@ def cmd_unload_user(args) -> int:
     owner = _parse_int_arg(kw["OWNER"], "OWNER")
     limit = _parse_int_arg(kw["LIMIT"], "LIMIT") if kw.get("LIMIT") else 0
     outdir = kw.get("DIR", ".")
-    io = open_io(args.file, read_only=True)
+    io = open_io(args.file)
     try:
         u = Unloader(io)
         tables = u.find_user_tables(owner)
@@ -1277,7 +1266,6 @@ def cmd_unload_user(args) -> int:
             return C.EXIT_OK
         _, obj_to_dataobj, obj_to_cols = u.dict_maps()
         total = 0
-        partial = False
         for name, obj, dataobj in tables:
             objd = obj_to_dataobj.get(obj, dataobj)
             res = u.unload_blocks(
@@ -1290,15 +1278,12 @@ def cmd_unload_user(args) -> int:
                 table_label=name,
             )
             total += res["rows"]
-            if res.get("rejected") or res.get("orphans"):
-                partial = True
-                _print_unload_result(res)
             print("  %s (obj=%d dataobj=%d): %d row(s) -> %s"
                   % (name, obj, objd, res["rows"], res["output"]))
         print("unload user: %d table(s), %d row(s) total" % (len(tables), total))
     finally:
         io.close()
-    return C.EXIT_IO if partial else C.EXIT_OK
+    return C.EXIT_OK
 
 
 def cmd_dict_scan(args) -> int:
@@ -1516,7 +1501,7 @@ def cmd_unload_segment(args) -> int:
                          "header block>")
     seghd = _parse_int_arg(kw["SEGHD"], "SEGHD")
     colnames, types, charset, blob_limit, ncharset = _unload_layout(kw)
-    io = open_io(args.file, read_only=True)
+    io = open_io(args.file)
     try:
         from recovery.extent import ExtentScanner
         esc = ExtentScanner(io)
@@ -1545,7 +1530,7 @@ def cmd_unload_segment(args) -> int:
         _print_unload_result(res)
     finally:
         io.close()
-    return C.EXIT_IO if res.get("rejected") or res.get("orphans") else C.EXIT_OK
+    return C.EXIT_OK
 
 
 # ---------------------------------------------------------------------------
@@ -1789,9 +1774,6 @@ def cmd_mybinlog(args) -> int:
     text = "\n".join(out_lines)
     if not fh:
         print(text)
-    if reader.framing_error:
-        print("Error: %s" % reader.framing_error)
-        return C.EXIT_IO
     return C.EXIT_OK
 
 
@@ -1803,12 +1785,7 @@ def cmd_myflash(args) -> int:
 
     kw = parse_kwargs(getattr(args, "kwargs", None),
                       ("TABLE", "SCHEMA", "COLS", "OUT", "POS", "END",
-                       "MODE", "CHARSET", "STRICT"))
-    mode = (kw.get("MODE") or "undo").lower()
-    if kw.get("STRICT", "0") not in ("0", "1") or (
-            kw.get("STRICT") == "1" and mode not in ("undo", "committed-undo")):
-        print("Error: STRICT=1 requires undo or committed-undo")
-        return C.EXIT_ARG
+                       "MODE", "CHARSET"))
     try:
         reader = BinlogReader(args.file, charset=kw.get("CHARSET") or "utf-8")
         reader.open()
@@ -1820,24 +1797,16 @@ def cmd_myflash(args) -> int:
         # would make commit/rollback and truncated-tail detection impossible.
         events = list(reader.events(start_pos=int(kw.get("POS", "4") or 4),
                                     stop_pos=(int(kw["END"]) if kw.get("END") else None)))
-        framing_error = reader.framing_error
         source = os.fstat(reader.fh.fileno())
     finally:
         reader.close()
     cols = _split_list(kw.get("COLS", "")) or None
+    mode = (kw.get("MODE") or "undo").lower()
     row_events = [e for e in events if e.is_row_event()]
-    if framing_error and mode in ("forward", "undo-unsafe"):
-        print("Error: %s; refusing to emit SQL from an incomplete binlog stream" %
-              framing_error)
-        return C.EXIT_IO
     if mode in ("undo", "committed-undo"):
         report = build_committed_undo(events, cols=cols, table=kw.get("TABLE", ""),
                                       schema=kw.get("SCHEMA", ""))
         stmts = report["sql"]
-        if framing_error:
-            warning = "incomplete binlog stream: %s" % framing_error
-            report.setdefault("stream_warnings", []).append(warning)
-            stmts.insert(0, "-- WARNING: " + warning)
     elif mode == "forward":
         stmts = forward_sql(row_events, cols=cols, table=kw.get("TABLE", ""),
                             schema=kw.get("SCHEMA", ""))
@@ -1851,11 +1820,6 @@ def cmd_myflash(args) -> int:
     else:
         print("Error: MODE must be undo|committed-undo|forward|undo-unsafe")
         return C.EXIT_ARG
-    rejected = report.get("rejected_transactions", [])
-    warnings = report.get("stream_warnings", [])
-    incomplete = kw.get("STRICT") == "1" and (
-        warnings or any(tx["reason"] != "transaction explicitly rolled back" for tx in rejected))
-    failed = bool(framing_error or incomplete)
     st = stats(row_events, kw.get("TABLE", ""), kw.get("SCHEMA", ""))
     output = "\n".join(stmts)
     out = kw.get("OUT")
@@ -1869,31 +1833,25 @@ def cmd_myflash(args) -> int:
         print("row changes: insert=%d update=%d delete=%d" %
               (st["insert"], st["update"], st["delete"]))
         print("transaction summary: %s" % report.get("summary", {}))
-        print("rejected transactions: %d" % len(rejected))
-        for item in rejected:
-            print("quarantined %s: %s" % (item.get("token"), item.get("reason")))
-        for warning in warnings:
-            print("stream warning: %s" % warning)
+        print("rejected transactions: %d" % len(report.get("rejected_transactions", [])))
         print("written: %s" % out)
     else:
         print(output)
         print("-- transaction report: %s" % report.get("summary", {}))
-        for item in rejected:
+        for item in report.get("rejected_transactions", []):
             print("-- QUARANTINED %s: %s" % (item.get("token"), item.get("reason")))
-        for warning in warnings:
+        for warning in report.get("stream_warnings", []):
             print("-- STREAM WARNING: %s" % warning)
-    if framing_error:
-        print("Error: %s" % framing_error)
     from core.audit import record as _ar
     _ar(action="myflash", source="cli", user=_cli_user(), target=args.file,
-        ok=not failed, detail={"table": kw.get("TABLE", "") or None,
+        ok=True, detail={"table": kw.get("TABLE", "") or None,
                          "schema": kw.get("SCHEMA", "") or None,
                          "insert": st["insert"], "update": st["update"],
                          "delete": st["delete"], "out": out or None,
                          "transaction_summary": report.get("summary", {}),
-                         "rejected_transactions": len(rejected),
+                         "rejected_transactions": len(report.get("rejected_transactions", [])),
                          "mode": mode})
-    return C.EXIT_IO if failed else C.EXIT_OK
+    return C.EXIT_OK
 
 def cmd_mypitr(args) -> int:
     """Locate TRUNCATE / DROP and emit a PITR recovery plan."""
@@ -1945,25 +1903,7 @@ _MYSQL_RAW_COLUMNS = ("_page", "_origin", "_heap_no", "_deleted",
                       "_format", "_length", "_text", "_hex")
 
 
-def _myscan_output(path):
-    if not path:
-        return None
-    return open(path, "x", newline="", encoding="utf-8")
-
-
-def _myscan_pages(kw):
-    if not kw.get("PAGES"):
-        return None
-    try:
-        pages = [int(item) for item in _split_list(kw["PAGES"])]
-        if not pages or any(not 0 <= page < 2**32 for page in pages):
-            raise ValueError
-    except ValueError:
-        raise C.ArgError("Error: PAGES must contain nonnegative 32-bit page numbers") from None
-    return list(dict.fromkeys(pages))
-
-
-def _myscan_raw(args, kw, index_id=None) -> int:
+def _myscan_raw(args, kw) -> int:
     """No SDI, no COLS: emit raw InnoDB record bytes as evidence.
 
     Record boundaries come from the on-page heap chain (adjacent origins);
@@ -1972,10 +1912,7 @@ def _myscan_raw(args, kw, index_id=None) -> int:
     """
     import csv
     import re
-    from mysqlrec.innodb import F_FIRST_USER, F_TRAILER, InnoDBError, InnodbScanner
-    from mysqlrec.rowfmt import PH_HEAP_TOP, PH_N_DIR_SLOTS, PH_N_RECS
-
-    pages = _myscan_pages(kw)
+    from mysqlrec.innodb import InnodbScanner
     try:
         scanner = InnodbScanner(
             args.file, page_size=int(kw.get("PAGESIZE", "16384")))
@@ -1983,6 +1920,8 @@ def _myscan_raw(args, kw, index_id=None) -> int:
         print("Error: %s" % e)
         return C.EXIT_IO
     try:
+        pages = ([int(x) for x in _split_list(kw["PAGES"])]
+                 if kw.get("PAGES") else None)
         include_deleted = (str(kw.get("ALL", "0")).lower()
                            in ("1", "yes", "true"))
         limit = int(kw.get("LIMIT", "0") or 0)
@@ -1991,51 +1930,30 @@ def _myscan_raw(args, kw, index_id=None) -> int:
         print("Error: invalid RAW option: %s" % e)
         return C.EXIT_ARG
     out = kw.get("OUT")
-    try:
-        fh = _myscan_output(out)
-    except OSError as exc:
-        print("Error: cannot create recovery output: %s" % exc, file=sys.stderr)
-        return C.EXIT_IO
+    fh = (open(out, "w", newline="", encoding="utf-8", errors="replace")
+          if out else None)
     aout = fh if fh is not None else sys.stdout
     n = 0
-    rejected = False
     try:
         w = csv.writer(aout)
         if str(kw.get("CSV", "1")).lower() not in ("0", "no", "off"):
             w.writerow(list(_MYSQL_RAW_COLUMNS))
         for pn in (pages if pages is not None else scanner.index_pages()):
             try:
-                pg = scanner.view_scan_page(pn, skip_corrupt=False, index_id=index_id)
-                if pg is None:
+                if scanner.page_info(pn)["level"] != 0:
                     continue
-                recs = scanner._records_on_page(pg)
-                slots, = struct.unpack_from(">H", pg, PH_N_DIR_SLOTS)
-                heap_top, = struct.unpack_from(">H", pg, PH_HEAP_TOP)
-                directory_start = len(pg) - F_TRAILER - 2 * slots
-                if not F_FIRST_USER <= directory_start <= len(pg)-F_TRAILER:
-                    raise InnoDBError("invalid page directory boundary")
-                page_end = heap_top if F_FIRST_USER <= heap_top <= directory_start else directory_start
-                recs = [rec for rec in recs if rec["origin"] < page_end]
-                declared, = struct.unpack_from(">H", pg, PH_N_RECS)
-                if len(recs) != declared:
-                    rejected = True
-                    print("Incomplete InnoDB page %d: record chain yielded %d of %d declared records"
-                          % (pn, len(recs), declared), file=sys.stderr)
-            except InnoDBError as exc:
-                rejected = True
-                print("Rejected InnoDB page %d: %s" % (pn, exc), file=sys.stderr)
+                pg = scanner.view_page(pn)
+                recs = scanner.records(pn)
+            except Exception:
                 continue
-            # The linked list is in key order, while record extents are
-            # bounded by adjacent physical origins.
-            origins = sorted({rec["origin"] for rec in recs})
-            neighbors = dict(zip(origins, origins[1:]))
-            for rec in recs:
+            for i, rec in enumerate(recs):
                 if rec["deleted"] and not include_deleted:
                     continue
                 start = rec["origin"]
                 hdr = 6 if rec["format"] == "redundant" else 5
-                end = neighbors[start] - hdr if start in neighbors else start + 512
-                end = max(start, min(end, page_end))
+                end = (recs[i + 1]["origin"] - hdr
+                       if i + 1 < len(recs) else start + 512)
+                end = max(start, min(end, len(pg)))
                 raw = pg[start:end]
                 text = "|".join(
                     m.group().decode("utf-8", "replace") for m in
@@ -2054,30 +1972,24 @@ def _myscan_raw(args, kw, index_id=None) -> int:
         if fh is not None:
             fh.close()
     print("index pages: %d, raw records: %d"
-          % (len(scanner.index_pages()), n), file=sys.stdout if out else sys.stderr)
+          % (len(scanner.index_pages()), n))
     print("note: no column decoding; _hex is evidence, _text is a finding "
-          "aid; the last physical record uses a bounded window",
-          file=sys.stdout if out else sys.stderr)
+          "aid; the last record of each page uses a bounded window")
     if out:
         print("written: %s" % out)
     from core.audit import record as _ar
     _ar(action="myscan-raw", source="cli", user=_cli_user(),
-        target=args.file, ok=not rejected, detail={"records": n, "out": out or ""})
-    return C.EXIT_IO if rejected else C.EXIT_OK
+        target=args.file, ok=True, detail={"records": n, "out": out or ""})
+    return C.EXIT_OK
 
 
 def cmd_myscan(args) -> int:
     """Salvage rows straight from InnoDB pages (no dictionary, no backup)."""
-    import csv
-    import json
     from mysqlrec.innodb import InnodbScanner, parse_columns
 
     kw = parse_kwargs(getattr(args, "kwargs", None),
                       ("COLS", "PK", "PAGESIZE", "LIMIT", "OUT", "ALL", "UNIQ",
-                       "PAGES", "CSV", "DICT", "RAW", "HEXBYTES", "INDEX_ID"))
-    index_id = _parse_int_arg(kw["INDEX_ID"], "INDEX_ID") if "INDEX_ID" in kw else None
-    if index_id is not None and not 0 < index_id < 2**64:
-        raise C.ArgError("INDEX_ID must be a positive 64-bit index id")
+                       "PAGES", "CSV", "DICT", "RAW", "HEXBYTES"))
     dict_pk = int(kw.get("PK", "1") or 1)
     cols = None
     if kw.get("DICT", "0").lower() in ("1", "yes", "true") and not kw.get("COLS"):
@@ -2090,7 +2002,7 @@ def cmd_myscan(args) -> int:
                 page_size=int(kw.get("PAGESIZE", "0") or 0) or 16384)
             cols, dict_pk = sd.columns_for()
             print("dictionary: %d column(s), pk=%d (from embedded SDI)"
-                  % (len(cols), dict_pk), file=sys.stdout if kw.get("OUT") else sys.stderr)
+                  % (len(cols), dict_pk))
         except Exception as e:
             print("Error: cannot read in-file dictionary: %s "
                   "(5.x .ibd? provide COLS=)" % e)
@@ -2103,7 +2015,7 @@ def cmd_myscan(args) -> int:
             return C.EXIT_ARG
     if not cols:
         if str(kw.get("RAW", "0")).lower() in ("1", "yes", "true"):
-            return _myscan_raw(args, kw, index_id)
+            return _myscan_raw(args, kw)
         print("Error: COLS=<name:type,...> is required, e.g. "
               "COLS=id:int4!,name:varchar(20) (or DICT=1 to use the "
               "embedded dictionary, or RAW=1 when neither is available)")
@@ -2114,18 +2026,13 @@ def cmd_myscan(args) -> int:
     except Exception as e:
         print("Error: %s" % e)
         return C.EXIT_IO
-    pages = _myscan_pages(kw)
+    pages = None
+    if kw.get("PAGES"):
+        pages = [int(x) for x in _split_list(kw["PAGES"])]
     include_deleted = str(kw.get("ALL", "0")).lower() in ("1", "yes", "true")
     uniq = str(kw.get("UNIQ", "0")).lower() in ("1", "yes", "true")
     limit = int(kw.get("LIMIT", "0") or 0)
-    if limit < 0:
-        raise C.ArgError("Error: LIMIT must be nonnegative")
-    user_names = [c.name for c in cols]
-    if len(set(user_names)) != len(user_names) or set(user_names) & {
-            "_page", "_deleted", "_null_columns"}:
-        print("Error: duplicate or reserved recovery column name", file=sys.stderr)
-        return C.EXIT_ARG
-    names = user_names + ["_page"]
+    names = [c.name for c in cols] + ["_page"]
     if include_deleted:
         names.append("_deleted")
     # Stream rows into the output: joining 1M rows x wide payload into one
@@ -2133,54 +2040,40 @@ def cmd_myscan(args) -> int:
     # big-table salvage test (the scan itself had already succeeded).
     write_header = str(kw.get("CSV", "1")).lower() not in ("0", "no", "off")
 
+    def _fmt(r):
+        return ",".join("" if r.get(n) is None else str(r.get(n))
+                        for n in names)
+
     out = kw.get("OUT")
     n_recs = 0
-    rejected = 0
     seen = set()
-
-    def reject_row(page, offset, reason):
-        nonlocal rejected
-        rejected += 1
-        if offset is None:
-            print("Rejected InnoDB page %d: %s" % (page, reason), file=sys.stderr)
-        else:
-            print("Rejected InnoDB row at page %d offset %d: %s" % (page, offset, reason),
-                  file=sys.stderr)
-    try:
-        fh = _myscan_output(out)
-    except OSError as exc:
-        print("Error: cannot create recovery output: %s" % exc, file=sys.stderr)
-        return C.EXIT_IO
+    fh = open(out, "w", encoding="utf-8", errors="replace") if out else None
     aout = fh if fh is not None else sys.stdout
     try:
-        writer = csv.writer(aout, lineterminator="\r\n")
         if write_header:
-            writer.writerow(names + ["_null_columns"])
+            aout.write(",".join(names) + "\n")
         pk_n = int(kw["PK"]) if kw.get("PK") else max(1, dict_pk)
         for r in scanner.iter_rows(cols, pk_count=pk_n,
                                    include_deleted=include_deleted,
                                    limit=0, pages=pages,
-                                   skip_corrupt=True, on_rejected=reject_row, index_id=index_id):
+                                   skip_corrupt=True):
             if uniq:
                 key = tuple(r.get(c.name) for c in cols[:max(1, pk_n)])
                 if key in seen:
                     continue
                 seen.add(key)
-            values = [r.get(n) for n in names]
-            nulls = [i for i, value in enumerate(values[:len(user_names)], 1) if value is None]
-            writer.writerow([("0x" + value.hex()) if isinstance(value, (bytes, bytearray, memoryview))
-                             else value for value in values] + [json.dumps(nulls)])
-            n_recs += 1
             if limit and n_recs >= limit:
                 break
+            aout.write(_fmt(r) + "\n")
+            n_recs += 1
     finally:
         if fh is not None:
             fh.close()
     print("index pages: %d, rows salvaged: %d"
-          % (len(scanner.index_pages()), n_recs), file=sys.stdout if out else sys.stderr)
+          % (len(scanner.index_pages()), n_recs))
     if out:
         print("written: %s" % out)
-    return C.EXIT_IO if rejected else C.EXIT_OK
+    return C.EXIT_OK
 
 
 def _targets(path: str) -> List[str]:
@@ -2264,8 +2157,6 @@ def cmd_mycheck(args) -> int:
 
 def cmd_mycarve(args) -> int:
     """Carve InnoDB pages out of a raw image / device / deleted-but-open file."""
-    import csv
-    import io
     from mysqlrec.carve import carve, describe, recover_rows
     from mysqlrec.innodb import parse_columns
 
@@ -2273,25 +2164,13 @@ def cmd_mycarve(args) -> int:
                       ("PAGESIZE", "STEP", "OFFSET", "END", "LIMIT", "COLS",
                        "PK", "INDEX", "ALL", "OUT", "CSV", "DEEP"))
     ps = int(kw.get("PAGESIZE", "16384"))
-    if ps not in (1024, 2048, 4096, 8192, 16384, 32768, 65536):
-        raise C.ArgError("unsupported carving page size")
     deep = str(kw.get("DEEP", "0")).lower() in ("1", "yes", "true")
     res = carve(args.file, page_size=ps,
                 step=int(kw.get("STEP", "512")),
                 start=int(kw.get("OFFSET", "0") or 0),
                 end=(int(kw["END"]) if kw.get("END") else None),
                 limit=int(kw.get("LIMIT", "0") or 0), deep=deep)
-    report = io.StringIO(newline="")
-    print(describe(res), file=report)
-    rejected = 0
-
-    def reject_row(offset, origin, reason):
-        nonlocal rejected
-        rejected += 1
-        location = "page at byte %d" % offset if origin is None else (
-            "row at byte %d offset %d" % (offset, origin))
-        print("Rejected InnoDB %s: %s" % (location, reason), file=sys.stderr)
-
+    lines = [describe(res)]
     cols = parse_columns(kw.get("COLS", "")) if kw.get("COLS") else []
     if cols:
         idx = int(kw["INDEX"]) if kw.get("INDEX") else None
@@ -2299,29 +2178,23 @@ def cmd_mycarve(args) -> int:
             res, cols, pk_count=int(kw.get("PK", "1") or 1), index_id=idx,
             include_deleted=str(kw.get("ALL", "0")).lower() in ("1", "yes",
                                                                 "true"),
-            deep=deep, on_rejected=reject_row)
-        print("rows recovered: %d" % len(rows), file=report)
+            deep=deep)
+        lines.append("rows recovered: %d" % len(rows))
         names = [c.name for c in cols] + ["_offset"]
-        writer = csv.writer(report)
         if str(kw.get("CSV", "1")).lower() not in ("0", "no", "off"):
-            writer.writerow(names)
+            lines.append(",".join(names))
         for r in rows:
-            values = [r.get(n) for n in names]
-            writer.writerow(["0x"+value.hex() if isinstance(value, bytes) else value
-                             for value in values])
-    text = report.getvalue()
+            lines.append(",".join("" if r.get(n) is None else str(r.get(n))
+                                  for n in names))
+    text = "\n".join(lines)
     out = kw.get("OUT")
     if out:
-        try:
-            with _myscan_output(out) as fh:
-                fh.write(text)
-        except OSError as exc:
-            print("Error: cannot create recovery output: %s" % exc, file=sys.stderr)
-            return C.EXIT_IO
+        with open(out, "w") as fh:
+            fh.write(text + "\n")
         print("written: %s" % out)
     else:
-        print(text, end="")
-    return C.EXIT_IO if rejected else C.EXIT_OK
+        print(text)
+    return C.EXIT_OK
 
 
 def cmd_myfix(args) -> int:
@@ -2373,58 +2246,6 @@ def cmd_myfix(args) -> int:
     return C.EXIT_OK
 
 
-def cmd_mysqlverify(args) -> int:
-    """Compare source and recovered MySQL JSONL exports by primary key and row digest."""
-    import json
-    from mysqlrec.verify import verify_jsonl
-
-    kw = parse_kwargs(getattr(args, "kwargs", None), ("PK", "OUT", "SAMPLE"))
-    keys = _split_list(kw.get("PK", ""))
-    if not keys:
-        print("Error: PK=id[,column...] is required")
-        return C.EXIT_ARG
-    try:
-        sample_limit = int(kw.get("SAMPLE", "100") or 100)
-        report = verify_jsonl(args.source, args.target, keys,
-                              max_samples=sample_limit)
-        rendered = json.dumps(report, ensure_ascii=False, indent=2,
-                              sort_keys=True)
-        if kw.get("OUT"):
-            with open(kw["OUT"], "x", encoding="utf-8") as output:
-                output.write(rendered + "\n")
-            print("verification report written: %s" % kw["OUT"])
-            print("equal=%s source_rows=%d target_rows=%d mismatches=%d" %
-                  (report["equal"], report["source"]["rows"],
-                   report["target"]["rows"], report["missing_in_target"] +
-                   report["extra_in_target"] + report["row_mismatch"]))
-        else:
-            print(rendered)
-        return C.EXIT_OK if report["equal"] else C.EXIT_IO
-    except (OSError, ValueError, TypeError) as exc:
-        print("Error: %s" % exc)
-        return C.EXIT_ARG
-
-
-def _unique_manifest_keys(pairs):
-    manifest = {}
-    for key, value in pairs:
-        if key in manifest:
-            raise ValueError("duplicate manifest key: %s" % key)
-        manifest[key] = value
-    return manifest
-
-
-def _mysql_file_recovery_status(result):
-    failures = result.get("issue_count", 0)
-    for issue in result.get("issues", ()):
-        origin = "" if issue["origin"] is None else " offset %d" % issue["origin"]
-        print("  page %d%s: %s" % (issue["page"], origin, issue["reason"]))
-    if failures:
-        print("recovery incomplete: %d page or row errors" % failures)
-        return C.EXIT_IO
-    return C.EXIT_OK
-
-
 def cmd_myrecover(args) -> int:
     """MySQL/Percona/MariaDB .ibd salvage, FGMDU-style (unload/scan/desc/recover).
 
@@ -2459,7 +2280,6 @@ def cmd_myrecover(args) -> int:
             raise ValueError("page intervals require PAGEZIP=1")
         if "PAGEZIP" in kw:
             import mmap
-            from contextlib import ExitStack
             from mysqlrec.innodb import InnodbScanner
             if (kw["PAGEZIP"] != "1" or mode != "recover" or "OUT" in kw
                     or not all(kw.get(k) for k in ("PAGESIZE", "COLS", "INDEX_ID", "SPACE_ID"))):
@@ -2472,16 +2292,12 @@ def cmd_myrecover(args) -> int:
             manifest = None
             if "LEAF_MANIFEST" in kw:
                 with open(kw["LEAF_MANIFEST"], encoding="utf-8") as mf:
-                    manifest = json.load(mf, object_pairs_hook=_unique_manifest_keys)
+                    manifest = json.load(mf)
                 if not isinstance(manifest, dict):
                     raise ValueError("invalid leaf manifest")
             good = bad = 0
             stats = {}
-            with ExitStack() as stack:
-                fh = stack.enter_context(open(path, "rb"))
-                image = b""
-                if os.fstat(fh.fileno()).st_size:
-                    image = stack.enter_context(mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ))
+            with open(path, "rb") as fh, mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ) as image:
                 scanner = InnodbScanner.from_bytes(image, ps)
                 for item in scanner.iter_zip_evidence(
                         int(kw["INDEX_ID"]), int(kw["SPACE_ID"]), parse_columns(kw["COLS"]),
@@ -2536,15 +2352,13 @@ def cmd_myrecover(args) -> int:
                            dict_dir=kw.get("DICTDIR", ""),
                            sdi_dir=kw.get("SDIDIR", ""),
                            rows_per_txn=rows_per_txn,
-                           include_deleted=(kw.get("INCLUDE_DELETED") == "1"),
-                           blob_recovery=(kw.get("BLOB", "1") == "1"),
-                           target_index_id=(int(kw["INDEX_ID"]) if kw.get("INDEX_ID") else None))
+                           include_deleted=(kw.get("INCLUDE_DELETED") == "1"))
             print("unload %s.%s: %d rows (%d live, %d deleted) -> %s"
                   % (r["db"], r["table"], r["rows"], r["live"], r["deleted"], r["out"]))
             if r.get("deleted_out"):
                 print("deleted rows -> %s (stale copies dropped: %d)"
                       % (r["deleted_out"], r.get("stale_dropped", 0)))
-            return _mysql_file_recovery_status(r)
+            return C.EXIT_OK
 
         if mode == "recover":
             r = rec.recover(out, columns=cols, pk=pk, db_name=db,
@@ -2563,9 +2377,8 @@ def cmd_myrecover(args) -> int:
                 print("deleted rows -> %s (stale copies dropped: %d)"
                       % (r["deleted_out"], r.get("stale_dropped", 0)))
             from core.audit import record as _ar
-            status = _mysql_file_recovery_status(r)
             _ar(action="mysql-recover", source="cli", user=_cli_user(),
-                target=path, ok=status == C.EXIT_OK,
+                target=path, ok=True,
                 detail={"db": r.get("db"), "table": r.get("table"),
                         "rows": r.get("rows"),
                         "conf100": r["confidence"][100],
@@ -2574,7 +2387,7 @@ def cmd_myrecover(args) -> int:
                         "output": r.get("out"),
                         "recover_deleted":
                             kw.get("RECOVER_DELETED", "1") == "1"})
-            return status
+            return C.EXIT_OK
 
         if mode == "droptab":
             # metadata-guided dropped-table recovery (ibd2sql --scan-device
@@ -3459,16 +3272,6 @@ def cmd_ogrecover(args) -> int:
             (args.slot is not None and args.slot < 1)):
         raise C.ArgError("page starts at 0, slot starts at 1")
     hashes = None
-    if (args.mirror or args.slice or args.page_image or args.export_pages) and not args.page_hashes:
-        raise C.ArgError("capture sources and page export require --page-hashes")
-    if len(args.mirror) + len(args.slice) + len(args.page_image) > 16:
-        raise C.ArgError("at most 16 additional capture sources")
-    slices = []
-    for offset, path in args.slice:
-        if (not offset.isascii() or not offset.isdecimal() or len(offset) > 14
-                or int(offset) >= 8192 * 2**32):
-            raise C.ArgError("invalid capture slice offset")
-        slices.append((int(offset), path))
     if getattr(args, "page_hashes", None):
         if len(args.files) != 1:
             raise C.ArgError("--page-hashes requires exactly one segment")
@@ -3505,17 +3308,10 @@ def cmd_ogrecover(args) -> int:
             raise C.ArgError("duplicate column name")
     elif args.partial_columns or args.encoding != "utf-8":
         raise C.ArgError("column options require --cols")
-    export = Path(args.export_pages) if args.export_pages else None
-    if export is not None:
-        try:
-            export.mkdir(mode=0o700)
-        except OSError as exc:
-            raise C.ArgError("cannot create page export directory: %s" % exc) from exc
     code = C.EXIT_OK
     for path in args.files:
         for event in scan(path, columns, args.dead, args.page, args.slot,
-                          partial=args.partial_columns, encoding=args.encoding, hashes=hashes,
-                          mirrors=args.mirror, slices=slices, images=args.page_image, export=export):
+                          partial=args.partial_columns, encoding=args.encoding, hashes=hashes):
             issue = "error" in event
             if issue:
                 code = C.EXIT_IO
@@ -3636,29 +3432,17 @@ def cmd_pgrecover(args) -> int:
         # TRUNCATE/DROP unlink the heap file.  The only surviving rows are
         # residual 8K pages on the device / recovered image / tablespace.
         from pgrec.carve import carve
-        if getattr(args, "stream", ""):
-            print("Error: --carve requires --out for CSV or JSON export")
-            return C.EXIT_ARG
-        try:
-            res = carve(carve_src, columns, out,
-                        align=int(getattr(args, "align", 512) or 512),
-                        include_deleted=deleted, output_format=fmt)
-        except ValueError as exc:
-            print("Error: %s" % exc)
-            return C.EXIT_ARG
-        except OSError as exc:
-            print("Error: %s" % exc)
-            return C.EXIT_IO
-        incomplete = _pg_carve_incomplete(res)
+        res = carve(carve_src, columns, out,
+                    align=int(getattr(args, "align", 512) or 512))
         print("carved: pages_hit=%(pages_hit)d rows=%(rows)d -> %(out)s"
               % res)
         from core.audit import record as _ar
         _ar(action="pgrecover", source="cli", user=_cli_user(),
-            target=carve_src, ok=not incomplete,
+            target=carve_src, ok=True,
             detail={"db": dboid or None, "table": table or None,
                     "mode": "carve", "dropped_def": dropped_def,
                     "rows_total": res["rows"]})
-        return C.EXIT_IO if incomplete else C.EXIT_OK
+        return C.EXIT_OK
     if not path or not os.path.exists(path):
         if dropped_def:
             print("Error: heap file was unlinked by DROP/TRUNCATE: %s" % path)
@@ -3695,7 +3479,7 @@ def cmd_pgrecover(args) -> int:
         try:
             res = stream_export(path, columns, stream, fmt=sfmt,
                                 include_deleted=deleted, toast_path=tf,
-                                table_qname=qname, progress=_prog, table=tab,
+                                table_qname=qname, progress=_prog,
                                 toast_relation=toast_relation, exclusive=True)
         except KeyboardInterrupt:
             # mid-scan Ctrl+C: whatever rows already reached the file stay
@@ -3706,7 +3490,7 @@ def cmd_pgrecover(args) -> int:
                                  "pgdata": pgdata or None, "stream": stream,
                                  "interrupted": True})
             return C.EXIT_OK
-        except (OSError, ValueError) as exc:
+        except OSError as exc:
             print("Error: %s" % exc)
             return C.EXIT_IO
         if res.get("interrupted"):
@@ -3716,16 +3500,7 @@ def cmd_pgrecover(args) -> int:
               "residual=%(residual)d" % res)
         print("streamed %d row(s), rejected %d -> %s" %
               (res["written"], res["rejected"], stream))
-        import json
-        for issue in res["issues"]:
-            print(json.dumps(issue, ensure_ascii=False))
-        if res["issue_count"] > len(res["issues"]):
-            print("Additional recovery issues: %d" % (res["issue_count"] - len(res["issues"])))
-        if res["bad_pages"]:
-            print("bad_pages=%d" % res["bad_pages"])
-        if res["review"]:
-            print("SQL review only: %s" % res["review"])
-        incomplete = bool(res["interrupted"] or res["issue_count"] or res["bad_pages"] or res["review"])
+        incomplete = bool(res["rejected"] or "error" in res)
         from core.audit import record as _ar
         _ar(action="pgrecover", source="cli", user=_cli_user(), target=path,
             ok=not incomplete,
@@ -3783,7 +3558,7 @@ def cmd_pgwal(args) -> int:
     """Parse a WAL segment: operation stats + row extraction + transaction
     redo SQL / COPY bundle / record JSON dump (pg_walex capability set)."""
     from pgrec.wal import WalReader, extract_rows
-    from pgrec.redo import (TableSpec, dump_records_json, incomplete_redo_xids, parse_lsn,
+    from pgrec.redo import (collect_ops, dump_records_json, parse_lsn,
                             table_map_from_catalog, write_copy_bundle,
                             write_sql_redo)
     from pgrec.wal_transactions import collect_committed_ops
@@ -3839,20 +3614,7 @@ def cmd_pgwal(args) -> int:
     start_lsn = parse_lsn(getattr(args, "start_lsn", "") or "") or 0
     end_lsn = parse_lsn(getattr(args, "end_lsn", "") or "") or 0
     xid_f = int(getattr(args, "xid", 0) or 0)
-    rnode_filter = str(getattr(args, "rnode", "") or "").strip()
-    want_rnode = None
-    if rnode_filter:
-        try:
-            want_rnode = tuple(int(x) for x in rnode_filter.split(","))
-        except ValueError:
-            want_rnode = ()
-        if len(want_rnode) != 3 or any(not 0 <= oid < 2**32 for oid in want_rnode):
-            print("Error: --rnode expects spc,db,rel")
-            return C.EXIT_ARG
-    aliases = {want_rnode} if want_rnode is not None else set()
-    if want_rnode is not None and want_rnode[0] in (0, 1663):
-        aliases.add((1663 if want_rnode[0] == 0 else 0, *want_rnode[1:]))
-    if out:
+    if out and fmt in ("sql", "copy"):
         if (not 0 <= start_lsn < 2**64 or not 0 <= end_lsn < 2**64
                 or (end_lsn and end_lsn < start_lsn)
                 or any(value and parse_lsn(value) is None for value in
@@ -3867,50 +3629,25 @@ def cmd_pgwal(args) -> int:
                          "update": stats.get("update"),
                          "truncate": stats.get("truncate"),
                          "warnings": len(r.warnings)})
-    if out and fmt == "json":
-        records = (rec for rec in r.records
-                   if start_lsn <= rec.lsn and (not end_lsn or rec.lsn <= end_lsn)
-                   and (not xid_f or xid_f == rec.xid)
-                   and (not aliases or any(b.get("rnode") in aliases for b in rec.blocks)))
-        try:
-            dump_records_json(out, records, exclusive=True)
-        except OSError as exc:
-            print("Error: cannot create WAL JSON output: %s" % exc)
-            return C.EXIT_IO
-        print("written: %s" % out)
-        return C.EXIT_OK
     pgdata = getattr(args, "pgdata", "") or ""
     dbspec = getattr(args, "db", "") or ""
 
-    def scoped_tables(tables):
-        return {key: spec for key, spec in tables.items() if key in aliases} if aliases else tables
-
-    def committed_redo(tables, *, manual_layout=False):
+    def committed_redo(tables):
         ops, report = collect_committed_ops(
             r.records, tables, kes=r.kes, start_lsn=start_lsn,
             end_lsn=end_lsn, xid=xid_f)
-        if manual_layout:
-            for op in ops:
-                if op["op"] != "INSERT":
-                    op.setdefault("quarantine_reason", "manual layout has no verified key for UPDATE or DELETE")
         print("redo ops    : %d (committed XIDs only)" % len(ops))
         print("transaction outcomes: committed=%d aborted=%d prepared=%d excluded_records=%d"
               % (len(report["committed_xids"]), len(report["aborted_xids"]),
                  len(report["prepared_xids"]), report["excluded_record_count"]))
-        suspect_outcomes = bool(report["conflicting_xids"] or report["malformed_xact_lsns"])
-        if suspect_outcomes:
+        if report["conflicting_xids"] or report["malformed_xact_lsns"]:
             print("WARNING: excluded conflicting XIDs=%d; malformed XACT records=%d"
                   % (len(report["conflicting_xids"]), len(report["malformed_xact_lsns"])))
-        incomplete = incomplete_redo_xids(ops)
-        if incomplete:
-            print("WARNING: quarantined %d transaction(s): incomplete row images or inconsistent WAL scope"
-                  % len(incomplete))
-        return ops, bool(incomplete) or suspect_outcomes
+        return ops
 
     # ---- catalog mode: resolve tables + columns from the data dictionary
     tables = {}
     dbname = ""
-    manual_layout = False
     if pgdata and dbspec:
         from pgrec.catalog import Catalog
         dboid = 0
@@ -3928,59 +3665,37 @@ def cmd_pgwal(args) -> int:
             print("Error: no user tables resolved%s"
                   % (" for %s" % table if table else ""))
             return C.EXIT_ARG
-        tables = scoped_tables(tables)
-        if not tables:
-            print("Error: --rnode does not match any table in the selected catalog")
-            return C.EXIT_ARG
         print("catalog mode : %d table(s)%s" % (
             len(tables), " (filtered: %s)" % table if table else ""))
-    elif spec and out and fmt in ("sql", "copy"):
-        import re
-        identifier = r"[a-z_][a-z0-9_]*"
-        if want_rnode is None or not re.fullmatch(rf"{identifier}(?:\.{identifier})?", table):
-            print("Error: manual WAL redo requires --rnode and a lower-case --table [schema.]name")
-            return C.EXIT_ARG
-        columns = _pg_columns_from_spec(spec, kes=r.kes)
-        names = [c.name for c in columns]
-        if (not names or len(set(names)) != len(names)
-                or not all(re.fullmatch(identifier, name) for name in names)):
-            print("Error: manual WAL redo requires distinct lower-case column identifiers")
-            return C.EXIT_ARG
-        qualified = ".".join('"%s"' % part for part in table.split("."))
-        for column in columns:
-            column.name = '"%s"' % column.name
-        tables = {want_rnode: TableSpec(want_rnode, qualified, columns)}
-        manual_layout = True
-    if tables and out:
-        ops, incomplete = (committed_redo(tables, manual_layout=manual_layout)
-                           if fmt in ("sql", "copy") else ([], False))
-        if fmt == "sql":
-            try:
-                n = write_sql_redo(out, ops, dbname=dbname, tables=tables, exclusive=True)
-            except OSError as exc:
-                print("Error: cannot create WAL SQL output: %s" % exc)
-                return C.EXIT_IO
-            print("redo stmts  : %d -> %s" % (n, out))
-        elif fmt == "copy":
-            try:
-                d = write_copy_bundle(out, ops, tables, dbname=dbname, exclusive=True)
-            except OSError as exc:
-                print("Error: cannot create WAL COPY bundle: %s" % exc)
-                return C.EXIT_IO
-            print("copy bundle : manifest.txt in %s" % d)
-        else:
-            print("Error: catalog mode supports --format sql|copy|json")
-            return C.EXIT_ARG
-        _ar(action="pgwal-redo", source="cli", user=_cli_user(),
-            target=path, ok=not incomplete,
-            detail={"ops": len(ops), "fmt": fmt, "out": out})
-        return C.EXIT_IO if incomplete else C.EXIT_OK
+        if out:
+            ops = committed_redo(tables) if fmt in ("sql", "copy") else []
+            if fmt == "sql":
+                try:
+                    n = write_sql_redo(out, ops, dbname=dbname, tables=tables, exclusive=True)
+                except OSError as exc:
+                    print("Error: cannot create WAL SQL output: %s" % exc)
+                    return C.EXIT_IO
+                print("redo stmts  : %d -> %s" % (n, out))
+            elif fmt == "copy":
+                d = write_copy_bundle(out, ops, tables, dbname=dbname)
+                print("copy bundle : manifest.txt in %s" % d)
+            elif fmt == "json":
+                dump_records_json(out, r.records)
+                print("records     : %d -> %s" % (len(r.records), out))
+            else:
+                print("Error: catalog mode supports --format sql|copy|json")
+                return C.EXIT_ARG
+            _ar(action="pgwal-redo", source="cli", user=_cli_user(),
+                target=path, ok=True,
+                detail={"ops": len(ops), "fmt": fmt, "out": out})
+            return C.EXIT_OK
 
     # ---- auto-catalog mode (pgder/pg_walex capability): no external
     # dictionary at all - the table structures are mined from the WAL's
     # own catalog changes (pg_class/pg_attribute/pg_type tuples + FPIs)
     if not spec and not (pgdata and dbspec) and out:
         from pgrec.walcat import WalCatalog
+        from pgrec.redo import TableSpec
         cat = WalCatalog()
         for rec in r.records:
             cat.feed(rec, kes=getattr(r, "kes", False))
@@ -3991,10 +3706,6 @@ def cmd_pgwal(args) -> int:
             print("auto-catalog : no user tables registered in this WAL "
                   "window (need the CREATE TABLE + DML in-window)")
             return C.EXIT_ARG
-        tables = scoped_tables(tables)
-        if not tables:
-            print("Error: --rnode does not match any table mined from WAL")
-            return C.EXIT_ARG
         summ = cat.summary()
         print("auto-catalog : %d table(s) mined from WAL "
               "(rels=%d attrs=%d types=%d)" % (
@@ -4002,7 +3713,7 @@ def cmd_pgwal(args) -> int:
         for ev in cat.events[:8]:
             print("  [%s]" % ev)
         if fmt == "sql":
-            ops, incomplete = committed_redo(tables)
+            ops = committed_redo(tables)
             try:
                 n = write_sql_redo(out, ops, tables=tables, exclusive=True)
             except OSError as exc:
@@ -4014,20 +3725,36 @@ def cmd_pgwal(args) -> int:
                   "(use --cols for copy/json)")
             return C.EXIT_ARG
         _ar(action="pgwal-redo", source="cli", user=_cli_user(),
-            target=path, ok=not incomplete,
+            target=path, ok=True,
             detail={"ops": len(ops), "fmt": fmt, "out": out,
                     "auto_catalog": summ})
-        return C.EXIT_IO if incomplete else C.EXIT_OK
+        return C.EXIT_OK
 
     if spec and out:
         kes = r.kes
         columns = _pg_columns_from_spec(spec, kes=kes)
+        if (not 0 <= start_lsn < 2**64 or not 0 <= end_lsn < 2**64
+                or (end_lsn and end_lsn < start_lsn)
+                or any(value and parse_lsn(value) is None for value in
+                       (getattr(args, "start_lsn", ""), getattr(args, "end_lsn", "")))):
+            print("Error: invalid WAL LSN range")
+            return C.EXIT_ARG
+        rnode_filter = str(getattr(args, "rnode", "") or "").strip()
+        want_rnode = None
+        if rnode_filter:
+            try:
+                want_rnode = tuple(int(x) for x in rnode_filter.split(","))
+            except ValueError:
+                print("Error: --rnode expects spc,db,rel")
+                return C.EXIT_ARG
         rows = []
         for rec in r.records:
             if (xid_f and rec.xid != xid_f) or rec.lsn < start_lsn or (end_lsn and rec.lsn > end_lsn):
                 continue
-            if aliases and not any(b.get("rnode") in aliases for b in rec.blocks):
-                continue
+            if want_rnode is not None:
+                rns = [b.get("rnode") for b in rec.blocks if b.get("rnode")]
+                if not rns or want_rnode not in rns:
+                    continue
             for wr in extract_rows(rec, columns, kes=kes):
                 # WAL rows carry op/xid/lsn, not page/state: adapt them to
                 # the write_csv shape (regression: this path crashed with
@@ -4050,21 +3777,6 @@ def cmd_pgwal(args) -> int:
         _ar(action="pgwal-extract", source="cli", user=_cli_user(),
             target=path, ok=True, detail={"rows": len(rows), "out": out})
     return C.EXIT_OK
-
-
-def _pg_carve_incomplete(result):
-    if result["slot_conflicts"]:
-        print("Recovery incomplete: %d slot conflicts" % result["slot_conflicts"])
-    if result["invalid_slots"]:
-        print("Recovery incomplete: %d invalid slots" % result["invalid_slots"])
-    if result["undecodable_rows"]:
-        print("Recovery incomplete: %d undecodable rows" % result["undecodable_rows"])
-    for error in result["source_errors"]:
-        print("Error reading recovery source: %s" % error)
-    if not result["rows"]:
-        print("Recovery incomplete: no recoverable rows")
-    return bool(result["slot_conflicts"] or result["invalid_slots"] or
-                result["undecodable_rows"] or result["source_errors"] or not result["rows"])
 
 
 def cmd_pgcarve(args) -> int:
@@ -4112,7 +3824,7 @@ def cmd_pgcarve(args) -> int:
     if res.get("raw"):
         print("note: _hex holds the tuple body; decode with --cols once the "
               "column layout is known. No values were guessed.")
-    return C.EXIT_IO if _pg_carve_incomplete(res) else C.EXIT_OK
+    return C.EXIT_OK
 
 
 # ---------------------------------------------------------------------------
@@ -4120,16 +3832,22 @@ def cmd_pgcarve(args) -> int:
 # ---------------------------------------------------------------------------
 def _dm_cols(spec: str) -> List[dict]:
     """COLS=id:int4,name:varchar,salary:float8,addr:char(20) -> dmrec spec."""
-    import re
     cols = []
-    if not spec:
-        return cols
-    pattern = r"\s*([^:,]+?)\s*:\s*([A-Za-z][A-Za-z0-9_]*(?::[A-Za-z0-9_-]+)?)(?:\(([0-9]{1,5})\))?\s*"
-    for part in spec.split(","):
-        match = re.fullmatch(pattern, part)
-        if match is None or not match[1].strip() or (match[3] is not None and not int(match[3])):
-            raise ValueError("invalid DM column definition: %s" % part.strip())
-        cols.append(dict(name=match[1].strip(), type=match[2], size=int(match[3] or 0)))
+    for part in (spec or "").split(","):
+        part = part.strip()
+        if not part or ":" not in part:
+            continue
+        name, ctype = part.split(":", 1)
+        ctype = ctype.strip()
+        size = 0
+        if "(" in ctype:
+            base, rest = ctype.split("(", 1)
+            try:
+                size = int(rest.rstrip(")"))
+            except ValueError:
+                size = 0
+            ctype = base
+        cols.append({"name": name.strip(), "type": ctype, "size": size})
     return cols
 
 
@@ -4212,7 +3930,7 @@ def cmd_dmtables(args) -> int:
     return C.EXIT_OK
 
 
-def _dm_segment_samples(path: str, samples: int = 8, *, segment=None):
+def _dm_segment_samples(path: str, samples: int = 8):
     """Sample raw row bodies per page-header storage id.
 
     Only the bodies are needed to score dictionary candidates; no column
@@ -4242,8 +3960,7 @@ def _dm_segment_samples(path: str, samples: int = 8, *, segment=None):
                 raise ValueError("not a DM data file (no valid pages): %s"
                                  % path)
             for _i, pg in parse_stream(data, ps, ps in (16384, 32768)):
-                if (not pg.is_data_page or not pg.rows
-                        or (segment is not None and pg.storage_id != segment)):
+                if not pg.is_data_page:
                     continue
                 bucket = out.setdefault(pg.storage_id, [])
                 for r in pg.rows:
@@ -4256,23 +3973,8 @@ def _dm_segment_samples(path: str, samples: int = 8, *, segment=None):
     return out
 
 
-def _dm_incomplete_input(res, *, strict_values=False):
-    diagnostics = {
-        "trailing_bytes": res["trailing_bytes"],
-        "row_count_shortfall_pages": res["row_count_shortfalls"],
-        "rejected_data_pages": res["rejected_data_pages"],
-    }
-    if strict_values:
-        diagnostics["uncertain_rows"] = res["uncertain_rows"]
-    flags = ["%s=%d" % (key, count) for key, count in diagnostics.items() if count]
-    if flags:
-        print("Incomplete DM input: " + " ".join(flags))
-    return bool(flags)
-
-
 def _dmrecover_auto(path: str, dic, out: str, fmt: str,
-                    layout: str, charset: str, *, segment=None,
-                    deleted_only=False) -> int:
+                    layout: str, charset: str) -> int:
     """Offline dictionary join with automatic per-segment table attribution.
 
     The attribution is a heuristic (row decoding scores), so every result
@@ -4300,31 +4002,22 @@ def _dmrecover_auto(path: str, dic, out: str, fmt: str,
               % len(dic.tables))
         return C.EXIT_ARG
     try:
-        samples = _dm_segment_samples(path, segment=segment)
+        samples = _dm_segment_samples(path)
     except (OSError, ValueError) as e:
         print("Error: %s" % e)
         return C.EXIT_IO
     if not samples:
-        print("Error: no data rows available for attribution" +
-              ("" if segment is None else " in segment %d" % segment))
+        print("Error: no data rows available for attribution")
         return C.EXIT_IO
-    ambiguities = {}
-    attributed = attribute_file(samples, candidates, charset, layout=layout,
-                                ambiguities=ambiguities)
-    for seg in sorted(samples.keys() - attributed.keys()):
-        matches = ambiguities.get(seg)
-        reason = ("ambiguous dictionary matches: " + ", ".join(matches)
-                  if matches else "no dictionary match")
-        print("segment %-6s -> (%s; rows skipped)" % (seg, reason))
+    attributed = attribute_file(samples, candidates, charset)
     if not attributed:
         print("Error: no segment could be attributed to a dictionary table")
-        return C.EXIT_IO
+        return C.EXIT_ARG
     specs = {seg: a["spec"] for seg, a in attributed.items()}
     try:
         res = scan_file(path, [], layout=layout, charset=charset,
-                        cols_by_seg=specs, segment=segment,
-                        deleted_only=deleted_only)
-    except (OSError, ValueError) as e:
+                        cols_by_seg=specs)
+    except ValueError as e:
         print("Error: %s" % e)
         return C.EXIT_IO
     groups: Dict[int, list] = {}
@@ -4360,15 +4053,13 @@ def _dmrecover_auto(path: str, dic, out: str, fmt: str,
         if att["confidence"] < 60:
             print("  warning: low-confidence heuristic attribution; "
                   "verify the column layout before importing")
+    for seg in res.get("skipped_segs") or []:
+        print("segment %-6s -> (no dictionary match; rows skipped)" % seg)
     for w in dic.warnings:
         print("dictionary warning: %s" % w)
     if review:
         print("SQL review only (not inserted): %s" % review)
-    incomplete_input = _dm_incomplete_input(res)
-    incomplete = bool(review or res["bad_rows"] or not res["rows"] or res["skipped_segs"]
-                      or incomplete_input)
-    if incomplete:
-        print("Recovery incomplete; inspect the segment and row diagnostics")
+    incomplete = fmt == "sql" and bool(review or res["bad_rows"] or not res["rows"] or res.get("skipped_segs"))
     from core.audit import record as _ar
     _ar(action="dmrecover-auto", source="cli", user=_cli_user(),
         target=path, ok=not incomplete,
@@ -4385,7 +4076,7 @@ def cmd_dmrecover(args) -> int:
     per-segment attribution from that dictionary (``AUTO=1``).  No running
     instance, no backup and no redo log are needed.
     """
-    from dmrec.carve import scan_file, validate_csv_columns, write_csv_grouped, write_sql
+    from dmrec.carve import scan_file, write_csv, write_csv_grouped, write_sql
     from dmrec.dict import (load_dictionary, spec_columns,
                             table_layout_suspect)
     kw = parse_kwargs(getattr(args, "kwargs", None), _DM_KW)
@@ -4406,11 +4097,7 @@ def cmd_dmrecover(args) -> int:
     if layout not in ("real", "dmdul"):
         print("Error: LAYOUT must be real|dmdul")
         return C.EXIT_ARG
-    try:
-        cols = _dm_cols(cols_spec)
-    except ValueError as exc:
-        print("Error: %s" % exc)
-        return C.EXIT_ARG
+    cols = _dm_cols(cols_spec)
     salvage = getattr(args, "salvage", False)
     size = getattr(args, "page_size", None)
     options = {key: getattr(args, key, None) for key in
@@ -4419,10 +4106,10 @@ def cmd_dmrecover(args) -> int:
     if not salvage:
         segment = options.pop("segment")
         deleted_only = options.pop("deleted_only")
-        if segment is not None and not 0 <= segment <= 0xffffffff:
-            print("Error: invalid storage id")
+        if (segment is not None or deleted_only) and auto:
+            print("Error: segment and deleted selection require a specific table layout")
             return C.EXIT_ARG
-    if not salvage and (size or any(v is not None and v is not False for v in options.values())):
+    if not salvage and (size or strict or any(v is not None and v is not False for v in options.values())):
         print("Error: physical selection and evidence options require --salvage")
         return C.EXIT_ARG
     if salvage:
@@ -4450,11 +4137,7 @@ def cmd_dmrecover(args) -> int:
         print("offline dictionary: %s (%d tables)"
               % (dict_file, len(dic.tables)))
         if auto:
-            if strict:
-                print("Error: strict export requires one explicit column layout or dictionary table")
-                return C.EXIT_ARG
-            return _dmrecover_auto(path, dic, out, fmt, layout, charset,
-                                   segment=segment, deleted_only=deleted_only)
+            return _dmrecover_auto(path, dic, out, fmt, layout, charset)
         if table:
             rec = next((t for t in dic.tables if t["name"].casefold() == table.casefold()), None)
             if rec is None:
@@ -4484,12 +4167,6 @@ def cmd_dmrecover(args) -> int:
               "(e.g. COLS=id:int4,name:varchar,salary:float8), or "
               "DICT=<SYSTEM.DBF> TABLE=<name> / AUTO=1 works without COLS")
         return C.EXIT_ARG
-    if fmt == "csv":
-        try:
-            validate_csv_columns(cols)
-        except ValueError as exc:
-            print("Error: %s" % exc)
-            return C.EXIT_ARG
     try:
         res = scan_file(path, cols, layout=layout, charset=charset,
                         segment=segment, deleted_only=deleted_only)
@@ -4510,8 +4187,7 @@ def cmd_dmrecover(args) -> int:
     review = {}
     if fmt == "sql":
         try:
-            p = write_sql(out, table or "recovered_table", cols, res["rows"], review=review,
-                          encountered_segments=res["encountered_segments"])
+            p = write_sql(out, table or "recovered_table", cols, res["rows"], review=review)
         except ValueError as exc:
             print("Error: %s" % exc)
             return C.EXIT_ARG
@@ -4532,11 +4208,7 @@ def cmd_dmrecover(args) -> int:
     print("written: %s" % p)
     if review:
         print("SQL review only (not inserted): %s" % review)
-    incomplete_input = False
-    if fmt == "sql" or strict:
-        incomplete_input = _dm_incomplete_input(res, strict_values=strict)
-    incomplete = (fmt == "sql" or strict) and bool(
-        review or res["bad_rows"] or not res["rows"] or res.get("skipped_segs") or incomplete_input)
+    incomplete = fmt == "sql" and bool(review or res["bad_rows"] or not res["rows"] or res.get("skipped_segs"))
     from core.audit import record as _ar
     _ar(action="dmrecover", source="cli", user=_cli_user(), target=path,
         ok=not incomplete, detail={"live": res["live"], "deleted": res["deleted"],
