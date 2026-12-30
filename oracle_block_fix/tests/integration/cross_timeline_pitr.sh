@@ -10,6 +10,7 @@ ROOT=$(mktemp -d /tmp/orepg.XXXXXXXX)
 export ROOT PGHOST="$ROOT" PGPORT=55436 PGUSER=postgres PGDATABASE=postgres
 unset PGSERVICE PGHOSTADDR PGOPTIONS
 cleanup() {
+    if [[ $? != 0 ]]; then tail -n 15 "$ROOT"/*.log "$ROOT"/work/*/data/*.log 2>/dev/null || true; fi
     for dir in "$ROOT"/work/*/data "$ROOT/child" "$ROOT/source"; do
         if [[ -f "$dir/postmaster.pid" ]]; then
             pg_ctl -D "$dir" -m fast -w stop || return 1
@@ -19,10 +20,43 @@ cleanup() {
 }
 trap cleanup EXIT
 mkdir "$ROOT/archive" "$ROOT/work"
-initdb -D "$ROOT/source" -U postgres -A trust --no-locale --wal-segsize=1
+host=''
+sock="$ROOT"
+auth=(-A trust)
+if [[ ${ORE_TEST_LOOPBACK:-0} == 1 ]]; then
+    umask 077
+    host=127.0.0.1
+    sock=''
+    export PGHOST="$host" HOME="$ROOT"
+    python3 -c 'import secrets; print(secrets.token_hex(24))' > "$ROOT/password"
+    echo "127.0.0.1:*:*:postgres:$(cat "$ROOT/password")" > "$HOME/.pgpass"
+    auth=(-A scram-sha-256 --pwfile="$ROOT/password")
+    # Use real binaries over authenticated loopback in socket-restricted runners.
+    export REAL_CTL="$(command -v pg_ctl)" REAL_SQL="$(command -v psql)"
+    mkdir "$ROOT/bin"
+    cat > "$ROOT/bin/pg_ctl" <<'CTL'
+#!/usr/bin/env bash
+for arg in "$@"; do
+    if [[ "$arg" == start ]]; then
+        exec "$REAL_CTL" "$@" -o "-c listen_addresses=127.0.0.1 -c unix_socket_directories=''"
+    fi
+done
+exec "$REAL_CTL" "$@"
+CTL
+    cat > "$ROOT/bin/psql" <<'SQL'
+#!/usr/bin/env bash
+args=("$@")
+for i in "${!args[@]}"; do
+    if [[ ${args[i]} == -h ]]; then args[i+1]=127.0.0.1; fi
+done
+exec "$REAL_SQL" "${args[@]}"
+SQL
+    chmod 700 "$ROOT/bin/"*
+fi
+initdb -D "$ROOT/source" -U postgres "${auth[@]}" --no-locale --wal-segsize=1
 cat >>"$ROOT/source/postgresql.conf" <<EOF
-listen_addresses = ''
-unix_socket_directories = '$ROOT'
+listen_addresses = '$host'
+unix_socket_directories = '$sock'
 port = 55436
 archive_mode = on
 archive_command = 'test ! -f $ROOT/archive/%f && cp %p $ROOT/archive/%f'
@@ -30,7 +64,7 @@ EOF
 sql() { psql -XAt -v ON_ERROR_STOP=1 -c "$1"; }
 pg_ctl -D "$ROOT/source" -l "$ROOT/source.log" -w start
 sql 'CREATE TABLE sample(id int primary key); INSERT INTO sample VALUES (1)'
-pg_basebackup -h "$ROOT" -p 55436 -U postgres -D "$ROOT/base" -X none -c fast
+pg_basebackup -h "$PGHOST" -p 55436 -U postgres -D "$ROOT/base" -X none -c fast
 pg_ctl -D "$ROOT/source" -m fast -w stop
 # End-of-archive recovery in an independent disposable copy creates TLI 2.
 cp -R "$ROOT/base" "$ROOT/child"
@@ -47,11 +81,13 @@ sql 'SELECT id FROM sample ORDER BY id' > "$ROOT/source.copy"
 TARGET=$(sql "SELECT pg_create_restore_point('ore_after_two')")
 export TARGET
 LAST=$(sql "SELECT pg_walfile_name('$TARGET'::pg_lsn)")
+export LAST
 [[ $LAST == 00000002* ]]
 sql 'INSERT INTO sample VALUES (3)'
 sql 'SELECT pg_switch_wal()'
 pg_ctl -D "$ROOT/child" -m fast -w stop
 test -s "$ROOT/archive/$LAST"
+export PATH="$ROOT/bin:$PATH"
 python3 - <<'PY'
 import hashlib
 import os
@@ -66,6 +102,23 @@ target = os.environ["TARGET"]
 spec = dict(target=2, start=_backup_start(base)[0], stop=_wal_lsn_value(target),
             segment_size=1<<20, hashes={p.name:hashlib.sha256(p.read_bytes()).hexdigest()
                                        for p in archive.iterdir() if p.is_file()})
+# Interrupt staging at the target segment, then make the already staged
+# ancestor unavailable. The retry must revalidate and use its checkpoint.
+from pgrec.timeline_restore import stage
+spec["resume"] = True
+last = archive / os.environ["LAST"]
+first = archive / _backup_start(base)[1]
+last.rename(root/"held")
+try:
+    stage([archive], root/"work", **spec)
+except ValueError as exc:
+    if str(exc) != "no verified copy of " + last.name:
+        raise
+else:
+    raise RuntimeError("missing target WAL accepted")
+(root/"held").rename(last)
+first.rename(root/"ancestor")
+print("ORE_RESUME", first.name, last.name)
 with paused_recovery(base, root/"work", [archive], spec, target, user="postgres",
                      restore_point="ore_after_two") as result:
     report = export_at_pause(result, "public", "sample", root/"sample.copy",

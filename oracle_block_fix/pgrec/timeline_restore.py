@@ -4,7 +4,9 @@ python -m pgrec.timeline_restore SPEC.json OUTPUT_PARENT ARCHIVE [MIRROR ...]
 SPEC: target (integer TLI), start and stop (integer byte LSN, stop exclusive),
 segment_size and hashes (trusted SHA256 by bare WAL and history filename).
 Each root may contain raw, .gz, .bz2 or .xz single-stream files. Hashes
-cover decoded bytes. Point an isolated PostgreSQL recovery instance at the resulting directory.
+cover decoded bytes. Set resume=true to keep a private verified segment cache
+under OUTPUT_PARENT across retries. Remove .ore-resume-* after acceptance.
+Point an isolated PostgreSQL recovery instance at the resulting directory.
 The server must still validate WAL, choose a recovery target and execute PITR.
 """
 import argparse
@@ -122,11 +124,62 @@ def _fetch(roots, directory, name, digest, size=None):
     raise ValueError("no verified copy of " + name)
 
 
-def stage(roots, parent, *, target, start, stop, segment_size, hashes, max_bytes=1 << 36):
+def _fork_prefix(parent, child, length):
+    """A newly branched segment inherits all bytes before the switch LSN."""
+    with parent.open("rb") as old, child.open("rb") as new:
+        while length:
+            n = min(length, 1 << 20)
+            a, b = old.read(n), new.read(n)
+            if len(a) != n or a != b:
+                raise ValueError(f"conflicting fork prefix: {parent.name} -> {child.name}")
+            length -= n
+
+
+def _checkpoint(parent, identity):
+    key = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
+    cache = parent / (".ore-resume-" + key)
+    cache.mkdir(mode=0o700, exist_ok=True)
+    info = cache.lstat()
+    if (not stat.S_ISDIR(info.st_mode) or
+            (os.name == "posix" and (info.st_uid != os.geteuid() or info.st_mode & 0o077))):
+        raise ValueError("unsafe recovery checkpoint")
+    return cache
+
+
+def _receive(roots, tmp, cache, name, digest, size=None):
+    if cache is not None:
+        try:
+            _fetch([cache], tmp, name, digest, size)
+            return
+        except ValueError:
+            pass
+    _fetch(roots, tmp, name, digest, size)
+    if cache is not None:
+        # Publish a separate inode so later writes to a staged file cannot
+        # modify a checkpoint. A killed writer leaves only an ignored temp file.
+        with tempfile.NamedTemporaryFile(dir=cache, delete=False) as dst:
+            pending = Path(dst.name)
+            try:
+                with (tmp/name).open("rb") as src:
+                    shutil.copyfileobj(src, dst)
+                dst.flush()
+                os.fsync(dst.fileno())
+            except BaseException:
+                dst.close()
+                pending.unlink(missing_ok=True)
+                raise
+        try:
+            os.replace(pending, cache/name)
+        finally:
+            pending.unlink(missing_ok=True)
+
+
+def stage(roots, parent, *, target, start, stop, segment_size, hashes, max_bytes=1 << 36,
+          resume=False):
     if (any(type(v) is not int for v in (target, start, stop, segment_size, max_bytes))
             or not 1 < target < 2**32 or not 0 <= start < stop <= 2**64
             or not 2**20 <= segment_size <= 2**30 or segment_size & (segment_size-1)
-            or not isinstance(hashes, dict)):
+            or type(resume) is not bool or not isinstance(hashes, dict)):
         raise ValueError("invalid archive range")
     parent = Path(parent).resolve(strict=True)
     raw_roots = [Path(p) for p in roots]
@@ -137,13 +190,18 @@ def stage(roots, parent, *, target, start, stop, segment_size, hashes, max_bytes
             any(not p.is_dir() for p in roots) or
             any(p == parent or p in parent.parents for p in roots)):
         raise ValueError("archive roots must be distinct directories separate from output")
+    cache = None
+    if resume:
+        cache = _checkpoint(parent, [target, start, stop, segment_size, hashes])
+        if any(cache == root or cache in root.parents for root in roots):
+            raise ValueError("checkpoint overlaps archive")
     container = Path(tempfile.mkdtemp(dir=parent, prefix="ore-tli-"))
     tmp = container/".pending"
     try:
         tmp.mkdir()
         def history(tli):
             name = "%08X.history" % tli
-            _fetch(roots, tmp, name, hashes.get(name))
+            _receive(roots, tmp, cache, name, hashes.get(name))
             return _history((tmp/name).read_bytes(), tli)
 
         chain = history(target)
@@ -157,6 +215,7 @@ def stage(roots, parent, *, target, start, stop, segment_size, hashes, max_bytes
             if tli not in (1, target) and history(tli) != chain[:i]:
                 raise ValueError("conflicting parent history")
             left, right = max(start, lower), min(stop, upper)
+            fork = lower
             lower = upper
             if left >= right:
                 continue
@@ -167,7 +226,10 @@ def stage(roots, parent, *, target, start, stop, segment_size, hashes, max_bytes
                     raise ValueError("archive exceeds byte limit")
                 log, seg = divmod(number, (1 << 32)//segment_size)
                 name = "%08X%08X%08X" % (tli, log, seg)
-                _fetch(roots, tmp, name, hashes.get(name), segment_size)
+                _receive(roots, tmp, cache, name, hashes.get(name), segment_size)
+                if start < fork and number == fork // segment_size and fork % segment_size:
+                    previous = "%08X%08X%08X" % (chain[i-1][0], log, seg)
+                    _fork_prefix(tmp/previous, tmp/name, fork % segment_size)
         tmp.rename(container/"wal")
         return container/"wal"
     except BaseException:
