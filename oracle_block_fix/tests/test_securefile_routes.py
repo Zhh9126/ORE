@@ -235,3 +235,25 @@ class BrokenParent(unittest.TestCase):
         a.bucket(4, addr(2,13), addr(2,6), addr(3,13))
         graph = LobResolver(a, forensic=True, files={3:b}).fragments(LOC)["bucket_word_evidence"]
         self.assertFalse(graph["ranges"])
+
+
+class PackedInode(unittest.TestCase):
+    def graph(self, size=1, oid=81):
+        a, b = Capture(2,b"A"), Capture(3,b"B",oid)
+        a.bucket(4,addr(3,5),addr(2,13))
+        raw = b.block(5,0x3d)
+        for pos in (81,93):
+            raw[pos:pos+12] = b"\x21\0"+struct.pack(">H",size)+b"\1\0\1"+struct.pack(">IB",addr(3,13),1)
+        block = OracleBlock(bytes(raw), b.block_size, "<", layout="oracle")
+        block.fix_tailchk()
+        block.fix_checksum()
+        b.blocks[5] = block.data
+        return LobResolver(a,forensic=True,files={3:b}).fragments(LOC)["bucket_word_evidence"]
+
+    def test_packed_child_and_word_parent(self):
+        graph = self.graph()
+        self.assertEqual([d["offset"] for d in graph["inode_candidates"]], [81,93])
+        self.assertEqual(graph["routes"][0]["leaves"], [addr(3,13),addr(3,13),addr(2,13)])
+
+    def test_wrong_run_length(self):
+        self.assertFalse(self.graph(size=2)["inode_candidates"])
