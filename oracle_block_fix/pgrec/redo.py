@@ -208,6 +208,44 @@ def _kes_old_image(block, slot, xid, successor, columns):
     return _logged_old_tuple(tup.raw[18:], columns)
 
 
+def _kes_insert_images(block, slots, xid, columns):
+    """Decode a post-insert security page once, in WAL offset order."""
+    from pgrec.pages import (BLOCKSZ, HEAP_HASEXTERNAL, HEAP_XMIN_INVALID,
+                             HeapTuple, LP_NORMAL, Page, PageError)
+    raw = block.get("fpi")
+    if not raw or len(raw) != BLOCKSZ or xid < 3 or "blkno" not in block:
+        return None
+    try:
+        page = Page(raw)
+    except PageError:
+        return None
+    if not page.shift or page.slot_issues:
+        return None
+    end = page.upper
+    for start, length, flag in sorted(page.items):
+        if flag != LP_NORMAL:
+            continue
+        if start < end or length < 23 or start + length > page.special:
+            return None
+        end = start + length
+    rows = []
+    for slot in slots:
+        if not 1 <= slot <= len(page.items):
+            return None
+        start, length, flag = page.items[slot-1]
+        if flag != LP_NORMAL:
+            return None
+        tup = HeapTuple(raw[start:start+length])
+        if (tup.xmin != xid or tup.xmax or tup.infomask & (HEAP_XMIN_INVALID | HEAP_HASEXTERNAL)
+                or (tup.ctid_block, tup.ctid_off) != (block["blkno"], slot)):
+            return None
+        decoded = _logged_old_tuple(tup.raw[18:], columns)
+        if decoded is None:
+            return None
+        rows.append(decoded)
+    return rows
+
+
 def _multi_insert_slots(main, init_page):
     from pgrec.pages import BLOCKSZ, PAGE_HEADER_SZ
 
@@ -372,6 +410,30 @@ def collect_ops(records: List, tables: Dict[tuple, TableSpec],
             page_rows.pop(page_key, None)
             speculative.pop(page_key, None)
         slot_rows = page_rows.setdefault(page_key, {})
+        if kes and blk.get("fpi") and (rec.rmid == heap2_id or base_op == 0):
+            # A KES full-page image can coexist with a logical tuple stream.
+            # Do not seed the physical-slot cache from a partially valid batch.
+            if rec.rmid == heap2_id:
+                slots = _multi_insert_slots(main, init_page)
+            else:
+                slots = struct.unpack_from("<H", main) if len(main) >= 2 else ()
+            rows = _kes_insert_images(blk, slots, rec.xid, tables[rnode].columns) if slots else None
+            if rows and (blk.get("has_data") or blk.get("data")):
+                data = blk.get("data") or b""
+                logged = (_multi_insert_payloads(data, len(slots))
+                          if rec.rmid == heap2_id else [data])
+                if not logged or any(row[1] != payload for row, payload in zip(rows, logged)):
+                    rows = None
+            if not rows:
+                slot_rows.clear()
+                emit(rec, rnode, "INSERT", None)["quarantine_reason"] = (
+                    "unverified KES INSERT page or conflicting WAL tuple")
+                continue
+            for slot, row in zip(slots, rows):
+                slot_rows[slot] = row
+                item = emit(rec, rnode, "INSERT", row[0])
+                item.update(source_block=blkno, source_slot=slot, source_image="kes_fpi")
+            continue
         if rec.rmid == heap_id:
             if not kes and base_op == HEAP_CONFIRM:
                 if len(main) == 2:
