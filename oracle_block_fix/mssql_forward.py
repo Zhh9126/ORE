@@ -52,7 +52,46 @@ def _restore_count(data, digest):
     return None
 
 
-def _read(files, hashes, rid, mirrors, repairs):
+def _repair_pointer(data, slot, peer, digest, stub):
+    """Repair only the eight RID bytes identified by an intact row directory."""
+    try:
+        offsets, bound = _slot_offsets(data)
+    except ValueError:
+        return None
+    if not 0 <= slot < len(offsets):
+        return None
+    pos = offsets[slot]
+    if not HEADER <= pos <= bound-9:
+        return None
+    if stub:
+        if data[pos] != 4:
+            return None
+        start = pos+1
+    else:
+        if data[pos:pos+2] not in (b"\x32\0", b"\x72\0"):
+            return None
+        fixed = pos + u16(data, pos+2)
+        if not pos+4 <= fixed <= bound-4:
+            return None
+        directory = fixed + 2 + (u16(data, fixed)+7)//8
+        if directory+2 > bound:
+            return None
+        count = u16(data, directory)
+        last = directory + 2*count
+        if not count or last+2 > bound:
+            return None
+        final = u16(data, last)
+        start = pos + (final & 0x7fff) - 8
+        if not final & 0x8000 or not last+4 <= start <= bound-8:
+            return None
+    pointer = struct.pack("<IHH", peer[1], peer[0], peer[2])
+    fixed = data[:start]+pointer+data[start+8:]
+    if hashlib.sha256(fixed).hexdigest() == digest:
+        return fixed, dict(method="forward_rid" if stub else "backlink_rid",
+                           offset=start, original_pointer=data[start:start+8].hex())
+
+
+def _read(files, hashes, rid, mirrors, repairs, *, peer=None, stub=False):
     fid, page, slot = rid
     if not 0 < fid <= 32767 or not 0 <= page < 0xffffffff or slot < 0:
         raise ValueError("invalid RID")
@@ -84,6 +123,15 @@ def _read(files, hashes, rid, mirrors, repairs):
                                     repair=dict(method="rid_identity", original=data[32:38].hex())))
                 data = candidate
                 break
+            if peer is not None:
+                repaired = _repair_pointer(candidate, slot, peer, hashes[fid,page], stub)
+                if repaired:
+                    original_identity = data[32:38].hex()
+                    data, detail = repaired
+                    if identity:
+                        detail["original_identity"] = original_identity
+                    repairs.append(dict(file=fid, page=page, copy=i, repair=detail))
+                    break
             recovered = _restore_count(candidate, hashes[fid, page])
             if recovered:
                 fixed, count = recovered
@@ -131,21 +179,21 @@ def _read(files, hashes, rid, mirrors, repairs):
 
 
 def recover(files, hashes, source, fields, *, mirrors=None, opaque_complex=False,
-            allow_short_layout=False):
+            allow_short_layout=False, target_hint=None):
     """Require a reciprocal RID in the last complex variable field.
 
     Support the 10-byte backlink variant with or without a 14-byte version tag.
     Preserve the evidence separately from the normalized user column image.
     """
     repairs = []
-    stub, origin = _read(files, hashes, source, mirrors or {}, repairs)
+    stub, origin = _read(files, hashes, source, mirrors or {}, repairs, peer=target_hint, stub=True)
     if len(stub) < 9 or stub[0] != 4:
         raise ValueError("expected forwarding stub")
     page, fid, slot = struct.unpack_from("<IHH", stub, 1)
     target = (fid, page, slot)
     if target == source:
         raise ValueError("self reference")
-    row, offset = _read(files, hashes, target, mirrors or {}, repairs)
+    row, offset = _read(files, hashes, target, mirrors or {}, repairs, peer=source)
     if len(row) < 7 or row[:2] not in (b"\x32\0", b"\x72\0"):
         raise ValueError("unsupported forwarded record")
     fixed = u16(row, 2)
@@ -205,6 +253,7 @@ def discover(files, hashes, fields, *, mirrors=None, opaque_complex=False,
         raise ValueError("invalid RID search budget")
     mirrors = mirrors or {}
     attempted = set()
+    emitted = set()
     for fid, number in sorted(hashes):
         if fid not in files or not 0 < fid <= 32767 or not 0 <= number < 0xffffffff:
             raise ValueError("invalid file or page")
@@ -248,20 +297,30 @@ def discover(files, hashes, fields, *, mirrors=None, opaque_complex=False,
                             and (src_file, src_page) != (fid, number)):
                         hints.append(((src_file, src_page, slot), "backlink", pos))
             for source, kind, pos in hints:
-                if source in attempted:
+                if source in emitted:
+                    continue
+                target_hint = None
+                if kind == "backlink":
+                    preceding = [(p,i) for i,p in enumerate(offsets) if HEADER <= p < pos]
+                    if preceding:
+                        start, index = max(preceding)
+                        if page[start] in (50,114):
+                            target_hint = (fid, number, index)
+                if (source, target_hint) in attempted:
                     continue
                 if len(attempted) >= max_trials:
                     raise ValueError("RID search budget exhausted")
-                attempted.add(source)
+                attempted.add((source,target_hint))
                 try:
                     result = recover(files, hashes, source, fields, mirrors=mirrors,
                                      opaque_complex=opaque_complex,
-                                     allow_short_layout=allow_short_layout)
+                                     allow_short_layout=allow_short_layout, target_hint=target_hint)
                 except (ValueError, OSError, struct.error):
                     continue
                 hint = dict(kind=kind, file=fid, page=number, offset=pos)
                 if damaged_id:
                     hint["damaged_identity"] = True
+                emitted.add(source)
                 result["hint"] = hint
                 yield result
 
