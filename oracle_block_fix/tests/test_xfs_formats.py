@@ -109,7 +109,11 @@ class XfsFormatTests(unittest.TestCase):
             reader.read_file_data(XfsInode(0, inode()))
 
     def test_short_read_cannot_report_success(self):
-        reader, _, _ = self.open_image(image()[:13 * 1024 + 10])
+        with self.assertRaisesRegex(ValueError, 'truncated'):
+            self.open_image(image()[:13 * 1024 + 10])
+        reader, path, _ = self.open_image(image())
+        with path.open("r+b") as stream:
+            stream.truncate(13 * 1024 + 10)
         with self.assertRaisesRegex(ValueError, 'truncated'):
             reader.read_file_data(XfsInode(0, inode()))
 

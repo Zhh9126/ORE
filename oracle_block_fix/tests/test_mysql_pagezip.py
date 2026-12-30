@@ -70,6 +70,29 @@ class PageZipFrameTests(unittest.TestCase):
         self.assertEqual(struct.unpack_from(">H", page, len(page) - 14)[0], 112)
         self.assertEqual(page[-8:], bytes(8))
 
+
+    def test_secondary_rejects_nonzero_bytes_after_log_terminator(self):
+        raw = pagezip_frame(stream=b"abcdefghijklmno", heap_top=140,
+                            slots=(0x4000 | 130,), records=1, heap=3,
+                            page_dir_slots=3, modification_log=b"\0\x01")
+        frame = decode_page_zip_frame(raw)
+        if not frame["field_descriptor_decoded"]:
+            self.skipTest("system zlib Z_BLOCK ABI is unavailable")
+        with self.assertRaisesRegex(PageZipError, "secondary Page-Zip page"):
+            reconstruct_secondary_leaf_page(raw, frame, index_is_clustered=False)
+
+    def test_secondary_rejects_frame_metadata_from_different_image(self):
+        raw = pagezip_frame(stream=b"abcdefghijklmno", heap_top=140,
+                            slots=(0x4000 | 130,), records=1, heap=3,
+                            page_dir_slots=3)
+        frame = decode_page_zip_frame(raw)
+        if not frame["field_descriptor_decoded"]:
+            self.skipTest("system zlib Z_BLOCK ABI is unavailable")
+        stale = dict(frame)
+        stale["page_number"] += 1
+        with self.assertRaisesRegex(PageZipError, "frame metadata"):
+            reconstruct_secondary_leaf_page(raw, stale, index_is_clustered=False)
+
     def test_rejects_wrong_fil_page_type(self):
         raw = bytearray(pagezip_frame())
         struct.pack_into(">H", raw, 24, 0x000E)
@@ -103,6 +126,54 @@ class PageZipFrameTests(unittest.TestCase):
 
 
 
+class SecondaryReplayTests(unittest.TestCase):
+    def read(self, log, **options):
+        from mysqlrec.innodb import InnodbScanner
+        args = dict(slots=(126,), stream=b"\x03oldK", heap_top=130,
+                    descriptor=bytes([1, 3, 0]), modification_log=log)
+        args.update(options)
+        raw = pagezip_frame(**args)
+        return InnodbScanner.from_bytes(raw, 1024).view_page_zip_records(
+            0, index_is_clustered=False)
+
+    def test_repeated_resize(self):
+        out = self.read(b"\x02\x01aK\x02\x02bcK\0")
+        self.assertEqual(out["updated_heap_numbers"], [2, 2])
+        self.assertEqual(out["records"][0]["raw"], b"bcK")
+        self.assertEqual(out["records"][0]["group_lengths"], [2, 1])
+        self.assertEqual(out["frame"]["modification_log_operation_count"], 2)
+
+    def test_new_record_before_original_in_key_order(self):
+        out = self.read(b"\x04\x02abJ\0", slots=(136, 126), records=2, heap_top=139)
+        self.assertEqual(out["inserted_heap_numbers"], [3])
+        self.assertEqual([x["raw"] for x in out["records"]], [b"abJ", b"oldK"])
+        self.assertEqual(struct.unpack_from(">H", out["page"], 134)[0], 65526)
+
+    def test_clear_free_slot(self):
+        out = self.read(b"\x03\0", records=0, free_head=126)
+        self.assertEqual(out["cleared_heap_numbers"], [2])
+        self.assertEqual(out["page"][126:130], bytes(4))
+        self.assertEqual(out["records"], [])
+
+    def test_null_to_non_null_reuse(self):
+        out = self.read(b"\x03\x02\0\x01xJ\0", slots=(127,),
+                        descriptor=bytes([0, 3, 0]), stream=b"\0\x01K_", heap_top=129)
+        self.assertEqual(out["records"][0]["raw"], b"xJ")
+
+    def test_two_byte_variable_insert(self):
+        out = self.read(b"\x04\x80\x82" + b"x"*130 + b"J\0",
+                        descriptor=bytes([127, 3, 0]), slots=(126, 137),
+                        records=2, heap_top=268)
+        self.assertEqual(out["records"][1]["group_lengths"], [130, 1])
+
+    def test_bad_logs(self):
+        from mysqlrec.innodb import InnoDBError
+        for log in (b"\x03\0", b"\x02\x04longK\0", b"\x06\0",
+                    b"\x02\x01aK\0\x01", b"\\0\\x01"):
+            with self.subTest(log=log), self.assertRaises(InnoDBError):
+                self.read(log)
+
+
 class ClusteredTest(unittest.TestCase):
     def frame(self, **kwargs):
         params = dict(slots=(0x8000 | 149, 125), records=2, heap_top=168,
@@ -124,6 +195,9 @@ class ClusteredTest(unittest.TestCase):
         self.assertEqual(a["raw"], b"key1" + (101).to_bytes(6, "big") + bytes([1])*7 + b"AA")
         self.assertEqual(b["trx_id"], 102)
         self.assertEqual(b["roll_ptr"], bytes([2])*7)
+        import hashlib
+        self.assertEqual(a["sha256"], hashlib.sha256(a["raw"]).hexdigest())
+        self.assertEqual(b["sha256"], hashlib.sha256(b["raw"]).hexdigest())
         self.assertTrue(b["deleted"])
         self.assertEqual(struct.unpack_from(">h", result["page"], 147)[0], -24)
 
@@ -146,6 +220,18 @@ class ClusteredTest(unittest.TestCase):
             with self.subTest(kwargs=kwargs), self.assertRaises(InnoDBError):
                 self.read(self.frame(**kwargs))
 
+    def test_rejects_sparse_directory_owned_slot_count_mismatch(self):
+        from mysqlrec.innodb import InnoDBError
+        raw = self.frame(page_dir_slots=3)
+        with self.assertRaisesRegex(InnoDBError, "sparse directory slot count"):
+            self.read(raw)
+
+    def test_rejects_free_list_head_that_disagrees_with_dense_directory(self):
+        from mysqlrec.innodb import InnoDBError
+        raw = self.frame(records=1, free_head=149, slots=(149, 125))
+        with self.assertRaisesRegex(InnoDBError, "free-list head"):
+            self.read(raw)
+
     def test_changed_trailer(self):
         raw = self.frame()
         changed = bytearray(raw)
@@ -164,6 +250,46 @@ class ClusteredTest(unittest.TestCase):
         with self.assertRaisesRegex(InnoDBError, "external"):
             self.read(self.frame(stream=bytes([44, 193])+key, **options))
 
+
+    def test_empty_clustered_modification_log_is_reported_as_replayed(self):
+        result = self.read(self.frame(modification_log=b"\0"))
+        self.assertTrue(result["modification_log_replayed"])
+        self.assertTrue(result["modification_log_terminated"])
+        self.assertEqual(result["modification_log_operation_count"], 0)
+        self.assertEqual(result["frame"]["modification_log_replay_status"], "replayed")
+        self.assertTrue(result["frame"]["modification_log_decoded"])
+
+    def test_clustered_replay_count_is_exposed_in_frame(self):
+        result = self.read(self.frame(modification_log=b"\x02new1XX\0"))
+        self.assertEqual(result["modification_log_operation_count"], 1)
+        self.assertEqual(result["frame"]["modification_log_operation_count"], 1)
+        self.assertTrue(result["frame"]["modification_log_terminated"])
+
+    def test_rejects_repeated_clear_of_same_heap_record(self):
+        from mysqlrec.innodb import InnoDBError
+        # Clear heap number 2 twice; the second operation must not silently
+        # replay against an already-free record.
+        with self.assertRaisesRegex(InnoDBError, "repeated clear target"):
+            self.read(self.frame(modification_log=b"\x03\x03\0"))
+
+    def test_rejects_truncated_extended_modification_identifier(self):
+        from mysqlrec.innodb import InnoDBError
+        with self.assertRaisesRegex(InnoDBError, "truncated modification identifier"):
+            self.read(self.frame(modification_log=b"\x80"))
+
+    def test_replay_status_is_not_claimed_for_failed_or_unterminated_log(self):
+        from mysqlrec.innodb import InnoDBError
+        # A zero-filled tail is itself a valid terminator. Fill every byte
+        # up to the system trailer with complete clear/rewrite operations.
+        capacity = len(decode_page_zip_frame(self.frame())["post_stream_bytes"]) - 26
+        count, clears = divmod(capacity, 7)
+        update = b"\x02new1XX"
+        full = (b"\x03"+update)*clears + update*(count-clears)
+        self.assertEqual(len(full), capacity)
+        for log in (full, b"\x06"):
+            with self.subTest(log=log), self.assertRaises(InnoDBError):
+                self.read(self.frame(modification_log=log))
+
     def test_replay(self):
         log = b"\x02new1XX\x04new2YY\x02end1ZZ\0"
         result = self.read(self.frame(modification_log=log))
@@ -172,6 +298,18 @@ class ClusteredTest(unittest.TestCase):
         self.assertEqual(a["raw"][:4] + a["raw"][-2:], b"end1ZZ")
         self.assertEqual(b["raw"][:4], b"new2")
         self.assertEqual(b["trx_id"], 102)
+
+    def test_rejects_nonzero_bytes_after_modification_log_terminator(self):
+        from mysqlrec.innodb import InnoDBError
+        log = b"\x02new1XX\0\x01"
+        with self.assertRaisesRegex(InnoDBError, "non-zero bytes follow modification-log terminator"):
+            self.read(self.frame(modification_log=log))
+
+    def test_allows_zero_padding_after_modification_log_terminator(self):
+        result = self.read(self.frame(modification_log=b"\x02new1XX\0\0\0"))
+        self.assertEqual(result["updated_heap_numbers"], [2])
+        self.assertEqual({row["offset"]: row["raw"][:4] for row in result["records"]},
+                         {125: b"new1", 149: b"key2"})
 
     def test_reject_clear_or_unknown(self):
         from mysqlrec.innodb import InnoDBError
@@ -203,7 +341,10 @@ class ClusteredTest(unittest.TestCase):
             if space:
                 self.assertIn("error", field)
             else:
+                import hashlib
                 self.assertEqual(field["value"], b"CDhello")
+                self.assertEqual(field["length"], 7)
+                self.assertEqual(field["sha256"], hashlib.sha256(b"CDhello").hexdigest())
 
     def test_log_variable_layout(self):
         params = dict(slots=(126,), records=1, heap_top=142,

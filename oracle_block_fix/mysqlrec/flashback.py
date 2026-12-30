@@ -40,19 +40,16 @@ def sql_literal(v: Any) -> str:
     if isinstance(v, (dict, list)):
         # MySQL JSON columns decode to Python objects; re-serialise compactly.
         import json as _json
-        return "'%s'" % escape(_json.dumps(v, ensure_ascii=False,
-                                           separators=(",", ":")))
+        return sql_literal(_json.dumps(v, ensure_ascii=False, separators=(",", ":")))
     if isinstance(v, (int, float)):
         if isinstance(v, float) and (v != v or v in (float("inf"),
                                                      float("-inf"))):
             return "NULL"
         return repr(v) if isinstance(v, float) else str(v)
-    if isinstance(v, str) and any(ord(c) < 0x20 and c not in "\t\n\r"
-                                  for c in v):
-        # binary data that happened to be valid UTF-8 (BLOB / VARBINARY) and
-        # any other control characters: escape() only knows \\0 \\n \\r, so a
-        # raw \\x01 would corrupt or truncate the statement -> use hex.
-        return "x'%s'" % v.encode("utf-8").hex()
+    if isinstance(v, str) and ("\\" in v or any(ord(c) < 0x20 for c in v)):
+        # Explicit character data keeps the bytes independent of SQL mode.
+        # Binary column values already use the bytes branch above.
+        return "CONVERT(x'%s' USING utf8mb4)" % v.encode("utf-8").hex()
     if isinstance(v, (datetime.datetime, datetime.date, datetime.time)):
         return "'%s'" % v.isoformat(sep=" ") if isinstance(
             v, datetime.datetime) else "'%s'" % v.isoformat()

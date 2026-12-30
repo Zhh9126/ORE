@@ -236,3 +236,47 @@ class PhysicalMyscanTests(unittest.TestCase):
                     self.assertIn("incomplete or excessive zlib page", errors)
                 elif mode == "checksum":
                     self.assertIn("checksum mismatch", errors)
+
+    def test_typed_scan_reports_bad_checksum_and_exports_healthy_page(self):
+        bad = bytearray(index_page([compact(160, 1, b"bad", lengths=b"\x03")]))
+        bad[0] ^= 1
+        good = index_page([compact(160, 2, b"ok", lengths=b"\x02")])
+        rows, errors = self.scan(bytes(bad) + good, "id:int!,value:varchar(16)!",
+                                 code=1, options=("PAGES=0,1",))
+        self.assertEqual([r["id"] for r in rows], ["2"])
+        self.assertIn("page 0: checksum mismatch", errors)
+
+    def test_raw_scan_never_exports_page_directory_as_record_bytes(self):
+        origin = PAGE - 32
+        data = bytearray(index_page([compact(origin, 1, b"")], heap_top=PAGE-8))
+        struct.pack_into(">HH", data, PAGE-12, 112, 99)
+        data[PAGE-13] = 0xfa
+        write_checksum(data)
+        rows, _ = self.scan(bytes(data), "", options=("RAW=1",))
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["_length"], "20")
+        self.assertTrue(rows[0]["_hex"].endswith("fa"))
+
+    def test_raw_scan_reports_a_broken_chain_and_keeps_readable_rows(self):
+        data = bytearray(index_page([compact(160, 1, b"first", lengths=b"\x05"),
+                                     compact(220, 2, b"lost", lengths=b"\x04")]))
+        struct.pack_into(">H", data, 158, 0)
+        write_checksum(data)
+        rows, errors = self.scan(bytes(data), "", code=1, options=("RAW=1",))
+        self.assertEqual([r["_origin"] for r in rows], ["160"])
+        self.assertIn("record chain yielded 1 of 2 declared records", errors)
+
+    def test_explicit_page_selection_does_not_repeat_recovered_rows(self):
+        data = index_page([compact(160, 1, b"ok", lengths=b"\x02")])
+        for layout, other in (("id:int!,value:varchar(16)!", ()), ("", ("RAW=1",))):
+            with self.subTest(layout=layout):
+                rows, _ = self.scan(data, layout, options=(*other, "PAGES=0,0,0"))
+                self.assertEqual(len(rows), 1)
+
+    def test_typed_limit_does_not_read_beyond_last_exported_row(self):
+        good = index_page([compact(160, 1, b"ok", lengths=b"\x02")])
+        short = good[:100]
+        rows, errors = self.scan(good+short, "id:int!,value:varchar(16)!",
+                                 options=("PAGES=0,1", "LIMIT=1"))
+        self.assertEqual([r["id"] for r in rows], ["1"])
+        self.assertNotIn("Rejected", errors)

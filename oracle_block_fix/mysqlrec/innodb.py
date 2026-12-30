@@ -637,7 +637,8 @@ class InnodbScanner:
     def view_page_zip_records(self, n: int, *, index_is_clustered: bool,
                               logical_page_size: int = 16384,
                               max_output: Optional[int] = None, resolve_external=False,
-                              max_lob_bytes=64*1024*1024, leaf_image=None, trusted_lobs=None) -> Dict[str, Any]:
+                              max_lob_bytes=64*1024*1024, leaf_image=None, trusted_lobs=None,
+                              resolve_deleted=True) -> Dict[str, Any]:
         """Reconstruct raw record bodies on supported clustered and secondary Page-Zip leaves."""
         from mysqlrec.pagezip import (reconstruct_secondary_leaf_page, decode_page_zip_frame,
                                       PageZipError)
@@ -656,6 +657,8 @@ class InnodbScanner:
             from mysqlrec.lob import read_lob_checked, LobError, PartialZlobError
             space = int.from_bytes(result["page"][34:38], "big")
             for record in result["records"]:
+                if record["deleted"] and not resolve_deleted:
+                    continue
                 for field in record.get("external", []):
                     try:
                         field["pages"] = []
@@ -663,6 +666,8 @@ class InnodbScanner:
                                                 max_lob_bytes=max_lob_bytes, zip_space=space,
                                                 trace=field["pages"], trusted=trusted_lobs)
                         field["value"] = field["prefix"] + tail
+                        field["length"] = len(field["value"])
+                        field["sha256"] = hashlib.sha256(field["value"]).hexdigest()
                         max_lob_bytes -= len(tail)
                     except LobError as exc:
                         field["error"] = str(exc)
@@ -671,6 +676,17 @@ class InnodbScanner:
                             for part in exc.pieces:
                                 part["offset"] += len(field["prefix"])
                                 max_lob_bytes -= part["length"]
+        # The frame decoder only locates the zlib trailing bytes. Mark the
+        # log as decoded only after record reconstruction has validated its
+        # terminator and every operation against the reconstructed heap.
+        replayed = bool(result.get("modification_log_replayed"))
+        frame["modification_log_decoded"] = replayed
+        frame["modification_log_replay_status"] = (
+            "replayed" if replayed else "not_applicable")
+        frame["modification_log_terminated"] = bool(
+            result.get("modification_log_terminated"))
+        frame["modification_log_operation_count"] = int(
+            result.get("modification_log_operation_count", 0))
         result["frame"] = frame
         return result
     def iter_zip_evidence(self, index_id, space_id, cols, pk_count=1,
@@ -688,10 +704,6 @@ class InnodbScanner:
         donors). Replica repair tries majority, sectors and disjoint changes.
         verified_lob_pages counts distinct digest matches, not decoded values.
         """
-        if lob_dir is not None:
-            import os
-            os.mkdir(lob_dir, 0o700)
-
         if (not 0 < index_id < 2**64 or not 0 <= space_id < 2**32
                 or self.page_size not in (1024, 2048, 4096, 8192)
                 or not 0 < pk_count <= len(cols) or any(c.nullable for c in cols[:pk_count])
@@ -765,6 +777,9 @@ class InnodbScanner:
             total = max(total, max(expected)+1)
         if type(start_page) is not int or type(stop) is not int or not 0 <= start_page < stop <= total:
             raise ValueError("invalid physical page interval")
+        if lob_dir is not None:
+            import os
+            os.mkdir(lob_dir, 0o700)
         if stats is None:
             stats = {}
         stats.clear()
@@ -785,7 +800,7 @@ class InnodbScanner:
                 from mysqlrec.lob import _BoundedScanner, LobError
                 trace = []
                 # Per leaf: original + 8 replicas + 16 offset reads + 32 spans + 16 XOR.
-                reader = _BoundedScanner(self, self.page_size, 73, trace, expected,
+                reader = _BoundedScanner(self, self.page_size, 73, trace, {n: expected[n]},
                                          leaf_identity=(space_id, index_id))
                 try:
                     pg = reader.page(n)
@@ -819,7 +834,8 @@ class InnodbScanner:
             try:
                 result = self.view_page_zip_records(n, index_is_clustered=True,
                                                     resolve_external=resolve_external,
-                                                    leaf_image=pg, trusted_lobs=trusted_lobs)
+                                                    leaf_image=pg, trusted_lobs=trusted_lobs,
+                                                    resolve_deleted=include_deleted)
             except InnoDBError as exc:
                 yield dict(base, error=str(exc))
                 continue
@@ -838,6 +854,7 @@ class InnodbScanner:
                            trx_id=rec["trx_id"], roll_ptr=rec["roll_ptr"].hex(),
                            raw_hex=rec["raw"].hex(), candidate=True)
                 missing = {}
+                export_failed = False
                 if resolve_external and rec["external"]:
                     row["lobs"] = []
                     for item in rec["external"]:
@@ -847,9 +864,12 @@ class InnodbScanner:
                                     continue
                                 logical = evidence["page"]
                                 if evidence.get("verified"):
+                                    if logical in failed:
+                                        failed.remove(logical)
+                                        stats["failed_lob_pages"].remove(logical)
                                     checked.add(logical)
                                     stats["lob_fallbacks"] += int(logical != evidence["source_page"])
-                                elif logical not in failed:
+                                elif logical not in checked and logical not in failed:
                                     failed.add(logical)
                                     stats["failed_lob_pages"].append(logical)
                             stats["verified_lob_pages"] = len(checked)
@@ -878,7 +898,11 @@ class InnodbScanner:
                                                       range=[piece["offset"], piece["offset"] + piece["length"]]))
                         if lob_dir is not None:
                             stem = f'{row["page"]}-{row["offset"]}-{len(row["lobs"])}'
-                            info["exports"] = _export_zip_lob(lob_dir, stem, item)
+                            info["exports"], failures = _export_zip_lob(lob_dir, stem, item)
+                            if failures:
+                                info["export_errors"] = failures
+                                stats["lob_export_failed"] = stats.get("lob_export_failed", 0) + 1
+                                export_failed = True
                         row["lobs"].append(info)
                 try:
                     values = _zip_values(rec, desc, cols, pk_count, text_codec,
@@ -892,6 +916,8 @@ class InnodbScanner:
                         row["values"] = values
                 except (ValueError, IndexError, OverflowError, struct.error, InnoDBError) as exc:
                     row["error"] = str(exc)
+                if export_failed:
+                    row.setdefault("error", "LOB sidecar export failed")
                 yield row
         if not expected and stop > self.num_pages:
             stats["scanned"] += 1
@@ -982,7 +1008,8 @@ yields parsed rows lazily so callers can write them out incrementally instead of
             cand = [p for p in cand if p in chained] + dangling
         for pn in cand:
             try:
-                pg = self.view_scan_page(pn, skip_corrupt, index_id)
+                pg = self.view_scan_page(pn, skip_corrupt, index_id,
+                                         report_checksum=on_rejected is not None)
             except InnoDBError as exc:
                 if on_rejected is not None:
                     on_rejected(pn, None, str(exc))
@@ -1039,7 +1066,7 @@ yields parsed rows lazily so callers can write them out incrementally instead of
                     return
 
     # ------------------------------------------------------------- records
-    def view_scan_page(self, number, skip_corrupt=True, index_id=None):
+    def view_scan_page(self, number, skip_corrupt=True, index_id=None, *, report_checksum=False):
         """Return a usable logical leaf page for the ordinary file scanner."""
         from mysqlrec.pagereader import FIL_PAGE_COMPRESSED
 
@@ -1055,6 +1082,8 @@ yields parsed rows lazily so callers can write them out incrementally instead of
         if (skip_corrupt or compressed) and not page_report(pg, self.page_size)["ok"]:
             if compressed:
                 raise InnoDBError("decompressed page checksum mismatch")
+            if report_checksum:
+                raise InnoDBError("checksum mismatch")
             LOG.warning("innodb: page %d failed checksum, skipped", number)
             return None
         return pg
@@ -1107,12 +1136,13 @@ yields parsed rows lazily so callers can write them out incrementally instead of
 
     # --------------------------------------------------------------- parse
     def parse_record(self, page_no: int, origin: int,
-                     cols: Sequence[Column], pk_count: int = 1
+                     cols: Sequence[Column], pk_count: int = 1, *,
+                     page_image=None, external_fields=None
                      ) -> Optional[Dict[str, Any]]:
         """Decode one record into {column: value} using the column spec.
 
         Dispatches on row format (COMPACT/DYNAMIC vs REDUNDANT)."""
-        pg = self.view_page(page_no)
+        pg = self.view_page(page_no) if page_image is None else page_image
         if origin <= 0 or origin >= self.page_size:
             return None
         try:
@@ -1122,11 +1152,13 @@ yields parsed rows lazily so callers can write them out incrementally instead of
             fmt = "compact"
         if fmt == "redundant":
             return self._parse_record_redundant(pg, origin, cols, pk_count)
-        return self._parse_record_compact(pg, origin, cols, pk_count)
+        return self._parse_record_compact(pg, origin, cols, pk_count,
+                                          external_fields=external_fields)
 
     def _parse_record_compact(self, pg: bytes, origin: int,
                               cols: Sequence[Column], pk_count: int = 1,
-                              *, end=None, lob_limits=None) -> Optional[Dict[str, Any]]:
+                              *, end=None, lob_limits=None,
+                              external_fields=None) -> Optional[Dict[str, Any]]:
         """Decode reversed lengths, consuming entries only for non-NULL fields."""
         end = len(pg) if end is None else end
         bitmap_bytes = (sum(c.nullable for c in cols) + 7) // 8
@@ -1168,6 +1200,8 @@ yields parsed rows lazily so callers can write them out incrementally instead of
             pos += length
             if external:
                 if lob_limits is None:
+                    if external_fields is not None:
+                        external_fields.add(col.name)
                     out[col.name] = raw
                     continue
                 raw = self._restore_compact_lob(raw, pg, *lob_limits)
@@ -1323,7 +1357,11 @@ def _zip_scalar(col, value, text_codec):
         if col.collation_id == 63:
             return value.hex()
         codec = text_codec or col.charset
-        return value.hex() if codec == "binary" else value.decode(codec, "strict")
+        if codec == "binary":
+            return value.hex()
+        if codec == "latin1":
+            return decode_text(value, codec)
+        return value.decode(codec, "strict")
     if col.kind in ("enum", "set", "bit"):
         code = int.from_bytes(value, "big")
         if col.kind == "enum" and not 1 <= code <= len(col.enum_values):
@@ -1336,8 +1374,6 @@ def _zip_scalar(col, value, text_codec):
         return decode_decimal(value, col.precision, col.scale, strict=True)
     if col.kind == "date":
         return decode_date(value, strict=True)
-    if col.kind == "year" and value == b"\0":
-        return 0
     if col.kind in ("time", "datetime", "timestamp"):
         decoder = {"time": decode_time2, "datetime": decode_datetime2,
                    "timestamp": decode_timestamp2}[col.kind]
@@ -1349,7 +1385,8 @@ def _zip_scalar(col, value, text_codec):
     return result
 
 
-def _zip_values(rec, desc, cols, pk_count, text_codec=None, missing=None, evidence=None):
+def _zip_values(rec, desc, cols, pk_count, text_codec=None, missing=None, evidence=None,
+                *, binary_exact=False):
     """Expand coalesced fixed fields, enforcing boundaries on both sides of TRX."""
     result = {}
     idx = pos = 0
@@ -1387,7 +1424,12 @@ def _zip_values(rec, desc, cols, pk_count, text_codec=None, missing=None, eviden
                         break
                     raise ValueError(item.get("error", "external field requires BLOB=1"))
                 value = item["value"]
-            if col.kind == "json":
+            if binary_exact and (col.kind in ("blob", "hex") or
+                                 (col.kind == "varchar" and col.charset == "binary")):
+                if col.kind == "varchar" and len(value) > col.size:
+                    raise ValueError("binary field exceeds declared width")
+                result[col.name] = {"hex": value.hex()}
+            elif col.kind == "json":
                 try:
                     result[col.name] = decode_json(value, strict=True)
                 except ValueError as exc:
@@ -1487,16 +1529,22 @@ def page_report(pg: bytes, page_size: int = 0) -> Dict[str, Any]:
 def _export_zip_lob(directory, stem, item):
     """Write independent contiguous runs. Never fill gaps or publish torn files."""
     import os
-    import hashlib
+    from tempfile import TemporaryDirectory
     exports = []
+    errors = []
 
     def emit(offset, data, suffix):
         name = f"{stem}-{offset}.{suffix}"
         path = os.path.join(directory, name)
-        with open(path + ".tmp", "xb") as stream:
-            stream.write(data)
-        os.link(path + ".tmp", path)
-        os.unlink(path + ".tmp")
+        try:
+            with TemporaryDirectory(dir=directory, prefix=".lob-") as staging:
+                temporary = os.path.join(staging, "piece")
+                with open(temporary, "wb") as stream:
+                    stream.write(data)
+                os.link(temporary, path)
+        except OSError as exc:
+            errors.append(dict(file=name, offset=offset, length=len(data), error=str(exc)))
+            return
         exports.append(dict(file=name, offset=offset, length=len(data),
                             sha256=hashlib.sha256(data).hexdigest()))
 
@@ -1517,4 +1565,5 @@ def _export_zip_lob(directory, stem, item):
                 run.extend(bytes.fromhex(piece["hex"]))
         if run:
             emit(start, run, "part")
-    return exports
+    return exports, errors
+

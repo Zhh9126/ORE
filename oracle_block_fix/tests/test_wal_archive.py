@@ -294,8 +294,10 @@ class ArchiveTests(unittest.TestCase):
                     (root/(first+".partial.gz")).write_bytes(
                         gzip.compress(raw[:block])+gzip.compress(raw[block:]))
                 elif mode in ("slices","gap"):
-                    (root/(first+".0.slice")).write_bytes(raw[:777])
-                    offset = 777 if mode == "slices" else 778
+                    # Leave a nonzero byte uncovered in the gap case.
+                    split = 777 if mode == "slices" else 24
+                    (root/(first+".0.slice")).write_bytes(raw[:split])
+                    offset = split if mode == "slices" else split+1
                     (root/(first+f".{offset}.slice")).write_bytes(raw[offset:])
                 elif mode in ("sector","vote"):
                     for filename, pos in zip([first, first+".partial", first+".0.part"],
@@ -825,3 +827,158 @@ class ArchiveTests(unittest.TestCase):
         report, reader = self.audit(stop=SIZE)
         self.assertTrue(report["verified"],report)
         self.assertEqual(len(reader.records),1)
+
+    def run_capture(self, spec, inputs, *, salvage=False):
+        import json
+        import subprocess
+        import sys
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name, data in inputs.items():
+                (root/name).write_bytes(data)
+            manifest = root/"spec.json"
+            manifest.write_text(spec if isinstance(spec, str) else json.dumps(spec))
+            dest = root/"out"
+            cmd = [sys.executable, "-m", "pgrec.wal_archive",
+                   str(manifest), str(root), "--recover-dir", str(dest)]
+            if salvage:
+                cmd.append("--segment-salvage")
+            result = subprocess.run(cmd, capture_output=True)
+            self.assertEqual({name: (root/name).read_bytes() for name in inputs}, inputs)
+            output = {p.name: p.read_bytes() for p in dest.iterdir()} if dest.exists() else {}
+            return result.returncode, json.loads(result.stdout), output
+
+    def capture_inputs(self):
+        first, second = self.hashes
+        raw, tail = ((self.secondary/name).read_bytes() for name in (first, second))
+        spec = dict(start=0, stop=2*SIZE, timeline=1, system_id=42,
+                    segment_size=SIZE, hashes=dict(self.hashes))
+        return first, second, raw, tail, spec
+
+    def test_full_multi_member_gzip_cli(self):
+        import gzip
+
+        first, second, raw, tail, spec = self.capture_inputs()
+        packed = gzip.compress(raw[:137]) + gzip.compress(raw[137:])
+        code, report, output = self.run_capture(spec, {first+".gz": packed, second: tail})
+        self.assertEqual((code, report.get("records")), (0, 2), report)
+        self.assertEqual(output, {first: raw, second: tail})
+        code, report, output = self.run_capture(spec, {first+".gz": packed+b"bogus", second: tail})
+        self.assertEqual(code, 1, report)
+        self.assertNotIn(first, output)
+
+    def test_ambiguous_digest_manifest_is_rejected_cli(self):
+        import json
+
+        first, second, raw, tail, spec = self.capture_inputs()
+        key = json.dumps(first)
+        body = json.dumps(spec).replace(key+":", key+':"'+("0"*64)+'", '+key+":", 1)
+        code, report, output = self.run_capture(body, {first: raw, second: tail})
+        self.assertEqual(code, 1, report)
+        self.assertIn("duplicate_manifest_key", report.get("error", ""))
+        self.assertFalse(output)
+
+    def test_displaced_capture_with_multi_page_prefix_cli(self):
+        first, second, raw, tail, spec = self.capture_inputs()
+        block = 8192
+        spec["page_hashes"] = {first: [hashlib.sha256(raw[i:i+block]).hexdigest()
+                                       for i in range(0, SIZE, block)]}
+        prefix = b"X"*(3*block+19)
+        code, report, output = self.run_capture(spec, {first: prefix+raw, second: tail})
+        self.assertEqual((code, report.get("records")), (0, 2), report)
+        self.assertEqual(output, {first: raw, second: tail})
+        self.assertEqual(report["segments"][0]["page_runs"][0]["source_offset"], len(prefix))
+
+    def test_rebuild_zero_hole_inside_page_cli(self):
+        first, second, raw, tail, spec = self.capture_inputs()
+        block = 8192
+        start, stop = block+64, block+512
+        spec["page_hashes"] = {first: [hashlib.sha256(raw[i:i+block]).hexdigest()
+                                       for i in range(0, SIZE, block)]}
+        inputs = {first: raw[:start], first+f".{stop}.slice": raw[stop:], second: tail}
+        code, report, output = self.run_capture(spec, inputs)
+        self.assertEqual((code, report.get("records")), (0, 2), report)
+        self.assertEqual(output, {first: raw, second: tail})
+        self.assertEqual(report["segments"][0]["page_runs"][1]["source"],
+                         "reconstructed:zero_fill_slices")
+        spec["page_hashes"][first][1] = "0"*64
+        code, report, output = self.run_capture(spec, inputs)
+        self.assertEqual(code, 1, report)
+        self.assertNotIn(first, output)
+
+    def test_sparse_conflicting_overlay_recovers_earlier_bytes_cli(self):
+        first, second, raw, tail, spec = self.capture_inputs()
+        start, stop = 8192+64, 8192+512
+        inputs = {first: raw[:start], first+".128.slice": b"wrong",
+                  first+f".{stop}.slice": raw[stop:], second: tail}
+        code, report, output = self.run_capture(spec, inputs, salvage=True)
+        self.assertEqual((code, report.get("records")), (0, 2), report)
+        self.assertEqual(output, {first: raw, second: tail})
+        evidence = report["segments"][0]["salvage"]
+        self.assertEqual(evidence["method"], "reverse_zero_ranges")
+        self.assertEqual(evidence["zero_ranges"], [[start, stop]])
+        spec["hashes"][first] = "0"*64
+        code, report, output = self.run_capture(spec, inputs, salvage=True)
+        self.assertEqual(code, 1, report)
+        self.assertNotIn(first, output)
+
+    def test_compound_page_capture_cli(self):
+        import bz2
+        import gzip
+        import lzma
+        import zlib
+
+        first, second, raw, tail, spec = self.capture_inputs()
+        block = 8192
+        start = len(raw)-block
+        page = raw[start:]
+        hashes = [hashlib.sha256(raw[i:i+block]).hexdigest() for i in range(0, len(raw), block)]
+        spec["page_hashes"] = {first: hashes}
+
+        def damaged(lo, hi, mask):
+            return page[:lo]+bytes(v ^ mask for v in page[lo:hi])+page[hi:]
+
+        rotated = page[512:]+page[:512]
+        cases = {
+            "bit_majority": {
+                first+f".{start}.slice"+suffix: data
+                for suffix, data in zip(("", ".gz", ".bz2", ".xz", ".zlib"), (
+                    damaged(100,101,3),
+                    gzip.compress(damaged(100,101,6)),
+                    bz2.compress(damaged(100,101,12)),
+                    lzma.compress(damaged(100,101,24)),
+                    zlib.compress(damaged(100,101,17)),
+                ))
+            },
+            "replica_torn_seam": {
+                first+".partial": raw[:start]+damaged(150,190,255),
+                first+f".{start}.slice": damaged(110,150,255),
+                first+f".{start}.slice.gz": gzip.compress(damaged(0,block,170)),
+            },
+            "slice_conflict_ranges": {
+                first+".partial": raw[:start]+damaged(120,122,255)[:800],
+                first+f".{start+64}.slice": damaged(145,147,255)[64:],
+            },
+            "odd_first_byte_lanes": {
+                first+f".{start}.slice": page[1::2]+page[::2],
+            },
+            "word_order_sector_rotation": {
+                first+f".{start}.slice": bytes(v for pair in zip(rotated[1::2], rotated[::2]) for v in pair),
+            },
+        }
+        for method, captures in cases.items():
+            with self.subTest(method=method):
+                inputs = {first: raw[:start], second: tail, **captures}
+                code, report, output = self.run_capture(spec, inputs)
+                self.assertEqual((code, report.get("records")), (0, 2), report.get("gaps"))
+                self.assertEqual(output, {first: raw, second: tail})
+                self.assertEqual(report["segments"][0]["page_runs"][-1]["source"],
+                                 "reconstructed:"+method)
+                hashes[-1] = "0"*64
+                try:
+                    code, _, output = self.run_capture(spec, inputs)
+                    self.assertEqual(code, 1)
+                    self.assertNotIn(first, output)
+                finally:
+                    hashes[-1] = hashlib.sha256(page).hexdigest()

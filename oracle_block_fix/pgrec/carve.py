@@ -22,10 +22,10 @@ import os
 import re
 from typing import Any, Dict, List, Optional
 
-from pgrec.pages import (BLOCKSZ, PAGE_HEADER_SZ, HeapTuple,
-                         PAGE_LAYOUT_VSN, KES_VERSION_NIBBLES, Page,
+from pgrec.pages import (BLOCKSZ, PAGE_HEADER_SZ, HEAP_HASNULL, HEAP_HASOID_OLD, HeapTuple,
+                         PAGE_LAYOUT_VSN, KES_VERSION_NIBBLES, LP_DEAD, LP_NORMAL, Page,
                          detect_kes_shift)
-from pgrec.recover import RowDecoder
+from pgrec.recover import RowDecoder, _metadata_names, _unpointed
 
 # pd_pagesize_version lives at header offset 18 (uint16 LE): low byte is the
 # layout version, constant for every page -> perfect byte-scan prefilter.
@@ -159,9 +159,36 @@ def _raw_evidence(tup: HeapTuple, page: int, page_offset: int,
     return [page, page_offset, offset, state, tup.natts, len(body), text, hx]
 
 
+def _slot_evidence(page):
+    """Identify overlapping or contradictory slots before decoding any rows."""
+    spans = {}
+    for off, size, flags in page.items:
+        if flags in (LP_NORMAL, LP_DEAD) and size and page.upper <= off < off+size <= page.special:
+            spans.setdefault((off, off+size), set()).add(flags)
+    ordered = sorted(spans)
+    blocked = set()
+    end = 0
+    for i, (lo, hi) in enumerate(ordered):
+        if (lo < end or (i+1 < len(ordered) and ordered[i+1][0] < hi)
+                or len(spans[(lo, hi)]) > 1):
+            blocked.add(lo)
+        end = max(end, hi)
+    return [dict(offset=lo, len=hi-lo) for lo, hi in ordered], blocked
+
+
+def _valid_tuple_header(tup):
+    header_end = 23
+    if tup.infomask & HEAP_HASNULL:
+        header_end += (tup.natts+7)//8
+    if tup.infomask & HEAP_HASOID_OLD:
+        header_end += 4
+    return header_end <= tup.hoff <= len(tup.raw)
+
+
 def carve(source: str, columns: Optional[List], out_path: str,
           step: int = 0, max_pages: int = 0,
-          align: int = 512, hex_limit: int = 512) -> Dict[str, Any]:
+          align: int = 512, hex_limit: int = 512, *, include_deleted: bool = True,
+          output_format: str = "csv") -> Dict[str, Any]:
     """Scan ``source`` (file, raw device, or directory), decode heap pages,
     write CSV.
 
@@ -176,6 +203,10 @@ def carve(source: str, columns: Optional[List], out_path: str,
     offset, attribute count and bytes, without guessing types.  This is the
     last-resort path when the data file is all that remains.
     """
+    if output_format not in ("csv", "json"):
+        raise ValueError("raw heap carving supports CSV or JSON output")
+    if out_path and os.path.lexists(out_path):
+        raise FileExistsError("recovery output already exists: %s" % out_path)
     align = 1 if int(align) == 1 else 512
     if step <= 0:
         step = BLOCKSZ if align == 1 else 512
@@ -186,8 +217,13 @@ def carve(source: str, columns: Optional[List], out_path: str,
     rows: List[Dict[str, Any]] = []
     pages_hit = 0
     pages_seen = 0
+    slot_conflicts = 0
+    invalid_slots = 0
+    undecodable_rows = 0
+    source_errors = []
     sources: List[str] = []
-    if os.path.isdir(source):
+    directory = os.path.isdir(source)
+    if directory:
         # DROP/TRUNCATE unlinks the heap file: scan everything left in the
         # tablespace directory (and any raw residual stream) for heap pages.
         for root, _dirs, files in os.walk(source):
@@ -198,12 +234,14 @@ def carve(source: str, columns: Optional[List], out_path: str,
     else:
         sources = [source]
     for src in sources:
+        provenance = os.path.relpath(src, source) if directory else os.path.basename(src)
         try:
             size = os.path.getsize(src)
             if size < BLOCKSZ:
                 continue
             fh = open(src, "rb")
-        except OSError:
+        except OSError as exc:
+            source_errors.append(str(exc))
             continue
         with fh:
             # Phase 1 - collect plausible page starts.  A byte-level scan
@@ -227,7 +265,9 @@ def carve(source: str, columns: Optional[List], out_path: str,
                 # Score by tuples that actually match the supplied layout.
                 # A chance header can fake a large line-pointer array, but
                 # its "tuples" almost never carry the right attribute count.
-                tups = pg.tuples(include_deleted=True)
+                _, blocked = _slot_evidence(pg)
+                tups = [item for item in pg.tuples(include_deleted=True)
+                        if item["offset"] not in blocked and _valid_tuple_header(item["tuple"])]
                 if columns:
                     score = sum(1 for it in tups
                                 if it["tuple"].natts == len(columns) and
@@ -251,65 +291,86 @@ def carve(source: str, columns: Optional[List], out_path: str,
                     pg = Page(blk)
                 except Exception:
                     continue
-                items = list(pg.tuples(include_deleted=True))
-                if not items:
-                    items = pg.brute_scan()
+                occupied, blocked = _slot_evidence(pg)
+                slot_conflicts += len(blocked)
+                slotted = {}
+                for item in pg.tuples(include_deleted=True):
+                    if item["offset"] in blocked:
+                        continue
+                    if not _valid_tuple_header(item["tuple"]):
+                        invalid_slots += 1
+                        continue
+                    slotted[item["offset"]] = item
+                items = list(slotted.values())
+                if not occupied:
+                    items.extend(_unpointed(pg, occupied, pg.brute_scan()))
                 elif columns:
-                    # line-pointer array partly destroyed / pruned: add the
-                    # unpointed tuples that still sit in the page free area
-                    have = {i["offset"] for i in items}
-                    for r in pg.residual_tuples(
-                            expected_natts=len(columns)):
-                        if r["offset"] not in have:
-                            items.append(r)
+                    residues = pg.residual_tuples(expected_natts=len(columns))
+                    items.extend(_unpointed(pg, occupied, residues))
                 if not items:
                     continue
                 pages_hit += 1
-                page_values = set()
+                versions = set()
                 for item in items:
                     tup: HeapTuple = item["tuple"]
-                    # catalog pages are valid heap pages too, and a bogus
-                    # byte-scan candidate can masquerade as a tuple: both
-                    # are rejected by the exact attribute count of the
-                    # supplied layout (no guessing, no invented rows)
+                    if (not include_deleted and tup.deleted) or not _valid_tuple_header(tup):
+                        continue
                     if columns and tup.natts != len(columns):
                         continue
-                    state = "deleted" if tup.deleted else "live"
+                    state = ("deleted" if tup.deleted else
+                             "live" if item["offset"] in slotted else "residual")
                     if raw_mode:
                         rows.append({"values": _raw_evidence(
                             tup, off // BLOCKSZ, off, item["offset"], state,
-                            hex_limit)})
+                            hex_limit), "source": provenance})
                         continue
                     try:
                         vals = dec.decode(tup)
                     except Exception:
+                        if item["offset"] in slotted:
+                            undecodable_rows += 1
                         continue
-                    # in-page moved copies must not become duplicate rows
-                    vkey = tuple(str(v) for v in vals)
-                    if vkey in page_values:
+                    version = (tup.xmin, tup.xmax, tup.cid, tup.ctid_block, tup.ctid_off,
+                               tuple(map(str, vals)))
+                    if item["offset"] not in slotted and version in versions:
                         continue
-                    page_values.add(vkey)
+                    versions.add(version)
                     rows.append({"page": off // BLOCKSZ,
                                  "page_offset": off,
                                  "offset": item["offset"],
                                  "state": state,
-                                 "source": os.path.basename(src),
+                                 "source": provenance,
                                  "values": vals})
             if stopped:
                 break
     if out_path:
-        import csv
-        with open(out_path, "w", newline="", encoding="utf-8") as fh:
-            w = csv.writer(fh)
-            if raw_mode:
-                w.writerow(list(RAW_COLUMNS))
-                for r in rows:
-                    w.writerow(r["values"])
+        include_source = directory or output_format == "json"
+        if raw_mode:
+            names = list(RAW_COLUMNS) + (["_source"] if include_source else [])
+            values = (r["values"] + ([r["source"]] if include_source else []) for r in rows)
+        else:
+            names = [c.name for c in columns]
+            keys = ("_page", "_page_offset", "_state")
+            if include_source:
+                keys += ("_source",)
+            if output_format == "json":
+                keys += ("_offset",)
+            names += _metadata_names(names, keys)
+            values = (r["values"] + [r["page"], r["page_offset"], r["state"]]
+                      + ([r["source"]] if include_source else [])
+                      + ([r["offset"]] if output_format == "json" else []) for r in rows)
+        with open(out_path, "x", newline="", encoding="utf-8") as fh:
+            if output_format == "json":
+                import json
+                json.dump([dict(zip(names, row)) for row in values], fh,
+                          ensure_ascii=False, default=str)
+                fh.write("\n")
             else:
-                w.writerow([c.name for c in columns]
-                           + ["_page", "_page_offset", "_state"])
-                for r in rows:
-                    w.writerow([("" if v is None else v) for v in r["values"]]
-                               + [r["page"], r["page_offset"], r["state"]])
+                import csv
+                writer = csv.writer(fh)
+                writer.writerow(names)
+                writer.writerows(values)
     return {"pages_seen": pages_seen, "pages_hit": pages_hit,
-            "rows": len(rows), "out": out_path, "raw": raw_mode}
+            "rows": len(rows), "out": out_path, "raw": raw_mode,
+            "slot_conflicts": slot_conflicts, "invalid_slots": invalid_slots,
+            "undecodable_rows": undecodable_rows, "source_errors": source_errors}

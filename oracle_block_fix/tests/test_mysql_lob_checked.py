@@ -16,9 +16,12 @@ class Scanner:
         return self.pages[number]
 
 
-def blob_page(payload, next_page=0xFFFFFFFF, size=None, page_size=4096):
+def blob_page(payload, next_page=0xFFFFFFFF, size=None, page_size=4096,
+              page_no=5, space_id=9):
     raw = bytearray(page_size)
+    struct.pack_into(">I", raw, 4, page_no)
     struct.pack_into(">H", raw, 24, PT_BLOB)
+    struct.pack_into(">I", raw, 34, space_id)
     struct.pack_into(">I", raw, 38, len(payload) if size is None else size)
     struct.pack_into(">I", raw, 42, next_page)
     raw[46:46 + len(payload)] = payload
@@ -275,6 +278,78 @@ class CheckedLobReaderTests(unittest.TestCase):
             self.assertNotIn("hex",claim)
         self.assertEqual(last["hex"],b"end".hex())
 
+
+    def test_trusted_manifest_requires_lowercase_sha256(self):
+        for digest in ("0"*63, "G"*64, 7):
+            with self.subTest(digest=digest), self.assertRaisesRegex(
+                    LobError, "lowercase SHA-256"):
+                read_lob_checked(Scanner({}), reference(5, 1), 4096,
+                                 zip_space=9, trusted={5: {"sha256": digest}})
+
+    def test_trusted_manifest_rejects_boolean_or_invalid_page_keys(self):
+        for page in (True, 0, -1, 0xFFFFFFFF):
+            with self.subTest(page=page), self.assertRaisesRegex(
+                    LobError, "invalid page number"):
+                read_lob_checked(Scanner({}), reference(5, 1), 4096,
+                                 zip_space=9, trusted={page: {"sha256": "0"*64}})
+
+    def test_trusted_manifest_bounds_replica_copies(self):
+        digest = "0"*64
+        for copies in ([6, 6], [True], list(range(6, 16)), "6"):
+            with self.subTest(copies=copies), self.assertRaises(LobError):
+                read_lob_checked(Scanner({}), reference(5, 1), 4096,
+                                 zip_space=9, trusted={5: {"sha256": digest, "copies": copies}})
+
+    def test_trusted_manifest_bounds_byte_offsets(self):
+        digest = "0"*64
+        for offsets in ([True], [-1], [4096*3], list(range(9))):
+            with self.subTest(offsets=offsets), self.assertRaisesRegex(
+                    LobError, "byte offset"):
+                read_lob_checked(Scanner({}), reference(5, 1), 4096, max_pages=3,
+                                 zip_space=9, trusted={5: {"sha256": digest, "byte_offsets": offsets}})
+
+    def test_trusted_manifest_validates_span_page_ranges(self):
+        digest = "0"*64
+        for spans in ([[6, 4090, 10]], [[6, -1, 1]], [[True, 0, 1]],
+                      [[6, 0, 0]], [[6, 0, 1]]*33):
+            with self.subTest(spans=spans), self.assertRaises(LobError):
+                read_lob_checked(Scanner({}), reference(5, 1), 4096,
+                                 zip_space=9, trusted={5: {"sha256": digest, "spans": spans}})
+        good = [[6, 0, 2048], [7, 0, 2048]]
+        reader = Scanner({6: bytes(4096), 7: bytes(4096)})
+        with self.assertRaises(LobError):
+            read_lob_checked(reader, reference(5, 1), 4096, zip_space=9,
+                             trusted={5: {"sha256": digest, "spans": good}})
+
+    def test_trusted_manifest_requires_bounded_xor_donors(self):
+        digest = "0"*64
+        for donors in ([6], [6]*2+[7], [6]*17, [True, 7]):
+            with self.subTest(donors=donors), self.assertRaises(LobError):
+                read_lob_checked(Scanner({}), reference(5, 1), 4096,
+                                 zip_space=9, trusted={5: {"sha256": digest, "xor_pages": donors}})
+
+    def test_trusted_manifest_page_count_is_bounded_by_read_budget(self):
+        manifest = {n: {"sha256": "0"*64} for n in (5, 6, 7)}
+        with self.assertRaisesRegex(LobError, "exceeds page budget"):
+            read_lob_checked(Scanner({}), reference(5, 1), 4096, max_pages=2,
+                             zip_space=9, trusted=manifest)
+
+    def test_trace_sink_must_be_mutable_list(self):
+        with self.assertRaisesRegex(LobError, "trace must be a list"):
+            read_lob_checked(Scanner({}), reference(5, 1), 4096,
+                             zip_space=9, trace=())
+
+    def test_zblob_page_size_rejects_boolean_and_unsupported_geometry(self):
+        for size in (True, False, 0, 3000, 131072):
+            with self.subTest(size=size), self.assertRaisesRegex(LobError, "unsupported page size"):
+                read_lob_checked(Scanner({}), reference(5, 1), size, zip_space=9)
+
+    def test_zblob_tablespace_id_is_uint32(self):
+        for space in (True, -1, 1 << 32, "9"):
+            with self.subTest(space=space), self.assertRaisesRegex(
+                    LobError, "tablespace id"):
+                read_lob_checked(Scanner({}), reference(5, 1), 4096, zip_space=space)
+
     def test_alias(self):
         root,page,ref = self.shared()
         struct.pack_into(">HH",page,1012,200,4)
@@ -346,6 +421,57 @@ class CheckedLobReaderTests(unittest.TestCase):
         self.assertEqual(read_lob_checked(
             scanner, reference(5, len(payload)), page_size=4096), payload)
 
+    def test_legacy_blob_respects_single_page_read_budget(self):
+        payload = b"one-read"
+        scanner = Scanner({5: blob_page(payload)})
+        self.assertEqual(read_lob_checked(scanner, reference(5, len(payload)),
+                                          4096, max_pages=1), payload)
+        self.assertEqual(scanner.calls, [5])
+
+    def test_legacy_blob_rejects_wrong_page_type(self):
+        page = bytearray(blob_page(b"abc"))
+        struct.pack_into(">H", page, 24, 0x45bf)
+        with self.assertRaisesRegex(LobError, "unexpected page type"):
+            read_lob_checked(Scanner({5: page}), reference(5, 3), 4096)
+
+    def test_legacy_chain_rejects_compressed_continuation_and_trailer(self):
+        page = bytearray(blob_page(b"def", page_no=6))
+        struct.pack_into(">H", page, 24, PT_ZLOB_FIRST)
+        with self.assertRaisesRegex(LobError, "unexpected page type"):
+            read_lob_checked(Scanner({5: blob_page(b"abc", 6), 6: page}), reference(5, 6), 4096)
+        with self.assertRaisesRegex(LobError, "payload exceeds"):
+            read_lob_checked(Scanner({5: blob_page(b"x"*4043)}), reference(5, 4043), 4096)
+
+    def test_legacy_blob_rejects_wrong_page_number(self):
+        page = blob_page(b"abc", page_no=6)
+        with self.assertRaisesRegex(LobError, "page number mismatch"):
+            read_lob_checked(Scanner({5: page}), reference(5, 3), 4096)
+
+    def test_legacy_blob_rejects_wrong_space(self):
+        page = blob_page(b"abc", space_id=10)
+        with self.assertRaisesRegex(LobError, "space id mismatch"):
+            read_lob_checked(Scanner({5: page}), reference(5, 3), 4096)
+
+    def test_legacy_blob_rejects_page_overrun(self):
+        page = blob_page(b"abc", size=4096)
+        with self.assertRaisesRegex(LobError, "payload exceeds page boundary"):
+            read_lob_checked(Scanner({5: page}), reference(5, 3), 4096)
+
+    def test_legacy_blob_rejects_cycles_instead_of_truncating(self):
+        first = blob_page(b"abc", next_page=6, page_no=5)
+        second = blob_page(b"def", next_page=5, page_no=6)
+        with self.assertRaisesRegex(LobError, "cyclic or invalid"):
+            read_lob_checked(Scanner({5: first, 6: second}),
+                             reference(5, 6), 4096)
+
+    def test_legacy_blob_rejects_overlong_and_short_chains(self):
+        first = blob_page(b"abcd")
+        with self.assertRaisesRegex(LobError, "exceeds reference length"):
+            read_lob_checked(Scanner({5: first}), reference(5, 3), 4096)
+        first = blob_page(b"abc", next_page=6)
+        with self.assertRaisesRegex(LobError, "LOB page read failed"):
+            read_lob_checked(Scanner({5: first}), reference(5, 6), 4096)
+
     def test_rejects_short_page(self):
         scanner = Scanner({5: b"x" * 100})
         with self.assertRaisesRegex(LobError, "short or oversized"):
@@ -358,9 +484,9 @@ class CheckedLobReaderTests(unittest.TestCase):
 
     def test_enforces_page_read_budget(self):
         scanner = Scanner({
-            5: blob_page(b"a" * 10, next_page=6),
-            6: blob_page(b"b" * 10, next_page=7),
-            7: blob_page(b"c" * 10),
+            5: blob_page(b"a" * 10, next_page=6, page_no=5),
+            6: blob_page(b"b" * 10, next_page=7, page_no=6),
+            7: blob_page(b"c" * 10, page_no=7),
         })
         with self.assertRaisesRegex(LobError, "read budget"):
             read_lob_checked(scanner, reference(5, 30),

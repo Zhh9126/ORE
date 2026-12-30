@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from core.heap_mine import mine
+from core.heap_mine import _replica_conflict_ranges, _Sources, _assemble, _fragment_overlay, _select_block, mine
 
 
 def page(order="<"):
@@ -116,6 +116,53 @@ class MineTests(unittest.TestCase):
             self.assertEqual(err["error"], "short block")
             self.assertEqual(len(ok["rows"]), 2)
             self.assertEqual(p.read_bytes(), page())
+
+
+class FragmentEvidenceIntegrityTests(unittest.TestCase):
+    def test_trusted_block_digest_rejects_non_hex_and_wrong_length(self):
+        stream = tempfile.TemporaryFile()
+        self.addCleanup(stream.close)
+        readers = _Sources([stream], 8192)
+        for digest in ("g" * 64, "0" * 63, "0" * 65, None):
+            with self.subTest(digest=digest), self.assertRaisesRegex(
+                    ValueError, "trusted block digest"):
+                _select_block(readers, 0, 8192, {"0": digest}, [])
+
+    def test_trusted_block_digest_accepts_uppercase_hex(self):
+        import hashlib
+        raw = bytes(8192)
+        stream = tempfile.TemporaryFile()
+        self.addCleanup(stream.close)
+        stream.write(raw)
+        stream.flush()
+        readers = _Sources([stream], 8192)
+        selected, source = _select_block(
+            readers, 0, 8192, {"0": hashlib.sha256(raw).hexdigest().upper()}, [])
+        self.assertEqual(selected, raw)
+        self.assertEqual(source, 0)
+
+    def test_fragment_assembly_reports_every_uncovered_interval(self):
+        attempts = []
+        _assemble([(0, 0, b"ab"), (1, 6, b"gh")], 16, "0" * 64, attempts)
+        self.assertEqual(attempts[-1], {
+            "reason": "uncovered_ranges",
+            "ranges": [[2, 6], [8, 16]],
+        })
+
+    def test_fragment_overlay_accepts_identical_overlap_and_preserves_union(self):
+        merged = _fragment_overlay([
+            ("a", 0, b"abcdef"),
+            ("b", 3, b"defghi"),
+            ("c", 2, b"cdef"),
+        ])
+        self.assertEqual(merged, [(0, b"abcdefghi")])
+
+    def test_fragment_overlay_rejects_conflicting_overlap(self):
+        self.assertIsNone(_fragment_overlay([
+            ("a", 0, b"abcdef"),
+            ("b", 3, b"Xghi"),
+        ]))
+
 
 class ChainTests(unittest.TestCase):
     block_size = 8192
@@ -963,10 +1010,10 @@ class ReplicaConflictEvidenceTests(unittest.TestCase):
 
     def test_coalesces_adjacent_identical_conflict_patterns(self):
         self.assertEqual(_replica_conflict_ranges([
-            ("a", b"ab"), ("b", b"XY")]), [
+            ("a", b"aa"), ("b", b"XX")]), [
             {"start": 0, "end": 2, "votes": [
-                {"byte": "61", "sources": ["a"]},
-                {"byte": "58", "sources": ["b"]}]}])
+                {"byte": "58", "sources": ["b"]},
+                {"byte": "61", "sources": ["a"]}]}])
 
     def test_rejects_inconsistent_duplicate_and_non_binary_evidence(self):
         for copies in ([(0, b"ab"), (1, b"a")],
@@ -980,3 +1027,20 @@ class ReplicaConflictEvidenceTests(unittest.TestCase):
         self.assertEqual(len(_replica_conflict_ranges(copies, max_ranges=1)), 1)
         with self.assertRaisesRegex(ValueError, "range limit"):
             _replica_conflict_ranges(copies, max_ranges=0)
+
+    def test_distinct_adjacent_bytes_and_truncation(self):
+        ranges = _replica_conflict_ranges([("a", b"ab"), ("b", b"XY")])
+        self.assertEqual([(r["start"], r["end"]) for r in ranges], [(0, 1), (1, 2)])
+        self.assertEqual([v["byte"] for v in ranges[1]["votes"]], ["59", "62"])
+        files = []
+        for raw in (bytes(8192), bytes(range(256))*32):
+            stream = tempfile.TemporaryFile()
+            self.addCleanup(stream.close)
+            stream.write(raw)
+            stream.flush()
+            files.append(stream)
+        attempts = []
+        with self.assertRaisesRegex(ValueError, "replica_conflict"):
+            _select_block(_Sources(files, 8192), 0, 8192, {"0": "a"*64}, attempts)
+        self.assertTrue(attempts[-1]["truncated"])
+        self.assertEqual(len(attempts[-1]["ranges"]), 64)

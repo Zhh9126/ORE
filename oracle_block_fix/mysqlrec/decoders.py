@@ -110,8 +110,6 @@ def decode_date(raw: bytes, *, strict: bool = False) -> Optional[str]:
     year, month, day = v >> 9, (v >> 5) & 15, v & 31
     if strict and (year > 9999 or month > 12):
         raise ValueError("invalid DATE fields")
-    if not strict and not (year and month and day):
-        return None
     return "%04d-%02d-%02d" % (year, month, day)
 
 
@@ -172,7 +170,7 @@ def decode_datetime2(raw: bytes, fsp: int = 0, *, strict: bool = False) -> Optio
     if strict and (t < DATETIMEF_INT_OFS or year > 9999 or hour > 23
                    or minute > 59 or second > 59):
         raise ValueError("invalid DATETIME fields")
-    if not strict and not (year and month and day):
+    if t < DATETIMEF_INT_OFS:
         return None
     out = "%04d-%02d-%02d %02d:%02d:%02d" % (year, month, day, hour,
                                               minute, second)
@@ -213,10 +211,10 @@ def decode_timestamp2(raw: bytes, fsp: int = 0, *, strict: bool = False) -> Opti
     frac = int.from_bytes(raw[4:4 + n], "big") if n and len(raw) >= 4 + n else 0
     if strict and secs > 0x7fffffff:
         raise ValueError("TIMESTAMP outside MySQL range")
-    if strict and not secs:
-        if frac:
-            raise ValueError("fraction on zero TIMESTAMP")
+    if not secs and not frac:
         return "0000-00-00 00:00:00" + _frac_str(0, fsp, strict)
+    if strict and not secs:
+        raise ValueError("fraction on zero TIMESTAMP")
     try:
         t = time.localtime(secs)
         out = "%04d-%02d-%02d %02d:%02d:%02d" % (t.tm_year, t.tm_mon,
@@ -228,11 +226,10 @@ def decode_timestamp2(raw: bytes, fsp: int = 0, *, strict: bool = False) -> Opti
 
 
 def decode_year(raw: bytes) -> Optional[int]:
-    """YEAR(4) is 1 byte: 0 = 0000, otherwise year = byte + 1900."""
+    """YEAR(4) stores 0000 as zero and other years as an offset from 1900."""
     if not raw:
         return None
-    v = raw[0]
-    return None if v == 0 else 1900 + v
+    return 1900 + raw[0] if raw[0] else 0
 
 
 # ---------------------------------------------------------------------------
@@ -270,12 +267,12 @@ def decode_geometry(raw: bytes) -> str:
 # ---------------------------------------------------------------------------
 # MySQL binary JSON  (distilled from ibd2sql jsonob)
 # ---------------------------------------------------------------------------
-def decode_json(raw: bytes, *, strict=False) -> Any:
+def decode_json(raw: bytes, *, strict=False, allow_opaque=True) -> Any:
     """Decode InnoDB binary JSON. Keep legacy text fallback outside strict scans."""
     try:
         if not raw:
             raise ValueError("empty binary JSON")
-        value, end = _json_value(raw, raw[0], 1, len(raw), 0)
+        value, end = _json_value(raw, raw[0], 1, len(raw), 0, allow_opaque)
         if end != len(raw):
             raise ValueError("trailing binary JSON bytes")
         return value
@@ -315,7 +312,7 @@ def _json_opaque(kind, data):
     return result
 
 
-def _json_value(buf, tag, start, limit, depth):
+def _json_value(buf, tag, start, limit, depth, allow_opaque):
     """Offsets are relative to the container body. Entries already carry the tag."""
     if depth > 100:
         raise ValueError("JSON depth exceeded")
@@ -355,6 +352,8 @@ def _json_value(buf, tag, start, limit, depth):
         require(pos, length)
         data = buf[pos:pos+length]
         if tag == 15:
+            if not allow_opaque:
+                raise ValueError("opaque JSON value cannot be replayed losslessly")
             return _json_opaque(buf[start], data), pos+length
         return data.decode("utf-8"), pos+length
     if tag not in (0, 1, 2, 3):
@@ -388,7 +387,7 @@ def _json_value(buf, tag, start, limit, depth):
         entry = entries + i*(width+1)
         kind = buf[entry]
         if kind in (4, 5, 6) or (width == 4 and kind in (7, 8)):
-            values[i], _ = _json_value(buf, kind, entry+1, entry+1+width, depth+1)
+            values[i], _ = _json_value(buf, kind, entry+1, entry+1+width, depth+1, allow_opaque)
         else:
             refs.append((start + uint(entry+1, width), i, kind))
     refs.sort()
@@ -396,7 +395,7 @@ def _json_value(buf, tag, start, limit, depth):
         stop = refs[j+1][0] if j+1 < len(refs) else end
         if not body <= offset < stop <= end:
             raise ValueError("invalid JSON value offset")
-        values[i], _ = _json_value(buf, kind, offset, stop, depth+1)
+        values[i], _ = _json_value(buf, kind, offset, stop, depth+1, allow_opaque)
     if not obj:
         return values, end
     result = dict(zip(labels, values))
@@ -485,6 +484,10 @@ def charset_for_collation(collation_id: int) -> str:
     return _PY_CODEC.get(cs, cs)
 
 
+# MySQL latin1 maps CP1252's five undefined bytes back to C1 controls.
+_LATIN1_CONTROLS = {0xdc00 + value: value for value in (0x81, 0x8d, 0x8f, 0x90, 0x9d)}
+
+
 def decode_text_strict(raw: bytes, charset: str = "utf-8") -> Optional[str]:
     """Strict variant: return ``None`` instead of replacement characters.
 
@@ -493,6 +496,8 @@ def decode_text_strict(raw: bytes, charset: str = "utf-8") -> Optional[str]:
     a decode error; that contract is preserved here so both consumers share
     exactly one charset-name -> python-codec table.
     """
+    if charset == "latin1":
+        return raw.decode("cp1252", errors="surrogateescape").translate(_LATIN1_CONTROLS)
     cs = _PY_CODEC.get(charset, charset)
     try:
         return raw.decode(cs)

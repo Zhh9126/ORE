@@ -275,6 +275,12 @@ def _carve_page(blk: bytes) -> List[Dict[str, Any]]:
 def _heap_segments(path, issues):
     path = os.fspath(path)
     directory, name = os.path.split(path)
+    relation, dot, suffix = name.partition(".")
+    if (dot and relation.isascii() and relation.isdecimal()
+            and suffix.isascii() and suffix.isdecimal() and not suffix.startswith("0")
+            and len(suffix) <= 10):
+        yield int(suffix), path
+        return
     segs = {0: path}
     try:
         with os.scandir(directory or ".") as entries:
@@ -357,6 +363,13 @@ def _decode_heap_page(blk, segment, i, columns, dec, include_deleted,
             blocked.add(span)
         if length and pg.upper <= offset < span[1] <= pg.special:
             pointed.setdefault(span, []).append((slot, flags))
+
+    for slot, offset, length in pg.slot_issues:
+        span = (offset, offset + length)
+        issues.append(dict(segment=segment, page=i, slot=slot, offset=offset,
+                           error="conflicting KingBase slot encoding"))
+        pointed.setdefault(span, []).append((slot, LP_NORMAL))
+        blocked.add(span)
 
     ordered = sorted(pointed)
     end = 0
