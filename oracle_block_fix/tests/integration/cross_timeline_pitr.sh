@@ -45,6 +45,15 @@ exec "$REAL_CTL" "$@"
 CTL
     cat > "$ROOT/bin/psql" <<'SQL'
 #!/usr/bin/env bash
+if [[ -f "$ROOT/interrupt" && "$*" == *pg_get_wal_replay_pause_state* ]]; then
+    for dir in "$ROOT"/work/*/data; do
+        [[ -f "$dir/recovery.signal" && -f "$dir/postmaster.pid" ]] || exit 2
+        "$REAL_SQL" -h 127.0.0.1 -p 55432 -U postgres -XAtc 'SELECT pg_last_wal_replay_lsn(), pg_get_wal_replay_pause_state()' > "$ROOT/before" || exit 2
+        mv "$ROOT/interrupt" "$ROOT/interrupted"
+        "$REAL_CTL" -D "$dir" -m immediate -w stop || exit 2
+        exit 1
+    done
+fi
 args=("$@")
 for i in "${!args[@]}"; do
     if [[ ${args[i]} == -h ]]; then args[i+1]=127.0.0.1; fi
@@ -78,6 +87,8 @@ done
 sql 'BEGIN; INSERT INTO sample VALUES (99); ROLLBACK;'
 sql 'BEGIN; INSERT INTO sample VALUES (2); COMMIT;'
 sql 'SELECT id FROM sample ORDER BY id' > "$ROOT/source.copy"
+sql "CREATE TABLE bulk AS SELECT i, CASE WHEN i%7<>0 THEN md5(i::text) END AS payload FROM generate_series(1,250000) i"
+sql 'COPY bulk TO STDOUT' > "$ROOT/bulk.copy"
 TARGET=$(sql "SELECT pg_create_restore_point('ore_after_two')")
 export TARGET
 LAST=$(sql "SELECT pg_walfile_name('$TARGET'::pg_lsn)")
@@ -119,8 +130,11 @@ else:
 (root/"held").rename(last)
 first.rename(root/"ancestor")
 print("ORE_RESUME", first.name, last.name)
+interrupt = os.getenv("ORE_TEST_INTERRUPT") == "1"
+if interrupt:
+    (root/"interrupt").touch()
 with paused_recovery(base, root/"work", [archive], spec, target, user="postgres",
-                     restore_point="ore_after_two") as result:
+                     max_restarts=1, restore_point="ore_after_two") as result:
     report = export_at_pause(result, "public", "sample", root/"sample.copy",
                              user="postgres", expected_rows=2)
     if (root/"sample.copy").read_bytes() != b"1\n2\n":
@@ -128,7 +142,17 @@ with paused_recovery(base, root/"work", [archive], spec, target, user="postgres"
     if (root/"source.copy").read_bytes() != (root/"sample.copy").read_bytes():
         raise RuntimeError("source and PITR table differ")
     print(report)
-    comparison = verify_at_pause(result, {("public", "sample"): root/"source.copy"}, user="postgres")
+    import json
+    comparison = verify_at_pause(result, {("public", "sample"): root/"source.copy",
+                                          ("public", "bulk"): root/"bulk.copy"},
+                                 user="postgres", report_path=root/"report.json")
+    if json.loads((root/"report.json").read_text()) != comparison or comparison["totals"]["matched"] != 250002:
+        raise RuntimeError("incorrect report")
+    if interrupt:
+        before = (root/"before").read_text().strip()
+        print("ORE_INTERRUPT", before)
+        if result["native_restarts"] != 1 or not before.endswith("|not paused"):
+            raise RuntimeError("missing replay interruption")
     if not comparison["consistent"]:
         raise RuntimeError(comparison)
     print(comparison)

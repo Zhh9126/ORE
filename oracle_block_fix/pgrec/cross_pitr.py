@@ -10,6 +10,9 @@ import os
 from pathlib import Path
 import re
 import shlex
+import subprocess
+import json
+import tempfile
 import shutil
 import time
 
@@ -85,23 +88,45 @@ def _prepare(base, work, roots, manifest, lsn, port, restore_point=None):
 
 @contextmanager
 def paused_recovery(base, work, roots, manifest, lsn, *, port=55432,
-                    pg_ctl="pg_ctl", psql="psql", user=None, timeout=300, restore_point=None):
+                    pg_ctl="pg_ctl", psql="psql", user=None, timeout=300, restore_point=None,
+                    max_restarts=0):
     """Yield an exact, paused native replay or fail without a writable handoff."""
     if type(timeout) is not int or not 1 <= timeout <= 3600:
         raise pg.TimelineError("invalid timeout")
+    if type(max_restarts) is not int or not 0 <= max_restarts <= 3:
+        raise pg.TimelineError("invalid restart budget")
     for executable in (pg_ctl, psql):
         if not shutil.which(executable):
             raise pg.TimelineError("missing executable: " + executable)
     target = _prepare(base, work, roots, manifest, lsn, port, restore_point)
-    started = False
+    restarts = 0
+    deadline = time.monotonic() + timeout
+    start = True
     try:
-        pg.start_recovery_instance(target, pg_ctl=pg_ctl, timeout=timeout)
-        started = True
-        deadline = time.monotonic() + timeout
         while True:
-            status = pg.inspect_recovery_instance(target, port=port, psql=psql,
-                                                  user=user, expected_target_lsn=lsn,
-                                                  timeout=min(30, timeout))
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise pg.TimelineError("pause timeout")
+            try:
+                if start:
+                    pg.start_recovery_instance(target, pg_ctl=pg_ctl,
+                                               timeout=max(1, int(remaining)))
+                    start = False
+                status = pg.inspect_recovery_instance(
+                    target, port=port, psql=psql, user=user, expected_target_lsn=lsn,
+                    timeout=max(1, min(30, int(remaining))))
+            except pg.TimelineError:
+                # Only restart this invocation's offline recovery copy. Never
+                # remove a PID file or restart a promoted or live postmaster.
+                if (restarts >= max_restarts or (target/"postmaster.pid").exists()
+                        or not (target/"recovery.signal").is_file()
+                        or (target/"standby.signal").exists()
+                        or subprocess.run([pg_ctl, "-D", str(target), "status"],
+                                          capture_output=True, timeout=5).returncode != 3):
+                    raise
+                restarts += 1
+                start = True
+                continue
             if not status["in_recovery"]:
                 raise pg.TimelineError("unexpected exit from archive recovery")
             if status["replay_pause_state"] == "paused":
@@ -109,13 +134,13 @@ def paused_recovery(base, work, roots, manifest, lsn, *, port=55432,
                         pg._wal_lsn_value(status["replay_lsn"]) != pg._wal_lsn_value(lsn)):
                     raise pg.TimelineError("paused at unexpected LSN")
                 yield dict(status, requested_timeline=manifest["target"], port=port,
-                           restore_point=restore_point)
+                           restore_point=restore_point, native_restarts=restarts)
                 return
             if time.monotonic() >= deadline:
                 raise pg.TimelineError("pause timeout")
             time.sleep(0.25)
     finally:
-        if started or (target / "postmaster.pid").is_file():
+        if (target / "postmaster.pid").is_file():
             pg.stop_recovery_instance(target, pg_ctl=pg_ctl, timeout=timeout)
 
 
@@ -171,7 +196,7 @@ def export_at_pause(status, schema, table, output, *, database="postgres",
         return result
 
 
-def verify_at_pause(status, tables, **connection):
+def verify_at_pause(status, tables, *, report_path=None, **connection):
     """Compare {(schema, table): reference COPY path} at one paused LSN.
 
     References must use the same UTF8 COPY text format and session settings as
@@ -210,5 +235,21 @@ def verify_at_pause(status, tables, **connection):
                           missing=missing, extra=extra, matched=report["rows"] - extra,
                           consistent=missing == extra == 0)
             reports.append(report)
-    return dict(consistent=all(r["consistent"] for r in reports),
-                replay_lsn=status["replay_lsn"], tables=reports)
+    result = dict(consistent=all(r["consistent"] for r in reports),
+                  replay_lsn=status["replay_lsn"], tables=reports,
+                  timeline=status["requested_timeline"],
+                  native_restarts=status.get("native_restarts", 0),
+                  database=connection.get("database", "postgres"),
+                  restore_point=status.get("restore_point"),
+                  totals={key: sum(r[key] for r in reports) for key in
+                          ("reference_rows", "rows", "matched", "missing", "extra")})
+    if report_path is not None:
+        dest = Path(report_path)
+        with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
+            staged = Path(tmp)/"report"
+            with staged.open("x", encoding="utf8") as stream:
+                json.dump(result, stream, sort_keys=True, indent=2)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.link(staged, dest)
+    return result
