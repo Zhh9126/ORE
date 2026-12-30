@@ -192,6 +192,19 @@ class DamageTest(unittest.TestCase):
             struct.pack_into("<H", b, start+2*i, off)
         return bytes(b)
 
+    def test_missing_run_and_torn_watermark(self):
+        raw = [_mk_row((i, "abc", 3.0, "x"), deleted=i == 2) for i in range(4)]
+        page = bytearray(_mk_page(raw))
+        struct.pack_into("<H", page, 0x26, 65535)
+        struct.pack_into("<HH", page, PS-14, 0, 65535)
+        result = parse_page(page, 0, PS, salvage=True)
+        self.assertEqual([r["slot"] for r in result.rows], [0, -1, -1, 3])
+        self.assertEqual([r["body"] for r in result.rows], [v[2:] for v in raw])
+        self.assertTrue(result.rows[2]["deleted"])
+        self.assertEqual(result.bad_slots, 2)
+        page[64+len(raw[0])] = 127
+        self.assertNotIn("bounded_missing_slots", parse_page(page, 0, PS, salvage=True).damage)
+
     def test_protected_slots(self):
         for size in (4096, 8192, 16384, 32768):
             data = self.broken(size)
