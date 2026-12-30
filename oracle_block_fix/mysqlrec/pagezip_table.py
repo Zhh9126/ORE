@@ -167,15 +167,77 @@ def export(source, output, *, size, space, index, columns, count, pk=1,
     return report
 
 
+def discover_export(source, output, *, columns, count, expected=None, reference=None,
+                    pk=1, logical=None):
+    """Identify a unique clustered index by independent full-table comparison."""
+    from mysqlrec.innodb import InnoDBError
+    if expected is None and reference is None:
+        raise ValueError("automatic index selection requires a row baseline")
+    with open(source, "rb") as stream:
+        head = stream.read(58)
+        if len(head) != 58 or head[4:8] != bytes(4) or head[24:26] != b"\0\x08":
+            raise ValueError("missing InnoDB FSP header")
+        space, fsp_space = struct.unpack_from(">II", head, 34)
+        flags, = struct.unpack_from(">I", head, 54)
+        size = 512 << ((flags >> 1) & 15)
+        code = (flags >> 6) & 15
+        page_size = 512 << code if code else 16384
+        if (space != fsp_space or size not in (1024,2048,4096,8192)
+                or page_size not in (4096,8192,16384) or size > page_size
+                or logical not in (None, page_size)):
+            raise ValueError("invalid compressed tablespace geometry")
+        indexes = set()
+        stream.seek(size)
+        number = 1
+        while page := stream.read(size):
+            if len(page) != size:
+                raise ValueError("partial physical page")
+            if (page[24:26] == b"\x45\xbf" and page[64:66] == bytes(2)
+                    and int.from_bytes(page[4:8], "big") == number
+                    and int.from_bytes(page[34:38], "big") == space):
+                indexes.add(int.from_bytes(page[66:74], "big"))
+                if len(indexes) > 64:
+                    raise ValueError("index discovery budget exceeded")
+            number += 1
+    with tempfile.TemporaryDirectory(dir=Path(output).parent) as tmp:
+        winner = None
+        for index in sorted(indexes):
+            path = Path(tmp)/str(index)
+            try:
+                result = export(source, path, size=size, space=space, index=index,
+                                columns=columns, count=count, logical=page_size, pk=pk,
+                                expected=expected, reference=reference)
+            except (ValueError, InnoDBError, sqlite3.IntegrityError, struct.error):
+                continue
+            if winner is not None:
+                raise ValueError("multiple indexes match baseline")
+            winner, report = path, result
+        if winner is None:
+            raise ValueError("no complete index matches baseline")
+        os.link(winner, output)
+        return report
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source")
     parser.add_argument("output")
     for name in ("size", "space", "index", "count"):
-        parser.add_argument("--"+name, required=True, type=int)
+        parser.add_argument("--"+name, required=name == "count", type=int)
     parser.add_argument("--columns", required=True)
     parser.add_argument("--pk", type=int, default=1)
-    parser.add_argument("--logical", type=int, default=16384)
+    parser.add_argument("--logical", type=int)
+    parser.add_argument("--discover", action="store_true")
     parser.add_argument("--expected")
     parser.add_argument("--reference", help="source rows in clustered order as compact UTF-8 JSONL, LF terminated")
-    print(json.dumps(export(**vars(parser.parse_args()))))
+    options = vars(parser.parse_args())
+    auto = options.pop("discover")
+    for field in ("size", "space", "index"):
+        if auto:
+            if options.pop(field) is not None:
+                parser.error("--discover derives size, space and index")
+        elif options[field] is None:
+            parser.error("supply size, space and index or --discover")
+    if not auto and options["logical"] is None:
+        options["logical"] = 16384
+    print(json.dumps((discover_export if auto else export)(**options)))

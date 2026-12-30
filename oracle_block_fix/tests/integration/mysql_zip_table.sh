@@ -46,7 +46,7 @@ pid=
 python3 - "$root" "$idx" "$space" <<'PY'
 import hashlib, json, sqlite3, sys
 from pathlib import Path
-from mysqlrec.pagezip_table import export
+from mysqlrec.pagezip_table import discover_export
 from mysqlrec.pagezip_sql import emit
 
 root = Path(sys.argv[1])
@@ -58,8 +58,10 @@ digest = hashlib.sha256(b"".join((json.dumps(r, separators=(",", ":"))+"\n").enc
                                   for r in rows)).hexdigest()
 reference = root/"source.jsonl"
 reference.write_bytes(b"".join((json.dumps(r, separators=(",", ":"))+"\n").encode() for r in rows))
-report = export(root/"data/ore/t.ibd", root/"out.db", size=4096, index=int(sys.argv[2]),
-                space=int(sys.argv[3]), columns="id:int4!,v:int4!", count=len(rows), expected=digest, reference=reference)
+report = discover_export(root/"data/ore/t.ibd", root/"out.db",
+                columns="id:int4!,v:int4!", count=len(rows), expected=digest, reference=reference)
+if (report["index"], report["space"]) != tuple(map(int, sys.argv[2:4])):
+    raise RuntimeError("offline index discovery disagrees with MySQL")
 db = sqlite3.connect(root/"out.db")
 actual = [json.loads(r[0]) for r in db.execute("SELECT values_json FROM recovered ORDER BY seq")]
 db.close()

@@ -181,3 +181,35 @@ class Table(unittest.TestCase):
                 db.execute(statement)
         self.assertEqual(db.execute("SELECT id, v FROM restored ORDER BY id").fetchall(),
                          [(row["id"], bytes.fromhex(row["v"]["hex"])) for row in rows])
+
+
+class Discovery(unittest.TestCase):
+    def check(self, duplicate=False, flags=2, expected=True):
+        from mysqlrec.pagezip_table import discover_export
+        with tempfile.TemporaryDirectory() as tmp:
+            src, dst = Path(tmp)/"in.ibd", Path(tmp)/"out.db"
+            head = bytearray(1024)
+            struct.pack_into(">H",head,24,8)
+            struct.pack_into(">I",head,54,flags)
+            alt = leaf(2,NULL,NULL,1 if duplicate else 2)
+            struct.pack_into(">Q",alt,66,5678)
+            src.write_bytes(head+leaf(1,NULL,NULL,1)+alt)
+            digest = hashlib.sha256(b'{"id":1,"v":3}\n').hexdigest()
+            try:
+                return discover_export(src,dst,columns="id:int4!,v:int2!",count=1,
+                                       expected=digest if expected else None)
+            except ValueError:
+                self.assertFalse(dst.exists())
+                raise
+
+    def test_unique_index(self):
+        self.assertEqual(self.check()["index"],1234)
+
+    def test_ambiguous(self):
+        with self.assertRaisesRegex(ValueError,"multiple"):
+            self.check(duplicate=True)
+
+    def test_bad_flags_or_absent_reference(self):
+        for opts in (dict(flags=0),dict(expected=False)):
+            with self.assertRaises(ValueError):
+                self.check(**opts)
