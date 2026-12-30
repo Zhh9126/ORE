@@ -14,6 +14,8 @@ from __future__ import annotations
 
 import csv
 import json
+from collections import Counter
+from itertools import chain as iter_chain
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
@@ -21,7 +23,6 @@ from core import constants as C
 from core.blockio import BlockIO
 from core.rowdata import (TableDataBlock, decode_column_value, decode_text,
                           looks_like_number, looks_like_text,
-                          ROW_FLAG_HEAD, ROW_FLAG_FIRST, ROW_FLAG_LAST,
                           ROW_FLAG_CONT_PREV)
 from recovery.outrow_lob import LobResolver
 
@@ -107,6 +108,7 @@ class Unloader:
         chained = 0
         orphans = 0
         mismatch = 0
+        rejected = Counter()
 
         # A chained row's pieces live in other blocks (and in other slots of
         # the same block), so buffer the pieces first, then follow the chain.
@@ -125,20 +127,20 @@ class Unloader:
 
         by_addr = {}
         for odb_i, row_i in pieces:
-            by_addr[(odb_i.rdba & 0x3FFFFF, row_i.slot)] = (odb_i, row_i)
+            key = (odb_i.rdba, row_i.slot)
+            by_addr[key] = None if key in by_addr else (odb_i, row_i)
 
-        def load(blk: int, slot: int):
-            key = (blk, slot)
+        def load(rfile: int, blk: int, slot: int):
+            dba = (rfile << 22) | blk
+            key = (dba, slot)
             if key in by_addr:
                 return by_addr[key]
             odb2 = self.parse_block(blk)
-            if odb2 is None:
+            if odb2 is None or odb2.rdba != dba:
                 return None
-            for r in odb2.rows:
-                if r.slot == slot:
-                    by_addr[key] = (odb2, r)
-                    return by_addr[key]
-            return None
+            matches = [row for row in odb2.rows if row.slot == slot]
+            by_addr[key] = (odb2, matches[0]) if len(matches) == 1 else None
+            return by_addr[key]
 
         def merge(chain) -> List[Optional[bytes]]:
             cols: List[Optional[bytes]] = []
@@ -178,49 +180,90 @@ class Unloader:
             rows_out.append((odb_i.rowid(row_i), data,
                              odb_i.sid if extra_objd else None))
 
-        # pass 1: follow the nrid chain from every head piece (HEAD or FIRST
-        # bit).  Middle pieces carry KDRHFP/KDRHFN = 0 in this Oracle version
-        # (fb == 0x00), so they must NOT be treated as heads.
+        # Walk actual heads before first-data pieces, since a migrated
+        # row's first-data piece can precede its stub in file order.
         logical = []
         consumed = set()
-        for odb, row in pieces:
-            if not (row.fb & ROW_FLAG_HEAD or row.fb & ROW_FLAG_FIRST):
-                continue
-            key = (odb.rdba & 0x3FFFFF, row.slot)
+        owners = {}
+        shared_heads = set()
+        ordered_heads = iter_chain(
+            ((i, pair) for i, pair in enumerate(pieces) if pair[1].head),
+            ((i, pair) for i, pair in enumerate(pieces)
+             if pair[1].first and not pair[1].head))
+        for order, (odb, row) in ordered_heads:
+            key = (odb.rdba, row.slot)
             if key in consumed:
                 continue
             consumed.add(key)
+            seen = {key}
             chain = [(odb, row)]
-            nxt = row.nrid
-            guard = 0
-            while nxt is not None and guard < 8192:
-                guard += 1
-                tgt = load(nxt[0], nxt[1])
-                if tgt is None:
+            current = row
+            excluded = row.deleted and not include_deleted
+            issue = "split_column_mismatch" if row.cont_prev and not excluded else None
+            while issue is None:
+                if current.corrupt:
+                    issue = "corrupt_rows"
                     break
-                t_odb, t_row = tgt
-                tkey = (t_odb.rdba & 0x3FFFFF, t_row.slot)
-                if tkey in consumed:
+                if current.last or (current.nrid is None and not odb.kdbh_off):
+                    if current.cont_next and not excluded:
+                        issue = "split_column_mismatch"
                     break
-                consumed.add(tkey)
-                chain.append(tgt)
-                if t_row.fb & ROW_FLAG_LAST:
+                if current.nrid is None or len(chain) >= 8192:
+                    issue = "incomplete_chains"
                     break
-                nxt = t_row.nrid
-            logical.append((odb, row, chain))
-
-        # pass 2: pieces nobody points at (head outside the scanned range)
-        for odb, row in pieces:
-            key = (odb.rdba & 0x3FFFFF, row.slot)
-            if key in consumed:
-                continue
-            consumed.add(key)
-            orphans += 1
-            logical.append((odb, row, [(odb, row)]))
-
-        for odb, row, chain in logical:
-            if row.deleted and not include_deleted:
+                rfile = current.nrid_rfile
+                if rfile != odb.rdba >> 22:
+                    issue = "foreign_chains"
+                    break
+                target = load(rfile, *current.nrid)
+                if target is None:
+                    issue = "incomplete_chains"
+                    break
+                target_block, target_row = target
+                if target_block.sid != odb.sid:
+                    issue = "foreign_chains"
+                    break
+                target_key = (target_block.rdba, target_row.slot)
+                if target_key in seen or target_row.head:
+                    issue = "incomplete_chains"
+                    break
+                consumed.add(target_key)
+                if not excluded:
+                    # A deleted head may leave unmarked continuation pieces.
+                    if not row.deleted and target_row.deleted:
+                        issue = "mixed_visibility_chains"
+                        break
+                    if (current.cont_next != target_row.cont_prev or
+                            (current.cont_next and (not current.cols or not target_row.cols))):
+                        issue = "split_column_mismatch"
+                        break
+                    if target_key in owners:
+                        shared_heads.add(owners[target_key])
+                        issue = "shared_continuations"
+                        break
+                seen.add(target_key)
+                chain.append(target)
+                current = target_row
+            if excluded:
                 deleted_skipped += 1
+            elif issue:
+                rejected[issue] += 1
+            else:
+                logical.append((order, odb, row, chain))
+                owners.update((address, order) for address in seen if address != key)
+
+        for odb, row in pieces:
+            if (odb.rdba, row.slot) in consumed or (row.deleted and not include_deleted):
+                continue
+            if row.corrupt:
+                rejected["corrupt_rows"] += 1
+            else:
+                orphans += 1
+
+        if shared_heads:
+            rejected["shared_continuations"] += len(shared_heads)
+        for order, odb, row, chain in sorted(logical, key=lambda item: item[0]):
+            if order in shared_heads:
                 continue
             if len(chain) > 1:
                 chained += 1
@@ -229,18 +272,17 @@ class Unloader:
                 break
 
         self.last_chain_stats = {"chained": chained, "orphans": orphans,
-                                 "mismatch": mismatch}
+                                 "mismatch": mismatch, "rejected": dict(rejected)}
         # final layout: ROWID | COL_0..COL_n | [_OBJD]  (fixed positions).
         # Rewrite in place - building a second `final` list doubled peak
         # memory for no benefit on large tables.
+        export_width = max(ncols_max, layout_cols or 0, len(types or ()))
         for i, (rid, data, oid) in enumerate(rows_out):
-            row = [rid] + list(data)
-            if len(row) - 1 < ncols_max:
-                row += [""] * (ncols_max - (len(row) - 1))
+            row = [rid] + list(data) + [""] * (export_width - len(data))
             if extra_objd:
                 row.append(oid if oid is not None else "")
             rows_out[i] = row
-        return rows_out, blocks_scanned, blocks_hit, deleted_skipped, ncols_max
+        return rows_out, blocks_scanned, blocks_hit, deleted_skipped, export_width
 
     @staticmethod
     def _header_for(colnames, ncols_max: int) -> List[str]:
@@ -254,7 +296,7 @@ class Unloader:
 
     def _write_rows(self, rows_out: List[List[str]], header: List[str],
                     output: str, fmt: str, default_name: str,
-                    table_label: str) -> Tuple[str, str]:
+                    table_label: str, *, with_objd: bool = False) -> Tuple[str, str]:
         fmt = fmt.lower()
         out_path = Path(output) if output else Path(default_name)
         out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -268,7 +310,7 @@ class Unloader:
             ctl_path = str(ctl_path_obj)
         elif fmt == "json":
             out_path = out_path.with_suffix(".json")
-            self._write_json(out_path, header, rows_out)
+            self._write_json(out_path, header, rows_out, with_objd=with_objd)
         elif fmt == "txt":
             out_path = out_path.with_suffix(".txt")
             self._write_txt(out_path, header, rows_out)
@@ -278,16 +320,31 @@ class Unloader:
 
     @staticmethod
     def _write_json(out: Path, header: List[str],
-                    rows: List[List[str]]) -> None:
+                    rows: List[List[str]], *, with_objd: bool = False) -> None:
         """Stream the JSON array instead of building a second list of dicts.
 
-        Byte-compatible with ``json.dump(list_of_dicts, indent=2)`` so the
-        evidence files stay stable, but peak memory is one row, not a full
-        second copy of the table.
+        Keep the first occurrence of each column name and give duplicates
+        unused suffixes. Peak memory is one row, not a second table.
         """
         def cell(v) -> str:
             return "" if v is None else str(v)
-        with open(out, "w", encoding="utf-8") as f:
+        reserved = set(header)
+        seen = {"_OBJD"} if with_objd else set()
+        keys = []
+        for name in (header[:-1] if with_objd else header):
+            key = name
+            suffix = 2
+            if key in seen:
+                key = f"{name}_{suffix}"
+                while key in reserved:
+                    suffix += 1
+                    key = f"{name}_{suffix}"
+                reserved.add(key)
+            seen.add(key)
+            keys.append(key)
+        if with_objd:
+            keys.append("_OBJD")
+        with open(out, "x", encoding="utf-8") as f:
             if not rows:
                 f.write("[]\n")
                 return
@@ -295,7 +352,7 @@ class Unloader:
             for i, r in enumerate(rows):
                 if i:
                     f.write(",\n")
-                obj = dict(zip(header, [cell(v) for v in r]))
+                obj = dict(zip(keys, [cell(v) for v in r]))
                 f.write("  " + json.dumps(obj, ensure_ascii=False, indent=2)
                         .replace("\n", "\n  "))
             f.write("\n]\n")
@@ -308,7 +365,7 @@ class Unloader:
                 return ""
             return str(v).replace("\\", "\\\\").replace("\t", "\\t") \
                          .replace("\r", "\\r").replace("\n", "\\n")
-        with open(out, "w", encoding="utf-8") as f:
+        with open(out, "x", encoding="utf-8") as f:
             f.write("\t".join(header) + "\n")
             for r in rows:
                 f.write("\t".join(cell(v) for v in r) + "\n")
@@ -343,6 +400,7 @@ class Unloader:
             "deleted_skipped": dskip,
             "chained": chain.get("chained", 0),
             "orphans": chain.get("orphans", 0),
+            "rejected": chain.get("rejected", {}),
             "layout_mismatch": chain.get("mismatch", 0),
         }
         return header, rows_out, stats
@@ -377,7 +435,7 @@ class Unloader:
         out_path, ctl_path = self._write_rows(
             rows_out, header, output, fmt,
             "%s_%d_rows.csv" % (table_label.lower(), objd or start),
-            table_label)
+            table_label, with_objd=with_objd)
         stats.update({"output": out_path, "ctl": ctl_path, "fmt": fmt})
         return stats
 
@@ -430,6 +488,7 @@ class Unloader:
             "deleted_skipped": dskip,
             "chained": getattr(self, "last_chain_stats", {}).get("chained", 0),
             "orphans": getattr(self, "last_chain_stats", {}).get("orphans", 0),
+            "rejected": getattr(self, "last_chain_stats", {}).get("rejected", {}),
             "layout_mismatch": getattr(self, "last_chain_stats", {}).get(
                 "mismatch", 0),
             "blocks_requested": len(ordered),
@@ -441,7 +500,7 @@ class Unloader:
     @staticmethod
     def _write_csv(out: Path, header: List[str],
                    rows: List[List[str]]) -> None:
-        with open(out, "w", newline="", encoding="utf-8") as f:
+        with open(out, "x", newline="", encoding="utf-8") as f:
             w = csv.writer(f)
             w.writerow(header)
             for r in rows:
@@ -462,24 +521,28 @@ class Unloader:
                 v = str(v)
             return v.replace("\\", "\\\\").replace("|", "\\|") \
                     .replace("\r\n", "\\n").replace("\n", "\\n")
-        with open(dat, "w", encoding="utf-8", newline="") as f:
+        col_defs = ",\n".join('  %s CHAR' % h for h in header)
+        # Check both destinations before publishing either half of the pair.
+        for path in (dat, ctl):
+            if path.exists() or path.is_symlink():
+                raise FileExistsError("File exists: %s" % path)
+        with open(dat, "x", encoding="utf-8", newline="") as f, \
+                open(ctl, "x", encoding="utf-8") as control:
             for r in rows:
                 while len(r) < len(header):
                     r.append("")
                 f.write("|".join(esc(v) for v in r) + "\n")
-        col_defs = ",\n".join('  %s CHAR' % h for h in header)
-        ctl.write_text(
-            "OPTIONS (SKIP=0)\n"
-            "LOAD DATA\n"
-            "INFILE '%s'\n"
-            "BADFILE '%s.bad'\n"
-            "DISCARDFILE '%s.dsc'\n"
-            "INTO TABLE \"%s\"\n"
-            "FIELDS TERMINATED BY '|'\n"
-            "TRAILING NULLCOLS\n"
-            "(\n%s\n)\n" % (dat.name, dat.stem, dat.stem, table_label,
-                             col_defs),
-            encoding="utf-8")
+            control.write(
+                "OPTIONS (SKIP=0)\n"
+                "LOAD DATA\n"
+                "INFILE '%s'\n"
+                "BADFILE '%s.bad'\n"
+                "DISCARDFILE '%s.dsc'\n"
+                "INTO TABLE \"%s\"\n"
+                "FIELDS TERMINATED BY '|'\n"
+                "TRAILING NULLCOLS\n"
+                "(\n%s\n)\n" % (dat.name, dat.stem, dat.stem, table_label,
+                                 col_defs))
 
     # ---------------------------------------------------------- segment scan
     def scan_segments(self, start: int = 2, end: int = 0,
@@ -545,14 +608,14 @@ class Unloader:
                            samples_path: Path,
                            samples: List[Dict]) -> None:
         out.parent.mkdir(parents=True, exist_ok=True)
-        with open(out, "w", newline="", encoding="utf-8") as fh:
+        with open(out, "x", newline="", encoding="utf-8") as fh:
             w = csv.writer(fh)
             w.writerow(["objd", "blocks", "rows", "cols", "status"])
             for s in segments:
                 w.writerow([s["objd"], s["blocks"], s["rows"],
                             s["cols"], s["status"]])
         maxcols = max((len(s["values"]) for s in samples), default=0)
-        with open(samples_path, "w", newline="", encoding="utf-8") as fh:
+        with open(samples_path, "x", newline="", encoding="utf-8") as fh:
             w = csv.writer(fh)
             w.writerow(["objd", "sample", "rowid"]
                        + ["C%d" % i for i in range(maxcols)])

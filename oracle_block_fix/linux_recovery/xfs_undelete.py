@@ -183,13 +183,15 @@ def validate_inode_candidate(raw: bytes, inode_size: int, max_size: int = 1 << 4
     if mode == 0:
         if nlink != 0:
             raise ValueError("freed XFS inode has nonzero link count")
+    elif nlink == 0:
+        raise ValueError("live XFS scan candidate has zero link count")
     elif (mode & 0xF000) not in (0x1000, 0x2000, 0x4000, 0x6000, 0x8000, 0xA000, 0xC000):
         raise ValueError("invalid XFS inode file type")
     size = _be64(raw, INO_SIZE)
     if isinstance(max_size, bool) or not isinstance(max_size, int) or max_size < 0:
         raise ValueError("invalid XFS inode size limit")
     if size > max_size:
-        raise ValueError("XFS inode size exceeds recovery limit")
+        raise ValueError("XFS inode exceeds recovery size limit")
     forkoff = raw[INO_FORKOFF]
     fork_bytes = inode_size - fork_start
     if forkoff and forkoff * 8 > fork_bytes:
@@ -370,7 +372,14 @@ class XfsUndelete:
                 expected_right = blocks[index + 1][0] if index + 1 < len(blocks) else nullfsblock
                 if left != expected_left or right != expected_right:
                     raise ValueError("XFS B-tree sibling links are inconsistent")
-        return result
+        # Unwritten allocations count towards separator keys and logical
+        # coverage, but their disk contents must never be exported.
+        previous_end = 0
+        for logical, _, length in result:
+            if logical < previous_end:
+                raise ValueError("overlapping XFS B-tree leaf ranges")
+            previous_end = logical + length
+        return [item for item in result if item[1] != -1]
 
     def _read_bmbt_child(self, pointer: int, level: int, seen: set,
                          expected_owner=None, sibling_blocks=None) -> List[Tuple[int, int, int]]:
@@ -428,8 +437,12 @@ class XfsUndelete:
                 if logical < previous_end:
                     raise ValueError("XFS B-tree leaf extents overlap or are out of order")
                 previous_end = logical + length
+                if previous_end > 1 << 54:
+                    raise ValueError("invalid XFS logical extent range")
                 if not flag:
                     result.append((logical, block, length))
+                elif sibling_blocks is not None:
+                    result.append((logical, -1, length))
             return result
         keys = [_be64(blk, header + index * 8) for index in range(count)]
         if any(keys[index] >= keys[index + 1] for index in range(len(keys) - 1)):
@@ -459,11 +472,17 @@ class XfsUndelete:
             if not base <= end <= len(ino.raw) or n < 0 or n * 16 > end - base:
                 raise ValueError("XFS extent count exceeds data fork")
             out: List[Tuple[int, int, int]] = []
+            previous_end = 0
             for i in range(n):
                 off = base + i * 16
                 if off + 16 > len(ino.raw):
                     break
                 so, sb, bc, _fl = decode_bmbt_rec(ino.raw[off:off + 16])
+                if not bc or so + bc > 1 << 54:
+                    raise ValueError("invalid XFS logical extent range")
+                if so < previous_end:
+                    raise ValueError("overlapping or unordered XFS logical extents")
+                previous_end = so + bc
                 if not _fl:
                     out.append((so, sb, bc))
             return out

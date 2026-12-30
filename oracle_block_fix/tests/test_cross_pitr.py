@@ -1,0 +1,101 @@
+import hashlib
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from pgrec import cross_pitr as run
+
+
+class Replay(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.base, self.work, self.src = (Path(temp.name)/n for n in ("base", "work", "src"))
+        for folder in (self.base, self.work, self.src):
+            folder.mkdir()
+        (self.base/"global").mkdir()
+        (self.base/"global/pg_control").write_bytes(b"control")
+        (self.base/"PG_VERSION").write_text("16")
+        (self.base/"backup_label").write_text("START WAL LOCATION: 0/28 (file 000000010000000000000000)\n")
+        (self.base/"postgresql.auto.conf").write_text("archive_command = 'old'\n")
+        (self.base/"pg_wal").mkdir()
+        (self.base/"pg_wal/stale").write_bytes(b"x")
+        self.spec = dict(target=2, start=40, stop=2048, segment_size=1<<20, hashes={})
+        for name, data in [("00000002.history", b"1 0/400 fork\n"),
+                           ("%08X%016X" % (1,0), bytes(1<<20)),
+                           ("%08X%016X" % (2,0), b"2"*(1<<20))]:
+            (self.src/name).write_bytes(data)
+            self.spec["hashes"][name] = hashlib.sha256(data).hexdigest()
+        self.args = self.base, self.work, [self.src], self.spec, "0/800"
+
+    def test_prepare(self):
+        target = run._prepare(*self.args, 55432)
+        conf = (target/"postgresql.auto.conf").read_text()
+        self.assertIn("recovery_target_timeline = '2'", conf)
+        self.assertNotIn("archive_command", conf)
+        self.assertTrue((target/"recovery.signal").exists())
+        self.assertFalse((target/"pg_wal/stale").exists())
+        self.assertTrue((self.base/"pg_wal/stale").exists())
+
+    def test_bad_history(self):
+        (self.src/"00000002.history").write_bytes(b"1 0/900 fork\n")
+        with self.assertRaises(ValueError):
+            run._prepare(*self.args, 55432)
+        self.assertFalse(list(self.work.iterdir()))
+
+    def test_wrong_backup(self):
+        (self.base/"backup_label").write_text("START WAL LOCATION: 0/28 (file 000000030000000000000000)")
+        with self.assertRaisesRegex(ValueError, "ancestry"):
+            run._prepare(*self.args, 55432)
+        self.assertFalse(list(self.work.iterdir()))
+
+    def test_pause_and_cleanup(self):
+        for lsn in ("0/800", "0/801"):
+            state = dict(in_recovery=True, replay_pause_state="paused", replay_lsn=lsn,
+                         read_only_handoff_ready=True)
+            with patch.object(run.shutil, "which", return_value="/bin/true"), \
+                    patch.object(run.pg, "start_recovery_instance"), \
+                    patch.object(run.pg, "inspect_recovery_instance", return_value=state), \
+                    patch.object(run.pg, "stop_recovery_instance") as stop:
+                if lsn == "0/800":
+                    with run.paused_recovery(*self.args) as result:
+                        self.assertEqual(result["requested_timeline"], 2)
+                else:
+                    with self.assertRaisesRegex(ValueError, "unexpected LSN"):
+                        with run.paused_recovery(*self.args):
+                            self.fail("unexpected handoff")
+                stop.assert_called_once()
+
+    def test_paused_table_export(self):
+        status = dict(in_recovery=True, replay_pause_state="paused", replay_lsn="0/800",
+                      target_data_directory=str(self.work), port=55432, requested_timeline=2)
+        out = self.work/"rows"
+
+        def copy(command, **kwargs):
+            self.assertIn('ONLY "public"."sample"', command[-1])
+            self.assertNotIn("PGHOSTADDR", kwargs["env"])
+            kwargs["stdout"].write(b"1\tline\\nbreak\n2\t\\N\n")
+
+        with patch("subprocess.run", side_effect=copy), patch.object(
+                run.pg, "inspect_recovery_instance", return_value=status) as check:
+            with self.assertRaises(ValueError):
+                run.export_at_pause(status, "public", "bad;", out)
+            with self.assertRaisesRegex(ValueError, "row count"):
+                run.export_at_pause(status, "public", "sample", out, expected_rows=3)
+            self.assertFalse(out.exists())
+            report = run.export_at_pause(status, "public", "sample", out, expected_rows=2)
+            self.assertEqual(report["sha256"], hashlib.sha256(out.read_bytes()).hexdigest())
+            check.return_value = dict(status, replay_lsn="0/801")
+            with self.assertRaisesRegex(ValueError, "moved"):
+                run.export_at_pause(status, "public", "sample", self.work/"other")
+            self.assertFalse((self.work/"other").exists())
+
+    def test_named_recovery(self):
+        target = run._prepare(*self.args, 55432, restore_point="ore_after_two")
+        conf = (target/"postgresql.auto.conf").read_text()
+        self.assertIn("recovery_target_name = 'ore_after_two'", conf)
+        self.assertNotIn("recovery_target_lsn =", conf)
+        self.assertIn("recovery_target_timeline = '2'", conf)
+        with self.assertRaises(ValueError):
+            run._prepare(*self.args, 55432, restore_point="")

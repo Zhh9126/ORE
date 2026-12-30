@@ -437,7 +437,7 @@ class WalLayoutTest(unittest.TestCase):
              ["--start-lsn", "second"], [[202]]),
             ("row_after_commit", [a, finish(31), insert(31, 102, 3), b, finish(32)],
              [], [[202]]),
-            ("commit_cutoff", [a, b, finish(32), finish(31)], ["--end-lsn", "third"], [[202]]),
+            ("commit_cutoff", [a, b, finish(32), finish(31)], ["--end-lsn", "after-third"], [[202]]),
             ("commit_order", [a, b, insert(31, 102, 3), finish(32), finish(31)], [], [[202], [101, 102]]),
             ("malformed_commit", [a, xact(0x80, 31, bytes(8)), b, finish(32)], [], [[202]]),
             ("conflicting_children", [a, b, c, finish(31, children=(33,)),
@@ -462,8 +462,8 @@ class WalLayoutTest(unittest.TestCase):
                 src.write_bytes(image)
                 if expected is None:
                     out.hardlink_to(src)
-                if options and options[-1] in ("third", "second"):
-                    options = [*options[:-1], str(lsns[2 if options[-1] == "third" else 1])]
+                if options and options[-1] in ("after-third", "second"):
+                    options = [*options[:-1], str(lsns[3 if options[-1] == "after-third" else 1])]
                 stdout = io.StringIO()
                 with patch("pgrec.redo.table_map_from_catalog", return_value=tables), \
                      contextlib.redirect_stdout(stdout):
@@ -475,7 +475,8 @@ class WalLayoutTest(unittest.TestCase):
                     self.assertIn("cannot create WAL SQL output", stdout.getvalue())
                     continue
                 quarantined = mode in ("cut_transaction", "row_after_commit")
-                self.assertEqual(rc, int(quarantined), stdout.getvalue())
+                self.assertEqual(rc, int(quarantined or mode in ("malformed_commit", "conflicting_children")),
+                                 stdout.getvalue())
                 sql = out.read_text()
                 if quarantined:
                     self.assertIn("QUARANTINED xid=31", sql)
@@ -620,6 +621,133 @@ class WalLayoutTest(unittest.TestCase):
                         data_file, = out.glob("*.data*")
                         self.assertEqual(data_file.read_bytes(), b"a\\rb\\tc\\nd\\\\e\n")
                 self.assertEqual(source.read_bytes(), original)
+
+    def test_executable_wal_heap_recovery_cli(self):
+        import contextlib
+        import io
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+
+        from cli.commands import CliRunner
+        from pgrec.catalog import Column
+        from pgrec.redo import TableSpec
+        from pgrec.wal_integrity import crc32c
+        from test_wal_segments import segment
+
+        node = (1663, 40960, 40966)
+        tables = {node: TableSpec(node, "public.recovered", [Column("id", 23, 4, 1)])}
+
+        def record(xid, rmid, info, main, refs=b"", data=b""):
+            body = refs + bytes([255, len(main)]) + data + main
+            return struct.pack("<IIQBBHI", 24 + len(body), xid, 0, info, rmid, 0, 0) + body
+
+        def payload(value):
+            return struct.pack("<HHBi", 1, 0, 23, value)
+
+        def heap(xid, value, slot, blkno=0):
+            return self._heap_insert_record(xid, payload(value), struct.pack("<HB", slot, 0), node, blkno)
+
+        def delete(xid, slot):
+            ref = struct.pack("<BBHIIII", 0, 0, 0, *node, 0)
+            return record(xid, 10, 0x10, struct.pack("<IHBB", 31, slot, 0, 0), ref)
+
+        def update(xid, *, hot=False):
+            new = payload(303)
+            ref = struct.pack("<BBHIIII", 0, 0x20, len(new), *node, 0 if hot else 1)
+            if not hot:
+                ref += struct.pack("<BBHI", 1, 0x80, 0, 0)  # old tuple in block 0
+            return record(xid, 10, 0x40 if hot else 0x20,
+                          struct.pack("<IHBB4xH", 31, 1, 0, 0, 2), ref, new)
+
+        def full_image(xid, manager, info, main):
+            page = bytearray(8192)
+            offset = len(page)
+            for index, value in enumerate((101, 202, 303)):
+                row = bytes(18) + payload(value)
+                offset -= len(row)
+                page[offset:offset + len(row)] = row
+                struct.pack_into("<I", page, 24 + index * 4,
+                                 offset | (1 << 15) | (len(row) << 17))
+            struct.pack_into("<HHHH", page, 12, 36, offset, len(page), 0x2004)
+            data = page[:36] + page[offset:]
+            ref = struct.pack("<BBHHHBIIII", 0, 0x10, 0, len(data), 36, 3, *node, 0)
+            return record(xid, manager, info, main, ref, data)
+
+        def multi(xid, main, *, init=False, prefix=False):
+            item = struct.pack("<H", 4) + payload(707)
+            data = (b"\xff\x02" if prefix else b"") + item + b"\x00" + item
+            ref = struct.pack("<BBHIIII", 0, 0x20, len(data), *node, 0)
+            return record(xid, 9, 0xd0 if init else 0x50, main, ref, data)
+
+        def finish(xid):
+            return record(xid, 1, 0, bytes(8))
+
+        def build(records):
+            image = segment(0)
+            pos, prev = 40, 0
+            for raw in records:
+                raw = bytearray(raw)
+                struct.pack_into("<Q", raw, 8, prev)
+                struct.pack_into("<I", raw, 20, crc32c(raw[24:], raw[:20]))
+                image[pos:pos + len(raw)] = raw
+                prev, pos = pos, pos + ((len(raw) + 7) & ~7)
+            return image
+
+        single = full_image(31, 10, 0, struct.pack("<HB", 2, 0))
+        batch = full_image(31, 9, 0x50, struct.pack("<BBHHH", 0, 0, 2, 1, 3))
+        cases = (
+            ("image_insert", [single, finish(31), delete(32, 2), finish(32)],
+             0, ["VALUES (202);", "DELETE FROM public.recovered WHERE id IS NOT DISTINCT FROM 202;"],
+             ["VALUES (101);", "VALUES (303);"]),
+            ("image_multi_insert", [batch, finish(31)], 0,
+             ["VALUES (101);", "VALUES (303);"], ["VALUES (202);"]),
+            ("prefixed_multi_insert", [multi(31, struct.pack("<BBH", 0, 0, 2), init=True, prefix=True),
+                                       finish(31)], 0, ["VALUES (707);"] * 2, []),
+            ("cross_page_update", [heap(31, 101, 1), heap(31, 202, 1, 1), finish(31),
+                                   update(32), finish(32)], 0,
+             ["UPDATE public.recovered SET id = 303 WHERE id IS NOT DISTINCT FROM 101;"],
+             ["SET id = 303 WHERE id IS NOT DISTINCT FROM 202;"]),
+            ("same_page_hot", [heap(31, 101, 1), finish(31), update(32, hot=True), finish(32)],
+             0, ["UPDATE public.recovered SET id = 303 WHERE id IS NOT DISTINCT FROM 101;"], []),
+            ("malformed_batch", [heap(31, 101, 1), multi(31, struct.pack("<BBHHH", 0, 0, 2, 2, 2)),
+                                 finish(31), heap(32, 202, 3), finish(32)], 1,
+             ["QUARANTINED xid=31", "VALUES (202);"], ["VALUES (101);", "VALUES (707);"]),
+            ("reinitialized_page", [heap(31, 101, 3), finish(31),
+                                    multi(32, struct.pack("<BBH", 0, 0, 2), init=True), finish(32),
+                                    delete(33, 3), finish(33)], 1,
+             ["QUARANTINED xid=33", "VALUES (707);", "VALUES (707);"], ["DELETE FROM"]),
+        )
+        for name, records, expected_rc, present, absent in cases:
+            with self.subTest(case=name), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                source = root / "000000010000000000000000"
+                wal = build(records)
+                source.write_bytes(wal)
+                for fmt in ("sql", "copy"):
+                    output = root / fmt
+                    stream = io.StringIO()
+                    with patch("pgrec.redo.table_map_from_catalog", return_value=tables), \
+                            contextlib.redirect_stdout(stream):
+                        rc = CliRunner(["pgwal", str(source), "--pgdata", folder, "--db", str(node[1]),
+                                        "--format", fmt, "--out", str(output)]).run()
+                    self.assertEqual(rc, expected_rc, stream.getvalue())
+                    self.assertEqual(source.read_bytes(), wal)
+                    if fmt == "sql":
+                        sql = output.read_text()
+                        for phrase in set(present):
+                            self.assertEqual(sql.count(phrase), present.count(phrase), sql)
+                        for phrase in absent:
+                            self.assertNotIn(phrase, sql)
+                    else:
+                        manifest = (output / "manifest.txt").read_text()
+                        if name == "image_multi_insert":
+                            batch_data, = output.glob("*.data")
+                            self.assertEqual(batch_data.read_bytes(), b"101\n303\n")
+                        if name == "malformed_batch":
+                            good_data, = output.glob("*.data")
+                            self.assertEqual(good_data.read_bytes(), b"202\n")
+                            self.assertIn("QUARANTINED xid=31", manifest)
 
     def test_numeric_truncation_signature_rejected(self):
         """A 2-byte-clipped numeric (100.50 -> 100.00 signature) must not
@@ -1291,6 +1419,65 @@ class StreamStopTest(unittest.TestCase):
                     self.assertEqual(rc,0,buf.getvalue())
                     row = json.loads(out.read_text())[0]
                     self.assertEqual((row["v"],row["id"]),(want,73))
+
+    def test_kb_slot_and_torn_page_recovery_cli(self):
+        import contextlib
+        import io
+        import json
+        import tempfile
+        from pathlib import Path
+        from cli.commands import CliRunner
+
+        def tuple_bytes(key):
+            intact = self._page(20, key)
+            return intact[struct.unpack_from("<H", intact, 14)[0]:]
+
+        a, b, c = map(tuple_bytes, (1, 2, 3))
+        for case, status, expected, reason in (
+            ("overlap", 1, [3], "overlapping tuple slots"),
+            ("alias", 1, [1, 3], "aliased tuple slots"),
+            ("short_dead", 1, [3], "short tuple slot"),
+            ("torn_tail", 1, [1], "tail_bytes"),
+            ("equal_carved", 0, [1, 1], None),
+        ):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                src = root/"42"
+                page = bytearray(8192)
+                if case == "equal_carved":
+                    page[512:512+len(a)] = page[1024:1024+len(a)] = a
+                else:
+                    entries = [(512, 1, len(a)), (1024, 1, len(b)), (1536, 1, len(c))]
+                    page[512:512+len(a)], page[1024:1024+len(b)], page[1536:1536+len(c)] = a, b, c
+                    if case == "overlap":
+                        entries[0] = (512, 1, 600)
+                    elif case == "alias":
+                        entries[1] = entries[0]
+                        page[1024:1024+len(b)] = bytes(len(b))
+                    elif case == "short_dead":
+                        entries = [(512, 3, 10), entries[2]]
+                        page[512:512+len(a)] = bytes(len(a))
+                        page[1024:1024+len(b)] = bytes(len(b))
+                    struct.pack_into("<4H", page, 12, 24 + 4*len(entries), 512, 8192, 0x2004)
+                    for slot, (pos, flag, size) in enumerate(entries):
+                        struct.pack_into("<I", page, 24+4*slot, pos | flag<<15 | size<<17)
+                    if case == "torn_tail":
+                        page = page[:1030]
+                src.write_bytes(page)
+                for stream in (False, True):
+                    out = root/("out.jsonl" if stream else "out.json")
+                    args = (["--stream", str(out)] if stream else ["--format", "json", "--out", str(out)])
+                    console = io.StringIO()
+                    with contextlib.redirect_stdout(console):
+                        result = CliRunner(["kbrecover", str(src), "--cols", "id:int4,name:text", *args]).run()
+                    self.assertEqual(result, status, console.getvalue())
+                    rows = list(map(json.loads, out.read_text().splitlines())) if stream else json.loads(out.read_text())
+                    self.assertEqual(sorted(row["id"] for row in rows), expected)
+                    if reason:
+                        self.assertIn(reason, console.getvalue())
+                    if case == "torn_tail":
+                        self.assertEqual(rows[0]["_state"], "partial_page")
+                    self.assertEqual(src.read_bytes(), page)
 
     def test_kb_stream_physical_recovery_cli(self):
         import contextlib

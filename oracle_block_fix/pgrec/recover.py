@@ -19,7 +19,7 @@ from typing import Any, Dict, List, Optional
 from pgrec import types as T
 from pgrec.catalog import Catalog, Table
 from pgrec.pages import (BLOCKSZ, HEAP_HASEXTERNAL, HEAP_HASNULL, HEAP_HASOID_OLD,
-                         LP_NORMAL, PAGE_HEADER_SZ,
+                         LP_DEAD, LP_NORMAL, PAGE_HEADER_SZ,
                          HeapTuple, Page, PageError, iter_pages)
 
 TOAST_MAX_CHUNK_DATA = 1996          # (8192 - 176) / 4 rounded per src
@@ -261,87 +261,26 @@ class ToastStore:
         return T.decompress_varlena(bytes(data), limit=self.MAX_VALUE, expected=size, method=method)
 
 
-def _tuple_disk_size(blk: bytes, pos: int, cols: List) -> Optional[int]:
-    """Type-aware on-disk size of the tuple at ``pos`` (alignment included).
-    Needed for carving because HeapTuple.total_len() only mirrors the slice
-    length and the line pointers (which carry lp_len) are destroyed."""
-    if pos + 23 > len(blk):
-        return None
-    infomask2 = struct.unpack_from("<H", blk, pos + 18)[0]
-    infomask = struct.unpack_from("<H", blk, pos + 20)[0]
-    natts = infomask2 & 0x07FF
-    if not (1 <= natts <= (len(cols) if cols else 200)):
-        return None
-    size = blk[pos + 22]
-    has_nulls = bool(infomask & 0x0001)
-    for i, col in enumerate(cols[:natts] if cols else []):
-        if has_nulls and (blk[pos + 23 + (i >> 3)] >> (i & 7)) & 1:
-            continue
-        if col is None:
-            return None
-        if col.typlen > 0:
-            al = {"i": 4, "d": 8, "s": 2, "c": 1}.get(col.align, 4)
-            size = (size + al - 1) // al * al + col.typlen
-        elif col.typlen == -1:
-            al = 4
-            if not (i == 0 and size == blk[pos + 22] and False):
-                pass
-            size = (size + al - 1) // al * al
-            if size >= len(blk):
-                return None
-            b = blk[size]
-            if b & 0x01:                      # TOAST pointer
-                size += 18
-            elif b & 0x02:                    # 4B compressed header
-                if size + 4 > len(blk):
-                    return None
-                word = struct.unpack_from("<i", blk, size)[0]
-                if word < 8:
-                    return None
-                size += word
-            else:                             # 1B short header
-                size += b >> 2
-        else:
-            return None
-    return size
-
-def _carve_page(blk: bytes, cols: Optional[List] = None
-                 ) -> List[Dict[str, Any]]:
-    """Byte-scan a page whose header/line-pointer area is destroyed but whose
-    tuple data survives.  PG lays tuples out from the END of the page
-    downward, so scan BACKWARD from the page tail with a watermark: a real
-    tuple at pos occupies [pos, pos+len) and must fit in the region not yet
-    consumed by tuples found below it."""
-    out: List[Dict[str, Any]] = []
-    seen: set = set()
-    n = len(blk)
-    watermark = n
-    pos = n - 8
-    while pos >= PAGE_HEADER_SZ:
-        if pos + 23 > n:              # header would overrun: skip candidate
-            pos -= 8
-            continue
-        infomask2 = struct.unpack_from("<H", blk, pos + 18)[0]
-        natts = infomask2 & 0x07FF
-        t_hoff = blk[pos + 22]
-        if 23 <= t_hoff <= 130 and 1 <= natts <= 200 and \
-                blk[pos:pos + 4] != b"\x00\x00\x00\x00":
-            t = HeapTuple(blk[pos:], pos)
-            # accept every structurally valid candidate; the typed
-            # RowDecoder at the caller is the real filter, and ``seen``
-            # suppresses duplicates from overlapping guesses
-            if pos + 23 <= watermark:
-                total = (_tuple_disk_size(blk, pos, cols) or 48)
-                key = blk[pos:pos + min(total, 64)]
-                if key not in seen:
-                    seen.add(key)
-                    out.append({"offset": pos, "tuple": t})
-        pos -= 8
+def _carve_page(blk: bytes) -> List[Dict[str, Any]]:
+    """Find aligned physical candidates after a page loses its directory."""
+    out = []
+    for pos in range((len(blk)-23) & ~7, PAGE_HEADER_SZ-1, -8):
+        natts = struct.unpack_from("<H", blk, pos+18)[0] & 0x07ff
+        hoff = blk[pos+22]
+        if 23 <= hoff <= 130 and 1 <= natts <= 200 and any(blk[pos:pos+4]):
+            out.append({"offset": pos, "tuple": HeapTuple(blk[pos:], pos)})
     return out
+
 
 def _heap_segments(path, issues):
     path = os.fspath(path)
     directory, name = os.path.split(path)
+    relation, dot, suffix = name.partition(".")
+    if (dot and relation.isascii() and relation.isdecimal()
+            and suffix.isascii() and suffix.isdecimal() and not suffix.startswith("0")
+            and len(suffix) <= 10):
+        yield int(suffix), path
+        return
     segs = {0: path}
     try:
         with os.scandir(directory or ".") as entries:
@@ -372,15 +311,23 @@ def _decode_heap_page(blk, segment, i, columns, dec, include_deleted,
                 tuple(map(str, values)))
 
     pno = i
+    available = len(blk)
+    partial = available < BLOCKSZ
+    if partial:
+        issues.append(dict(segment=segment, page=i, tail_bytes=available))
+        if available < PAGE_HEADER_SZ:
+            return rows
     try:
-        pg = Page(blk)
+        pg = Page(blk.ljust(BLOCKSZ, b"\0") if partial else blk)
+        if pg.lower > available:
+            raise PageError("truncated line pointer directory")
     except PageError:
         stats["pages"] += 1
-        if not any(blk):
+        if partial or not any(blk):
             return rows       # all-zero: nothing to recover
         # header destroyed but data present -> carve
         carved_any = False
-        for item in _carve_page(blk, columns):
+        for item in _carve_page(blk):
             tup = item["tuple"]
             if not include_deleted and tup.deleted:
                 continue
@@ -399,15 +346,54 @@ def _decode_heap_page(blk, segment, i, columns, dec, include_deleted,
             stats["bad_pages"] += 1
         return rows
     stats["pages"] += 1
-    pointed = set()
+    pointed = {}
+    blocked = set()
     versions = set()
     for slot, (offset, length, flags) in enumerate(pg.items, 1):
-        if flags == LP_NORMAL and length and not pg.upper <= offset <= pg.special-length:
-            issues.append(dict(segment=segment, page=i, slot=slot, offset=offset,
-                               error="slot outside tuple area"))
+        if flags not in (LP_NORMAL, LP_DEAD) or (flags == LP_DEAD and not length):
+            continue
+        span = (offset, offset + length)
+        issue = None
+        if length < 23:
+            issue = "short tuple slot"
+        elif not pg.upper <= offset <= min(pg.special, available)-length:
+            issue = "slot outside tuple area"
+        if issue:
+            issues.append(dict(segment=segment, page=i, slot=slot, offset=offset, error=issue))
+            blocked.add(span)
+        if length and pg.upper <= offset < span[1] <= pg.special:
+            pointed.setdefault(span, []).append((slot, flags))
+
+    for slot, offset, length in pg.slot_issues:
+        span = (offset, offset + length)
+        issues.append(dict(segment=segment, page=i, slot=slot, offset=offset,
+                           error="conflicting KingBase slot encoding"))
+        pointed.setdefault(span, []).append((slot, LP_NORMAL))
+        blocked.add(span)
+
+    ordered = sorted(pointed)
+    end = 0
+    for j, span in enumerate(ordered):
+        offset, stop = span
+        refs = pointed[span]
+        if offset < end or (j+1 < len(ordered) and ordered[j+1][0] < stop):
+            issues.append(dict(segment=segment, page=i, offset=offset,
+                               slots=[slot for slot, _ in refs], error="overlapping tuple slots"))
+            blocked.add(span)
+        elif len(refs) > 1:
+            issues.append(dict(segment=segment, page=i, offset=offset,
+                               slots=[slot for slot, _ in refs], error="aliased tuple slots"))
+            if len({flags for _, flags in refs}) != 1:
+                blocked.add(span)
+        end = max(end, stop)
+
     allocated = pg.tuples(include_deleted=True)
+    emitted = set()
     for item in allocated:
-        pointed.add(item["offset"])
+        span = (item["offset"], item["offset"] + item["len"])
+        if span in blocked or span in emitted:
+            continue
+        emitted.add(span)
         tup = item["tuple"]
         dead = tup.deleted
         if dead and not include_deleted:
@@ -421,10 +407,10 @@ def _decode_heap_page(blk, segment, i, columns, dec, include_deleted,
         stats["dead" if dead else "live"] += 1
         versions.add(version_key(tup, vals))
         rows.append({"segment": segment, "page": pno, "offset": item["offset"],
-                     "state": "deleted" if dead else "live",
+                     "state": "deleted" if dead else "partial_page" if partial else "live",
                      "xmin": tup.xmin, "xmax": tup.xmax,
                      "values": vals})
-    if include_residual:
+    if include_residual and not partial:
         # Pruned HOT roots (UPDATE old versions) and deleted rows whose
         # line pointer was zeroed live BELOW pd_upper.  brute_scan only
         # covers [pd_upper, special), so add the unpointed residue.
@@ -433,13 +419,13 @@ def _decode_heap_page(blk, segment, i, columns, dec, include_deleted,
         page_offsets = {r["offset"] for r in rows}
         # Page pruning can leave a copy of the same tuple version.
         # Equal SQL values alone do not establish row identity.
-        for item in _unpointed(pg, allocated, residues):
+        occupied = [dict(offset=start, len=stop-start) for start, stop in pointed]
+        for item in _unpointed(pg, occupied, residues):
             tup = item["tuple"]
             if tup.deleted and not include_deleted:
                 continue
             # only residue not already found via line pointers
-            if item["offset"] in pointed or \
-                    item["offset"] in page_offsets:
+            if item["offset"] in page_offsets:
                 continue
             try:
                 vals = dec.decode(tup)
@@ -458,8 +444,8 @@ def _decode_heap_page(blk, segment, i, columns, dec, include_deleted,
                          "xmax": tup.xmax, "values": vals})
     # header intact/zeroed but zero tuples recovered while the page
     # holds data: the line-pointer area was destroyed -> carve
-    if not rows and not pointed and any(blk):
-        for item in _carve_page(blk[:pg.special], columns):
+    if not partial and not rows and not pointed and not blocked and any(blk):
+        for item in _carve_page(blk[:pg.special]):
             tup = item["tuple"]
             if not include_deleted and tup.deleted:
                 continue
@@ -489,11 +475,10 @@ def decode_file(path: str, columns: List, include_deleted: bool = True,
         try:
             with open(seg, "rb") as fh:
                 for i, blk in enumerate(iter(lambda: fh.read(BLOCKSZ), b"")):
-                    if len(blk) != BLOCKSZ:
-                        issues.append(dict(segment=segment, tail_bytes=len(blk)))
-                        break
                     rows.extend(_decode_heap_page(blk, segment, i, columns, dec,
                                                  include_deleted, include_residual, stats, issues))
+                    if len(blk) != BLOCKSZ:
+                        break
         except OSError as exc:
             issues.append(dict(segment=segment, error=str(exc)))
     return {"rows": rows, **stats}
@@ -670,9 +655,6 @@ def stream_export(path: str, columns: List, out_path: str, fmt: str = "csv",
                     if stop is not None and stop():
                         stats["interrupted"] = True
                         return stats
-                    if len(blk) != BLOCKSZ:
-                        report([dict(segment=segment, tail_bytes=len(blk))])
-                        break
                     page_issues = []
                     rows = _decode_heap_page(blk, segment, i, columns, dec,
                                              include_deleted, include_residual, stats, page_issues)
@@ -681,6 +663,8 @@ def stream_export(path: str, columns: List, out_path: str, fmt: str = "csv",
                     for row in rows:
                         write_row(row)
                     stats["written"] += len(rows)
+                    if len(blk) != BLOCKSZ:
+                        break
                     if progress and stats["pages"] % 512 == 0:
                         progress(stats["pages"], stats["written"])
                     i += 1

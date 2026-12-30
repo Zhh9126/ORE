@@ -1,0 +1,165 @@
+"""Synthetic UHeap layout tests, not vendor sample validation."""
+import hashlib
+import io
+import json
+import struct
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+
+from pgrec.ustore import extract, main
+
+
+class UHeapTests(unittest.TestCase):
+    def setUp(self):
+        self.page = bytearray(8192)
+        struct.pack_into("<6H", self.page, 12, 168, 8152, 8192, 0x2007, 0, 4)
+        struct.pack_into("<QQ", self.page, 32, 9000, 123)
+        for i, start in enumerate((8176, 8152)):
+            struct.pack_into("<I", self.page, 160 + i * 4, start | 32768 | (16 << 17))
+            struct.pack_into("<IBBHHB5s", self.page, start, 10+i, i, 0, 8, 1, 12, b'xDATA')
+
+    def test_physical(self):
+        result = extract(self.page, 160)
+        self.assertEqual(result["xid_base"], 9000)
+        self.assertEqual([r["short_xid"] for r in result["rows"]], [10, 11])
+        self.assertEqual(result["rows"][0]["payload_hex"], b"DATA".hex())
+        self.assertEqual(result["visibility"], "unknown")
+
+    def test_geometry(self):
+        for offset in (0, 161, 172):
+            with self.assertRaises(ValueError):
+                extract(self.page, offset)
+        with self.assertRaises(ValueError):
+            extract(self.page[:-1], 160)
+        self.page[20] = 255  # potential free space does not affect physical bounds
+        self.page[22] = 255
+        with self.assertRaises(ValueError):
+            extract(self.page, 160)
+
+    def test_digest_and_slot(self):
+        extract(self.page, 160, sha256=hashlib.sha256(self.page).hexdigest())
+        with self.assertRaises(ValueError):
+            extract(self.page, 160, sha256="00"*32)
+        for slot in (0, 3):
+            with self.assertRaises(ValueError):
+                extract(self.page, 160, slot=slot)
+
+    def test_alias_hidden_by_selection(self):
+        self.page[164:168] = self.page[160:164]
+        result = extract(self.page, 160, slot=1)
+        self.assertFalse(result["rows"])
+        self.assertIn("overlap", result["rejected"][0]["reason"])
+
+    def test_damaged_header(self):
+        for field, value in ((4, 5), (10, 10), (10, 17)):
+            page = self.page.copy()
+            page[8176+field] = value
+            self.assertEqual([r["slot"] for r in extract(page, 160)["rows"]], [2])
+
+    def test_pointer_damage(self):
+        for word in (1 << 16, 8151 | 32768 | (16 << 17), 8190 | 32768 | (16 << 17)):
+            struct.pack_into("<I", self.page, 160, word)
+            result = extract(self.page, 160)
+            self.assertEqual(len(result["rows"]), 1)
+            self.assertEqual(result["rejected"][0]["slot"], 1)
+
+    def test_cli(self):
+        with tempfile.NamedTemporaryFile() as source, redirect_stdout(io.StringIO()) as out:
+            source.write(bytes(8192) + self.page)
+            source.flush()
+            self.assertEqual(main([source.name, "--directory-offset", "160",
+                                   "--page", "1", "--slot", "2"]), 0)
+            row, = json.loads(out.getvalue())["rows"]
+            self.assertEqual(row["file_offset"], 8192 + 8152)
+            self.assertEqual(bytes.fromhex(row["tuple_hex"]), self.page[8152:8168])
+
+    def test_signed_and_oid(self):
+        self.page[8188:] = b'\xff'*4
+        for layout, expected in (("x:int4:0", -1), ("x:oid:0", 4294967295)):
+            row, = extract(self.page, 160, slot=1, layout=layout)["rows"]
+            self.assertEqual(row["physical_values"]["x"], expected)
+
+    def test_padding_and_bool(self):
+        self.page[8188:] = b'\xfe\xffX\x01'
+        row, = extract(self.page, 160, slot=1, layout="i:int2:0,b:bool:3")["rows"]
+        self.assertEqual(row["physical_values"]["i"], -2)
+        self.assertIs(row["physical_values"]["b"], True)
+
+    def test_int8(self):
+        struct.pack_into("<I", self.page, 164, 8152 | 32768 | (20 << 17))
+        struct.pack_into("<q", self.page, 8164, -(2**60))
+        row, = extract(self.page, 160, slot=2, layout="v:int8:0")["rows"]
+        self.assertEqual(row["physical_values"]["v"], -(2**60))
+
+    def test_layout_errors(self):
+        for spec in ("x:int2:0,x:int2:2", "a:int4:0,b:bool:3", "x:text:0",
+                     "x:int2:-1", "x:int8:8190", "bad"):
+            with self.assertRaises(ValueError):
+                extract(self.page, 160, layout=spec)
+
+    def test_keep_raw_on_decode_failure(self):
+        for spec in ("x:int2:0", "x:int8:0", "x:int2:0,b:bool:3"):
+            row, = extract(self.page, 160, slot=1, layout=spec)["rows"]
+            self.assertIn("decode_error", row)
+            self.assertNotIn("physical_values", row)
+            self.assertEqual(bytes.fromhex(row["payload_hex"]), b"DATA")
+
+    def test_partial_decode_cli(self):
+        self.page[-1] = 0
+        with tempfile.NamedTemporaryFile() as source, redirect_stdout(io.StringIO()) as out:
+            source.write(self.page)
+            source.flush()
+            self.assertEqual(main([source.name, "--directory-offset", "160",
+                                   "--layout", "b:bool:3"]), 1)
+            first, second = json.loads(out.getvalue())["rows"]
+            self.assertIs(first["physical_values"]["b"], False)
+            self.assertIn("decode_error", second)
+
+    def packed_row(self, spec, payload, bitmap=b""):
+        page = self.page.copy()
+        page[12:16] = struct.pack("<HH", 164, 8000)
+        header = struct.pack("<IBBHHB", 12, 1, 0, int(bool(bitmap)),
+                             len(spec.split(",")), 11 + len(bitmap))
+        raw = header + bitmap + payload
+        struct.pack_into("<I", page, 160, 8000 | 32768 | (len(raw) << 17))
+        page[8000:8000+len(raw)] = raw
+        return extract(page, 160, packed=spec)["rows"][0]
+
+    def test_packed_null_then_short(self):
+        row = self.packed_row("a:int4,b:text,c:int2", b"\x09" + "金".encode() + b"\xff\xff", b"\x06")
+        self.assertEqual(row["physical_values"], {"a": None, "b": "金", "c": -1})
+
+    def test_packed_long_and_empty(self):
+        raw = struct.pack("<I", 134 << 2) + b"\xff"*130 + b"\x03"
+        row = self.packed_row("a:bytea,b:varchar", raw)
+        self.assertEqual(row["physical_values"], {"a": "ff"*130, "b": ""})
+
+    def test_bitmap_boundary(self):
+        spec = ",".join(f"c{i}:bool" for i in range(9))
+        values = self.packed_row(spec, b"\x00", b"\x00\x01")["physical_values"]
+        self.assertIs(values["c8"], False)
+        self.assertEqual(list(values.values()).count(None), 8)
+        self.assertIn("decode_error", self.packed_row(spec, b"", b"\x00"))
+
+    def test_all_null(self):
+        self.assertEqual(self.packed_row("x:text", b"", b"\x00")["physical_values"], {"x": None})
+
+    def test_bad_varlena_preserves_evidence(self):
+        for data in (b"", b"\x01"+bytes(17), b"\x12\0\0\0", b"\x09x",
+                     b"\x05\xff", b"\x03x", b"\x20\0\0\0"):
+            row = self.packed_row("a:int2,b:text", bytes(2)+data)
+            self.assertIn("decode_error", row)
+            self.assertNotIn("physical_values", row)
+            self.assertEqual(row["payload_hex"], (bytes(2)+data).hex())
+
+    def test_packed_schema(self):
+        for spec in ("x:text,x:int4", "x:unknown", "x"):
+            with self.assertRaises(ValueError):
+                extract(self.page, 160, packed=spec)
+        with self.assertRaises(ValueError):
+            extract(self.page, 160, packed="x:text", layout="x:int4:0")
+
+    def test_wrong_column_count(self):
+        row = extract(self.page, 160, slot=1, packed="x:int2,y:int2")["rows"][0]
+        self.assertIn("column count", row["decode_error"])

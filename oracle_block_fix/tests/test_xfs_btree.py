@@ -67,6 +67,26 @@ class XfsBtreeTests(unittest.TestCase):
         reader, _, _ = self.open_image(raw)
         self.assertEqual(reader.read_file_data(obj), bytes(1024))
 
+    def test_unwritten_prefix_keeps_separator_and_zero_fill(self):
+        for depth in (1, 2):
+            raw, obj = self.tree(version=2, depth=depth, unwritten=True)
+            node = (13 + depth) * 1024
+            struct.pack_into(">H", raw, node + 6, 2)
+            raw[node + 40:node + 56] = extent(1, 19)
+            core = bytearray(obj.raw)
+            struct.pack_into(">Q", core, 56, 2048)
+            struct.pack_into(">I", core, 76, 2)
+            reader, _, _ = self.open_image(raw)
+            self.assertEqual(reader.read_file_data(XfsInode(0, core)), bytes(1024) + b"R" * 1024)
+
+    def test_unwritten_leaf_still_checks_separator(self):
+        raw, obj = self.tree(version=2, unwritten=True)
+        core = bytearray(obj.raw)
+        struct.pack_into(">Q", core, 104, 3)
+        reader, _, _ = self.open_image(raw)
+        with self.assertRaisesRegex(ValueError, "separator"):
+            reader.read_file_data(XfsInode(0, core))
+
     def test_bad_node_rejects_instead_of_exporting_zero_file(self):
         for change in ('magic', 'level', 'count', 'cycle', 'truncated'):
             with self.subTest(change=change):
@@ -82,7 +102,9 @@ class XfsBtreeTests(unittest.TestCase):
                     capacity = (1024 - 72) // 16
                     struct.pack_into('>Q', raw, first + 72 + capacity * 8, 20)
                 if change == 'truncated':
-                    raw = raw[:first + 900]
+                    with self.assertRaisesRegex(ValueError, "truncated"):
+                        self.open_image(raw[:first + 900])
+                    continue
                 reader, _, _ = self.open_image(raw)
                 with self.assertRaises(ValueError):
                     reader.read_file_data(obj)

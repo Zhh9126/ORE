@@ -134,6 +134,31 @@ class RowsTest(unittest.TestCase):
 
 
 class PageTest(unittest.TestCase):
+    def test_mapped_rows_survive_source_close(self):
+        import mmap
+        import tempfile
+        page = _mk_page([_mk_row((1, "张三", 8500.5, "普通员工"))])
+        with tempfile.TemporaryFile() as stream:
+            stream.write(bytes(PS) + page)
+            stream.flush()
+            with mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as source:
+                parsed = parse_page(source, PS, PS)
+        body = parsed.rows[0]["body"]
+        self.assertIsInstance(body, bytes)
+        self.assertEqual(decode_row(body, COLS)["values"][1], "张三")
+        self.assertIsNone(parse_page(source, 0, PS))
+
+    def test_typed_offsets_and_mutable_source(self):
+        page = _mk_page([_mk_row((1, "李四", 9200.0, "离职"), deleted=True)])
+        data = bytearray(bytes(PS) + page)
+        view = memoryview(data).cast("I")
+        parsed = parse_page(view, PS, PS)
+        view.release()
+        data.clear()
+        self.assertTrue(parsed.rows[0]["deleted"])
+        self.assertEqual(decode_row(parsed.rows[0]["body"], COLS)["values"][1], "李四")
+        self.assertIsNone(parse_page(view, 0, PS))
+
     def test_parse_page_and_rows(self):
         rows = [_mk_row((1, "张三", 8500.5, "普通员工")),
                 _mk_row((2, "李四", 9200.0, "离职"), deleted=True)]
@@ -166,6 +191,35 @@ class DamageTest(unittest.TestCase):
             b[off:off+len(row)] = row
             struct.pack_into("<H", b, start+2*i, off)
         return bytes(b)
+
+    def test_missing_run_and_torn_watermark(self):
+        raw = [_mk_row((i, "abc", 3.0, "x"), deleted=i == 2) for i in range(4)]
+        page = bytearray(_mk_page(raw))
+        struct.pack_into("<H", page, 0x26, 65535)
+        struct.pack_into("<HH", page, PS-14, 0, 65535)
+        result = parse_page(page, 0, PS, salvage=True)
+        self.assertEqual([r["slot"] for r in result.rows], [0, -1, -1, 3])
+        self.assertEqual([r["body"] for r in result.rows], [v[2:] for v in raw])
+        self.assertTrue(result.rows[2]["deleted"])
+        self.assertEqual(result.bad_slots, 2)
+        page[64+len(raw[0])] = 127
+        self.assertNotIn("bounded_missing_slots", parse_page(page, 0, PS, salvage=True).damage)
+
+    def test_surviving_internal_run(self):
+        raw = [_mk_row((i, "abc", 3.0, "x"), deleted=i == 2) for i in range(6)]
+        page = bytearray(_mk_page(raw))
+        struct.pack_into("<H", page, 0x26, 65535)
+        struct.pack_into("<HH", page, PS-16, 0, 65535)
+        page[64:66] = bytes(2)
+        tail = 64 + sum(map(len, raw[:5]))
+        page[tail:tail+2] = bytes(2)
+        result = parse_page(page, 0, PS, salvage=True)
+        self.assertEqual([r["body"] for r in result.rows], [v[2:] for v in raw[1:5]])
+        self.assertEqual([r["slot"] for r in result.rows], [1,-1,-1,4])
+        self.assertEqual(result.bad_slots, 4)
+        self.assertTrue(result.rows[1]["deleted"])
+        page[64+len(raw[0])+len(raw[1])] = 127
+        self.assertNotIn("interior_missing_slots", parse_page(page, 0, PS, salvage=True).damage)
 
     def test_protected_slots(self):
         for size in (4096, 8192, 16384, 32768):
@@ -208,6 +262,24 @@ class DamageTest(unittest.TestCase):
         off = struct.unpack_from("<H", b, PS-10)[0]
         struct.pack_into(">H", b, off, PS-off)
         self.assertFalse(parse_page(b, 0, PS, salvage=True).rows)
+
+    def test_rejects_invalid_page_parser_arguments(self):
+        page = self.broken()
+        for off, size, data in (
+            (True, PS, page), (1.0, PS, page), (-1, PS, page),
+            (0, True, page), (0, 1234, page), (0, PS, None),
+            (0, PS, object()),
+        ):
+            with self.subTest(off=off, size=size, data_type=type(data).__name__):
+                self.assertIsNone(parse_page(data, off, size, salvage=True))
+
+    def test_accepts_bytes_like_page_buffers(self):
+        page = self.broken()
+        for data in (page, bytearray(page), memoryview(page)):
+            with self.subTest(data_type=type(data).__name__):
+                parsed = parse_page(data, 0, PS, salvage=True)
+                self.assertIsNotNone(parsed)
+                self.assertEqual(parsed.page_size, PS)
 
     def test_bounds(self):
         b = self.broken()
@@ -446,6 +518,129 @@ class DmOfflineCliTest(unittest.TestCase):
         self.assertEqual(1, len(matches))
         with open(matches[0], encoding="utf-8") as fh:
             self.assertIn("zhao", fh.read())
+
+    def _run_auto(self, tmp, tables, segments, *options, layout="dmdul"):
+        from pathlib import Path
+
+        dictionary = [_objs_row(name, objid) for name, objid, _ in tables]
+        columns = [_cols_row(column, kind, position, 50 if kind == "VARCHAR" else 4, objid)
+                   for _, objid, spec in tables
+                   for position, (column, kind) in enumerate(spec, 1)]
+        Path(self.dict_path).write_bytes(_mk_page(dictionary, 0) + _mk_page(columns, 1))
+        if len(segments) == 1:
+            segments = [*segments, segments[0]]
+        image = bytearray()
+        for page_no, (seg, rows) in enumerate(segments):
+            page = bytearray(_mk_page(rows, page_no))
+            struct.pack_into("<I", page, 0x3A, seg)
+            image.extend(page)
+        Path(self.data_path).write_bytes(image)
+        prefix = Path(tmp) / "rows"
+        rc, out = self._run(["dmrecover", self.data_path, "DICT=" + self.dict_path,
+                             "AUTO=1", "LAYOUT=" + layout, f"OUT={prefix}",
+                             "CHARSET=utf-8", *options])
+        self.assertEqual(Path(self.data_path).read_bytes(), image)
+        return rc, out, {p.name: p.read_text() for p in prefix.parent.glob("rows.*")}
+
+    def test_auto_recovers_omitted_fixed_null(self):
+        import tempfile
+
+        body = b"\x03\x81x" + _trx_tail()
+        row = struct.pack(">H", len(body) + 2) + body
+        with tempfile.TemporaryDirectory() as tmp:
+            rc, out, files = self._run_auto(
+                tmp, [("EMP", 0x0C05, [("ID", "INT"), ("NAME", "VARCHAR")])],
+                [(7, [row])])
+        self.assertEqual(rc, 0, out)
+        self.assertIn(",x,0,False,", files["rows.seg7.EMP.csv"])
+        self.assertIn("[1]", files["rows.seg7.EMP.csv"])
+
+    def test_auto_reports_tied_catalogue_matches(self):
+        import tempfile
+
+        spec = [("ID", "INT"), ("NAME", "VARCHAR")]
+        with tempfile.TemporaryDirectory() as tmp:
+            rc, out, files = self._run_auto(
+                tmp, [("EMP", 0x0C05, spec), ("DEPT", 0x0C06, spec)],
+                [(7, [_user_row(1, b"alice")])])
+        self.assertNotEqual(rc, 0, out)
+        self.assertIn("ambiguous dictionary matches: DEPT, EMP", out)
+        self.assertFalse(files)
+
+    def test_auto_reuses_best_match_for_additional_segments(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            rc, out, files = self._run_auto(
+                tmp, [("EMP", 0x0C05, [("ID", "INT"), ("NAME", "VARCHAR")]),
+                      ("BINARY_ROWS", 0x0C06, [("ID", "INT"), ("VAL", "VARBINARY")])],
+                [(7, [_user_row(1, b"\xff")]),
+                 (9, [_user_row(2, b"\xfe")])])
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(set(files), {"rows.seg7.BINARY_ROWS.csv", "rows.seg9.BINARY_ROWS.csv"})
+        self.assertIn("0xff", files["rows.seg7.BINARY_ROWS.csv"])
+        self.assertIn("0xfe", files["rows.seg9.BINARY_ROWS.csv"])
+
+    def test_auto_dmdul_does_not_attribute_real_only_layout(self):
+        import tempfile
+
+        # A prefixed row can be carved by adaptive real-layout decoding, but
+        # the legacy decoder cannot consume its value area exactly.
+        original = _user_row(1, b"alice")
+        body = b"\x02\xaa" + original[2:]
+        row = struct.pack(">H", len(body) + 2) + body
+        tables = [("EMP", 0x0C05, [("ID", "INT"), ("NAME", "VARCHAR")])]
+        segments = [(7, [row])]
+        with tempfile.TemporaryDirectory() as tmp:
+            rc, out, files = self._run_auto(tmp, tables, segments)
+            self.assertNotEqual(rc, 0, out)
+            self.assertIn("no dictionary match; rows skipped", out)
+            self.assertNotIn("bad=1", out)
+            self.assertFalse(files)
+            rc, out, files = self._run_auto(tmp, tables, segments, layout="real")
+            self.assertEqual(rc, 0, out)
+            self.assertIn("alice", files["rows.seg7.EMP.csv"])
+
+    def test_auto_keeps_good_exports_and_reports_incomplete_csv(self):
+        import tempfile
+
+        corrupt = bytearray(_user_row(2, b"bad"))
+        corrupt[2] = 2  # unsupported bitmap state
+        with tempfile.TemporaryDirectory() as tmp:
+            rc, out, files = self._run_auto(
+                tmp, [("EMP", 0x0C05, [("ID", "INT"), ("NAME", "VARCHAR")])],
+                [(7, [_user_row(1, b"alice"), bytes(corrupt)]),
+                 (9, [bytes(corrupt)])])
+        self.assertNotEqual(rc, 0, out)
+        self.assertIn("segment 9", out)
+        self.assertIn("bad=1", out)
+        self.assertIn("alice", files["rows.seg7.EMP.csv"])
+
+    def test_auto_can_scope_recovery_to_one_storage_segment(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            rc, out, files = self._run_auto(
+                tmp, [("EMP", 0x0C05, [("ID", "INT"), ("NAME", "VARCHAR")])],
+                [(7, [_user_row(1, b"alice")]), (9, [_user_row(2, b"bob")])],
+                "--segment", "9")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(set(files), {"rows.seg9.EMP.csv"})
+        self.assertIn("bob", files["rows.seg9.EMP.csv"])
+
+    def test_auto_deleted_selection_keeps_dictionary_inference(self):
+        import tempfile
+
+        deleted = bytearray(_user_row(2, b"bob"))
+        deleted[0] |= 0x80
+        with tempfile.TemporaryDirectory() as tmp:
+            rc, out, files = self._run_auto(
+                tmp, [("EMP", 0x0C05, [("ID", "INT"), ("NAME", "VARCHAR")])],
+                [(7, [_user_row(1, b"alice"), bytes(deleted)])], "--deleted-only")
+        self.assertEqual(rc, 0, out)
+        csv = files["rows.seg7.EMP.csv"]
+        self.assertIn("bob", csv)
+        self.assertNotIn("alice", csv)
 
     def test_suspect_dictionary_layout_is_flagged(self):
         """Heuristic column clusters that are clearly joined noise must be
@@ -1379,6 +1574,67 @@ class DmOfflineCliTest(unittest.TestCase):
         self.assertEqual(0, code, out)
         self.assertIn("written:", out)
         self.assertTrue(os.path.exists(target))
+
+
+    def test_verified_acquisition_damage_recovery_cli(self):
+        import hashlib
+        import json
+        import tempfile
+        from pathlib import Path
+
+        row_data = _mk_row((123, "中文", 8.5, "ok"))
+        good = _mk_page([row_data], 0)
+        rotated = good[23:] + good[:23]
+        swapped = b"".join(good[i:i+2][::-1] for i in range(0, PS, 2))
+        spoiled = good[:1024] + b"X"*512 + good[1536:]
+        copies = []
+        for mask in (1, 2, 4):
+            damaged = bytearray(good)
+            damaged[1500] ^= mask
+            copies.append(bytes(damaged))
+        copies[2] = copies[2][:2000]
+        cases = (
+            ("header_rotation", [rotated], [0]),
+            ("word_order", [swapped], [0]),
+            ("zero_sector", [spoiled], [0]),
+            ("zero_tail", [good[:-7]], [0]),
+            ("bit_vote_prefix", copies, [0, 1, 2]),
+        )
+        for method, captures, indexes in cases:
+            with self.subTest(method=method), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                hashes = root/"hashes"
+                args = ["dmrecover", str(root/"0"),
+                        "COLS=id:int4,name:varchar,salary:float8,note:varchar",
+                        "LAYOUT=dmdul", "CHARSET=utf-8", "--salvage", "--page-size", str(PS),
+                        "--strict", "--raw-rows", "--page-hashes", str(hashes)]
+                for i, raw in enumerate(captures):
+                    path = root/str(i)
+                    path.write_bytes(raw)
+                    if i:
+                        args += ["--mirror", str(path)]
+                hashes.write_text(json.dumps([hashlib.sha256(good).hexdigest()]))
+                rc, output = self._run(args)
+                self.assertEqual(rc, 0, output)
+                report = json.loads(output)
+                check, = report["page_checks"]
+                self.assertTrue(check["verified"])
+                self.assertEqual((check["method"], check["inputs"]), (method, indexes))
+                if method == "header_rotation":
+                    self.assertEqual(check["cut"], PS-23)
+                if method == "zero_sector":
+                    self.assertEqual(check["sector"], 2)
+                if method == "zero_tail":
+                    self.assertEqual(check["missing_bytes"], 7)
+                recovered, = report["rows"]
+                self.assertEqual((recovered["values"], recovered["raw_hex"]),
+                                 ([123, "中文", 8.5, "ok"], row_data.hex()))
+                hashes.write_text(json.dumps(["0"*64]))
+                rc, output = self._run(args)
+                self.assertEqual(rc, 1, output)
+                self.assertEqual(json.loads(output)["rows"], [])
+                self.assertEqual([(root/str(i)).read_bytes() for i in range(len(captures))],
+                                 captures)
 
 
 if __name__ == "__main__":                             # pragma: no cover

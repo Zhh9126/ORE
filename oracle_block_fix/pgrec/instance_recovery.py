@@ -142,6 +142,8 @@ def prepare_recovery_instance(base_backup, target_dir, *, restore_command,
     target = Path(target_dir).resolve()
     if not (source / "PG_VERSION").is_file() or not (source / "global" / "pg_control").is_file():
         raise TimelineError("source must be a PostgreSQL physical base backup")
+    if _postgres_major_version(source) < 12:
+        raise TimelineError("recovery.signal requires PostgreSQL 12 or later")
     if source == target or source in target.parents or target in source.parents:
         raise TimelineError("source and target data directories must be separate")
     if target.exists():

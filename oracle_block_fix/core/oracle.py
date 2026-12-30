@@ -16,15 +16,24 @@ class OracleBlock:
 
     def __init__(self, data: bytes, block_size: int, endian: str = ">",
                  layout: str = "legacy"):
-        if len(data) < C.KCBH_SIZE:
-            raise C.ObfIOError("block data too short (%d bytes)" % len(data))
-        if block_size <= 0:
-            raise C.ObfIOError("invalid block size %d" % block_size)
-        self.data = data
-        self.block_size = int(block_size)
-        self.endian = endian if endian in ("<", ">") else ">"
-        # kcvfh layout: "oracle" (real datafile header) or "legacy"
-        self.layout = layout if layout in ("oracle", "legacy") else "legacy"
+        if isinstance(block_size, bool) or not isinstance(block_size, int):
+            raise C.ObfIOError("Oracle block size must be an integer")
+        size = block_size
+        if size not in C.BLOCK_SIZES:
+            raise C.ObfIOError("unsupported Oracle block size %d" % size)
+        if not isinstance(data, (bytes, bytearray, memoryview)):
+            raise C.ObfIOError("block data must be bytes-like")
+        if len(data) != size:
+            raise C.ObfIOError("block length %d does not match block size %d"
+                                % (len(data), size))
+        if endian not in ("<", ">"):
+            raise C.ObfIOError("invalid Oracle byte order %r" % (endian,))
+        if layout not in ("oracle", "legacy"):
+            raise C.ObfIOError("invalid Oracle block layout %r" % (layout,))
+        self.data = bytes(data)
+        self.block_size = size
+        self.endian = endian
+        self.layout = layout
         self.frmt = 0
         self.type = 0
         self.filler = 0
@@ -134,19 +143,31 @@ class OracleBlock:
 
     # ------------------------------------------------------------------- rdba
     def expected_rdba(self, rfile: int, block_no: Optional[int] = None) -> int:
-        """Expected RDBA for this file/block: (rfile << 22) | block."""
+        """Expected RDBA for a 10-bit relative file and 22-bit block number."""
         if block_no is None:
             block_no = self.rdba & 0x3FFFFF
-        return (int(rfile) << 22) | int(block_no)
+        if (isinstance(rfile, bool) or not isinstance(rfile, int)
+                or isinstance(block_no, bool) or not isinstance(block_no, int)):
+            raise C.ObfIOError("RDBA file/block numbers must be integers")
+        if not 1 <= rfile <= 0x3FF:
+            raise C.ObfIOError("RDBA relative file number out of range: %d" % rfile)
+        if not 0 <= block_no <= 0x3FFFFF:
+            raise C.ObfIOError("RDBA block number out of range: %d" % block_no)
+        return (rfile << 22) | block_no
 
     def check_rdba(self, rfile: int, block_no: int) -> bool:
-        return self.rdba == self.expected_rdba(rfile, block_no)
+        try:
+            expected = self.expected_rdba(rfile, block_no)
+        except C.ObfIOError:
+            return False
+        return self.rdba == expected
 
     def fix_rdba(self, rfile: int, block_no: int) -> None:
-        """Rewrite the rdba field with the expected value."""
+        """Rewrite the RDBA field only after validating both bit-field bounds."""
         val = self.expected_rdba(rfile, block_no)
-        self.rdba = val
-        self.data = self.data[:4] + struct.pack(self.endian + "I", val) + self.data[8:]
+        updated = self.data[:4] + struct.pack(self.endian + "I", val) + self.data[8:]
+        self.data = updated
+        self.parse()
 
     # ---------------------------------------------------------- field helpers
     def get_u8(self, offset: int) -> int:

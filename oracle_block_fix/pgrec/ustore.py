@@ -1,0 +1,207 @@
+"""Experimental little-endian UHeap physical record extraction.
+
+Run python -m pgrec.ustore RELATION --directory-offset N --page 0.
+Supply the byte offset of the first RowPtr from the producer's page dump.
+No automatic format detection, UNDO reconstruction or visibility inference.
+"""
+import argparse
+import hashlib
+import json
+import struct
+
+BLOCK = 8192
+HEADER = struct.Struct("<IBBHHB")
+
+
+_FORMATS = {"int2": "h", "int4": "i", "int8": "q", "oid": "I", "bool": "B"}
+
+
+def _layout(spec):
+    """Parse an explicit non-null physical layout relative to hoff."""
+    fields = []
+    end = 0
+    names = set()
+    for item in spec.split(","):
+        name, kind, position = item.split(":")
+        if not name.isidentifier() or name in names or kind not in _FORMATS:
+            raise ValueError("invalid field name, duplicate name or unsupported type")
+        offset = int(position)
+        codec = struct.Struct("<" + _FORMATS[kind])
+        if offset < end or offset + codec.size > BLOCK:
+            raise ValueError("fields must be ordered, disjoint and within a block")
+        fields.append((name, kind, offset, codec))
+        names.add(name)
+        end = offset + codec.size
+    return fields
+
+
+def _decode(raw, hoff, fields):
+    name, kind, offset, codec = fields[-1]
+    if len(raw) != hoff + offset + codec.size:
+        raise ValueError("payload length differs from supplied layout")
+    values = {}
+    for name, kind, offset, codec in fields:
+        value, = codec.unpack_from(raw, hoff + offset)
+        if kind == "bool":
+            if value > 1:
+                raise ValueError("invalid boolean in " + name)
+            value = bool(value)
+        values[name] = value
+    return values
+
+
+def _columns(spec):
+    columns = []
+    names = set()
+    for item in spec.split(","):
+        name, kind = item.split(":")
+        if not name.isidentifier() or name in names:
+            raise ValueError("invalid or duplicate column name")
+        if kind not in _FORMATS and kind not in ("text", "varchar", "bytea"):
+            raise ValueError("unsupported packed type")
+        columns.append((name, kind))
+        names.add(name)
+    return columns
+
+
+def _packed(raw, hoff, columns):
+    """Explicit packed profile only. Bitmap immediately follows the fixed header."""
+    from .types import DecodeError, varlena_read
+
+    if HEADER.unpack_from(raw)[4] != len(columns):
+        raise ValueError("expected plain column count in flags2")
+    bitmap = raw[HEADER.size:hoff]
+    if bitmap and len(bitmap) != (len(columns) + 7) // 8:
+        raise ValueError("unexpected bitmap size or extended header")
+    values = {}
+    pos = hoff
+    for i, (name, kind) in enumerate(columns):
+        if bitmap and not bitmap[i // 8] & (1 << (i % 8)):
+            values[name] = None
+            continue
+        if kind in _FORMATS:
+            codec = struct.Struct("<" + _FORMATS[kind])
+            if pos + codec.size > len(raw):
+                raise ValueError("truncated fixed field " + name)
+            value, = codec.unpack_from(raw, pos)
+            if kind == "bool":
+                if value > 1:
+                    raise ValueError("invalid boolean in " + name)
+                value = bool(value)
+            pos += codec.size
+        else:
+            if pos >= len(raw):
+                raise ValueError("missing datum " + name)
+            first = raw[pos]
+            if first == 1 or first & 3 == 2:
+                raise ValueError("external or compressed datum " + name)
+            try:
+                body, consumed = varlena_read(raw, pos)
+            except DecodeError as exc:
+                raise ValueError(f"{name}: {exc}") from exc
+            value = body.hex() if kind == "bytea" else body.decode("utf-8")
+            pos += consumed
+        values[name] = value
+    if pos != len(raw):
+        raise ValueError("unconsumed bytes after packed columns")
+    return values
+
+
+def extract(page, directory_offset, block=0, slot=None, sha256=None, layout=None, packed=None):
+    """Return normal physical tuples and rejected slots for one relation block."""
+    if len(page) != BLOCK or block < 0:
+        raise ValueError("expected a complete 8 KiB block and nonnegative block number")
+    if packed is not None and layout is not None:
+        raise ValueError("choose one physical layout")
+    columns = _columns(packed) if packed is not None else None
+    fields = _layout(layout) if layout is not None else None
+    digest = hashlib.sha256(page).hexdigest()
+    if sha256 is not None and digest != sha256.lower():
+        raise ValueError("page digest mismatch")
+    lower, upper, special, version, _, count = struct.unpack_from("<6H", page, 12)
+    if (version & 0xff00 != BLOCK or not 2 <= count <= 128 or
+            not 52 + 16 * count <= directory_offset <= lower <= upper <= special <= BLOCK
+            or directory_offset % 4 or lower % 4):
+        raise ValueError("inconsistent UHeap geometry or TD count")
+    size = (lower - directory_offset) // 4
+    if slot is not None and not 1 <= slot <= size:
+        raise ValueError("slot outside directory")
+    base, multi = struct.unpack_from("<QQ", page, 32)
+    errors = {}
+    spans = []
+    for index in range(1, size + 1):
+        pos = directory_offset + 4 * (index - 1)
+        word, = struct.unpack_from("<I", page, pos)
+        offset, state, length = word & 32767, (word >> 15) & 3, word >> 17
+        if state != 1:
+            if word or slot == index:
+                errors[index] = f"non-normal RowPtr state {state}"
+        elif length < HEADER.size or offset < upper or offset + length > special:
+            errors[index] = "invalid tuple extent"
+        else:
+            spans.append((offset, offset + length, index))
+
+    # Check all pointers before filtering, including aliases of the requested row.
+    farthest = owner = 0
+    for start, end, index in sorted(spans):
+        if start < farthest:
+            errors[index] = errors[owner] = "overlapping tuple extents"
+        if end > farthest:
+            farthest, owner = end, index
+
+    rows = []
+    for start, end, index in spans:
+        if index in errors or (slot is not None and index != slot):
+            continue
+        raw = page[start:end]
+        xid, td, locker, flags, flags2, hoff = HEADER.unpack_from(raw)
+        if td > count or not HEADER.size <= hoff <= len(raw):
+            errors[index] = "invalid TD reference or header length"
+            continue
+        rows.append(dict(slot=index, file_offset=block * BLOCK + start,
+                         length=len(raw), short_xid=xid, td_id=td,
+                         locker_byte=locker, flags=flags, flags2=flags2,
+                         hoff=hoff, payload_hex=raw[hoff:].hex(), tuple_hex=raw.hex(),
+                         tuple_sha256=hashlib.sha256(raw).hexdigest()))
+        if fields or columns:
+            try:
+                rows[-1]["physical_values"] = (
+                    _packed(raw, hoff, columns) if columns else _decode(raw, hoff, fields))
+            except ValueError as exc:
+                rows[-1]["decode_error"] = str(exc)
+    return dict(packed=packed, layout=layout, block=block, page_sha256=digest, page_version=version,
+                td_count=count, xid_base=base, multi_base=multi,
+                directory_offset=directory_offset, slot_count=size,
+                visibility="unknown", rows=rows,
+                rejected=[dict(slot=i, reason=reason) for i, reason in sorted(errors.items())
+                          if slot is None or i == slot])
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("relation")
+    parser.add_argument("--directory-offset", required=True, type=int)
+    parser.add_argument("--page", type=int, default=0)
+    parser.add_argument("--slot", type=int)
+    parser.add_argument("--sha256", help="expected digest of this block")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--packed", help="Explicit unaligned profile, e.g. id:int4,label:text. "
+                       "Header extension must be absent or exactly one presence bitmap "
+                       "(LSB first, 1=present). Inline UTF-8 text/varchar and bytea (hex).")
+    group.add_argument("--layout", help="Known fixed non-null fields only, e.g. "
+                        "id:int4:0,active:bool:4. Byte offsets from payload start. "
+                        "Types: int2,int4,int8,oid,bool. No null bitmap interpretation.")
+    args = parser.parse_args(argv)
+    try:
+        with open(args.relation, "rb") as source:
+            source.seek(args.page * BLOCK)
+            page = source.read(BLOCK)
+        report = extract(page, args.directory_offset, args.page, args.slot, args.sha256, args.layout, args.packed)
+    except (ValueError, OSError, OverflowError) as exc:
+        parser.error(str(exc))
+    print(json.dumps(report))
+    return int(bool(report["rejected"]) or any("decode_error" in r for r in report["rows"]))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

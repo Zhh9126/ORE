@@ -444,7 +444,92 @@ class ChainTests(unittest.TestCase):
         self.pages[3] = bytes(dest)
         self.assertEqual(self.extract(2)["raw"], ["42", "43"])
 
+    def test_mapped_chain_recovers_when_primary_dbf_copy_is_missing(self):
+        import hashlib
+
+        self.pages[2] = self.make(2, 0x28, b"A", 0x400003)
+        target = bytearray(self.make(3, 0, b"B", 4))
+        struct.pack_into("<I", target, 4, 0xc00003)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source, missing, mirror, manifest = map(root.joinpath, ("source", "missing", "mirror", "hashes"))
+            image = bytes(16384) + self.pages[2] + bytes(8192) + self.pages[4]
+            source.write_bytes(image)
+            peer = bytes(24576) + target
+            mirror.write_bytes(peer)
+            manifest.write_text(json.dumps({"3": hashlib.sha256(target).hexdigest()}))
+            cmd = [sys.executable, "-m", "core.heap_mine", str(source),
+                   "2", "--columns", "3", "--chains", "--chain-file", f"3={missing}",
+                   "--chain-mirror", f"3={mirror}", "--chain-hashes", f"3={manifest}"]
+            run = subprocess.run(cmd, capture_output=True)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            report = json.loads(run.stdout)
+            recovered, = [r for r in report["rows"] if r.get("cross_file")]
+            self.assertEqual(recovered["raw"], ["41", "42", "43"])
+            self.assertEqual(report["dependent_reads"][0]["selected_copy"], 1)
+            manifest.write_text(json.dumps({"3": "0"*64}))
+            rejected = subprocess.run(cmd + ["--strict"], capture_output=True)
+            self.assertEqual(rejected.returncode, 2, rejected.stderr)
+            report = json.loads(rejected.stdout)
+            self.assertTrue(all(row["raw"] != ["41", "42", "43"] for row in report["rows"]))
+            self.assertFalse(missing.exists())
+            self.assertEqual(source.read_bytes(), image)
+            self.assertEqual(mirror.read_bytes(), peer)
+
 class BatchTests(unittest.TestCase):
+    def test_verified_oracle_fragment_gaps_and_displaced_metadata_cli(self):
+        import base64
+        import hashlib
+        from core.oracle import OracleBlock
+
+        for order, endian in (("little", "<"), ("big", ">")):
+            block = page(endian)
+            struct.pack_into(endian+"II", block, 4, 3<<22, 0x12345678)
+            block[14] = 7
+            header = OracleBlock(bytes(block), 8192, endian)
+            header.fix_tailchk()
+            good = header.data
+            for mode in ("zero_gaps", "fragment_tail", "image_tailchk", "image_header_from_tail"):
+                with self.subTest(order=order, mode=mode):
+                    if mode == "zero_gaps":
+                        primary, donor = good[:3500], good[3670:]
+                        arg = ("--fragment", f"3670={self.copy}")
+                    elif mode == "fragment_tail":
+                        primary, donor = good[:4300], good[4300:-4]
+                        arg = ("--fragment", f"4300={self.copy}")
+                    else:
+                        primary = bytes(8192)
+                        damaged = bytearray(good)
+                        if mode == "image_tailchk":
+                            damaged[-4:] = bytes(4)
+                        else:
+                            damaged[0] = 0
+                            damaged[14] = 0
+                        donor = bytes(65529) + damaged
+                        arg = ("--block-image", str(self.copy))
+                    self.src.write_bytes(primary)
+                    self.copy.write_bytes(donor)
+                    for verified in (True, False):
+                        digest = hashlib.sha256(good).hexdigest() if verified else "0"*64
+                        self.spec.write_text(json.dumps({"0": digest}))
+                        rc, records = self.recover("--order", order, "--emit-block-base64", *arg)
+                        self.assertEqual(rc, int(not verified), records)
+                        report, = records
+                        if verified:
+                            self.assertEqual(base64.b64decode(report["block_base64"]), good)
+                            self.assertEqual([r["raw"] for r in report["rows"]],
+                                             [["41", None], ["42", None]])
+                            attempt = report["attempts"][-1]
+                            if mode.startswith("image_"):
+                                self.assertEqual(attempt["image_repair"], mode.removeprefix("image_"))
+                                self.assertEqual(attempt["image_offset"], 65529)
+                            else:
+                                self.assertEqual(report["selected_copy"], mode)
+                        else:
+                            self.assertNotIn("block_base64", report)
+                    self.assertEqual(self.src.read_bytes(), primary)
+                    self.assertEqual(self.copy.read_bytes(), donor)
+
     def test_verified_oracle_repairs(self):
         import base64, hashlib
         from core.oracle import OracleBlock
