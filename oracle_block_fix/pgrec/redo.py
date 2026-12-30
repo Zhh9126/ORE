@@ -37,14 +37,27 @@ UPDATE_OLD_KEY = 1 << 3
 class TableSpec:
     """Column layout of one user table, keyed by its rnode."""
 
-    __slots__ = ("rnode", "qname", "columns", "dbname")
+    __slots__ = ("rnode", "qname", "columns", "dbname", "toast_path", "toast_oid", "_toast")
 
     def __init__(self, rnode: tuple, qname: str, columns: List,
-                 dbname: str = ""):
+                 dbname: str = "", *, toast_path=None, toast_oid=0):
         self.rnode = rnode
         self.qname = qname
         self.columns = columns              # pgrec.catalog.Column list
         self.dbname = dbname
+        self.toast_path = toast_path
+        self.toast_oid = toast_oid
+        self._toast = None
+
+    def fetch(self, raw_size, stored, value_id, relation):
+        """Load only the catalog-bound snapshot, on first external WAL datum."""
+        from pgrec.recover import ToastStore
+        from pgrec.types import DecodeError
+        if not self.toast_path or not relation or relation != self.toast_oid:
+            raise DecodeError("unresolved WAL TOAST relation")
+        if self._toast is None:
+            self._toast = ToastStore(self.toast_path, self.toast_oid)
+        return self._toast.fetch(raw_size, stored, value_id, relation)
 
     @property
     def col_names(self) -> List[str]:
@@ -54,7 +67,7 @@ class TableSpec:
 def table_map_from_catalog(pgdata: str, dboid: int, dbname: str = "",
                            table: str = "") -> Dict[tuple, TableSpec]:
     """Resolve every user table of a database to its rnode + columns."""
-    from pgrec.catalog import Catalog
+    from pgrec.catalog import Catalog, toast_file
     c = Catalog(pgdata, dboid)
     c.bootstrap()
     out: Dict[tuple, TableSpec] = {}
@@ -71,7 +84,11 @@ def table_map_from_catalog(pgdata: str, dboid: int, dbname: str = "",
             elif "%s.%s" % (t.schema, t.name) != spec and t.name != spec:
                 continue
         rnode = (0, dboid, t.relfilenode)
-        out[rnode] = TableSpec(rnode, t.qname, t.columns, dbname)
+        toast = c.tables.get(t.toast_oid)
+        path = (toast_file(c, pgdata, dboid, t) if toast and toast.relkind == "t"
+                and toast.relfilenode > 0 else None)
+        out[rnode] = TableSpec(rnode, t.qname, t.columns, dbname,
+                               toast_path=path, toast_oid=t.toast_oid)
     return out
 
 
@@ -135,7 +152,7 @@ def offnum_hint(main: bytes) -> Optional[int]:
     return struct.unpack_from("<H", main, pos)[0] if len(main) >= pos+2 else None
 
 
-def _logged_old_tuple(raw, columns):
+def _logged_old_tuple(raw, columns, loader=None):
     """Read a WAL replica-identity FULL tuple, requiring its exact layout."""
     from pgrec.pages import HeapTuple
     from pgrec.recover import RowDecoder
@@ -148,7 +165,7 @@ def _logged_old_tuple(raw, columns):
         tup = HeapTuple(image)
         if tup.natts != len(columns):
             return None
-        return RowDecoder(columns).decode(tup, strict_inline=True), raw, True
+        return RowDecoder(columns, toast_loader=loader).decode(tup, strict_inline=True), raw, True
     except (DecodeError, ValueError, OverflowError, struct.error):
         return None
 
@@ -182,9 +199,9 @@ def _values_from_fpi(fpi: bytes, columns, offnum: int) -> Optional[List]:
     return _decode_vals(image, columns) if image is not None else None
 
 
-def _kes_old_image(block, slot, xid, successor, columns, creator=None):
+def _kes_old_image(block, slot, xid, successor, spec, creator=None):
     """Extract a superseded tuple from a post-change KES security page."""
-    from pgrec.pages import (BLOCKSZ, HEAP_HASEXTERNAL, HeapTuple, LP_NORMAL,
+    from pgrec.pages import (BLOCKSZ, HeapTuple, LP_NORMAL,
                              Page, PageError)
     raw = block.get("fpi")
     if not raw or len(raw) != BLOCKSZ or not slot or xid < 3:
@@ -204,15 +221,15 @@ def _kes_old_image(block, slot, xid, successor, columns, creator=None):
     tup = HeapTuple(raw[start:start+length])
     if (creator is not None and tup.xmin != creator):
         return None
-    if (not tup.deleted or tup.xmax != xid or tup.infomask & HEAP_HASEXTERNAL
+    if (not tup.deleted or tup.xmax != xid
             or (tup.ctid_block, tup.ctid_off) != successor):
         return None
-    return _logged_old_tuple(tup.raw[18:], columns)
+    return _logged_old_tuple(tup.raw[18:], spec.columns, spec)
 
 
-def _kes_insert_images(block, slots, xid, columns):
+def _kes_insert_images(block, slots, xid, spec):
     """Decode a post-insert security page once, in WAL offset order."""
-    from pgrec.pages import (BLOCKSZ, HEAP_HASEXTERNAL, HEAP_XMIN_INVALID,
+    from pgrec.pages import (BLOCKSZ, HEAP_XMIN_INVALID,
                              HeapTuple, LP_NORMAL, Page, PageError)
     raw = block.get("fpi")
     if not raw or len(raw) != BLOCKSZ or xid < 3 or "blkno" not in block:
@@ -238,22 +255,22 @@ def _kes_insert_images(block, slots, xid, columns):
         if flag != LP_NORMAL:
             return None
         tup = HeapTuple(raw[start:start+length])
-        if (tup.xmin != xid or tup.xmax or tup.infomask & (HEAP_XMIN_INVALID | HEAP_HASEXTERNAL)
+        if (tup.xmin != xid or tup.xmax or tup.infomask & HEAP_XMIN_INVALID
                 or (tup.ctid_block, tup.ctid_off) != (block["blkno"], slot)):
             return None
-        decoded = _logged_old_tuple(tup.raw[18:], columns)
+        decoded = _logged_old_tuple(tup.raw[18:], spec.columns, spec)
         if decoded is None:
             return None
         rows.append(decoded)
     return rows
 
 
-def _kes_history(block, slot, xid, successor, columns, cached):
+def _kes_history(block, slot, xid, successor, spec, cached):
     """An available page must corroborate, never silently override, prior WAL."""
     if not block.get("fpi"):
         return cached
     creator = cached[4] if cached and len(cached) > 4 else None
-    image = _kes_old_image(block, slot, xid, successor, columns, creator)
+    image = _kes_old_image(block, slot, xid, successor, spec, creator)
     if image is None:
         return None
     if cached:
@@ -264,18 +281,18 @@ def _kes_history(block, slot, xid, successor, columns, cached):
     return image
 
 
-def _kes_successor(block, slot, xid, columns, flags, old):
+def _kes_successor(block, slot, xid, spec, flags, old):
     if not slot:
         return None
     logged = None
     if block.get("data") or block.get("has_data"):
         raw = _decode_update_new(block.get("data") or b"", flags, old[1] if old else b"")
-        logged = _logged_old_tuple(raw, columns) if raw else None
+        logged = _logged_old_tuple(raw, spec.columns, spec) if raw else None
         if not logged:
             return None
     if not block.get("fpi"):
         return logged
-    rows = _kes_insert_images(block, [slot], xid, columns)
+    rows = _kes_insert_images(block, [slot], xid, spec)
     if not rows or (logged and rows[0][1] != logged[1]):
         return None
     return rows[0]
@@ -452,7 +469,7 @@ def collect_ops(records: List, tables: Dict[tuple, TableSpec],
                 slots = _multi_insert_slots(main, init_page)
             else:
                 slots = struct.unpack_from("<H", main) if len(main) >= 2 else ()
-            rows = _kes_insert_images(blk, slots, rec.xid, tables[rnode].columns) if slots else None
+            rows = _kes_insert_images(blk, slots, rec.xid, tables[rnode]) if slots else None
             if rows and (blk.get("has_data") or blk.get("data")):
                 data = blk.get("data") or b""
                 logged = (_multi_insert_payloads(data, len(slots))
@@ -490,7 +507,11 @@ def collect_ops(records: List, tables: Dict[tuple, TableSpec],
                     if not payload and blk.get("fpi"):
                         payload = _payload_from_fpi(blk["fpi"], offnum)
                     img = _decode_img(payload, 18) if payload and offnum else None
-                    values = _decode_vals(img, spec.columns) if img is not None else None
+                    if kes:
+                        decoded = _logged_old_tuple(payload, spec.columns, spec) if img else None
+                        values = decoded[0] if decoded else None
+                    else:
+                        values = _decode_vals(img, spec.columns) if img is not None else None
                     slot_rows.pop(offnum, None)
                     speculative.get(page_key, {}).pop(offnum, None)
                     op = emit(rec, rnode, "INSERT", values)
@@ -523,14 +544,14 @@ def collect_ops(records: List, tables: Dict[tuple, TableSpec],
                                      and (base_op != 0x40 or old_block == blkno)
                                      and sum(b.get("id") == 1 for b in rec.blocks) <= 1)
                             old = (_kes_history(old_ref, old_off, rec.xid, (blkno, new_slot),
-                                                spec.columns, cached) if valid else None)
+                                                spec, cached) if valid else None)
                         if not kes and flags & UPDATE_OLD_TUPLE:
                             old = _logged_old_tuple(main[mo+14:], spec.columns)
                     values = None
                     merged = None
                     if kes:
                         successor = _kes_successor(blk, offnum_hint(main), rec.xid,
-                                                   spec.columns, flags, old)
+                                                   spec, flags, old)
                         if successor:
                             values, merged = successor[:2]
                     elif payload:
@@ -588,7 +609,7 @@ def collect_ops(records: List, tables: Dict[tuple, TableSpec],
                 if kes:
                     cached = old
                     old = (_kes_history(blk, offnum, rec.xid, (blkno, offnum),
-                                        tables[rnode].columns, cached)
+                                        tables[rnode], cached)
                            if offnum and "blkno" in blk else None)
                 if not kes and flags & DELETE_OLD_TUPLE:
                     old = _logged_old_tuple(main[8:], tables[rnode].columns) if offnum else None
@@ -620,7 +641,11 @@ def collect_ops(records: List, tables: Dict[tuple, TableSpec],
                 continue
             for slot, payload in zip(slots, payloads):
                 image = _decode_img(payload, 18) if payload else None
-                values = _decode_vals(image, tables[rnode].columns) if image is not None else None
+                if kes:
+                    decoded = _logged_old_tuple(payload, tables[rnode].columns, tables[rnode]) if image else None
+                    values = decoded[0] if decoded else None
+                else:
+                    values = _decode_vals(image, tables[rnode].columns) if image is not None else None
                 if values is not None:
                     slot_rows[slot] = ((values, payload, True, rec.lsn, rec.xid) if kes
                                        else (values, payload, False))
