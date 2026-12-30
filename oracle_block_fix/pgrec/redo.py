@@ -182,7 +182,7 @@ def _values_from_fpi(fpi: bytes, columns, offnum: int) -> Optional[List]:
     return _decode_vals(image, columns) if image is not None else None
 
 
-def _kes_old_image(block, slot, xid, successor, columns):
+def _kes_old_image(block, slot, xid, successor, columns, creator=None):
     """Extract a superseded tuple from a post-change KES security page."""
     from pgrec.pages import (BLOCKSZ, HEAP_HASEXTERNAL, HeapTuple, LP_NORMAL,
                              Page, PageError)
@@ -202,6 +202,8 @@ def _kes_old_image(block, slot, xid, successor, columns):
         if i != slot and state and pos < start+length and start < pos+size:
             return None
     tup = HeapTuple(raw[start:start+length])
+    if (creator is not None and tup.xmin != creator):
+        return None
     if (not tup.deleted or tup.xmax != xid or tup.infomask & HEAP_HASEXTERNAL
             or (tup.ctid_block, tup.ctid_off) != successor):
         return None
@@ -244,6 +246,39 @@ def _kes_insert_images(block, slots, xid, columns):
             return None
         rows.append(decoded)
     return rows
+
+
+def _kes_history(block, slot, xid, successor, columns, cached):
+    """An available page must corroborate, never silently override, prior WAL."""
+    if not block.get("fpi"):
+        return cached
+    creator = cached[4] if cached and len(cached) > 4 else None
+    image = _kes_old_image(block, slot, xid, successor, columns, creator)
+    if image is None:
+        return None
+    if cached:
+        # xmax and hint bits change when the predecessor is superseded.
+        # Compare the NULL bitmap, alignment and field bytes, not those bits.
+        if image[1][4:] != cached[1][4:]:
+            return None
+    return image
+
+
+def _kes_successor(block, slot, xid, columns, flags, old):
+    if not slot:
+        return None
+    logged = None
+    if block.get("data") or block.get("has_data"):
+        raw = _decode_update_new(block.get("data") or b"", flags, old[1] if old else b"")
+        logged = _logged_old_tuple(raw, columns) if raw else None
+        if not logged:
+            return None
+    if not block.get("fpi"):
+        return logged
+    rows = _kes_insert_images(block, [slot], xid, columns)
+    if not rows or (logged and rows[0][1] != logged[1]):
+        return None
+    return rows[0]
 
 
 def _multi_insert_slots(main, init_page):
@@ -430,7 +465,7 @@ def collect_ops(records: List, tables: Dict[tuple, TableSpec],
                     "unverified KES INSERT page or conflicting WAL tuple")
                 continue
             for slot, row in zip(slots, rows):
-                slot_rows[slot] = row
+                slot_rows[slot] = (*row, rec.lsn, rec.xid)
                 item = emit(rec, rnode, "INSERT", row[0])
                 item.update(source_block=blkno, source_slot=slot, source_image="kes_fpi")
             continue
@@ -463,7 +498,7 @@ def collect_ops(records: List, tables: Dict[tuple, TableSpec],
                         op["quarantine_reason"] = "speculative INSERT lacks heap confirmation"
                         speculative.setdefault(page_key, {})[offnum] = (op, (values, payload, False))
                     elif values is not None:
-                        slot_rows[offnum] = (values, payload, False)
+                        slot_rows[offnum] = (values, payload, True, rec.lsn, rec.xid) if kes else (values, payload, False)
                 else:
                     # PG16 UPDATE: main = 14..16B xl_heap_(hot_)update
                     # {old_xmax u32, old_offnum u16@4(6), old_infobits,
@@ -474,25 +509,38 @@ def collect_ops(records: List, tables: Dict[tuple, TableSpec],
                         if len(main) >= mo + 6 else 0
                     old_ref = next((b for b in rec.blocks if b.get("id") == 1), blk)
                     old = None
+                    cached = None
                     if (old_ref.get("fork") == 0 and old_ref.get("rnode")
                             and resolve(old_ref["rnode"]) == rnode):
                         old_slots = page_rows.get((rnode, old_ref.get("blkno", 0)), {})
                         old = old_slots.pop(old_off, None)
-                        if kes and old is None and offnum_hint(main):
-                            old = _kes_old_image(old_ref, old_off, rec.xid,
-                                                 (blkno, offnum_hint(main)), spec.columns)
+                        if kes:
+                            cached = old
+                            new_slot = offnum_hint(main)
+                            old_block = old_ref.get("blkno")
+                            valid = (old_block is not None and "blkno" in blk and old_off and new_slot
+                                     and (old_block, old_off) != (blkno, new_slot)
+                                     and (base_op != 0x40 or old_block == blkno)
+                                     and sum(b.get("id") == 1 for b in rec.blocks) <= 1)
+                            old = (_kes_history(old_ref, old_off, rec.xid, (blkno, new_slot),
+                                                spec.columns, cached) if valid else None)
                         if not kes and flags & UPDATE_OLD_TUPLE:
                             old = _logged_old_tuple(main[mo+14:], spec.columns)
                     values = None
                     merged = None
-                    if payload:
+                    if kes:
+                        successor = _kes_successor(blk, offnum_hint(main), rec.xid,
+                                                   spec.columns, flags, old)
+                        if successor:
+                            values, merged = successor[:2]
+                    elif payload:
                         merged = _decode_update_new(payload, flags, old[1] if old else b"")
                         if merged is not None:
                             img = _decode_img(merged, 18)
                             if img is not None:
                                 values = _decode_vals(img, spec.columns)
                     new_off = offnum_hint(main)
-                    if values is None and blk.get("fpi"):
+                    if not kes and values is None and blk.get("fpi"):
                         # PG15+: with a full-page image the new tuple bytes
                         # are omitted as redundant - the FPI (taken after
                         # the modification) still carries the new row
@@ -509,6 +557,13 @@ def collect_ops(records: List, tables: Dict[tuple, TableSpec],
                     op = {"lsn": rec.lsn, "xid": rec.xid, "rnode": rnode,
                           "qname": spec.qname, "op": "UPDATE",
                           "values": values, "where": where}
+                    if kes:
+                        op.update(old_block=old_ref.get("blkno"), old_slot=old_off,
+                                  new_block=blkno, new_slot=new_off)
+                        if not old or not successor:
+                            op["quarantine_reason"] = "unverified KES UPDATE history"
+                        elif cached and len(cached) > 3:
+                            op["predecessor_lsn"] = cached[3]
                     match_single = bool(old and old[2])
                     if match_single:
                         op["match_single"] = True
@@ -517,7 +572,8 @@ def collect_ops(records: List, tables: Dict[tuple, TableSpec],
                         slot_rows.pop(new_off, None)
                         speculative.get(page_key, {}).pop(new_off, None)
                         if where is not None and values is not None:
-                            slot_rows[new_off] = (values, merged, match_single)
+                            slot_rows[new_off] = ((values, merged, True, rec.lsn, rec.xid) if kes
+                                                  else (values, merged, match_single))
             elif base_op == 0x10:                  # delete: no tuple bytes
                 mo = 4 if len(main) >= 8 else 0    # PG16: 8B, offnum@4
                 offnum = struct.unpack_from("<H", main, mo)[0] \
@@ -529,12 +585,20 @@ def collect_ops(records: List, tables: Dict[tuple, TableSpec],
                 if not kes and flags & DELETE_SPECULATIVE_ABORT and entry and entry[0]["xid"] == rec.xid:
                     cancelled.add(id(entry[0]))
                     continue
-                if kes and old is None:
-                    old = _kes_old_image(blk, offnum, rec.xid, (blkno, offnum),
-                                         tables[rnode].columns)
+                if kes:
+                    cached = old
+                    old = (_kes_history(blk, offnum, rec.xid, (blkno, offnum),
+                                        tables[rnode].columns, cached)
+                           if offnum and "blkno" in blk else None)
                 if not kes and flags & DELETE_OLD_TUPLE:
                     old = _logged_old_tuple(main[8:], tables[rnode].columns) if offnum else None
                 op = emit(rec, rnode, "DELETE", old[0] if old else None)
+                if kes:
+                    op.update(old_block=blkno, old_slot=offnum)
+                    if not old:
+                        op["quarantine_reason"] = "unverified KES DELETE history"
+                    elif cached and len(cached) > 3:
+                        op["predecessor_lsn"] = cached[3]
                 if old and old[2]:
                     op["match_single"] = True
         else:
@@ -558,7 +622,8 @@ def collect_ops(records: List, tables: Dict[tuple, TableSpec],
                 image = _decode_img(payload, 18) if payload else None
                 values = _decode_vals(image, tables[rnode].columns) if image is not None else None
                 if values is not None:
-                    slot_rows[slot] = (values, payload, False)
+                    slot_rows[slot] = ((values, payload, True, rec.lsn, rec.xid) if kes
+                                       else (values, payload, False))
                 emit(rec, rnode, "INSERT", values)
     return [op for op in ops if id(op) not in cancelled]
 
