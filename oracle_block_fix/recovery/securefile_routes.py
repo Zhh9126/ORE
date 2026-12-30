@@ -14,7 +14,7 @@ def discover(extents, readers, pieces):
     """Return candidate routes with offsets for every observed address."""
     data = {p["rdba"]: p for p in pieces if "stored_hex" in p}
     owners, buckets, claims = {}, {}, Counter()
-    result = dict(routes=[], cycles=[], changed=[], limited=False)
+    result = dict(routes=[], ranges=[], cycles=[], changed=[], limited=False)
     for extent in extents:
         obj = extent["object_id"]
         for entry in extent["matching_data_blocks"]:
@@ -97,6 +97,44 @@ def discover(extents, readers, pieces):
                 incoming[target] -= 1
                 if not incoming[target]:
                     pending.append(target)
+    def salvage(root):
+        """Keep adjacent, independently traversable children of a broken node."""
+        nonlocal budget
+        edges, leaves = [], []
+        previous = None
+
+        def flush():
+            if len(leaves) >= 2 and sum(e[0] == root for e in edges) >= 2:
+                result["ranges"].append(dict(root=root, object_id=owners[root],
+                                             edges=list(edges), leaves=list(leaves),
+                                             subtree=True, partial_parent=True))
+            edges.clear()
+            leaves.clear()
+
+        for off, target in links[root]:
+            if previous is not None and off != previous + 4:
+                flush()
+            previous = off
+            budget -= 1
+            if budget < 0 or len(result["ranges"]) >= 128:
+                result["limited"] = True
+                return
+            branch, values = [(root, off, target)], []
+            if target in buckets:
+                try:
+                    walk(target, (root,), branch, values)
+                except ValueError:
+                    flush()
+                    continue
+            else:
+                values.append(target)
+            if len(edges) + len(branch) > 512:
+                result["limited"] = True
+                return
+            edges.extend(branch)
+            leaves.extend(values)
+        flush()
+
     covered = set()
     for root in order + sorted(set(links) - set(order)):
         if root in covered:
@@ -108,6 +146,7 @@ def discover(extents, readers, pieces):
         try:
             walk(root, (), edges, leaves)
         except ValueError:
+            salvage(root)
             continue
         if leaves:
             covered.update(parent for parent, _, _ in edges)
@@ -123,7 +162,7 @@ def candidates(graph, pieces):
     budget = 16 << 20
     inflate_budget = 16 << 20
     mixed_budget = [16 << 20]
-    for route in graph["routes"]:
+    for route in graph["routes"] + graph.get("ranges", []):
         parts = [data[a] for a in route["leaves"]]
         if len(parts) < 2:
             continue
@@ -138,7 +177,8 @@ def candidates(graph, pieces):
                 continue
             budget -= length
             value = b"".join(bytes.fromhex(p[k]) for p, k in zip(parts, fields))
-            yield value, dict(kind="bucket_word_candidate", subtree=route.get("subtree", False), mode=mode, length=length,
+            yield value, dict(kind="bucket_word_candidate", partial_parent=route.get("partial_parent", False),
+                                    subtree=route.get("subtree", False), mode=mode, length=length,
                               rdbas=route["leaves"], root=route["root"], edges=route["edges"],
                               tail_ok=all(p["tail_ok"] for p in parts))
 
@@ -150,7 +190,8 @@ def candidates(graph, pieces):
                 mixed = _mixed_streams(parts, mixed_budget)
                 if mixed:
                     decoded, spans = mixed
-                    yield decoded, dict(kind="bucket_word_candidate", subtree=route.get("subtree", False), mode="mixed_streams",
+                    yield decoded, dict(kind="bucket_word_candidate", partial_parent=route.get("partial_parent", False),
+                                    subtree=route.get("subtree", False), mode="mixed_streams",
                                         spans=spans, length=len(decoded), rdbas=route["leaves"],
                                         root=route["root"], edges=route["edges"],
                                         tail_ok=all(p["tail_ok"] for p in parts))
@@ -176,7 +217,8 @@ def candidates(graph, pieces):
                 remaining = decoder.unused_data
             if not remaining and any(chunks):
                 decoded = b"".join(chunks)
-                yield decoded, dict(kind="bucket_word_candidate", subtree=route.get("subtree", False), mode="route_stream",
+                yield decoded, dict(kind="bucket_word_candidate", partial_parent=route.get("partial_parent", False),
+                                    subtree=route.get("subtree", False), mode="route_stream",
                                     members=members, length=len(decoded), rdbas=route["leaves"],
                                     root=route["root"], edges=route["edges"],
                                     tail_ok=all(p["tail_ok"] for p in parts))
