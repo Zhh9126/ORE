@@ -11,7 +11,7 @@ export ROOT PGHOST="$ROOT" PGPORT=55436 PGUSER=postgres PGDATABASE=postgres
 unset PGSERVICE PGHOSTADDR PGOPTIONS
 cleanup() {
     if [[ $? != 0 ]]; then tail -n 15 "$ROOT"/*.log "$ROOT"/work/*/data/*.log 2>/dev/null || true; fi
-    for dir in "$ROOT"/work/*/data "$ROOT/child" "$ROOT/source"; do
+    for dir in "$ROOT"/work/*/data "$ROOT"/job/*/data "$ROOT/child" "$ROOT/source"; do
         if [[ -f "$dir/postmaster.pid" ]]; then
             pg_ctl -D "$dir" -m fast -w stop || return 1
         fi
@@ -87,7 +87,7 @@ done
 sql 'BEGIN; INSERT INTO sample VALUES (99); ROLLBACK;'
 sql 'BEGIN; INSERT INTO sample VALUES (2); COMMIT;'
 sql 'SELECT id FROM sample ORDER BY id' > "$ROOT/source.copy"
-sql "CREATE TABLE bulk AS SELECT i, CASE WHEN i%7<>0 THEN md5(i::text) END AS payload FROM generate_series(1,250000) i"
+sql "CREATE TABLE bulk AS SELECT i, CASE WHEN i%7<>0 THEN md5(i::text) END AS payload FROM generate_series(1,1000000) i"
 sql 'COPY bulk TO STDOUT' > "$ROOT/bulk.copy"
 TARGET=$(sql "SELECT pg_create_restore_point('ore_after_two')")
 export TARGET
@@ -130,6 +130,41 @@ else:
 (root/"held").rename(last)
 first.rename(root/"ancestor")
 print("ORE_RESUME", first.name, last.name)
+if os.getenv("ORE_TEST_CONTROLLER") == "1":
+    import json, sys, time
+    # Start a separate job with the complete source archive.
+    (root/"ancestor").rename(first)
+    job = root/"job"
+    config = dict(base=str(base), roots=[str(archive)], manifest=spec, lsn=target,
+                  user="postgres", restore_point="ore_after_two",
+                  tables=[["public","sample",str(root/"source.copy")],
+                          ["public","bulk",str(root/"bulk.copy")]])
+    (root/"spec.json").write_text(json.dumps(config))
+    command = [sys.executable, "-m", "pgrec.pitr_job"]
+    proc = subprocess.Popen(command+["run", str(job), str(root/"spec.json")])
+    try:
+        for _ in range(1200):
+            if proc.poll() is not None:
+                raise RuntimeError("controller exited before interruption")
+            if list(job.glob("*/data/postmaster.pid")):
+                check = subprocess.run(["psql","-XAt","-h",str(next(job.glob("*/data"))),
+                                        "-p","55432","-c","SELECT pg_last_wal_replay_lsn(), pg_get_wal_replay_pause_state()"],
+                                       capture_output=True, text=True)
+                if check.stdout.strip().endswith("|not paused"):
+                    print("ORE_CONTROLLER_KILL", check.stdout.strip(), flush=True)
+                    break
+            time.sleep(.05)
+        else:
+            raise RuntimeError("no active replay")
+    finally:
+        proc.kill()
+        proc.wait()
+    subprocess.run(command+["resume", str(job)], check=True)
+    report = json.loads((job/"report.json").read_text())
+    if report["controller_attempt"] != 2 or report["totals"]["matched"] != 1000002 or report["replay_lsn"] != target:
+        raise RuntimeError(report)
+    print("ORE_CONTROLLER_OK", target, report["totals"])
+    sys.exit(0)
 interrupt = os.getenv("ORE_TEST_INTERRUPT") == "1"
 if interrupt:
     (root/"interrupt").touch()
@@ -146,7 +181,7 @@ with paused_recovery(base, root/"work", [archive], spec, target, user="postgres"
     comparison = verify_at_pause(result, {("public", "sample"): root/"source.copy",
                                           ("public", "bulk"): root/"bulk.copy"},
                                  user="postgres", report_path=root/"report.json")
-    if json.loads((root/"report.json").read_text()) != comparison or comparison["totals"]["matched"] != 250002:
+    if json.loads((root/"report.json").read_text()) != comparison or comparison["totals"]["matched"] != 1000002:
         raise RuntimeError("incorrect report")
     if interrupt:
         before = (root/"before").read_text().strip()
