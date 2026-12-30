@@ -84,5 +84,11 @@ class LeafCandidateInputTests(unittest.TestCase):
             next(generator)
 
 
-if __name__ == "__main__":
-    unittest.main()
+
+    def test_accepts_well_formed_manifest_and_keeps_candidate_contract(self):
+        candidates = self.candidate()
+        self.assertTrue(candidates)
+        self.assertEqual(candidates[0][0], "leaf_identity")
+        self.assertEqual(len(candidates[0][1]), 1024)
+
+

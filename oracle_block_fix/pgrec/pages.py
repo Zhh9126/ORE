@@ -81,9 +81,10 @@ def detect_kes_shift(data: bytes) -> int:
             break
         _kflags, klower, kupper, kspecial, kpv = \
             struct.unpack_from("<H H H H H", data, base)
+        header = (PAGE_HEADER_SZ + shift + 3) & ~3
         if (kpv & 0xFF) in KES_VERSION_NIBBLES and \
                 kspecial == BLOCKSZ and \
-                PAGE_HEADER_SZ <= klower <= kupper <= kspecial:
+                header <= klower <= kupper <= kspecial and (klower-header) % 4 == 0:
             return shift
     return 0
 
@@ -95,18 +96,20 @@ class PageError(Exception):
 class Page:
     """One parsed 8 KB heap page."""
 
-    __slots__ = ("data", "lower", "upper", "flags", "version", "items",
-                 "shift")
+    __slots__ = ("data", "lower", "upper", "special", "flags", "version", "items",
+                 "shift", "slot_issues")
 
     def __init__(self, data: bytes):
         self.data = data
+        self.slot_issues = []
         self.items: List[Tuple[int, int, int]] = []   # (lp_off, lp_len, lp_flags)
         if len(data) < BLOCKSZ:
             raise PageError("page too small: %d" % len(data))
         (_lsn_hi, _lsn_lo, _cks, flags, lower, upper, special, pv,
          _prune) = struct.unpack_from("<I I H H H H H H I", data, 0)
         self.shift = 0
-        if (pv & 0xFF) != PAGE_LAYOUT_VSN:
+        if ((pv & 0xFF) != PAGE_LAYOUT_VSN
+                or not PAGE_HEADER_SZ <= lower <= upper <= special <= BLOCKSZ):
             # KingBase V9 security builds: detect the KES block size
             # generically (see detect_kes_shift) - never a hardcoded
             # per-build list
@@ -122,6 +125,7 @@ class Page:
         self.flags = flags
         self.lower = lower
         self.upper = upper
+        self.special = special
         self.version = pv & 0xFF
         if self.version != PAGE_LAYOUT_VSN:
             raise PageError("not a heap page (version %d)" % self.version)
@@ -153,15 +157,21 @@ class Page:
                 cands[1].append((hi & 0x7FFF, lo, LP_NORMAL)
                                 if hi & 0x8000 else (0, 0, LP_UNUSED))
 
-            def _valid(items):
-                n = 0
-                for lp_off, lp_len, _ in items:
-                    if lp_off and lp_len and lp_off >= upper and \
-                            lp_off + lp_len <= BLOCKSZ:
-                        n += 1
-                return n
+            def valid(item):
+                offset, length, _ = item
+                return upper <= offset and 23 <= length <= special - offset
 
-            self.items = max(cands, key=_valid) if n_items else []
+            counts = [sum(valid(item) for item in items) for items in cands]
+            selected = int(counts[1] > counts[0])
+            tied = counts[0] == counts[1] and counts[0] > 0
+            self.items = cands[selected]
+            for i, (primary, other) in enumerate(zip(cands[selected], cands[1-selected])):
+                # The slot format is page-wide. Preserve the valid majority,
+                # and never relabel bytes from the incompatible layout as live.
+                suspect = other if valid(other) else primary if tied and valid(primary) else None
+                if suspect is not None:
+                    self.items[i] = (0, 0, LP_UNUSED)
+                    self.slot_issues.append((i+1, suspect[0], suspect[1]))
             # the single flag bit does not carry the PG LP_DEAD state
             # (deleted rows keep it 0 - deletion is read from t_xmax),
             # so every used slot is treated as LP_NORMAL
@@ -189,7 +199,7 @@ class Page:
                 continue
             if lp_len == 0:
                 continue
-            if lp_off < self.upper or lp_off + lp_len > BLOCKSZ:
+            if lp_off < self.upper or lp_off + lp_len > self.special:
                 continue
             raw = self.data[lp_off:lp_off + lp_len]
             if len(raw) < 23:
@@ -221,14 +231,14 @@ class Page:
         start = max(self.upper, PAGE_HEADER_SZ)
         pos = start
         data = self.data
-        n = len(data)
+        n = self.special
         while pos + 23 <= n:
             t_hoff = data[pos + 22]
             infomask2 = struct.unpack_from("<H", data, pos + 18)[0]
             natts = infomask2 & HEAP_NATTS_MASK
             if 23 <= t_hoff <= 130 and min_natts <= natts <= max_natts and \
                     data[pos:pos + 4] != b"\x00\x00\x00\x00":
-                t = HeapTuple(data[pos:], pos)
+                t = HeapTuple(data[pos:n], pos)
                 total = t.total_len()
                 if 23 < total <= n - pos:
                     key = data[pos:pos + min(total, 64)]
@@ -254,14 +264,7 @@ class Page:
         false positives when the caller knows the layout.
         """
         data = self.data
-        n = len(data)
-        end = n
-        try:
-            special = struct.unpack_from("<H", data, 16 + self.shift)[0]
-            if 0 < special < n:
-                end = special
-        except struct.error:
-            pass
+        end = self.special
         start = max(self.lower, PAGE_HEADER_SZ + self.shift)
         start = (start + 7) & ~7
         starts: List[int] = []
@@ -302,9 +305,10 @@ class HeapTuple:
         self.offset = offset
         self.lp_dead = lp_dead
         (self.xmin, self.xmax, self.cid,
-         self.ctid_block, _split, self.ctid_off,
+         block_hi, block_lo, self.ctid_off,
          self.infomask2, self.infomask) = struct.unpack_from("<I I I H H H H H",
                                                              raw, 0)
+        self.ctid_block = (block_hi << 16) | block_lo
         self.natts = self.infomask2 & HEAP_NATTS_MASK
         self.hoff = raw[22]
 
@@ -343,8 +347,8 @@ class HeapTuple:
         if not (self.infomask & HEAP_HASNULL):
             return None
         nbytes = (self.natts + 7) // 8
-        start = 23 + (4 if self.infomask & HEAP_HASOID_OLD else 0)
-        if start + nbytes > len(self.raw):
+        start = 23
+        if start + nbytes > self.hoff or start + nbytes > len(self.raw):
             return None
         return self.raw[start:start + nbytes]
 

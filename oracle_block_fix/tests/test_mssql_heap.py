@@ -654,3 +654,704 @@ class HeapTest(unittest.TestCase):
                     self.assertEqual([r["offset"] for r in report["rows"]],[150,100])
                     self.assertEqual(report["rows"][1]["values"][1],"数据库")
                     self.assertIsNone(report["rows"][1]["values"][-1])
+
+    def test_verified_capture_reconstruction_cli(self):
+        import hashlib
+
+        for mode in ("page_header_identity", "damaged_carve", "sparse_slices",
+                     "multi_copy_runs", "sector_move"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                src, manifest = root/"primary.mdf", root/"hashes.json"
+                good = fixture()
+                damaged = good.copy()
+                sources = []
+                args = []
+                if mode == "page_header_identity":
+                    damaged[:2] = bytes(2)
+                    damaged[32:38] = bytes(6)
+                elif mode == "damaged_carve":
+                    damaged[22:24] = bytes(2)
+                    displaced = root/"cache.bin"
+                    sources.append((displaced, b"X"*65535+damaged))
+                    args += ["--carve", str(displaced)]
+                    damaged = b""
+                elif mode == "sparse_slices":
+                    damaged[120] ^= 1
+                    damaged = damaged[:512]
+                    left, right = root/"overlap.bin", root/"tail.bin"
+                    sources += [(left, good[96:512]), (right, good[-512:])]
+                    args += ["--slice", str(PAGE+96), str(left),
+                             "--slice", str(2*PAGE-512), str(right)]
+                elif mode == "multi_copy_runs":
+                    offsets = (106, 120, 132)
+                    for offset in offsets[1:]:
+                        damaged[offset] ^= 1
+                    for index in (1, 2):
+                        replica = good.copy()
+                        for pos, offset in enumerate(offsets):
+                            if pos != index:
+                                replica[offset] ^= 1
+                        path = root/f"mirror{index}.mdf"
+                        sources.append((path, bytes(PAGE)+replica))
+                        args += ["--mirror", str(path)]
+                else:
+                    for index in range(1, PAGE//512-1):
+                        good[index*512] = index
+                    sectors = [good[i:i+512] for i in range(0, PAGE, 512)]
+                    sectors.insert(7, sectors.pop(2))
+                    damaged = b"".join(sectors)
+
+                sources.append((src, bytes(PAGE)+damaged))
+                for path, data in sources:
+                    path.write_bytes(data)
+                for verified in (True, False):
+                    digest = hashlib.sha256(good).hexdigest() if verified else "0"*64
+                    manifest.write_text(json.dumps(dict(file_id=3, pages={"1": digest})))
+                    dest = root/str(verified)
+                    run = subprocess.run([sys.executable, "-m", "mssql_heap", str(src), "1",
+                        "--file-id", "3", "--layout", "i32,nvarchar,var,raw:2,var",
+                        "--hashes", str(manifest), "--export-pages", str(dest), "--strict", *args],
+                        cwd=Path(__file__).resolve().parents[1], capture_output=True)
+                    self.assertEqual(run.returncode, int(not verified), (run.stdout, run.stderr))
+                    for path, data in sources:
+                        self.assertEqual(path.read_bytes(), data)
+                    report = json.loads(run.stdout)
+                    if not verified:
+                        self.assertFalse(list(dest.iterdir()))
+                        self.assertNotIn("rows", report)
+                        continue
+                    self.assertEqual((dest/"3-1.page").read_bytes(), good)
+                    self.assertEqual([r["values"][1] for r in report["rows"]], ["数据库"]*2)
+                    method = "slot_count" if mode == "damaged_carve" else mode
+                    self.assertEqual(report["repair"]["method"], method)
+                    if mode == "damaged_carve":
+                        self.assertTrue(any(a.get("source_offset") == 65535 and
+                                            a["error"] == "digest_mismatch" for a in report["attempts"]))
+
+    def test_heap_targeting_and_row_evidence_cli(self):
+        import hashlib
+
+        for case in ("free_data", "version_boundary", "slot", "money", "row_digest"):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                src = root/"copy.mdf"
+                data = fixture()
+                spec = "i32,nvarchar,var,raw:2,var"
+                args = []
+                if case == "free_data":
+                    struct.pack_into("<H", data, 30, 175)
+                    struct.pack_into("<H", data, PAGE-2, 500)
+                    data[500:500+len(record())] = record("旧数据")
+                elif case == "version_boundary":
+                    end = 100+len(record())+13
+                    data[100] |= 64
+                    data[end:end+len(record())] = record()
+                    struct.pack_into("<H", data, PAGE-2, end)
+                elif case == "slot":
+                    args += ["--slot", "1"]
+                elif case == "money":
+                    spec = "money"
+                    for offset, value in ((100, -9223372036854775808), (150, 9223372036854775807)):
+                        raw = struct.pack("<BBHqHB", 16, 0, 12, value, 1, 0)
+                        data[offset:offset+len(raw)] = raw
+                image = bytes(PAGE)+data
+                src.write_bytes(image)
+                command = [sys.executable, "-m", "mssql_heap", str(src), "1",
+                           "--file-id", "3", "--layout", spec, *args]
+
+                def run(*extra):
+                    return subprocess.run([*command, *extra], capture_output=True,
+                                          cwd=Path(__file__).resolve().parents[1])
+
+                result = run()
+                self.assertEqual(result.returncode, int(case in ("free_data", "version_boundary")),
+                                 (result.stdout, result.stderr))
+                report = json.loads(result.stdout)
+                rows = report["rows"]
+                if case == "free_data":
+                    self.assertEqual([r["offset"] for r in rows], [100])
+                    self.assertEqual(report["rejected"][0]["error"], "slot_outside_page_body")
+                elif case == "version_boundary":
+                    rejected, = report["rejected"]
+                    self.assertEqual(rejected["error"], "short_version_tag")
+                    self.assertNotIn("2", rejected["partial_columns"])
+                    self.assertEqual(len(rows), 1)
+                elif case == "slot":
+                    self.assertEqual([r["slot"] for r in rows], [1])
+                    missing = run("--slot", "3")
+                    self.assertEqual(missing.returncode, 1)
+                    self.assertEqual(json.loads(missing.stdout)["rejected"][0]["error"], "slot_missing")
+                elif case == "money":
+                    self.assertEqual([r["values"][0] for r in rows],
+                                     ["922337203685477.5807", "-922337203685477.5808"])
+                else:
+                    expected = hashlib.sha256(record()).hexdigest()
+                    self.assertEqual([r["row_sha256"] for r in rows], [expected]*2)
+                self.assertEqual(src.read_bytes(), image)
+
+    def test_heap_recovery_retries_and_capture_evidence_cli(self):
+        import hashlib
+
+        for mode in ("retry_slots", "complex_suffix", "partial_digest", "carve_identity", "rotate_with_mirror"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
+                folder = Path(tmp)
+                source, donor, prior, manifest = [folder/n for n in ("src", "donor", "prior", "hash")]
+                data = fixture()
+                original = bytes(data)
+                inputs = {}
+                spec = "i32,nvarchar,var,raw:2,var"
+                target = ["1"]
+                if mode == "retry_slots":
+                    prior.write_text(json.dumps({"page": 1, "file_id": 3, "layout": spec,
+                                                "incomplete": True, "requested_slots": [1]}))
+                    target = ["--retry", str(prior)]
+                elif mode == "complex_suffix":
+                    spec = "i32,var,var,var,var"
+                    raw = struct.pack("<BBHiHB5H",48,0,8,-77,5,0,4,0,23,0x8000|24,25)
+                    raw = raw[:21] + b"ABCD"
+                    data[100:100+len(raw)] = raw
+                    target += ["--slot", "1", "--opaque-complex"]
+                elif mode == "partial_digest":
+                    struct.pack_into("<H", data, 115, 0x7fff)
+                    target += ["--slot", "1"]
+                elif mode == "carve_identity":
+                    struct.pack_into("<H", data, 36, 9)
+                    inputs[donor] = b"wrap" + data
+                    data = bytearray(PAGE)
+                    target += ["--carve", str(donor), "--hashes", str(manifest)]
+                else:
+                    raw = bytearray(original)
+                    for sector in range(1, 16):
+                        raw[sector*512+100] = sector
+                    original = bytes(raw)
+                    data = raw[1536:] + raw[:1536]
+                    inputs[donor] = bytes(PAGE*2)
+                    target += ["--mirror", str(donor), "--hashes", str(manifest)]
+                if mode in ("carve_identity", "rotate_with_mirror"):
+                    manifest.write_text(json.dumps(dict(file_id=3, pages={"1":hashlib.sha256(original).hexdigest()})))
+                inputs[source] = bytes(PAGE) + data
+                for path, payload in inputs.items():
+                    path.write_bytes(payload)
+                command = [sys.executable, "-m", "mssql_heap", str(source), *target,
+                           "--file-id", "3", "--layout", spec]
+                run = subprocess.run(command, capture_output=True, cwd=Path(__file__).resolve().parents[1])
+                report = json.loads(run.stdout)
+                self.assertEqual(run.returncode, int(mode in ("partial_digest", "complex_suffix")), report)
+                if mode == "retry_slots":
+                    self.assertEqual([r["slot"] for r in report["rows"]], [1])
+                    self.assertEqual(report["requested_slots"], [1])
+                elif mode == "complex_suffix":
+                    rejected, = report["rejected"]
+                    self.assertEqual(rejected["partial_columns"]["4"], {"hex":"43", "warning":"opaque_complex"})
+                    self.assertEqual(rejected["partial_columns"]["5"], "44")
+                elif mode == "partial_digest":
+                    rejected, = report["rejected"]
+                    self.assertEqual(rejected["candidate_span"], [100, 150])
+                    self.assertEqual(rejected["candidate_sha256"], hashlib.sha256(data[100:150]).hexdigest())
+                else:
+                    self.assertEqual(report["page_sha256"], hashlib.sha256(original).hexdigest())
+                    self.assertEqual(report["repair"]["method"], "identity" if mode=="carve_identity" else "rotate")
+                    manifest.write_text(json.dumps(dict(file_id=3, pages={"1":"0"*64})))
+                    rejected = subprocess.run(command, capture_output=True,
+                                              cwd=Path(__file__).resolve().parents[1])
+                    self.assertEqual(rejected.returncode, 1)
+                    self.assertNotIn("rows", json.loads(rejected.stdout))
+                self.assertEqual({path:path.read_bytes() for path in inputs}, inputs)
+
+    def test_independent_capture_repairs_and_retry_slots_cli(self):
+        import hashlib
+
+        good = bytes(fixture())
+        for mode in ("bit_vote", "carve_page_number", "carve_page_kind", "slices_identity", "retry_union"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                src, manifest = root/"copy.mdf", root/"hashes.json"
+                spec = "i32,nvarchar,var,raw:2,var"
+                args = ["1", "--hashes", str(manifest)]
+                prefix = bytes(PAGE)
+                inputs = {}
+                if mode == "bit_vote":
+                    for i in range(5):
+                        damaged = bytearray(good)
+                        damaged[200] ^= 1 << i
+                        path = src if i == 0 else root/f"mirror-{i}"
+                        inputs[path] = prefix + damaged
+                        if i:
+                            args += ["--mirror", str(path)]
+                elif mode in ("carve_page_number", "carve_page_kind"):
+                    damaged = bytearray(good)
+                    if mode == "carve_page_number":
+                        struct.pack_into("<I", damaged, 32, 19)
+                    else:
+                        damaged[0] = 0
+                    donor = root/"disk.img"
+                    inputs[src] = prefix * 2
+                    inputs[donor] = bytes(65529) + damaged
+                    args += ["--carve", str(donor)]
+                elif mode == "slices_identity":
+                    damaged = bytearray(good)
+                    struct.pack_into("<H", damaged, 36, 9)
+                    donor = root/"slice"
+                    inputs[src] = prefix + damaged[:4731]
+                    inputs[donor] = damaged[4731:]
+                    args += ["--slice", str(PAGE+4731), str(donor)]
+                else:
+                    prior = root/"retry.jsonl"
+                    prior.write_text("\n".join(json.dumps(dict(
+                        page=1, file_id=3, layout=spec, requested_slots=[slot], incomplete=True))
+                        for slot in (1, 0)))
+                    args = ["--retry", str(prior)]
+                    inputs[src] = prefix + good
+                for path, data in inputs.items():
+                    path.write_bytes(data)
+                for valid in (True, False) if mode != "retry_union" else (True,):
+                    digest = hashlib.sha256(good).hexdigest() if valid else "0"*64
+                    manifest.write_text(json.dumps(dict(file_id=3, pages={"1": digest})))
+                    run = subprocess.run([sys.executable, "-m", "mssql_heap", str(src), *args,
+                                          "--file-id", "3", "--layout", spec], capture_output=True)
+                    self.assertEqual(run.returncode, int(not valid), (run.stderr, run.stdout))
+                    report = json.loads(run.stdout)
+                    if valid:
+                        self.assertEqual([row["slot"] for row in report["rows"]], [0, 1])
+                        self.assertEqual(report["page_sha256"], digest)
+                        if mode != "retry_union":
+                            self.assertEqual(report["repair"]["method"], {
+                                "carve_page_number": "identity", "carve_page_kind": "page_kind"
+                            }.get(mode, mode))
+                        else:
+                            self.assertEqual(report["requested_slots"], [0, 1])
+                    else:
+                        self.assertNotIn("rows", report)
+                self.assertEqual({path: path.read_bytes() for path in inputs}, inputs)
+
+    def test_recover_displaced_and_torn_pages_cli(self):
+        import hashlib
+
+        good = bytes(fixture())
+        digest = hashlib.sha256(good).hexdigest()
+        for case in ("lost_signature", "identity_collision", "short_carve", "sector_identity",
+                     "retry_affected_slots"):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                source, donor, tail, hashes, prior = [root/name for name in
+                                                       ("source", "donor", "tail", "hashes", "prior")]
+                spec = "i32,nvarchar,var,raw:2,var"
+                inputs = {source: bytes(2*PAGE)}
+                target = ["1"]
+                arguments = []
+                expected = {"lost_signature": "page_kind", "identity_collision": "identity",
+                            "short_carve": "slices", "sector_identity": "sectors_identity"}
+                changed = bytearray(good)
+                mapping = {"1": digest}
+                if case == "lost_signature":
+                    changed[:2] = bytes(2)
+                    inputs[donor] = bytes(65530) + changed
+                    arguments = ["--carve", str(donor)]
+                elif case == "identity_collision":
+                    struct.pack_into("<IH", changed, 32, 2, 4)
+                    # Page 2 is independently in scope. Its expected digest
+                    # cannot certify the relocated bytes for page 1.
+                    page2 = bytearray(good)
+                    struct.pack_into("<I", page2, 32, 2)
+                    page2[600] = 8
+                    mapping["2"] = hashlib.sha256(page2).hexdigest()
+                    inputs[donor] = b"raw" + changed + page2
+                    arguments = ["--carve", str(donor)]
+                    target = ["1:3"]
+                elif case == "short_carve":
+                    cut = 4077
+                    inputs[donor] = bytes(65532) + good[:cut]
+                    inputs[tail] = good[cut:]
+                    arguments = ["--carve", str(donor), "--slice", str(PAGE + cut), str(tail)]
+                elif case == "sector_identity":
+                    left, right = bytearray(good), bytearray(good)
+                    struct.pack_into("<H", left, 36, 4)
+                    struct.pack_into("<H", right, 36, 4)
+                    left[700] ^= 1
+                    right[1500] ^= 2
+                    inputs.update({source: bytes(PAGE) + left, donor: bytes(PAGE) + right})
+                    arguments = ["--mirror", str(donor)]
+                else:
+                    inputs[source] = bytes(PAGE) + good
+                    prior.write_text(json.dumps(dict(page=1, file_id=3, layout=spec,
+                                                     rejected=[dict(slot=0)],
+                                                     warnings=[dict(slot=0, column=2)])))
+                    target = ["--retry", str(prior), "--retry-affected-slots"]
+                for path, data in inputs.items():
+                    path.write_bytes(data)
+                command = [sys.executable, "-m", "mssql_heap", str(source), *target,
+                           "--file-id", "3", "--layout", spec, "--hashes", str(hashes), *arguments]
+                for valid in (True, False) if case in expected else (True,):
+                    hashes.write_text(json.dumps(dict(file_id=3, pages={
+                        **mapping, "1": digest if valid else "0"*64})))
+                    run = subprocess.run(command, capture_output=True)
+                    self.assertEqual(run.returncode, int(not valid), (run.stdout, run.stderr))
+                    report, *extra = map(json.loads, run.stdout.splitlines())
+                    if valid:
+                        self.assertEqual(report["page_sha256"], digest)
+                        self.assertEqual([row["slot"] for row in report["rows"]],
+                                         [0] if case == "retry_affected_slots" else [0, 1])
+                        if case in expected:
+                            self.assertEqual(report["repair"]["method"], expected[case])
+                        else:
+                            self.assertEqual(report["requested_slots"], [0])
+                    else:
+                        self.assertNotIn("rows", report)
+                    if case == "identity_collision":
+                        self.assertEqual(extra[0]["page_sha256"], mapping["2"])
+                self.assertEqual({path: path.read_bytes() for path in inputs}, inputs)
+
+    def test_verified_plausible_metadata_cli(self):
+        import hashlib
+
+        good = fixture()
+        different = record("恢复行")
+        good[150:150+len(different)] = different
+        struct.pack_into("<HH", good, 28,
+                         PAGE-96-4-len(record())-len(different), 150+len(different))
+        cases = (
+            ("free_data", 30, struct.pack("<H", 200)),
+            ("free_count", 28, struct.pack("<H", 7000)),
+            ("free_space", 28, bytes(4)),
+            ("slot_transposition", PAGE-4, struct.pack("<HH", 150, 100)),
+            ("row_status_flag", 100, bytes([good[100] ^ 0x40])),
+            ("variable_storage_flag", 116, bytes([good[116] ^ 0x80])),
+            ("row_null_flag", 112, bytes([good[112] ^ 0x01])),
+        )
+        for method, offset, replacement in cases:
+            with self.subTest(method=method), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                src, manifest = root/"copy.mdf", root/"hashes.json"
+                damaged = bytearray(good)
+                damaged[offset:offset+len(replacement)] = replacement
+                image = bytes(PAGE)+damaged
+                src.write_bytes(image)
+                for verify in (True, False):
+                    digest = hashlib.sha256(good).hexdigest() if verify else "0"*64
+                    manifest.write_text(json.dumps(dict(file_id=3, pages={"1": digest})))
+                    dest = root/str(verify)
+                    run = subprocess.run([sys.executable, "-m", "mssql_heap", str(src), "1",
+                        "--file-id", "3", "--layout", "i32,nvarchar,var,raw:2,var",
+                        "--hashes", str(manifest), "--export-pages", str(dest), "--strict"],
+                        cwd=Path(__file__).resolve().parents[1], capture_output=True)
+                    self.assertEqual(src.read_bytes(), image)
+                    self.assertEqual(run.returncode, int(not verify), (run.stderr, run.stdout))
+                    report = json.loads(run.stdout)
+                    if verify:
+                        self.assertEqual(report["repair"]["method"], method)
+                        self.assertEqual((dest/"3-1.page").read_bytes(), good)
+                        self.assertEqual(report["page_sha256"], digest)
+                        self.assertEqual([r["values"] for r in report["rows"]],
+                            [[-77, "恢复行", "", "4142", None], [-77, "数据库", "", "4142", None]])
+                        self.assertFalse(any("version_tag" in row for row in report["rows"]))
+                    else:
+                        self.assertNotIn("rows", report)
+                        self.assertFalse(list(dest.iterdir()))
+
+    def test_recover_damaged_page_headers_cli(self):
+        import hashlib
+
+        good = bytes(fixture())
+        digest = hashlib.sha256(good).hexdigest()
+        for case in ("aligned_header", "displaced_header", "displaced_partial_head"):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                src, donor, tail, manifest = [root/name for name in
+                                               ("source", "donor", "tail", "manifest")]
+                changed = bytearray(good)
+                inputs = {src: bytes(2*PAGE)}
+                args = []
+                if case == "aligned_header":
+                    changed[3] = 219
+                    inputs[src] = bytes(PAGE) + changed
+                    method = "page_header"
+                elif case == "displaced_header":
+                    changed[:2] = b"XX"
+                    changed[3] = 219
+                    inputs[donor] = bytes(65534) + changed
+                    args = ["--carve", str(donor)]
+                    method = "page_header"
+                else:
+                    cut = 4077
+                    changed[:2] = b"XX"
+                    inputs[donor] = bytes(65534) + changed[:cut]
+                    inputs[tail] = good[cut:]
+                    args = ["--carve", str(donor), "--slice", str(PAGE+cut), str(tail)]
+                    method = "slices_page_kind"
+                for path, raw in inputs.items():
+                    path.write_bytes(raw)
+                for trusted in (True, False):
+                    manifest.write_text(json.dumps(dict(file_id=3, pages={
+                        "1": digest if trusted else "0"*64})))
+                    dest = root/str(trusted)
+                    run = subprocess.run([sys.executable, "-m", "mssql_heap", str(src), "1",
+                        "--file-id", "3", "--layout", "i32,nvarchar,var,raw:2,var", "--strict",
+                        "--hashes", str(manifest), "--export-pages", str(dest), *args],
+                        capture_output=True)
+                    self.assertEqual(run.returncode, int(not trusted), (run.stdout, run.stderr))
+                    report = json.loads(run.stdout)
+                    if trusted:
+                        self.assertEqual(report["repair"]["method"], method)
+                        self.assertEqual([row["slot"] for row in report["rows"]], [0, 1])
+                        self.assertEqual((dest/"3-1.page").read_bytes(), good)
+                    else:
+                        self.assertNotIn("rows", report)
+                        self.assertFalse(list(dest.iterdir()))
+                for path, raw in inputs.items():
+                    self.assertEqual(path.read_bytes(), raw)
+
+    def test_reject_duplicate_digest_evidence_cli(self):
+        import hashlib
+
+        good = bytes(fixture())
+        digest = hashlib.sha256(good).hexdigest()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src, manifest, dest = [root/name for name in ("source", "manifest", "out")]
+            src.write_bytes(bytes(PAGE) + good)
+            for body in (
+                '{"file_id":99,"file_id":3,"pages":{"1":"'+digest+'"}}',
+                '{"file_id":3,"pages":{"1":"'+("0"*64)+'","1":"'+digest+'"}}',
+            ):
+                manifest.write_text(body, encoding="utf-8")
+                run = subprocess.run([sys.executable, "-m", "mssql_heap", str(src), "1",
+                    "--file-id", "3", "--layout", "i32,nvarchar,var,raw:2,var",
+                    "--hashes", str(manifest), "--export-pages", str(dest)], capture_output=True)
+                self.assertEqual(run.returncode, 2, run.stdout)
+                self.assertIn(b"duplicate_manifest_key", run.stderr)
+                self.assertFalse(run.stdout)
+                self.assertFalse(dest.exists())
+
+    def test_declared_variable_widths_and_empty_spatial_cli(self):
+        empty_point = struct.pack("<iBBIIIiiB", 0, 1, 4, 0, 0, 1, -1, -1, 1)
+        empty_collection = struct.pack("<iBBIIIiiB", 4326, 1, 4, 0, 0, 1, -1, -1, 7)
+        cases = [
+            ("geometry", empty_point, dict(type="Point", srid=0, axes="XY", coordinates=[])),
+            ("geography", empty_collection,
+             dict(type="GeometryCollection", srid=4326, axes="XY", geometries=[])),
+            ("geometry", empty_point+b"x",
+             dict(hex=(empty_point+b"x").hex(), warning="invalid_or_unsupported_geometry")),
+            ("varchar:2:cp936", "数".encode("cp936"), "数"),
+            ("nvarchar:2", "😀".encode("utf-16le"), "😀"),
+            ("varbinary:2", b"\x00\xff", "00ff"),
+        ]
+        for kind, raw in (("varchar:1:cp936", "数".encode("cp936")),
+                          ("nvarchar:1", "😀".encode("utf-16le")),
+                          ("varbinary:1", b"\x00\xff")):
+            cases.append((kind, raw, dict(hex=raw.hex(),
+                                         warning="variable_field_exceeds_declared_width")))
+        for kind, raw, value in cases:
+            with self.subTest(kind=kind, value=value), tempfile.TemporaryDirectory() as tmp:
+                src = Path(tmp)/"copy.mdf"
+                data = fixture()
+                struct.pack_into("<H", data, 22, 1)
+                row = struct.pack("<BBHBHBHHH", 48, 0, 5, 42, 3, 0, 2,
+                                  14+len(raw), 16+len(raw)) + raw + b"ok"
+                data[150:150+len(row)] = row
+                image = bytes(PAGE) + data
+                src.write_bytes(image)
+                run = subprocess.run([sys.executable, "-m", "mssql_heap", str(src), "1",
+                    "--file-id", "3", "--layout", "u8,"+kind+",utf8", "--strict"],
+                    capture_output=True)
+                self.assertEqual(run.returncode, int(isinstance(value, dict) and "warning" in value),
+                                 (run.stdout, run.stderr))
+                self.assertEqual(json.loads(run.stdout)["rows"][0]["values"], [42, value, "ok"])
+                self.assertEqual(src.read_bytes(), image)
+
+    def test_recover_compound_page_header_damage_cli(self):
+        import hashlib
+
+        good = bytes(fixture())
+        digest = hashlib.sha256(good).hexdigest()
+        cases = {
+            "displaced_type_and_file": ((1, 36), "page_header_identity"),
+            "displaced_type_and_number": ((0, 1, 32), "page_header_identity"),
+            "displaced_reserved_and_address": ((3, 32, 36), "page_header_identity"),
+            "displaced_short_header": ((0, 1, 3), "slices_page_header"),
+            "split_header_and_address": ((0, 1, 3, 32, 36), "slices_page_header_identity"),
+        }
+        for case, (damaged, method) in cases.items():
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                src, donor, tail, manifest = [root/name for name in ("src", "donor", "tail", "manifest")]
+                altered = bytearray(good)
+                for pos in damaged:
+                    altered[pos] = 0xf1
+                offset = 65534
+                cut = 4077
+                inputs = {src: bytes(2*PAGE)}
+                if case == "split_header_and_address":
+                    inputs[donor] = altered[:cut]
+                    args = ["--slice", str(PAGE), str(donor)]
+                else:
+                    inputs[donor] = bytes(offset) + (altered[:cut] if case == "displaced_short_header" else altered)
+                    args = ["--carve", str(donor)]
+                if case in ("displaced_short_header", "split_header_and_address"):
+                    inputs[tail] = good[cut:]
+                    args += ["--slice", str(PAGE+cut), str(tail)]
+                for path, raw in inputs.items():
+                    path.write_bytes(raw)
+                for trusted in (True, False):
+                    manifest.write_text(json.dumps({"file_id": 3, "pages": {
+                        "1": digest if trusted else "0"*64,
+                        "241": "f"*64,
+                    }}))
+                    dest = root / str(trusted)
+                    run = subprocess.run([sys.executable, "-m", "mssql_heap", str(src), "1",
+                        "--file-id", "3", "--layout", "i32,nvarchar,var,raw:2,var", "--strict",
+                        "--hashes", str(manifest), "--export-pages", str(dest), *args],
+                        capture_output=True)
+                    self.assertEqual(run.returncode, int(not trusted), (run.stdout, run.stderr))
+                    report = json.loads(run.stdout)
+                    if trusted:
+                        self.assertEqual(report["repair"]["method"], method)
+                        self.assertEqual(report["integrity"], "sha256_matched")
+                        self.assertEqual([row["slot"] for row in report["rows"]], [0, 1])
+                        self.assertEqual([row["values"] for row in report["rows"]],
+                                         [[-77, "数据库", "", "4142", None]] * 2)
+                        self.assertEqual((dest/"3-1.page").read_bytes(), good)
+                    else:
+                        self.assertNotIn("rows", report)
+                        self.assertEqual(list(dest.iterdir()), [])
+                for path, raw in inputs.items():
+                    self.assertEqual(path.read_bytes(), raw)
+
+
+class RecoveryBoundaryCliTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.spec = "i32,nvarchar,var,raw:2,var"
+        self.source = self.root / "source.mdf"
+        self.manifest = self.root / "manifest.json"
+        self.good = bytes(fixture())
+
+    def cli(self, *args, pages=()):
+        return subprocess.run([sys.executable, "-m", "mssql_heap", str(self.source),
+                               *pages, "--file-id", "3", *args],
+                              cwd=Path(__file__).resolve().parents[1],
+                              capture_output=True, text=True, timeout=15)
+
+    def assert_repaired(self, inputs, options, method):
+        import hashlib
+
+        for path, data in inputs.items():
+            path.write_bytes(data)
+        for valid in (True, False):
+            digest = hashlib.sha256(self.good).hexdigest() if valid else "f" * 64
+            self.manifest.write_text(json.dumps(dict(file_id=3, pages={"1": digest})))
+            target = self.root / str(valid)
+            run = self.cli("--layout", self.spec, "--hashes", str(self.manifest),
+                           "--export-pages", str(target), *options, pages=("1",))
+            self.assertEqual(run.returncode, int(not valid), run.stdout + run.stderr)
+            report = json.loads(run.stdout)
+            if valid:
+                self.assertEqual(report["repair"]["method"], method)
+                self.assertEqual([row["values"][1] for row in report["rows"]], ["数据库"] * 2)
+                self.assertEqual((target / "3-1.page").read_bytes(), self.good)
+            else:
+                self.assertNotIn("rows", report)
+                self.assertEqual(list(target.iterdir()), [])
+            for path, data in inputs.items():
+                self.assertEqual(path.read_bytes(), data)
+
+    def test_swapped_sectors_can_be_recovered_with_nonmatching_mirror(self):
+        page = bytearray(self.good)
+        for index in range(1, 16):
+            page[index*512+64] = index
+        self.good = bytes(page)
+        a, b = 4*512, 11*512
+        page[a:a+512], page[b:b+512] = page[b:b+512], page[a:a+512]
+        mirror = self.root / "mirror.mdf"
+        self.assert_repaired({self.source: bytes(PAGE) + page, mirror: bytes(PAGE*2)},
+                             ["--mirror", str(mirror)], "swap")
+
+    def test_combines_disjoint_damage_inside_overlapping_fragments(self):
+        left = bytearray(self.good[:5200])
+        origin = 1800
+        right = bytearray(self.good[origin:])
+        for pos in (2201, 2261):
+            left[pos] ^= 0x18
+        right[2230-origin] ^= 0x19
+        fragment = self.root / "suffix.bin"
+        self.assert_repaired({self.source: bytes(PAGE) + left, fragment: right},
+                             ["--slice", str(PAGE+origin), str(fragment)], "slice_runs")
+
+    def test_repairs_row_status_and_fixed_header_together(self):
+        page = bytearray(self.good)
+        struct.pack_into("<BBH", page, 100, 0xff, 0x88, 0xffff)
+        self.assert_repaired({self.source: bytes(PAGE) + page}, [], "row_status_layout")
+
+    def test_page_targets_can_follow_named_options(self):
+        second = bytearray(self.good)
+        struct.pack_into("<I", second, 32, 2)
+        data = bytes(PAGE) + self.good + second
+        self.source.write_bytes(data)
+        run = self.cli("--layout", self.spec, "--slot", "0", "2", pages=("1",))
+        self.assertEqual(run.returncode, 0, run.stderr)
+        reports = [json.loads(line) for line in run.stdout.splitlines()]
+        self.assertEqual([(r["page"], [row["slot"] for row in r["rows"]]) for r in reports],
+                         [(1, [0]), (2, [0])])
+        self.assertEqual(self.source.read_bytes(), data)
+
+    def test_bad_retry_is_rejected_before_exporting_explicit_pages(self):
+        import hashlib
+
+        data = bytes(PAGE) + self.good
+        self.source.write_bytes(data)
+        self.manifest.write_text(json.dumps(dict(file_id=3, pages={
+            "1": hashlib.sha256(self.good).hexdigest()})))
+        prior, dest = self.root / "retry.jsonl", self.root / "export"
+        prior.write_text(json.dumps(dict(page=2, file_id=4, layout=self.spec, incomplete=True)))
+        # Put the positional page directly after the input to isolate preflight
+        # from the interspersed argument regression.
+        run = subprocess.run([sys.executable, "-m", "mssql_heap", str(self.source), "1",
+                              "--file-id", "3", "--layout", self.spec,
+                              "--hashes", str(self.manifest), "--export-pages", str(dest),
+                              "--retry", str(prior)],
+                             cwd=Path(__file__).resolve().parents[1],
+                             capture_output=True, text=True, timeout=15)
+        self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
+        self.assertIn("retry_identity_mismatch", run.stderr)
+        self.assertEqual(run.stdout, "")
+        self.assertFalse(dest.exists())
+        self.assertEqual(self.source.read_bytes(), data)
+
+    def test_odd_first_byte_lane_capture(self):
+        source = self.good[1::2] + self.good[::2]
+        self.assert_repaired({self.source: bytes(PAGE)+source}, [], "odd_first_byte_lanes")
+
+    def test_four_sector_stripe_capture(self):
+        page = bytearray(self.good)
+        for i in range(1, 16):
+            page[i*512+64] = i
+        self.good = bytes(page)
+        sectors = [page[i:i+512] for i in range(0, PAGE, 512)]
+        source = b"".join(sectors[i] for lane in range(4) for i in range(lane, 16, 4))
+        self.assert_repaired({self.source: bytes(PAGE)+source}, [], "four_sector_stripes")
+
+    def test_word_swap_and_sector_rotation(self):
+        rotated = self.good[512:] + self.good[:512]
+        source = bytearray(PAGE)
+        source[::2], source[1::2] = rotated[1::2], rotated[::2]
+        self.assert_repaired({self.source: bytes(PAGE)+source}, [], "word_swap_sector_rotation")
+
+    def test_byte_rotation_with_wrapped_page_identity(self):
+        source = self.good[35:] + self.good[:35]
+        self.assert_repaired({self.source: bytes(PAGE)+source}, [], "byte_rotation")
+
+    def test_combines_in_sector_damage_from_complete_and_partial_copy(self):
+        original = bytearray(self.good)
+        original[2300] = 0xAB
+        self.good = bytes(original)
+        left = bytearray(self.good)
+        origin = 1800
+        right = bytearray(self.good[origin:])
+        for pos in (2201, 2261):
+            left[pos] ^= 0x18
+        right[2230-origin] ^= 0x19
+        fragment = self.root / "suffix.bin"
+        self.assert_repaired({self.source: bytes(PAGE) + left, fragment: right},
+                             ["--slice", str(PAGE+origin), str(fragment)], "slice_runs")

@@ -165,6 +165,305 @@ class AstoreCLI(unittest.TestCase):
                         self.assertEqual(item["page_repair"]["method"], method)
                         self.assertEqual(item["page_sha256"], digest)
 
+    def test_verified_capture_sources_cli(self):
+        import hashlib
+
+        original = bytes(page((4096, 1, row(struct.pack("<i", 42))),
+                              (5000, 1, row(struct.pack("<i", 73)))))
+        block = len(original)
+        cases = ("mirror", "fragments", "conflicting_copies", "displaced_capture", "export")
+        for case in cases:
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                src, a, b, manifest = [root/name for name in ("main", "a", "b", "hashes.json")]
+                source_files = {}
+                extra = []
+                if case == "mirror":
+                    source_files.update({src: bytes(block*2), a: bytes(block)+original})
+                    extra += ["--mirror", str(a)]
+                elif case == "fragments":
+                    split = 4231
+                    source_files.update({src: bytes(block)+original[:split], a: original[split:]})
+                    extra += ["--slice", str(block+split), str(a)]
+                elif case == "conflicting_copies":
+                    first, second = bytearray(original), bytearray(original)
+                    first[4120] ^= 1
+                    second[5024] ^= 1
+                    source_files.update({src: bytes(block)+first, a: bytes(block)+second})
+                    extra += ["--mirror", str(a)]
+                elif case == "displaced_capture":
+                    source_files.update({src: bytes(block*2), a: b"x"*65509+original,
+                                         b: bytes(block)})
+                    extra += ["--page-image", str(b), "--page-image", str(a)]
+                else:
+                    source_files[src] = bytes(block)+original
+                for path, data in source_files.items():
+                    path.write_bytes(data)
+
+                cmd = ["ogrecover", str(src), "--cols", "id:int4", "--page", "1",
+                       "--page-hashes", str(manifest), *extra]
+
+                def run(args):
+                    stdout, stderr = io.StringIO(), io.StringIO()
+                    with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                        status = CliRunner(args).run()
+                    return status, stdout.getvalue(), stderr.getvalue()
+
+                for verified in (True, False):
+                    digest = hashlib.sha256(original).hexdigest() if verified else "0"*64
+                    manifest.write_text(json.dumps({"1": digest}))
+                    dest = root/str(verified)
+                    args = cmd + (["--export-pages", str(dest)] if case == "export" else [])
+                    code, output, errors = run(args)
+                    self.assertEqual(code, int(not verified), (output, errors))
+                    for path, data in source_files.items():
+                        self.assertEqual(path.read_bytes(), data)
+                    if not verified:
+                        self.assertEqual(output, "")
+                        self.assertIn("digest mismatch", errors)
+                        if case == "export":
+                            self.assertEqual(list(dest.iterdir()), [])
+                        continue
+                    self.assertEqual(errors, "")
+                    rows = list(map(json.loads, output.splitlines()))
+                    self.assertEqual([r["values"] for r in rows], [[42], [73]])
+                    self.assertTrue(all(r["page_sha256"] == digest for r in rows))
+                    detail = rows[0]["page_repair"]
+                    if case in ("fragments", "conflicting_copies"):
+                        self.assertEqual(detail["method"], "capture_fragments")
+                        self.assertEqual(set(detail["sources"]), {str(src), str(a)})
+                    elif case == "displaced_capture":
+                        self.assertEqual(detail, dict(method=case, source=str(a), source_offset=65509))
+                    elif case == "mirror":
+                        self.assertEqual(detail["method"], case)
+                        self.assertEqual(detail["source"], str(a))
+                    else:
+                        target = dest/"1.page"
+                        self.assertEqual(rows[0]["page_export"], str(target))
+                        self.assertEqual(target.read_bytes(), original)
+                        self.assertNotEqual(run(args)[0], 0)
+                        self.assertEqual(target.read_bytes(), original)
+
+    def test_recover_more_damaged_capture_layouts_cli(self):
+        import hashlib
+
+        original = bytes(page((4096, 1, row(struct.pack("<i", 42))),
+                              (5000, 1, row(struct.pack("<i", 73)))))
+        digest = hashlib.sha256(original).hexdigest()
+        block = len(original)
+        for case in ("missing_primary", "byte_ranges", "sector_rotation",
+                     "fragment_metadata", "image_profile"):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                src, donor, manifest = [root/name for name in ("main", "donor", "hashes.json")]
+                extra = ["--mirror", str(donor)]
+                if case == "missing_primary":
+                    inputs = {donor: bytes(block)+original}
+                    method = "mirror"
+                elif case == "byte_ranges":
+                    first, second = bytearray(original), bytearray(original)
+                    for offset in (4120, 4150):
+                        first[offset] ^= 1
+                    for offset in (4135, 4165):
+                        second[offset] ^= 1
+                    inputs = {src: bytes(block)+first, donor: bytes(block)+second}
+                    method = "capture_byte_ranges"
+                elif case == "sector_rotation":
+                    inputs = {src: bytes(block*2), donor: bytes(block)+original[512:]+original[:512]}
+                    method = "capture_rotation"
+                elif case == "fragment_metadata":
+                    damaged = bytearray(original)
+                    damaged[16:20] = bytes(4)
+                    split = 4500
+                    inputs = {src: bytes(block)+damaged[:split], donor: damaged[split:]}
+                    extra = ["--slice", str(block+split), str(donor)]
+                    method = "capture_fragments_repaired"
+                else:
+                    damaged = bytearray(original)
+                    damaged[16:20] = bytes(4)
+                    inputs = {src: bytes(block*2), donor: bytes(block*3)+damaged}
+                    extra = ["--page-image", str(donor)]
+                    method = "displaced_capture_profile"
+                for path, data in inputs.items():
+                    path.write_bytes(data)
+                cmd = ["ogrecover", str(src), "--cols", "id:int4", "--page", "1",
+                       "--page-hashes", str(manifest), *extra]
+                for valid in (True, False):
+                    manifest.write_text(json.dumps({"1": digest if valid else "0"*64}))
+                    stdout, stderr = io.StringIO(), io.StringIO()
+                    with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                        code = CliRunner(cmd).run()
+                    self.assertEqual(code, int(not valid), (stdout.getvalue(), stderr.getvalue()))
+                    if not valid:
+                        self.assertEqual(stdout.getvalue(), "")
+                        continue
+                    rows = list(map(json.loads, stdout.getvalue().splitlines()))
+                    self.assertEqual([r["values"] for r in rows], [[42], [73]])
+                    self.assertTrue(all(r["page_sha256"] == digest for r in rows))
+                    detail = rows[0]["page_repair"]
+                    self.assertEqual(detail["method"], method)
+                    if case == "missing_primary":
+                        self.assertTrue(detail["primary_unavailable"])
+                    elif case == "fragment_metadata":
+                        self.assertEqual(detail["structural_repair"]["method"], "page_profile")
+                    elif case == "image_profile":
+                        self.assertEqual(detail["source_offset"], block*3)
+                self.assertEqual({path: path.read_bytes() for path in inputs}, inputs)
+
+    def test_verified_capture_gaps_and_independent_damage_cli(self):
+        import hashlib
+
+        good = bytes(page((4096, 1, row(struct.pack("<i", 42))),
+                          (5000, 1, row(struct.pack("<i", 73)))))
+        for case, method in (
+            ("zero_gap", "capture_zero_gaps"),
+            ("majority", "capture_majority"),
+            ("mixed_profile", "capture_fragments_profile"),
+            ("displaced_profile", "displaced_capture_profile"),
+            ("same_sector_splice", "capture_splice"),
+        ):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                main, donor, third, manifest = map(root.joinpath, ("main", "donor", "third", "manifest"))
+                first, second, other = bytearray(good), bytearray(good), bytearray(good)
+                args = ["--mirror", str(donor)]
+                if case == "zero_gap":
+                    first, second = good[:3300], good[3500:]
+                    args = ["--slice", "3500", str(donor)]
+                elif case == "majority":
+                    for i in range(10):
+                        first[4140+i*3] ^= 0x80
+                        second[4141+i*3] ^= 0x80
+                        other[4142+i*3] ^= 0x80
+                    third.write_bytes(other)
+                    args += ["--mirror", str(third)]
+                elif case == "mixed_profile":
+                    first[16:20] = second[16:20] = bytes(4)
+                    first[4120] ^= 0x80
+                    second[5024] ^= 0x80
+                elif case == "displaced_profile":
+                    first = bytes(len(good))
+                    second[16:18] = bytes(2)
+                    second = b"offset-prefix" + second
+                    args = ["--page-image", str(donor)]
+                else:
+                    for pos in range(4160, 4224):
+                        second[pos] ^= 0x80
+                    for pos in range(4224, 4288):
+                        first[pos] ^= 0x80
+                main.write_bytes(first)
+                donor.write_bytes(second)
+                cmd = ["ogrecover", str(main), "--cols", "id:int4",
+                       "--page-hashes", str(manifest), *args]
+                for verified in (True, False):
+                    expected = hashlib.sha256(good).hexdigest() if verified else "0"*64
+                    manifest.write_text(json.dumps({"0": expected}))
+                    stdout, stderr = io.StringIO(), io.StringIO()
+                    with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                        code = CliRunner(cmd).run()
+                    self.assertEqual(code, int(not verified), (stdout.getvalue(), stderr.getvalue()))
+                    rows = [json.loads(line) for line in stdout.getvalue().splitlines()]
+                    self.assertEqual([r["values"] for r in rows], [[42], [73]] if verified else [])
+                    if verified:
+                        repair = rows[0]["page_repair"]
+                        self.assertEqual(repair["method"], method)
+                        self.assertEqual(rows[0]["page_sha256"], expected)
+                        if case == "zero_gap":
+                            self.assertEqual(repair["zero_gaps"], [[3300, 3500]])
+                        elif case == "displaced_profile":
+                            self.assertEqual(repair["source_offset"], len(b"offset-prefix"))
+                        elif case == "same_sector_splice":
+                            self.assertEqual(repair["cut"], 4224)
+                self.assertEqual(main.read_bytes(), first)
+                self.assertEqual(donor.read_bytes(), second)
+                if case == "majority":
+                    self.assertEqual(third.read_bytes(), other)
+
+    def test_verified_slot_and_tuple_repairs_cli(self):
+        import hashlib
+
+        rows = [row(struct.pack("<i", value)) for value in (42, 73)]
+        original = page((4096, 1, rows[0]), (5000, 1, rows[1]), (2, 2, b""))
+        slot_word, = struct.unpack_from("<I", original, 44)
+        cases = (
+            ("directory_bounds", 12, bytes(4)),
+            ("slot_length", 44, struct.pack("<I", slot_word & 0x1ffff)),
+            ("slot_state", 44, struct.pack("<I", slot_word & ~(3<<15))),
+            ("redirect_target", 48, struct.pack("<I", (2<<15)|19999)),
+            ("tuple_header_size", 5022, b"\x00"),
+        )
+        for method, offset, replacement in cases:
+            with self.subTest(method=method), tempfile.TemporaryDirectory() as tmp:
+                src, manifest = (Path(tmp)/name for name in ("901", "hashes.json"))
+                damaged = original[:offset] + replacement + original[offset+len(replacement):]
+                src.write_bytes(damaged)
+                cmd = ["ogrecover", str(src), "--cols", "id:int4", "--page-hashes", str(manifest)]
+                if method == "redirect_target":
+                    cmd.extend(["--page", "0", "--slot", "3"])
+                for verified in (True, False):
+                    digest = hashlib.sha256(original).hexdigest() if verified else "0"*64
+                    manifest.write_text(json.dumps({"0":digest}))
+                    out, err = io.StringIO(), io.StringIO()
+                    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                        code = CliRunner(cmd).run()
+                    self.assertEqual(src.read_bytes(), damaged)
+                    self.assertEqual(code, int(not verified), (out.getvalue(), err.getvalue()))
+                    if not verified:
+                        self.assertFalse(out.getvalue())
+                        continue
+                    self.assertFalse(err.getvalue())
+                    restored = [json.loads(line) for line in out.getvalue().splitlines()]
+                    values, expected_rows = ([[73]], rows[1:]) if method == "redirect_target" else ([[42], [73]], rows)
+                    self.assertEqual([r["values"] for r in restored], values)
+                    self.assertEqual([r["raw_hex"] for r in restored], [r.hex() for r in expected_rows])
+                    self.assertEqual({r["page_sha256"] for r in restored}, {digest})
+                    self.assertEqual({r["page_repair"]["method"] for r in restored}, {method})
+
+    def test_verified_plausible_metadata_cli(self):
+        import hashlib
+
+        first = bytearray(row(struct.pack("<i", 42), mask=1))
+        first[23] = 1
+        second = row(struct.pack("<i", 73))
+        original = page((4096, 1, first), (5000, 1, second), (2, 2, b""))
+        word, = struct.unpack_from("<I", original, 40)
+        other, = struct.unpack_from("<I", original, 44)
+        cases = (
+            ("redirect_retarget", 48, struct.pack("<I", (2<<15)|1)),
+            ("slot_unalias", 40, struct.pack("<I", other)),
+            ("slot_visibility", 40, struct.pack("<I", (word & ~(3<<15))|(3<<15))),
+            ("tuple_attribute_count", 4096+18, struct.pack("<H", 2)),
+            ("tuple_null_bitmap", 4096+23, b"\x00"),
+        )
+        for method, offset, replacement in cases:
+            with self.subTest(method=method), tempfile.TemporaryDirectory() as tmp:
+                src, manifest = (Path(tmp)/name for name in ("901", "hashes.json"))
+                damaged = original[:offset] + replacement + original[offset+len(replacement):]
+                src.write_bytes(damaged)
+                cmd = ["ogrecover", str(src), "--cols", "id:int4", "--page-hashes", str(manifest)]
+                if method == "redirect_retarget":
+                    cmd.extend(["--page", "0", "--slot", "3"])
+                for verified in (True, False):
+                    digest = hashlib.sha256(original).hexdigest() if verified else "0"*64
+                    manifest.write_text(json.dumps({"0": digest}))
+                    out, err = io.StringIO(), io.StringIO()
+                    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                        code = CliRunner(cmd).run()
+                    self.assertEqual(src.read_bytes(), damaged)
+                    self.assertEqual(code, int(not verified), err.getvalue())
+                    if not verified:
+                        self.assertFalse(out.getvalue())
+                        continue
+                    self.assertFalse(err.getvalue())
+                    rows = [json.loads(line) for line in out.getvalue().splitlines()]
+                    self.assertEqual([r["values"] for r in rows],
+                                     [[73]] if method == "redirect_retarget" else [[42], [73]])
+                    self.assertEqual([r["raw_hex"] for r in rows],
+                                     [second.hex()] if method == "redirect_retarget"
+                                     else [first.hex(), second.hex()])
+                    self.assertEqual({r["page_repair"]["method"] for r in rows}, {method})
+                    self.assertEqual({r["page_sha256"] for r in rows}, {digest})
+
     def test_inline(self):
         raw = row(struct.pack("<i", -17) + b"\x07hi\x05\xff", 2, 3)
         data = page((4096, 1, raw))

@@ -117,7 +117,8 @@ class RedoTest(unittest.TestCase):
         os.close(fd)
         try:
             n = write_sql_redo(path, ops, dbname="db1")
-            sql = open(path).read()
+            with open(path, encoding="utf-8") as stream:
+                sql = stream.read()
             self.assertEqual(3, n)
             self.assertIn("\\connect db1", sql)
             self.assertEqual(2, sql.count("BEGIN;"))

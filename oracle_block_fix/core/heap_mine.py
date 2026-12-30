@@ -5,8 +5,8 @@ import hashlib
 import json
 import os
 import re
-from collections import Counter, defaultdict
-from itertools import product
+from collections import Counter, defaultdict, deque
+from itertools import combinations, product
 import base64
 
 from core.oracle import OracleBlock
@@ -48,7 +48,7 @@ def _columns(data, off, pos, end, order, count):
                 raw=values, unknown_columns=count-len(values))
 
 
-def _chain(source, data, block, slot, off, end, order, count, files):
+def _chain(source, data, block, slot, off, end, order, count, files, short_rows=False):
     """Walk smallfile heap pieces. Only emit a supported physical prefix."""
     from core.constants import ObfIOError
 
@@ -60,6 +60,7 @@ def _chain(source, data, block, slot, off, end, order, count, files):
     file_id = block.rdba >> 22
     pieces, values, seen = [], [], set()
     split = False
+    stored_columns = None
     reason = "hop_limit"
     for hop in range(64):
         key = (block.rdba, slot)
@@ -69,6 +70,11 @@ def _chain(source, data, block, slot, off, end, order, count, files):
         seen.add(key)
         if off + 3 > end:
             reason = "short_header"
+            break
+        header = OracleBlock(data, len(data), endian)
+        checksum = header.check_checksum() if header.flg & 4 else None
+        if hop and checksum is False:
+            reason = "dependent_checksum"
             break
         flags, cc = data[off], data[off+2]
         last = bool(flags & 4)
@@ -108,10 +114,9 @@ def _chain(source, data, block, slot, off, end, order, count, files):
                 reason = "null_continuation"
                 break
             raw[0] = pending + raw[0]
-        header = OracleBlock(data, len(data), endian)
         pieces.append(dict(file_id=block.rdba >> 22, block_no=block.rdba & 0x3fffff,
                            tail_ok=header.check_tailchk(),
-                           checksum_ok=header.check_checksum() if header.flg & 4 else None,
+                           checksum_ok=checksum,
                            rdba=block.rdba, slot=slot, offset=off, end=part["end"],
                            sha256=hashlib.sha256(data).hexdigest()))
         split = bool(flags & 1) and not part["unknown_columns"]
@@ -119,6 +124,7 @@ def _chain(source, data, block, slot, off, end, order, count, files):
             pending = raw.pop()
             if pending is None:
                 split = False
+                values.extend(raw)
                 reason = "null_fragment"
                 break
         values.extend(raw)
@@ -126,7 +132,13 @@ def _chain(source, data, block, slot, off, end, order, count, files):
             reason = "damaged_columns"
             break
         if last:
-            reason = "assembled" if len(values) == count else "column_count"
+            if len(values) == count:
+                reason = "assembled"
+            elif short_rows:
+                stored_columns = len(values)
+                reason = "assembled"
+            else:
+                reason = "column_count"
             break
         pieces[-1].update(next_rdba=addr, next_slot=target)
         target_file = addr >> 22
@@ -163,6 +175,8 @@ def _chain(source, data, block, slot, off, end, order, count, files):
                unknown_columns=count-len(values), chain=pieces, chain_status=reason, migrated=migrated)
     if split:
         row["partial_column_hex"] = pending
+    if stored_columns is not None:
+        row["stored_columns"] = stored_columns
     return row
 
 
@@ -307,7 +321,7 @@ def mine(data, *, columns, order="little", scan_from=None, deleted=False, types=
         if (chain_io is not None and len(slots[off]) == 1 and data[off] in (0x20, 0x28, 0x29)
                 and block.sid and block.rdba & 0x3fffff == block_no):
             row = _chain(chain_io, data, block, slots[off][0], off, end, order, columns,
-                         chain_files or {})
+                         chain_files or {}, short_rows)
         if row is not None and len(slots[off]) > 1 and aliases:
             result["rejected_slots"].extend(slots[off])
             row["slot_candidates"] = slots[off]
@@ -406,12 +420,13 @@ class _Sources:
         self.order = order
         self.word_budget = 64 << 20
         self.splice_budget = 128 << 20
+        self.layout_budget = 64 << 20
         self.files = files
         self.fragments = []
         self.pack = {}
         self.image = {}
         self.image_limited = False
-        self.end = max(os.fstat(f.fileno()).st_size for f in files)
+        self.end = max((os.fstat(f.fileno()).st_size for f in files if f is not None), default=0)
         self.size = size
 
     def add_fragment(self, offset, stream):
@@ -441,16 +456,18 @@ class _Sources:
 
     def index_image(self, stream, hashes):
         """Carve heap/index and BasicFile blocks at arbitrary image offsets."""
-        # Only the calibrated 0xa2 block format is a carving anchor.
-        markers = re.compile(b"[\x06\x28]\xa2")
+        # The format byte survives some tears that destroy the block type.
+        markers = re.compile(b"\xa2")
         endian = "<" if self.order == "little" else ">"
         tail = b""
-        budget = 64 << 20
+        clean_budget = damaged_budget = 64 << 20
         while chunk := stream.read(65536):
             window = tail+chunk
             origin = stream.tell()-len(window)
             for hit in markers.finditer(window):
-                start = hit.start()
+                start = hit.start()-1
+                if start < 0:
+                    continue
                 if start+self.size > len(window):
                     break
                 number = int.from_bytes(window[start+4:start+8], self.order) & 0x3fffff
@@ -458,21 +475,40 @@ class _Sources:
                 if not isinstance(expected, str) or number in self.image:
                     continue
                 candidate = window[start:start+self.size]
-                header = OracleBlock(candidate, self.size, endian)
-                if not header.check_tailchk():
+                tail_type = (int.from_bytes(candidate[-4:], self.order) >> 8) & 255
+                if candidate[0] not in (6, 40) and tail_type not in (6, 40):
                     continue
-                if budget < self.size:
-                    self.image_limited = True
-                    return
-                budget -= self.size
-                if hashlib.sha256(candidate).hexdigest() == expected.lower():
-                    self.image[number] = (stream, origin+start)
-                    self.end = max(self.end, (number+1)*self.size)
+                # The manifest binds the complete image even if the supplied
+                # block was captured after its tail was damaged.
+                if OracleBlock(candidate, self.size, endian).check_tailchk():
+                    if clean_budget < self.size:
+                        self.image_limited = True
+                        return
+                    clean_budget -= self.size
+                else:
+                    if damaged_budget < self.size:
+                        self.image_limited = True
+                        continue
+                    damaged_budget -= self.size
+                method = None
+                if candidate[0] not in (6, 40) or hashlib.sha256(candidate).hexdigest() != expected.lower():
+                    for repair in ("tailchk", "header_from_tail"):
+                        if (repair == "tailchk" and candidate[0] not in (6, 40)
+                                or repair == "header_from_tail" and tail_type not in (6, 40)):
+                            continue
+                        rebuilt = _repair_tail_metadata(candidate, self.size, self.order, repair)
+                        if hashlib.sha256(rebuilt).hexdigest() == expected.lower():
+                            method = repair
+                            break
+                    if method is None:
+                        continue
+                self.image[number] = (stream, origin+start, method)
+                self.end = max(self.end, (number+1)*self.size)
             tail = window[-(self.size-1):]
 
 
-def _assemble(parts, size, expected, attempts):
-    # Split at fragment edges as well as physical sectors. Never invent gap bytes.
+def _assemble(parts, size, expected, attempts, order="little"):
+    # Split at fragment edges as well as physical sectors.
     edges = set(range(0, size, 512))
     for _, start, data in parts:
         edges.update((start, start+len(data)))
@@ -481,6 +517,7 @@ def _assemble(parts, size, expected, attempts):
         attempts.append(dict(reason="fragment_limit"))
         return
     choices = []
+    gaps = []
     count = 1
     for left, right in zip(edges, edges[1:]):
         options = {}
@@ -488,8 +525,8 @@ def _assemble(parts, size, expected, attempts):
             if start <= left and right <= start+len(data):
                 options.setdefault(data[left-start:right-start], index)
         if not options:
-            attempts.append(dict(reason="uncovered_range", start=left, end=right))
-            return
+            gaps.append([left, right])
+            options[bytes(right-left)] = None
         count *= len(options)
         if count > 4096:
             # A torn prefix and suffix may disagree in every sector.
@@ -517,10 +554,35 @@ def _assemble(parts, size, expected, attempts):
         choices.append(options)
     for pieces in product(*choices):
         data = b"".join(pieces)
-        if hashlib.sha256(data).hexdigest() == expected:
-            attempts.append(dict(method="sectors", boundaries=edges,
-                                 sources=[o[p] for o, p in zip(choices, pieces)]))
-            return data, "sectors"
+        method = "zero_gaps" if gaps else "sectors"
+        matches = hashlib.sha256(data).hexdigest() == expected
+        if not matches and gaps and gaps[0][0] >= size-4:
+            data = _repair_tail_metadata(data, size, order, "tailchk")
+            method = "fragment_tail"
+            matches = hashlib.sha256(data).hexdigest() == expected
+        if matches:
+            detail = dict(method=method, boundaries=edges,
+                          sources=[o[p] for o, p in zip(choices, pieces)])
+            if gaps:
+                detail["uncovered_ranges"] = gaps
+            attempts.append(detail)
+            return data, method
+    if gaps:
+        attempts.append(dict(reason="uncovered_range", start=gaps[0][0], end=gaps[0][1]))
+
+
+def _repair_tail_metadata(raw, size, order, method):
+    if method == "tailchk":
+        endian = "<" if order == "little" else ">"
+        tail = OracleBlock(raw, size, endian).tailchk_value().to_bytes(4, order)
+        return raw[:-4] + tail
+    stored = int.from_bytes(raw[-4:], order)
+    fixed = bytearray(raw)
+    fixed[14] = stored & 255
+    fixed[0] = (stored >> 8) & 255
+    pos = 8 if order == "little" else 10
+    fixed[pos:pos+2] = (stored >> 16).to_bytes(2, order)
+    return bytes(fixed)
 
 
 def _oracle_candidates(raw, size, number, order, readers):
@@ -537,13 +599,7 @@ def _oracle_candidates(raw, size, number, order, readers):
     if raw[-4:] != tail:
         yield "tailchk", raw[:-4]+tail, size-4
         # Tail duplicates the sequence, type and low SCN half-word.
-        stored = int.from_bytes(raw[-4:], order)
-        fixed = bytearray(raw)
-        fixed[14] = stored & 255
-        fixed[0] = (stored >> 8) & 255
-        pos = 8 if order == "little" else 10
-        fixed[pos:pos+2] = (stored >> 16).to_bytes(2, order)
-        yield "header_from_tail", bytes(fixed), None
+        yield "header_from_tail", _repair_tail_metadata(raw, size, order, "header_from_tail"), None
     if 0 <= number < 1 << 22 and block.rdba & 0x3fffff != number:
         address = block.expected_rdba(block.rdba >> 22, number)
         yield "rdba", raw[:4]+address.to_bytes(4, order)+raw[8:], 4
@@ -570,6 +626,80 @@ def _oracle_candidates(raw, size, number, order, readers):
         fixed[pos:pos+2] = raw[pos:pos+2]
 
 
+def _capture_layout_candidates(raw):
+    """Reverse supported block-local capture layouts in memory."""
+    size = len(raw)
+    sectors = [raw[i:i+512] for i in range(0, size, 512)]
+    for width in (2, 4):
+        swapped = bytearray(size)
+        interleaved = bytearray(size)
+        lane_size = size//width
+        for lane in range(width):
+            swapped[lane::width] = raw[width-1-lane::width]
+            interleaved[lane::width] = raw[lane*lane_size:(lane+1)*lane_size]
+        yield "capture_word_order", swapped, {"width": width}
+        yield "capture_byte_lanes", interleaved, {"lanes": width}
+    for first_lane in (0, 1):
+        half = len(sectors)//2
+        ordered = sectors.copy()
+        ordered[first_lane::2] = sectors[:half]
+        ordered[1-first_lane::2] = sectors[half:]
+        yield "capture_sector_lanes", b"".join(ordered), {"first_lane": first_lane}
+    for cut in range(512, size, 512):
+        yield "capture_sector_rotation", raw[cut:]+raw[:cut], {"left_bytes": cut}
+    zero = bytes(512)
+    for i, sector in enumerate(sectors):
+        if sector != zero:
+            start = i*512
+            yield "capture_zero_sector", raw[:start]+zero+raw[start+512:], {"sector": i}
+
+
+def _fragment_overlay(parts):
+    """Merge non-conflicting captured ranges for an overlay on a full copy."""
+    ranges = []
+    for _, start, data in sorted(parts, key=lambda part: part[1]):
+        if ranges and start <= ranges[-1][0]+len(ranges[-1][1]):
+            old_start, previous = ranges[-1]
+            position = start-old_start
+            shared = min(len(previous)-position, len(data))
+            if previous[position:position+shared] != data[:shared]:
+                return None
+            ranges[-1] = old_start, previous + data[shared:]
+        else:
+            ranges.append((start, data))
+    return ranges
+
+
+def _torn_copies(copies, size, expected, readers, attempts):
+    distinct = {}
+    for index, data in copies:
+        distinct.setdefault(data, index)
+
+    def cuts(first, second):
+        return (cut for cut in range(1, size) if first[cut-1] != second[cut-1])
+
+    pairs = deque((first, second, i, j, cuts(first, second))
+                  for (first, i), (second, j) in combinations(distinct.items(), 2))
+    while pairs:
+        pair = pairs.popleft()
+        first, second, i, j, positions = pair
+        cut = next(positions, None)
+        if cut is None:
+            continue
+        if readers.splice_budget < 2*size:
+            attempts.append(dict(reason="splice_search_limit"))
+            return None
+        readers.splice_budget -= 2*size
+        for left, right, first_id, last_id in ((first, second, i, j), (second, first, j, i)):
+            candidate = left[:cut]+right[cut:]
+            if hashlib.sha256(candidate).hexdigest() == expected:
+                attempts.append(dict(method="torn_mirrors", split=cut,
+                                     sources=[first_id, last_id]))
+                return candidate
+        pairs.append(pair)
+    return None
+
+
 def _select_block(readers, number, size, hashes, attempts):
     expected = hashes.get(str(number)) if hashes is not None else None
     if hashes is not None and (not isinstance(expected, str) or len(expected) != 64):
@@ -578,6 +708,9 @@ def _select_block(readers, number, size, hashes, attempts):
     base = number * size
     parts = []
     for index, reader in enumerate(readers.files):
+        if reader is None:
+            attempts.append(dict(copy=index, reason="source_unavailable"))
+            continue
         try:
             reader.seek(base)
             data = reader.read(size)
@@ -604,12 +737,17 @@ def _select_block(readers, number, size, hashes, attempts):
         except OSError:
             attempts.append(dict(reason="pack_read_error"))
     if expected and number in readers.image:
-        stream, offset = readers.image[number]
+        stream, offset, repair = readers.image[number]
         try:
             stream.seek(offset)
             data = stream.read(size)
+            if repair and len(data) == size:
+                data = _repair_tail_metadata(data, size, readers.order, repair)
             if len(data) == size and hashlib.sha256(data).hexdigest() == expected:
-                attempts.append(dict(method="image", image_offset=offset))
+                detail = dict(method="image", image_offset=offset)
+                if repair:
+                    detail["image_repair"] = repair
+                attempts.append(detail)
                 return data, "image"
             attempts.append(dict(reason="image_mismatch"))
         except OSError:
@@ -644,41 +782,53 @@ def _select_block(readers, number, size, hashes, attempts):
             parts.append((label, left-base, data))
     # A contiguous patch can span more sectors than the combination budget.
     if expected and full and readers.fragments:
-        for label, start, patch in parts:
-            if isinstance(label, str) and len(patch) < size:
-                for original, _, copy in parts:
-                    if not isinstance(original, int) or len(copy) != size:
-                        continue
-                    candidate = copy[:start] + patch + copy[start+len(patch):]
-                    if hashlib.sha256(candidate).hexdigest() != expected:
-                        continue
-                    attempts.append(dict(method="overlay", base_copy=original, fragment=label,
-                                         start=start, end=start+len(patch)))
-                    return candidate, "overlay"
+        patches = [p for p in parts if isinstance(p[0], str) and len(p[2]) < size]
+        for label, start, patch in patches:
+            for original, copy in full_copies:
+                candidate = copy[:start] + patch + copy[start+len(patch):]
+                if hashlib.sha256(candidate).hexdigest() != expected:
+                    continue
+                attempts.append(dict(method="overlay", base_copy=original, fragment=label,
+                                     start=start, end=start+len(patch)))
+                return candidate, "overlay"
+        if len(patches) > 1:
+            merged = _fragment_overlay(patches)
+            if merged:
+                for original, copy in full_copies:
+                    candidate = bytearray(copy)
+                    for start, payload in merged:
+                        candidate[start:start+len(payload)] = payload
+                    if hashlib.sha256(candidate).hexdigest() == expected:
+                        attempts.append(dict(method="fragment_overlay", base_copy=original,
+                                             fragments=[p[0] for p in patches],
+                                             ranges=[[s, s+len(p)] for s, p in merged]))
+                        return bytes(candidate), "fragment_overlay"
     if expected and len(parts) >= 2:
-        result = _assemble(parts, size, expected, attempts)
+        result = _assemble(parts, size, expected, attempts, readers.order)
         if result:
             return result
         if attempts[-1]["reason"] not in ("combination_limit", "fragment_limit", "uncovered_range"):
             attempts.append(dict(reason="digest_mismatch"))
     # Two torn mirrors can meet within a physical sector. Equivalent
     # splices inside equal-byte runs only need one digest trial.
-    if expected and len(full) == 2 and full[0] != full[1]:
-        first, second = full
-        for cut, (a, b) in enumerate(zip(first[:-1], second[:-1]), 1):
-            if a == b:
-                continue
-            if readers.splice_budget < 2*size:
-                attempts.append(dict(reason="splice_search_limit"))
-                break
-            readers.splice_budget -= 2*size
-            for left, right in (full_copies, full_copies[::-1]):
-                candidate = left[1][:cut]+right[1][cut:]
-                if hashlib.sha256(candidate).hexdigest() == expected:
-                    attempts.append(dict(method="torn_mirrors", split=cut,
-                                         sources=[left[0], right[0]]))
-                    return candidate, "torn_mirrors"
+    if expected and len(full) >= 2:
+        candidate = _torn_copies(full_copies, size, expected, readers, attempts)
+        if candidate is not None:
+            return candidate, "torn_mirrors"
     if expected:
+        if readers.layout_budget >= size:
+            for index, start, raw in parts:
+                if start or len(raw) != size:
+                    continue
+                for method, candidate, detail in _capture_layout_candidates(raw):
+                    if readers.layout_budget < size:
+                        break
+                    readers.layout_budget -= size
+                    if hashlib.sha256(candidate).hexdigest() == expected:
+                        attempts.append(dict(method=method, copy=index, **detail))
+                        return candidate, method
+        if readers.layout_budget < size:
+            attempts.append(dict(reason="capture_layout_search_limit"))
         readers.word_limited = False
         for index, start, raw in parts:
             if start:
@@ -747,6 +897,8 @@ def main():
                         help="same-snapshot byte range for a mapped DBF, requires --chain-hashes")
     parser.add_argument("--chain-block-pack", action="append", default=[], metavar="RFILE=PATH",
                         help="unordered aligned blocks for a mapped DBF, requires --chain-hashes")
+    parser.add_argument("--chain-block-image", action="append", default=[], metavar="RFILE=PATH",
+                        help="carve an unaligned mapped DBF image, requires --chain-hashes")
     parser.add_argument("--object-id", type=int)
     parser.add_argument("--slot", type=int, action="append")
     parser.add_argument("--summary", action="store_true")
@@ -773,7 +925,11 @@ def main():
                         "(up to six pieces, 4096 combinations per locator). Add mine_repair=true "
                         "for stored payload repeats, overlaps, bit voting, disjoint tears, "
                         "raw DEFLATE, slices, lost gzip footer or zlib header, "
-                        "sector and word swaps, two-lane stripes, zero holes and single-bit repair (32 payloads, 8192 trials, 64 MiB per locator)")
+                        "sector and word swaps, two-lane stripes, zero holes and single-bit repair "
+                        "(32 payloads, 8192 trials, 64 MiB per locator). For mapped extents, "
+                        "also verify repaired block headers or an explicit physical_block "
+                        "against block_sha256. Set physical_file to a supplied --chain-file "
+                        "number if the block was captured in a different datafile")
     parser.add_argument("--strict", action="store_true",
                         help="exit 2 for incomplete evidence, retaining candidate output")
     args = parser.parse_args()
@@ -808,15 +964,26 @@ def main():
         if not isinstance(maps, dict):
             parser.error("expected locator SHA-256 map")
     if (args.chain_file or args.chain_hashes or args.chain_mirror or args.chain_fragment
-            or args.chain_block_pack) and not (args.chains or args.lob):
+            or args.chain_block_pack or args.chain_block_image) and not (args.chains or args.lob):
         parser.error("--chain-file requires --chains or --lob")
     types = list(map(int, args.types.split(","))) if args.types else None
     if args.lob:
         totals.update(lob_status={}, lob_gaps=0)
     failed = False
     with ExitStack() as stack:
-        f = stack.enter_context(open(args.file, "rb", buffering=0))
-        readers = [f] + [stack.enter_context(open(p, "rb", buffering=0)) for p in args.mirror]
+        def open_mirror(path):
+            try:
+                return stack.enter_context(open(path, "rb", buffering=0))
+            except OSError:
+                return None
+
+        try:
+            f = stack.enter_context(open(args.file, "rb", buffering=0))
+        except FileNotFoundError as exc:
+            if hashes is None or not (args.mirror or args.fragment or args.block_pack or args.block_image):
+                parser.error(str(exc))
+            f = None
+        readers = [f] + [open_mirror(p) for p in args.mirror]
         readers = _Sources(readers, args.size, args.order)
         original_end = readers.end
         for spec in args.fragment:
@@ -847,14 +1014,16 @@ def main():
                 if number in files:
                     parser.error("duplicate relative file number")
                 reader = BlockIO(path, args.size, source.endian)
-                reader.fh = stack.enter_context(open(path, "rb", buffering=0))
+                reader.fh = open_mirror(path)
                 files[number] = reader
             manifests = {}
             copies = defaultdict(list)
             packs = defaultdict(list)
+            images = defaultdict(list)
             fragments = defaultdict(list)
             for option, specs in (("hash", args.chain_hashes), ("copy", args.chain_mirror),
-                                  ("pack", args.chain_block_pack), ("fragment", args.chain_fragment)):
+                                  ("pack", args.chain_block_pack), ("fragment", args.chain_fragment),
+                                  ("image", args.chain_block_image)):
                 for spec in specs:
                     ident, _, path = spec.partition("=")
                     if option == "fragment":
@@ -868,6 +1037,8 @@ def main():
                         copies[ident].append(path)
                     elif option == "pack":
                         packs[ident].append(path)
+                    elif option == "image":
+                        images[ident].append(path)
                     elif option == "fragment":
                         fragments[ident].append((int(offset), path))
                     else:
@@ -877,17 +1048,22 @@ def main():
                             manifests[ident] = json.load(stream)
                         if not isinstance(manifests[ident], dict):
                             parser.error("invalid mapped file manifest")
-            if (copies.keys() | packs.keys() | fragments.keys()) - manifests.keys():
-                parser.error("mapped copies, fragments and packs require matching --chain-hashes")
+            if (copies.keys() | packs.keys() | fragments.keys() | images.keys()) - manifests.keys():
+                parser.error("mapped copies, fragments, packs and images require matching --chain-hashes")
+            for ident, reader in files.items():
+                if reader.fh is None and not (ident in manifests and
+                        (copies[ident] or packs[ident] or fragments[ident] or images[ident])):
+                    parser.error("mapped DBF %d unavailable and has no verified alternative" % ident)
             for ident, digest_map in manifests.items():
-                sources = [files[ident].fh] + [
-                    stack.enter_context(open(path, "rb", buffering=0)) for path in copies[ident]]
+                sources = [files[ident].fh] + [open_mirror(path) for path in copies[ident]]
                 mapped = _Sources(sources, args.size, args.order)
                 original_end = mapped.end
                 for offset, path in fragments[ident]:
                     mapped.add_fragment(offset, stack.enter_context(open(path, "rb")))
                 for path in packs[ident]:
                     mapped.index_pack(stack.enter_context(open(path, "rb")), digest_map)
+                for path in images[ident]:
+                    mapped.index_image(stack.enter_context(open(path, "rb")), digest_map)
                 if args.lob and mapped.end > original_end + 1000000*args.size:
                     parser.error("mapped fragments or packs extend LOB scan by over 1000000 blocks")
                 files[ident] = _VerifiedBlocks(mapped, digest_map, args.size, source.endian, ident, events)

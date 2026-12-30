@@ -43,6 +43,8 @@ have a different layout and are not claimed here.
 """
 from __future__ import annotations
 
+from bisect import bisect_right
+from collections import Counter
 import struct
 import hashlib
 import zlib
@@ -55,9 +57,76 @@ INROW_FLAG = 0x04
 CLOB_MARK = 0x02
 BLOB_MARK = 0x01
 
+_MAX_SECURE_MAPS = 256
+_MAX_SECURE_NODES = 4096
+_MAX_SECURE_LOB_BYTES = 16 * 1024 * 1024
+_SECURE_MAP_FIELDS = frozenset({
+    "root", "nodes", "length", "sha256", "mine_missing", "mine_repair",
+})
+
+
+def _validate_secure_maps(maps):
+    """Validate the external SecureFile evidence catalog before any scan.
+
+    The catalog supplies ordering evidence; it is not itself proof of page
+    contents. Every extent is still checked by _mapped_secure against its
+    physical block digest and the whole-LOB digest.
+    """
+    if maps is None:
+        return {}
+    if not isinstance(maps, dict):
+        raise ValueError("SecureFile maps must be an object")
+    if len(maps) > _MAX_SECURE_MAPS:
+        raise ValueError("SecureFile map count exceeds limit")
+    validated = {}
+    for locator_digest, spec in maps.items():
+        if (not isinstance(locator_digest, str) or len(locator_digest) != 64
+                or any(ch not in "0123456789abcdef" for ch in locator_digest)):
+            raise ValueError("SecureFile map key must be a lowercase locator SHA-256")
+        if not isinstance(spec, dict):
+            raise ValueError("SecureFile map entry must be an object")
+        unknown = set(spec) - _SECURE_MAP_FIELDS
+        if unknown:
+            raise ValueError("SecureFile map contains unsupported fields")
+        if "length" in spec and (
+                type(spec["length"]) is not int
+                or not 0 < spec["length"] <= _MAX_SECURE_LOB_BYTES):
+            raise ValueError("SecureFile logical length is outside the recovery limit")
+        if "sha256" in spec:
+            digest = spec["sha256"]
+            if (not isinstance(digest, str) or len(digest) != 64
+                    or any(ch not in "0123456789abcdef" for ch in digest)):
+                raise ValueError("SecureFile map requires a lowercase whole-LOB SHA-256")
+        if ("length" in spec) != ("sha256" in spec):
+            raise ValueError("SecureFile length and whole-LOB digest must be supplied together")
+        missing = spec.get("mine_missing", False)
+        repair = spec.get("mine_repair", False)
+        if type(missing) is not bool or type(repair) is not bool:
+            raise ValueError("SecureFile mining flags must be booleans")
+        if repair and not missing:
+            raise ValueError("SecureFile mine_repair requires mine_missing")
+        if "nodes" in spec:
+            nodes = spec["nodes"]
+            if not isinstance(nodes, dict) or len(nodes) > _MAX_SECURE_NODES:
+                raise ValueError("SecureFile index nodes must be an object within the node limit")
+            if any(not isinstance(name, str) or not name or len(name) > 128
+                   for name in nodes):
+                raise ValueError("SecureFile index node names must be 1-128 character strings")
+        if "root" in spec and (
+                not isinstance(spec["root"], str) or not spec["root"]
+                or len(spec["root"]) > 128):
+            raise ValueError("SecureFile root node name must be a 1-128 character string")
+        validated[locator_digest] = spec
+    return validated
+
+
 _BLOCK_LOB_DATA = 0x28          # kcbh.type of a BASICFILE LOB data block
+_SECURE_SIZES = (4096, 8192, 16384, 32768)
 _BLOCK_INDEX = 0x06             # kcbh.type of a LOB index block
-_KTBBH_INDEX = 0x02             # ktbbh.typ == 2 (index, not table)
+_KTBBH_INDEX = 0x02             # ktbbh.typ == 2 (BASICFILE index, not table)
+_BLOCK_NGLOB_HASH = 0x3D
+_BLOCK_NGLOB_SEGMENT = 0x3F
+_BLOCK_NGLOB_EXTENT = 0x45
 _LOCATOR_ID_OFF = 16
 _CHUNK_ID_OFF = 30
 _CHUNK_SEQ_OFF = 44
@@ -125,7 +194,7 @@ class LobResolver:
     """
 
     def __init__(self, io, *, forensic=False, files=None, secure_maps=None):
-        self.secure_maps = secure_maps or {}
+        self.secure_maps = _validate_secure_maps(secure_maps)
         self.peers = {k: LobResolver(v, forensic=True) for k, v in (files or {}).items()}
         for ident, peer in self.peers.items():
             peer.expected_rfile = ident
@@ -135,6 +204,10 @@ class LobResolver:
         self.io = io
         self._scanned = False
         self._secure_blocks = {}
+        self._secure_extent_headers = []
+        self._secure_segment_headers = []
+        self._secure_hash_buckets = []
+        self._secure_hash_bucket_issues = []
         self._chunks: Dict[int, List[Tuple[int, int, bytes, int]]] = {}
         self._index_blocks: List[bytes] = []
         self.last_error = ""
@@ -154,6 +227,10 @@ class LobResolver:
         self._fingerprints = {}
         self._chunks.clear()
         self._secure_blocks.clear()
+        self._secure_extent_headers.clear()
+        self._secure_segment_headers.clear()
+        self._secure_hash_buckets.clear()
+        self._secure_hash_bucket_issues.clear()
         self._index_blocks.clear()
         self.unreadable.clear()
         if self.chunk_bytes <= 0:
@@ -174,12 +251,67 @@ class LobResolver:
                     raise
                 self.unreadable.append(bno)
                 continue
+            # SecureFile NGLOB metadata is distinct from BASICFILE LOBINDEX
+            # blocks. The 0x45 extent-header layout is corroborated by public
+            # Oracle block dumps: first data DBA/count at 20/24, object id at
+            # 52, and a duplicate DBA/count pair at 64/68. Require both copies
+            # and the physical block address to agree.
+            if d[0] == _BLOCK_NGLOB_EXTENT and len(d) >= 72:
+                rdba = struct.unpack_from(endian + "I", d, 4)[0]
+                first = struct.unpack_from(endian + "I", d, 20)[0]
+                count = struct.unpack_from(endian + "I", d, 24)[0]
+                objid = struct.unpack_from(endian + "I", d, 52)[0]
+                first_copy = struct.unpack_from(endian + "I", d, 64)[0]
+                count_copy = struct.unpack_from(endian + "I", d, 68)[0]
+                if (rdba and (rdba & 0x3fffff) == bno and first == first_copy
+                        and count == count_copy and 0 < count <= 1_000_000
+                        and objid and first >> 22 == rdba >> 22
+                        and bno < (first & 0x3fffff) <= (1 << 22) - count):
+                    self._secure_extent_headers.append(dict(
+                        block=bno, rdba=rdba, first_rdba=first, block_count=count,
+                        object_id=objid, file_id=rdba >> 22))
+            elif d[0] == _BLOCK_NGLOB_SEGMENT:
+                rdba = struct.unpack_from(endian + "I", d, 4)[0]
+                if rdba and (rdba & 0x3fffff) == bno:
+                    self._secure_segment_headers.append(dict(
+                        block=bno, rdba=rdba, file_id=rdba >> 22))
+            elif d[0] == _BLOCK_NGLOB_HASH:
+                # A block-type byte alone is not sufficient evidence to use a
+                # SecureFile allocator bucket. Validate its physical DBA and
+                # KCBH tail/checksum before admitting it to the native catalog.
+                try:
+                    ob = OracleBlock(d, len(d), endian, layout="oracle")
+                    rdba = ob.rdba
+                    file_id = rdba >> 22
+                    checks = dict(
+                        rdba=ob.check_rdba(file_id, bno),
+                        tailchk=ob.check_tailchk(),
+                        checksum=ob.check_checksum(),
+                        sequence=ob.seq != 0xff,
+                    )
+                except (ValueError, ObfIOError, struct.error) as exc:
+                    rdba, file_id = 0, 0
+                    checks = dict(error=str(exc))
+                failed = [name for name, ok in checks.items() if ok is not True]
+                if not failed:
+                    self._secure_hash_buckets.append(dict(
+                        block=bno, rdba=rdba, file_id=file_id,
+                        tailchk_valid=True,
+                        checksum_checked=bool(ob.flg & 0x04),
+                        checksum_valid=(True if ob.flg & 0x04 else None),
+                        checksum_status=("valid" if ob.flg & 0x04 else "not_present"),
+                        block_sha256=hashlib.sha256(d).hexdigest()))
+                else:
+                    self._secure_hash_bucket_issues.append(dict(
+                        block=bno, rdba=rdba, file_id=file_id,
+                        failed_checks=failed))
+                    self.unreadable.append(bno)
             if self.expected_rfile is not None and d[0] in (_BLOCK_LOB_DATA, _BLOCK_INDEX):
                 if struct.unpack_from(endian+"I", d, 4)[0] != (self.expected_rfile << 22) + bno:
                     if d[0] == _BLOCK_LOB_DATA or d[20] in (_KTBBH_INDEX, 5):
                         self.unreadable.append(bno)
                     continue
-            if (self.forensic and len(d) == 8192 and d[0] == 6 and d[20] == 5
+            if (self.forensic and len(d) in _SECURE_SIZES and d[0] == 6 and d[20] == 5
                     and d[76:78] == bytes([32, 0])):
                 # Short-rowid KDLICH, one ITL. Keep only physical references.
                 lid = bytes(d[84:94])
@@ -203,36 +335,210 @@ class LobResolver:
                 self._index_blocks.append(d)
         self._scanned = True
 
+    def discover_securefile_catalog(self, lob_id=None, *, _route_extents=None):
+        """Discover native SecureFile segment/extent/hash-bucket metadata.
+
+        SecureFiles do not use the BASICFILE per-LOB RDBA index format. This
+        inventory starts at validated NGLOB 0x45 extent headers, checks the
+        adjacent 0x3f segment-header candidate, enumerates 0x3d hash buckets
+        in the metadata prefix, and correlates data ranges with 0x06 KDLICH
+        pages. It reports physical evidence only; it never infers chunk order.
+        """
+        self._scan()
+        wanted = bytes.fromhex(lob_id) if isinstance(lob_id, str) else lob_id
+        if wanted is not None and (not isinstance(wanted, bytes) or len(wanted) != 10):
+            raise ValueError("lob_id must be a 10-byte value or 20 hex characters")
+        output = []
+        for reader in [self, *self.peers.values()]:
+            reader._scan()
+            endian = getattr(reader.io, "endian", ">")
+            if endian not in ("<", ">"):
+                endian = ">"
+            segments = {item["block"]: item for item in reader._secure_segment_headers}
+            buckets = {item["block"]: item for item in reader._secure_hash_buckets}
+            # Partition the declared ranges once per source. Blocks claimed by
+            # two headers cannot establish native ownership for either extent.
+            edges = {}
+            for extent in reader._secure_extent_headers:
+                start = extent["first_rdba"] & 0x3fffff
+                counts = edges.setdefault(extent["file_id"], Counter())
+                counts[start] += 1
+                counts[start + extent["block_count"]] -= 1
+            overlaps = {}
+            for file_id, counts in edges.items():
+                active = 0
+                boundaries = overlaps[file_id] = []
+                for number, change in sorted(counts.items()):
+                    previous = active
+                    active += change
+                    if (previous > 1) != (active > 1):
+                        boundaries.append(number)
+
+            captured_blocks = reader.io.num_blocks()
+            extent_blocks = [extent["block"] for extent in reader._secure_extent_headers]
+            for index, extent in enumerate(reader._secure_extent_headers):
+                file_id = extent["file_id"]
+                if reader.expected_rfile is not None and file_id != reader.expected_rfile:
+                    continue
+                start = extent["first_rdba"] & 0x3fffff
+                end = start + extent["block_count"]
+                segment = segments.get(extent["block"] + 1)
+                if segment is not None and segment["file_id"] != file_id:
+                    segment = None
+                prefix_start = extent["block"] + 2
+                prefix_end = min(start, extent_blocks[index + 1]) if index + 1 < len(extent_blocks) else start
+                bucket_blocks = [dict(bucket) for number, bucket in buckets.items()
+                                 if prefix_start <= number < prefix_end and bucket["file_id"] == file_id]
+                # Oracle SecureFile's initial extent uses two UFS buckets
+                # followed by seven CFS size classes. Assign those roles only
+                # when all nine validated blocks are physically contiguous
+                # immediately after the segment header; otherwise retain
+                # unclassified evidence and never infer a bucket ordinal.
+                size_classes = (
+                    (2048, 32768), (32768, 65536), (65536, 131072),
+                    (131072, 262144), (262144, 524288),
+                    (524288, 1048576), (1048576, 67108864),
+                )
+                expected_bucket_blocks = list(range(extent["block"] + 2,
+                                                     extent["block"] + 11))
+                canonical_bucket_layout = (
+                    segment is not None
+                    and [item["block"] for item in bucket_blocks] == expected_bucket_blocks
+                    and all(item["file_id"] == file_id for item in bucket_blocks)
+                )
+                if canonical_bucket_layout:
+                    for ordinal, bucket in enumerate(bucket_blocks):
+                        if ordinal < 2:
+                            bucket.update(role="ufs", ordinal=ordinal)
+                        else:
+                            minimum, maximum = size_classes[ordinal - 2]
+                            bucket.update(role="cfs", ordinal=ordinal - 2,
+                                          minimum_chunk_bytes=minimum,
+                                          maximum_chunk_bytes=maximum)
+                else:
+                    for bucket in bucket_blocks:
+                        bucket.update(role="unclassified")
+                bucket_issues = [dict(issue) for issue in reader._secure_hash_bucket_issues
+                                 if prefix_start <= issue["block"] < prefix_end]
+                bucket_issues.extend(dict(block=number, rdba=bucket["rdba"],
+                                          file_id=bucket["file_id"], failed_checks=["file_id"])
+                                     for number, bucket in buckets.items()
+                                     if prefix_start <= number < prefix_end and bucket["file_id"] != file_id)
+                bucket_issues.sort(key=lambda issue: issue["block"])
+                data_blocks, lob_ids, data_gaps = [], set(), []
+
+                def gap(first, stop, reason):
+                    if data_gaps and data_gaps[-1]["reason"] == reason and data_gaps[-1]["end_block"] == first:
+                        data_gaps[-1]["end_block"] = stop
+                    else:
+                        data_gaps.append(dict(first_block=first, end_block=stop, reason=reason))
+
+                for number in range(start, min(end, captured_blocks)):
+                    if bisect_right(overlaps[file_id], number) % 2:
+                        gap(number, number + 1, "overlapping_extents")
+                        continue
+                    try:
+                        page = reader.io.read_raw(number)
+                    except (OSError, ObfIOError, IndexError):
+                        gap(number, number + 1, "unreadable_block")
+                        continue
+                    if len(page) != reader.block_size:
+                        gap(number, number + 1, "short_block")
+                        continue
+                    if len(page) not in _SECURE_SIZES or page[0] != 0x06 or page[20] != 5 or page[76:78] != b"\x20\x00":
+                        continue
+                    rdba = struct.unpack_from(endian + "I", page, 4)[0]
+                    if rdba != (file_id << 22) + number:
+                        gap(number, number + 1, "data_address_mismatch")
+                        continue
+                    if page[15] & 4 and not OracleBlock(page, len(page), endian).check_checksum():
+                        gap(number, number + 1, "data_checksum_mismatch")
+                        continue
+                    key = bytes(page[84:94])
+                    if any(key):
+                        lob_ids.add(key)
+                        if wanted is None or key == wanted:
+                            data_blocks.append(dict(block=number, rdba=rdba,
+                                lob_id=key.hex(), block_sha256=hashlib.sha256(page).hexdigest()))
+                if end > captured_blocks:
+                    gap(max(start, captured_blocks), end, "outside_capture")
+                candidate = dict(object_id=extent["object_id"], file_id=file_id,
+                    mapped_file=reader.expected_rfile,
+                    extent_header_block=extent["block"], extent_header_rdba=extent["rdba"],
+                    segment_header=segment, hash_buckets=bucket_blocks,
+                    hash_bucket_layout_status=("classified_initial_extent"
+                        if canonical_bucket_layout else "incomplete_or_noncanonical"),
+                    hash_bucket_issues=bucket_issues,
+                    data_range=dict(first_block=start, block_count=extent["block_count"]),
+                    lob_ids=sorted(value.hex() for value in lob_ids),
+                    matching_data_blocks=data_blocks, data_gaps=data_gaps,
+                    status=("candidate" if segment is not None and bucket_blocks
+                            else "incomplete_metadata_chain"))
+                if _route_extents is not None and bucket_blocks:
+                    _route_extents.append(candidate)
+                if wanted is None or data_blocks:
+                    output.append(candidate)
+        return dict(storage="SecureFile", discovery="native_nglob_catalog",
+            logical_order_established=False, candidates=output,
+            status=("discovered" if any(x["status"] == "candidate" for x in output)
+                    else "unresolved"))
+
     # --------------------------------------------------------------- index
     def _index_entry(self, lob_id: int, blocks=None) -> Optional[Tuple[int, List[int]]]:
-        """Return ``(last_chunk_bytes, [rdba...])`` for one LOB id."""
+        """Return one unambiguous, bounded index entry for a LOB id.
+
+        The RDBA vector belongs to the bytes immediately preceding the LOB id.
+        Never scan past that key: doing so can consume unrelated index entries
+        or block-tail bytes as chunk addresses.  All recovery modes apply the
+        same structural checks; forensic mode additionally requires replicas
+        of an entry to agree rather than trusting the first physical copy.
+        """
+        if type(lob_id) is not int or not 0 < lob_id <= 0xffffffff:
+            return None
         pat = lob_id.to_bytes(4, "big")
         match = None
-        for d in (self._index_blocks if blocks is None else blocks):
+        source = self._index_blocks if blocks is None else blocks
+        for d in source:
+            if not isinstance(d, (bytes, bytearray, memoryview)):
+                continue
+            d = bytes(d)
             p = d.find(pat)
             while p >= 0:
-                if p >= -_IDX_LASTLEN_REL and p + 4 + 4 <= len(d):
+                # Keep the length field, address vector, key and block tail
+                # within the same physical index block.
+                if p >= -_IDX_LASTLEN_REL and p + 8 <= len(d) - _TAILCHK:
                     last_len = struct.unpack_from(
                         ">H", d, p + _IDX_LASTLEN_REL)[0]
                     rdbas: List[int] = []
                     off = p + _IDX_RDBA_REL
-                    while off + 4 <= (p if self.forensic else len(d)):
+                    terminated = False
+                    while off + 4 <= p:
                         word = int.from_bytes(d[off:off + 4], "big")
                         if word == 0:
+                            terminated = True
                             break
                         rdbas.append(word)
                         off += 4
                         if len(rdbas) > 4096:
                             return None
-                    if last_len <= self.chunk_bytes and \
-                            (rdbas or last_len == 0):
-                        if not self.forensic:
-                            return last_len, rdbas
-                        if off + 4 > p or len(set(rdbas)) != len(rdbas):
+                    # An unterminated vector is ambiguous even if bytes after
+                    # the key happen to contain a zero word.
+                    if not terminated or len(set(rdbas)) != len(rdbas):
+                        return None
+                    # Zero length is reserved for an empty LOB. A non-empty
+                    # address vector must have a real final payload length.
+                    if rdbas:
+                        if not 0 < last_len <= self.chunk_bytes:
                             return None
-                        if match is not None and match != (last_len, rdbas):
-                            return None
-                        match = (last_len, rdbas)
+                    elif last_len != 0:
+                        return None
+                    candidate = (last_len, rdbas)
+                    # Duplicate copies are acceptable only when byte-level
+                    # logical ordering agrees. Never let scan order select a
+                    # different LOB stream silently.
+                    if match is not None and match != candidate:
+                        return None
+                    match = candidate
                 p = d.find(pat, p + 1)
         return match
 
@@ -254,7 +560,7 @@ class LobResolver:
                 except (OSError, ObfIOError):
                     part["gap"] = "read_error"
                     continue
-                if len(page) != 8192 or hashlib.sha256(page).hexdigest() != digest:
+                if len(page) != reader.block_size or len(page) not in _SECURE_SIZES or hashlib.sha256(page).hexdigest() != digest:
                     part["gap"] = "changed_block"
                     continue
                 endian = reader.io.endian
@@ -274,11 +580,11 @@ class LobResolver:
                     part["gap"] = "unsupported_flags_or_hash"
                     continue
                 used = struct.unpack_from(endian+"H", page, 124)[0]
-                if not 0 < used <= 8060 or any(page[126:128]):
+                if not 0 < used <= len(page)-132 or any(page[126:128]):
                     part["gap"] = "invalid_high_water_mark"
                     continue
                 payload = page[128:128+used]
-                part.update(offset_in_block=128, length=used, stored_hex=payload.hex(),
+                part.update(offset_in_block=128, block_size=len(page), length=used, stored_hex=payload.hex(),
                             stored_sha256=hashlib.sha256(payload).hexdigest())
                 part["storage_flag"] = page[100]
                 codec = _wrapper(payload)
@@ -300,8 +606,33 @@ class LobResolver:
                         part["inflate"] = "trailing" if dec.eof else "incomplete"
         if not info.get("scan_limited"):
             self._pair_streams(info, pieces, remaining)
+            held = sum(len(x["hex"]) // 2 for k in ("stream_candidates", "replica_candidates")
+                       for x in info.get(k, []))
+            held += sum(m["length"] for p in pieces for m in p.get("members", []))
+            self._split_members(info, pieces, remaining - held)
         info.update(pieces=pieces, ordered=False)
+        # Attach automatically discovered NGLOB metadata to the locator
+        # report. Address matches remain untrusted until digest verification.
+        route_extents = []
+        try:
+            info["native_catalog"] = self.discover_securefile_catalog(
+                info.get("lob_id"), _route_extents=route_extents)
+        except (ValueError, OSError, ObfIOError):
+            route_extents.clear()
+            info["native_catalog"] = dict(status="unresolved",
+                                          discovery="native_nglob_catalog",
+                                          logical_order_established=False,
+                                          candidates=[])
         if any("stored_hex" in p for p in pieces):
+            from recovery.securefile_routes import discover
+            # A root extent can be metadata-only; its leaves can live in a
+            # different file. Keep the public locator filter unchanged.
+            matches = info["native_catalog"]["candidates"]
+            objects = {c["object_id"] for c in matches}
+            roots = [c for c in route_extents if not c["matching_data_blocks"]
+                     and c["object_id"] in objects]
+            info["bucket_word_evidence"] = discover(
+                matches + roots, {None: self, **self.peers}, pieces)
             info.pop("error", None)
             info["status"] = "physical_candidates"
         return info
@@ -426,7 +757,86 @@ class LobResolver:
                 remaining -= len(plain)
                 pos = end
 
-    def _mine_pool(self, lob_id):
+    @staticmethod
+    def _split_members(info, pieces, remaining):
+        """Find wrapped streams starting/ending inside physical payloads.
+
+        Keep alternative paths as witnesses only. No concatenation order is
+        trusted until exact_mine verifies the requested logical digest.
+        """
+        blocks = {p["rdba"]: bytes.fromhex(p["stored_hex"]) for p in pieces
+                  if "stored_hex" in p}
+        work, trials = 32 << 20, 2048
+        found = {}
+
+        def feed(dec, buf):
+            nonlocal work, trials
+            cap = min(work, remaining)
+            if trials <= 0 or cap <= 0:
+                raise OverflowError
+            trials -= 1
+            try:
+                plain = dec.decompress(buf, cap + 1)
+            except zlib.error:
+                work -= min(cap, 1032 * len(buf))
+                return None
+            work -= len(plain)
+            if len(plain) > cap:
+                info["split_scan_limited"] = True
+                return None
+            return plain
+
+        def follow(dec, route, output, codec):
+            nonlocal remaining
+            for addr, buf in blocks.items():
+                if any(a == addr for a, _, _ in route):
+                    continue
+                branch = dec.copy()
+                chunk = feed(branch, buf)
+                if chunk is None:
+                    continue
+                used = len(buf) - len(branch.unused_data)
+                path = route + ((addr, 128, used),)
+                if not branch.eof:
+                    if len(path) < 4:
+                        follow(branch, path, output + (chunk,), codec)
+                    else:
+                        info["split_scan_limited"] = True
+                    continue
+                if route[0][1] == 128 and not branch.unused_data:
+                    continue  # handled by whole-block pairing
+                if sum(map(len, output)) + len(chunk) > remaining:
+                    info["split_scan_limited"] = True
+                    continue
+                data = b"".join(output + (chunk,))
+                if not data:
+                    continue
+                if data not in found:
+                    found[data] = dict(codec=codec, length=len(data), hex=data.hex(),
+                                       sha256=hashlib.sha256(data).hexdigest(), paths=[])
+                    remaining -= len(data)
+                found[data]["paths"].append([
+                    dict(rdba=a, offset_in_block=off, stored_length=n)
+                    for a, off, n in path])
+
+        if len(blocks) < 2:
+            return
+        try:
+            for addr, buf in blocks.items():
+                for pos in range(len(buf)):
+                    codec = _wrapper(buf[pos:pos+2])
+                    if not codec:
+                        continue
+                    dec = zlib.decompressobj(47)
+                    plain = feed(dec, buf[pos:])
+                    if plain is not None and not dec.eof:
+                        follow(dec, ((addr, 128+pos, len(buf)-pos),), (plain,), codec)
+        except OverflowError:
+            info["split_scan_limited"] = True
+        if found:
+            info["split_member_candidates"] = list(found.values())
+
+    def _mine_pool(self, lob_id, routes=None):
         """Build content candidates for one locator. No ordering by block number."""
         evidence = self._secure_fragments(dict(lob_id=lob_id))
         pool = {}
@@ -451,8 +861,19 @@ class LobResolver:
             add(stream["hex"], "stream", stream["rdbas"])
         for replica in evidence.get("replica_candidates", []):
             add(replica["hex"], "replica", replica["paths"][0])
-        return pool, any(evidence.get(k) for k in
-                         ("scan_limited","member_scan_limited","pair_scan_limited"))
+        for item in evidence.get("split_member_candidates", []):
+            data = bytes.fromhex(item["hex"])
+            if data not in pool:
+                path = item["paths"][0]
+                add(item["hex"], "split_member", [p["rdba"] for p in path])
+                pool[data]["ranges"] = path
+        graph = evidence.get("bucket_word_evidence")
+        if graph and routes is not None:
+            from recovery.securefile_routes import candidates
+            for value, source in candidates(graph, evidence["pieces"]):
+                routes.setdefault((len(value), hashlib.sha256(value).hexdigest()), (value, source))
+        return pool, bool(graph and graph["limited"]) or any(evidence.get(k) for k in
+                         ("scan_limited","member_scan_limited","pair_scan_limited","split_scan_limited"))
 
     def _mapped_secure(self, spec, lob_id=None):
         """Follow an independently supplied index, never infer ordering from RDBA."""
@@ -489,6 +910,7 @@ class LobResolver:
                 by_hash.setdefault(leaf["sha256"], []).append(name)
 
         pool = None
+        routes = {}
         missing_claims = {}
         trials, work = 4096, 64 << 20
         limited = False
@@ -498,7 +920,10 @@ class LobResolver:
             if not enabled or not valid_digest(digest):
                 return None
             if pool is None:
-                pool, limited = self._mine_pool(lob_id)
+                pool, limited = self._mine_pool(lob_id, routes)
+            if (length, digest) in routes:
+                data, source = routes[length, digest]
+                return data, dict(mined_sources=[source], sha256=digest, tail_ok=source["tail_ok"])
             from itertools import product
             options = [p for p in pool if len(p) <= length]
             if not options:
@@ -531,6 +956,37 @@ class LobResolver:
 
         # Separate locator-wide limits keep the original exact search intact.
         repair_trials, repair_bytes = 8192, 64 << 20
+        block_digest_trials = 8192
+
+        def repair_extent_header(data, addr, endian, expected, *, search=True):
+            nonlocal block_digest_trials
+            page = bytearray(data)
+            fields = ((0, b"\x06", "block_type"), (20, b"\x05", "segment_type"),
+                      (76, b"\x20\x00", "chunk_signature"),
+                      (4, struct.pack(endian+"I", addr), "rdba"),
+                      (72, struct.pack(endian+"I", addr), "mirrored_rdba"))
+            changed = []
+            for offset, value, name in fields:
+                if page[offset:offset+len(value)] != value:
+                    page[offset:offset+len(value)] = value
+                    changed.append(name)
+            if changed and hashlib.sha256(page).hexdigest() == expected:
+                return bytes(page), changed
+            if not search:
+                return None
+            # Bound the full-page hashing work across all extents of the locator.
+            # The original full-block digest authorizes the exact used length.
+            old = struct.unpack_from(endian+"H", page, 124)[0]
+            for used in range(1, len(page)-131):
+                if used == old:
+                    continue
+                if not block_digest_trials:
+                    raise ValueError("mapped block header search limit")
+                block_digest_trials -= 1
+                struct.pack_into(endian+"H", page, 124, used)
+                if hashlib.sha256(page).hexdigest() == expected:
+                    return bytes(page), [*changed, "high_water_mark"]
+            raise ValueError("no digest match for mapped block header")
 
         def candidates(length):
             nonlocal limited
@@ -740,7 +1196,7 @@ class LobResolver:
                 if not isinstance(replicas, list) or len(replicas) > 8:
                     raise ValueError("invalid replica list")
                 primary = node.get("blocks")
-                if primary is None and not replicas and not (enabled and declared):
+                if primary is None and not replicas and not (recover and declared):
                     raise ValueError("no chunk blocks or replicas")
                 failures = []
                 for copy, replica in enumerate([primary, *replicas]):
@@ -759,7 +1215,7 @@ class LobResolver:
                             encoding = dict(replica, sha256=node["sha256"])
                             blocks = replica["blocks"]
                         payload, sources = decode(encoding, blocks, declared or size-len(output))
-                    except (ValueError, OSError, ObfIOError, zlib.error) as exc:
+                    except (KeyError, TypeError, ValueError, OSError, ObfIOError, zlib.error) as exc:
                         failures.append(str(exc))
                         continue
                     if declared and len(payload) != declared:
@@ -772,7 +1228,7 @@ class LobResolver:
                     if not declared:
                         raise ValueError(failures[0])
                     match = None
-                    if recover and enabled:
+                    if recover:
                         alias = find_alias(node["sha256"], declared, key)
                         if alias:
                             match = alias[1], dict(alias[2], catalog_alias=alias[0])
@@ -816,7 +1272,7 @@ class LobResolver:
                     if not isinstance(edge, dict):
                         children.append(edge)
                         continue
-                    infer_span = (enabled and "length" not in edge and count == 1
+                    infer_span = ("length" not in edge and count == 1
                                   and "offset" in edge and valid_digest(edge.get("sha256")))
                     if not infer_span and (type(edge.get("length")) is not int or edge["length"] <= 0):
                         raise ValueError("invalid edge length")
@@ -834,25 +1290,40 @@ class LobResolver:
                     children = sorted(children, key=lambda c: c["offset"])
                 end = base + bound if bound is not None else size if key == spec["root"] else None
                 for index, child in enumerate(children):
-                    if positioned and len(output) < child["offset"] <= size:
+                    if (isinstance(child, dict) and "offset" in child
+                            and len(output) < child["offset"] <= (end if end is not None else size)):
                         hole = child["offset"] - len(output)
                         trace.append(dict(node=key, offset=len(output), length=hole,
                                           gap="unmapped_index_range"))
                         output.extend(bytes(hole))
                     if not isinstance(child, dict):
-                        # The final sequential child has a known span when
-                        # its enclosing index range ends at a known offset.
-                        trailing_span = None
-                        if index == len(children)-1 and end is not None and end > len(output):
-                            trailing_span = end-len(output)
-                        visit(child, trailing_span)
+                        # The next positioned sibling can bound a sequential
+                        # child even when its own extent or length is damaged.
+                        successor = children[index+1] if index+1 < len(children) else None
+                        boundary = (successor.get("offset") if isinstance(successor, dict)
+                                    else end if index+1 == len(children) else None)
+                        if boundary is not None and len(output) < boundary <= (end or size):
+                            span = boundary-len(output)
+                            if isinstance(child, str) and child not in nodes:
+                                visits += 1
+                                if visits > 4096:
+                                    raise ValueError("index traversal limit")
+                                trace.append(dict(node=child, parent=key, offset=len(output),
+                                                  length=span, gap="missing_index_subtree"))
+                                output.extend(bytes(span))
+                            else:
+                                visit(child, span)
+                        else:
+                            visit(child)
                         continue
                     # A bounded edge can describe an unavailable subtree.
                     target = child.get("node")
                     span = child.get("length")
                     begin = len(output)
-                    if span is None and positioned:
-                        next_offset = children[index+1]["offset"] if index+1 < len(children) else end
+                    if span is None:
+                        successor = children[index+1] if index+1 < len(children) else None
+                        next_offset = (successor.get("offset") if isinstance(successor, dict)
+                                       else end if index+1 == len(children) else None)
                         if next_offset is not None and (end is None or next_offset <= end):
                             span = next_offset - begin
                     if (not isinstance(target, str) or type(span) is not int
@@ -887,25 +1358,60 @@ class LobResolver:
                             output.extend(bytes(span))
                     else:
                         first_piece = len(trace)
-                        visit(target, span)
-                        if target != child["node"]:
+                        expected = child.get("sha256")
+                        if "sha256" in child and not valid_digest(expected):
+                            raise ValueError("invalid subtree digest")
+                        ancestors = active.copy()
+                        traversal_error = None
+                        try:
+                            visit(target, span)
+                            if len(output) != begin + span:
+                                raise ValueError("subtree extent mismatch")
+                        except (ValueError, KeyError, TypeError) as exc:
+                            if expected is None or visits > 4096:
+                                raise
+                            active.intersection_update(ancestors)
+                            traversal_error = str(exc)
+                            for part in trace[first_piece:]:
+                                if part.get("gap") and cache.get(part["node"], (None,))[0] is None:
+                                    cache.pop(part["node"], None)
+                            del output[begin:]
+                            del trace[first_piece:]
+                        if traversal_error is None and target != child["node"]:
                             trace[-1]["substitute_for"] = child["node"]
-                        if len(output) != begin + span:
-                            raise ValueError("subtree extent mismatch")
-                        if "sha256" in child:
-                            if not valid_digest(child["sha256"]):
-                                raise ValueError("invalid subtree digest")
-                            has_gap = any("gap" in p for p in trace[first_piece:])
-                            if has_gap or hashlib.sha256(output[begin:]).hexdigest() != child["sha256"]:
-                                match = mine(span, child["sha256"])
+                        if expected is not None:
+                            child_gaps = [p for p in trace[first_piece:] if "gap" in p]
+                            edge_matches = (traversal_error is None
+                                            and all(p["gap"] == "unmapped_index_range"
+                                                    and not p.get("zero_conflicts_with_edge")
+                                                    for p in child_gaps)
+                                            and hashlib.sha256(output[begin:]).hexdigest() == expected)
+                            if edge_matches:
+                                for part in child_gaps:
+                                    part.pop("gap")
+                                    part.update(zero=True, verified_by="edge_sha256")
+                            else:
+                                alias = find_alias(expected, span, target)
+                                match = ((alias[1], dict(alias[2], catalog_alias=alias[0]))
+                                         if alias else mine(span, expected))
                                 if match is None:
-                                    if has_gap:
-                                        continue  # never hash placeholders
-                                    raise ValueError("subtree digest mismatch")
+                                    if child_gaps:
+                                        for part in child_gaps:
+                                            if part["gap"] == "unmapped_index_range":
+                                                part["zero_conflicts_with_edge"] = True
+                                        continue
+                                    gap = dict(node=target, parent=key, offset=begin, length=span,
+                                               gap="subtree_digest_mismatch")
+                                    if traversal_error is not None:
+                                        gap.update(gap="invalid_index_subtree", error=traversal_error)
+                                    output[begin:] = bytes(span)
+                                    trace[first_piece:] = [gap]
+                                    continue
                                 output[begin:] = match[0]
                                 trace[first_piece:] = [dict(
                                     node=target, parent=key, offset=begin, length=span,
-                                    mined_subtree=True, **match[1])]
+                                    **({"catalog_subtree": True} if alias else {"mined_subtree": True}),
+                                    **match[1])]
                 # Only explicitly positioned children establish a sparse
                 # range. Sequential short lists remain ambiguous.
                 if positioned and end is not None and len(output) < end:
@@ -933,27 +1439,91 @@ class LobResolver:
             addr = item["rdba"]
             if type(addr) is not int or not 0x400000 <= addr <= 0xffffffff:
                 raise ValueError("invalid mapped address")
-            io = self.peers.get(addr >> 22, self).io
-            data = io.read_raw(addr & 0x3fffff)
-            if (len(data) != 8192 or data[0] != 6 or data[20] != 5
-                    or data[76:78] != bytes([32,0]) or data[100] not in (0,16)
-                    or hashlib.sha256(data).hexdigest() != item["block_sha256"]):
+            expected = item["block_sha256"]
+            if not valid_digest(expected):
+                raise ValueError("invalid mapped block digest")
+            physical_file = item.get("physical_file", addr >> 22)
+            if ("physical_file" in item and
+                    (not repair or type(physical_file) is not int or physical_file not in self.peers)):
+                raise ValueError("unknown mapped physical file")
+            io = self.peers.get(physical_file, self).io
+            logical_block = addr & 0x3fffff
+            physical_block = item.get("physical_block", logical_block)
+            if (("physical_block" in item or "physical_file" in item) and
+                    (not repair or type(physical_block) is not int
+                     or not 2 <= physical_block < io.num_blocks())):
+                raise ValueError("invalid mapped physical block")
+            primary_fallback = False
+            fallback_allowed = (io is not self.io
+                                and "physical_file" not in item and "physical_block" not in item)
+            try:
+                data = io.read_raw(physical_block)
+            except (OSError, ObfIOError, IndexError):
+                if not fallback_allowed:
+                    raise
+                data = b""
+            digest_matches = len(data) == io.block_size and len(data) in _SECURE_SIZES and hashlib.sha256(data).hexdigest() == expected
+            alternative = b""
+            if fallback_allowed and not digest_matches:
+                try:
+                    alternative = self.io.read_raw(physical_block)
+                except (OSError, ObfIOError, IndexError):
+                    alternative = b""
+                if len(alternative) == self.block_size and len(alternative) in _SECURE_SIZES and hashlib.sha256(alternative).hexdigest() == expected:
+                    data, io = alternative, self.io
+                    primary_fallback = True
+                    digest_matches = True
+            changed = []
+            if not digest_matches:
+                if not repair:
+                    raise ValueError("mapped block identity mismatch")
+                # Try cheap field reconstruction on both captures before
+                # spending the locator-wide budget on a damaged used length.
+                choices = [(data, io)]
+                if fallback_allowed:
+                    choices.append((alternative, self.io))
+                choices = [(raw, capture) for raw, capture in choices if len(raw) == capture.block_size and len(raw) in _SECURE_SIZES]
+                if not choices:
+                    raise ValueError("mapped block identity mismatch")
+                for raw, capture in choices:
+                    result = repair_extent_header(raw, addr, capture.endian, expected, search=False)
+                    if result is not None:
+                        data, changed = result
+                        primary_fallback = capture is self.io and fallback_allowed
+                        io = capture
+                        break
+                else:
+                    raw, capture = choices[0]
+                    data, changed = repair_extent_header(raw, addr, capture.endian, expected)
+                    primary_fallback = capture is self.io and fallback_allowed
+                    io = capture
+            if (data[0] != 6 or data[20] != 5
+                    or data[76:78] != bytes([32,0]) or data[100] not in (0,16)):
                 raise ValueError("mapped block identity mismatch")
             header = OracleBlock(data, len(data), io.endian)
             if (header.rdba != addr or struct.unpack_from(io.endian+"I",data,72)[0] != addr
                     or (header.flg & 4 and not header.check_checksum())):
                 raise ValueError("mapped address or checksum mismatch")
             used = struct.unpack_from(io.endian+"H", data, 124)[0]
-            if not 0 < used <= 8060:
+            if not 0 < used <= len(data)-132:
                 raise ValueError("invalid high water mark")
             start = item.get("payload_offset", 0)
             length = item.get("payload_length", used-start) if type(start) is int else None
             if (type(start) is not int or type(length) is not int or start < 0
                     or length <= 0 or start+length > used):
                 raise ValueError("invalid payload range")
-            return data[128+start:128+start+length], dict(
-                rdba=addr, tail_ok=header.check_tailchk(), block_sha256=item["block_sha256"],
+            source = dict(
+                rdba=addr, tail_ok=header.check_tailchk(), block_sha256=expected,
                 payload_offset=start, payload_length=length)
+            if changed:
+                source["repaired_header_fields"] = changed
+            if physical_block != logical_block:
+                source["physical_block"] = physical_block
+            if "physical_file" in item:
+                source["physical_file"] = physical_file
+            if primary_fallback:
+                source["source_file"] = "primary"
+            return data[128+start:128+start+length], source
 
         def decode(node, blocks, limit):
             codec = node["codec"]
@@ -979,7 +1549,7 @@ class LobResolver:
 
             # Physical validity does not imply the right version. Retry a
             # bounded number of combinations against the logical digest.
-            from itertools import product, islice
+            from itertools import combinations, islice, product
             options = []
             for item in blocks:
                 copies = item.get("copies", [])
@@ -1014,7 +1584,20 @@ class LobResolver:
                             if rank < count:
                                 yield (0,)*i+(rank,)+(0,)*(len(options)-i-1)
                 for indexes in islice((item for item in alternatives() if item not in tried), 16):
+                    tried.add(indexes)
                     yield [extent[i] for extent, i in zip(options, indexes)]
+                # Some copies have independent damage in two earlier extents.
+                # Try pairs in logical order with first available alternates.
+                retryable = [i for i, count in enumerate(counts) if count > 1]
+                trials = 0
+                for first, second in combinations(retryable, 2):
+                    indexes = tuple(int(i in (first, second)) for i in range(len(options)))
+                    if indexes in tried:
+                        continue
+                    yield [extent[i] for extent, i in zip(options, indexes)]
+                    trials += 1
+                    if trials == 16:
+                        break
 
             for selection in selections():
                 if mode != "concat":
@@ -1102,21 +1685,34 @@ class LobResolver:
             return bytes(packed)
 
         root = spec["root"]
-        if enabled and isinstance(root, str) and root not in nodes:
-            match = mine(size, spec["sha256"])
+        if isinstance(root, str) and root not in nodes:
+            alias = find_alias(spec["sha256"], size)
+            match = ((alias[1], dict(alias[2], catalog_alias=alias[0]))
+                     if alias else mine(size, spec["sha256"]))
             if not match:
                 raise ValueError("missing root and no verified donor")
             output.extend(match[0])
-            trace.append(dict(node=root, offset=0, length=size, mined_subtree=True, **match[1]))
+            trace.append(dict(node=root, offset=0, length=size,
+                              **({"catalog_subtree": True} if alias else {"mined_subtree": True}),
+                              **match[1]))
         else:
-            visit(root)
-        if len(output) == size and any("gap" in part for part in trace):
+            visit(root, size)
+        gaps = [p for p in trace if "gap" in p]
+        if (len(output) == size and gaps
+                and all(p["gap"] == "unmapped_index_range" and not p.get("zero_conflicts_with_edge")
+                        for p in gaps)
+                and hashlib.sha256(output).hexdigest() == spec["sha256"]):
+            for part in gaps:
+                part.pop("gap")
+                part.update(zero=True, verified_by="whole_lob_sha256")
+            gaps = []
+        if len(output) == size and gaps:
             emitted = {part["node"] for part in trace if "gap" not in part}
             chunks = {key: data.hex() for key, (data, _) in cache.items()
                       if key in emitted and data is not None}
             recovered = sum(p["length"] for p in trace if "gap" not in p)
             for part in trace:
-                if part.get("mined_subtree"):
+                if part.get("mined_subtree") or part.get("catalog_subtree"):
                     start = part["offset"]
                     part["hex"] = output[start:start+part["length"]].hex()
             return dict(status="partial" if recovered else "unresolved", ordered=True,

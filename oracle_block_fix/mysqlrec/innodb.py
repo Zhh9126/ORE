@@ -42,6 +42,7 @@ Value encodings (all verified on 8.0.46):
 from __future__ import annotations
 
 import datetime
+from bisect import bisect_right
 import hashlib
 import math
 import re
@@ -497,7 +498,7 @@ def decode_value(col: Column, raw: bytes) -> Any:
         return raw                            # BINARY(n) raw bytes
     # varchar / char -> text decoded with the column's own charset
     if k in ("varchar", "char"):
-        return decode_text(raw, col.charset)
+        return raw if col.charset == "binary" else decode_text(raw, col.charset)
     try:
         return raw.decode("utf-8")
     except UnicodeDecodeError:
@@ -549,12 +550,12 @@ class InnodbScanner:
         return self.data[off:off + self.page_size]
 
     def index_pages(self) -> List[int]:
-        """Page numbers whose FIL type is FIL_PAGE_INDEX."""
+        """Page numbers with ordinary or transparent-compressed index data."""
+        from mysqlrec.pagereader import logical_page_type
+
         out = []
         for n in range(self.num_pages):
-            pg = self.page(n)
-            if len(pg) >= F_PAGE_TYPE + 2 and \
-                    struct.unpack_from(">H", pg, F_PAGE_TYPE)[0] == FIL_PAGE_INDEX:
+            if logical_page_type(self.page(n)) == FIL_PAGE_INDEX:
                 out.append(n)
         return out
 
@@ -636,7 +637,8 @@ class InnodbScanner:
     def view_page_zip_records(self, n: int, *, index_is_clustered: bool,
                               logical_page_size: int = 16384,
                               max_output: Optional[int] = None, resolve_external=False,
-                              max_lob_bytes=64*1024*1024, leaf_image=None, trusted_lobs=None) -> Dict[str, Any]:
+                              max_lob_bytes=64*1024*1024, leaf_image=None, trusted_lobs=None,
+                              resolve_deleted=True) -> Dict[str, Any]:
         """Reconstruct raw record bodies on supported clustered and secondary Page-Zip leaves."""
         from mysqlrec.pagezip import (reconstruct_secondary_leaf_page, decode_page_zip_frame,
                                       PageZipError)
@@ -655,6 +657,8 @@ class InnodbScanner:
             from mysqlrec.lob import read_lob_checked, LobError, PartialZlobError
             space = int.from_bytes(result["page"][34:38], "big")
             for record in result["records"]:
+                if record["deleted"] and not resolve_deleted:
+                    continue
                 for field in record.get("external", []):
                     try:
                         field["pages"] = []
@@ -662,6 +666,8 @@ class InnodbScanner:
                                                 max_lob_bytes=max_lob_bytes, zip_space=space,
                                                 trace=field["pages"], trusted=trusted_lobs)
                         field["value"] = field["prefix"] + tail
+                        field["length"] = len(field["value"])
+                        field["sha256"] = hashlib.sha256(field["value"]).hexdigest()
                         max_lob_bytes -= len(tail)
                     except LobError as exc:
                         field["error"] = str(exc)
@@ -670,6 +676,17 @@ class InnodbScanner:
                             for part in exc.pieces:
                                 part["offset"] += len(field["prefix"])
                                 max_lob_bytes -= part["length"]
+        # The frame decoder only locates the zlib trailing bytes. Mark the
+        # log as decoded only after record reconstruction has validated its
+        # terminator and every operation against the reconstructed heap.
+        replayed = bool(result.get("modification_log_replayed"))
+        frame["modification_log_decoded"] = replayed
+        frame["modification_log_replay_status"] = (
+            "replayed" if replayed else "not_applicable")
+        frame["modification_log_terminated"] = bool(
+            result.get("modification_log_terminated"))
+        frame["modification_log_operation_count"] = int(
+            result.get("modification_log_operation_count", 0))
         result["frame"] = frame
         return result
     def iter_zip_evidence(self, index_id, space_id, cols, pk_count=1,
@@ -687,10 +704,6 @@ class InnodbScanner:
         donors). Replica repair tries majority, sectors and disjoint changes.
         verified_lob_pages counts distinct digest matches, not decoded values.
         """
-        if lob_dir is not None:
-            import os
-            os.mkdir(lob_dir, 0o700)
-
         if (not 0 < index_id < 2**64 or not 0 <= space_id < 2**32
                 or self.page_size not in (1024, 2048, 4096, 8192)
                 or not 0 < pk_count <= len(cols) or any(c.nullable for c in cols[:pk_count])
@@ -764,6 +777,9 @@ class InnodbScanner:
             total = max(total, max(expected)+1)
         if type(start_page) is not int or type(stop) is not int or not 0 <= start_page < stop <= total:
             raise ValueError("invalid physical page interval")
+        if lob_dir is not None:
+            import os
+            os.mkdir(lob_dir, 0o700)
         if stats is None:
             stats = {}
         stats.clear()
@@ -784,7 +800,7 @@ class InnodbScanner:
                 from mysqlrec.lob import _BoundedScanner, LobError
                 trace = []
                 # Per leaf: original + 8 replicas + 16 offset reads + 32 spans + 16 XOR.
-                reader = _BoundedScanner(self, self.page_size, 73, trace, expected,
+                reader = _BoundedScanner(self, self.page_size, 73, trace, {n: expected[n]},
                                          leaf_identity=(space_id, index_id))
                 try:
                     pg = reader.page(n)
@@ -818,7 +834,8 @@ class InnodbScanner:
             try:
                 result = self.view_page_zip_records(n, index_is_clustered=True,
                                                     resolve_external=resolve_external,
-                                                    leaf_image=pg, trusted_lobs=trusted_lobs)
+                                                    leaf_image=pg, trusted_lobs=trusted_lobs,
+                                                    resolve_deleted=include_deleted)
             except InnoDBError as exc:
                 yield dict(base, error=str(exc))
                 continue
@@ -837,6 +854,7 @@ class InnodbScanner:
                            trx_id=rec["trx_id"], roll_ptr=rec["roll_ptr"].hex(),
                            raw_hex=rec["raw"].hex(), candidate=True)
                 missing = {}
+                export_failed = False
                 if resolve_external and rec["external"]:
                     row["lobs"] = []
                     for item in rec["external"]:
@@ -846,9 +864,12 @@ class InnodbScanner:
                                     continue
                                 logical = evidence["page"]
                                 if evidence.get("verified"):
+                                    if logical in failed:
+                                        failed.remove(logical)
+                                        stats["failed_lob_pages"].remove(logical)
                                     checked.add(logical)
                                     stats["lob_fallbacks"] += int(logical != evidence["source_page"])
-                                elif logical not in failed:
+                                elif logical not in checked and logical not in failed:
                                     failed.add(logical)
                                     stats["failed_lob_pages"].append(logical)
                             stats["verified_lob_pages"] = len(checked)
@@ -877,7 +898,11 @@ class InnodbScanner:
                                                       range=[piece["offset"], piece["offset"] + piece["length"]]))
                         if lob_dir is not None:
                             stem = f'{row["page"]}-{row["offset"]}-{len(row["lobs"])}'
-                            info["exports"] = _export_zip_lob(lob_dir, stem, item)
+                            info["exports"], failures = _export_zip_lob(lob_dir, stem, item)
+                            if failures:
+                                info["export_errors"] = failures
+                                stats["lob_export_failed"] = stats.get("lob_export_failed", 0) + 1
+                                export_failed = True
                         row["lobs"].append(info)
                 try:
                     values = _zip_values(rec, desc, cols, pk_count, text_codec,
@@ -891,6 +916,8 @@ class InnodbScanner:
                         row["values"] = values
                 except (ValueError, IndexError, OverflowError, struct.error, InnoDBError) as exc:
                     row["error"] = str(exc)
+                if export_failed:
+                    row.setdefault("error", "LOB sidecar export failed")
                 yield row
         if not expected and stop > self.num_pages:
             stats["scanned"] += 1
@@ -958,7 +985,8 @@ class InnodbScanner:
                   skip_corrupt: bool = True,
                   external_columns: Optional[Sequence[str]] = None,
                   max_lob_pages: int = 4096,
-                  max_lob_bytes: int = 256 * 1024 * 1024) -> Any:
+                  max_lob_bytes: int = 256 * 1024 * 1024,
+                  on_rejected=None, index_id=None) -> Any:
         """Streaming variant of :meth:`scan`:
 yields parsed rows lazily so callers can write them out incrementally instead of holding every row of a multi-GB salvage in memory at once (AIDBM-BUG12: list-based scan peaked >1.6 GB anon RSS and was OOM-killed on 2 GB hosts)."""
         emitted = 0
@@ -979,17 +1007,45 @@ yields parsed rows lazily so callers can write them out incrementally instead of
                 seen = set()
             cand = [p for p in cand if p in chained] + dangling
         for pn in cand:
-            if skip_corrupt and not page_report(self.page(pn),
-                                                self.page_size)["ok"]:
-                LOG.warning("innodb: page %d failed checksum, skipped", pn)
+            try:
+                pg = self.view_scan_page(pn, skip_corrupt, index_id,
+                                         report_checksum=on_rejected is not None)
+            except InnoDBError as exc:
+                if on_rejected is not None:
+                    on_rejected(pn, None, str(exc))
+                else:
+                    LOG.warning("innodb: page %d skipped: %s", pn, exc)
                 continue
-            if self.page_info(pn)["level"] != 0:
+            if pg is None:
                 continue
-            for rec in self.records(pn):
+            records = self._records_on_page(pg)
+            origins = sorted(r["origin"] for r in records)
+            heap_top = struct.unpack_from(">H", pg, 40)[0]
+            slots = struct.unpack_from(">H", pg, 38)[0]
+            page_end = len(pg) - F_TRAILER - 2 * slots
+            if F_FIRST_USER <= heap_top <= page_end:
+                page_end = heap_top
+            for rec in records:
                 if rec["deleted"] and not include_deleted:
                     continue
-                parsed = self.parse_record(pn, rec["origin"], cols, pk_count)
+                origin = rec["origin"]
+                header_size = 6 if rec["format"] == "redundant" else 5
+                idx = bisect_right(origins, origin)
+                end = min(page_end, origins[idx] - header_size) if idx < len(origins) else page_end
+                try:
+                    if rec["format"] == "redundant":
+                        parsed = self._parse_record_redundant(pg, origin, cols, pk_count, end=end)
+                    else:
+                        parsed = self._parse_record_compact(
+                            pg, origin, cols, pk_count, end=end,
+                            lob_limits=None if external_columns else (max_lob_pages, max_lob_bytes))
+                except InnoDBError as exc:
+                    if on_rejected is not None:
+                        on_rejected(pn, origin, str(exc))
+                    continue
                 if parsed is None:
+                    if on_rejected is not None:
+                        on_rejected(pn, origin, "record does not fit the physical layout")
                     continue
                 if external_columns:
                     parsed = self.resolve_lob_columns(
@@ -997,7 +1053,8 @@ yields parsed rows lazily so callers can write them out incrementally instead of
                         max_lob_pages=max_lob_pages,
                         max_lob_bytes=max_lob_bytes)
                 if seen is not None:
-                    key = _row_key(parsed, cols, rec["deleted"])
+                    key = (pg[F_SPACE_ID:F_SPACE_ID+4], pg[F_PAGE_INDEX_ID:F_PAGE_INDEX_ID+8],
+                           _row_key(parsed, cols, rec["deleted"]))
                     if key in seen:
                         continue
                     seen.add(key)
@@ -1009,13 +1066,37 @@ yields parsed rows lazily so callers can write them out incrementally instead of
                     return
 
     # ------------------------------------------------------------- records
+    def view_scan_page(self, number, skip_corrupt=True, index_id=None, *, report_checksum=False):
+        """Return a usable logical leaf page for the ordinary file scanner."""
+        from mysqlrec.pagereader import FIL_PAGE_COMPRESSED
+
+        raw = self.page(number)
+        compressed = len(raw) >= 26 and struct.unpack_from(">H", raw, F_PAGE_TYPE)[0] == FIL_PAGE_COMPRESSED
+        pg = self.view_page(number) if compressed else raw
+        if len(pg) != self.page_size:
+            raise InnoDBError("short index page")
+        if (struct.unpack_from(">H", pg, F_PAGE_TYPE)[0] != FIL_PAGE_INDEX
+                or struct.unpack_from(">H", pg, F_PAGE_LEVEL)[0]
+                or (index_id is not None and struct.unpack_from(">Q", pg, F_PAGE_INDEX_ID)[0] != index_id)):
+            return None
+        if (skip_corrupt or compressed) and not page_report(pg, self.page_size)["ok"]:
+            if compressed:
+                raise InnoDBError("decompressed page checksum mismatch")
+            if report_checksum:
+                raise InnoDBError("checksum mismatch")
+            LOG.warning("innodb: page %d failed checksum, skipped", number)
+            return None
+        return pg
+
     def records(self, page_no: int) -> List[Dict[str, Any]]:
         """Raw records of one page (origin + heap_no + deleted flag).
 
         Auto-detects COMPACT vs REDUNDANT row format (PAGE_N_HEAP bit 15) so
         5.7 system tables / legacy tables now decode instead of mis-parsing
         under the compact-only assumption."""
-        pg = self.view_page(page_no)
+        return self._records_on_page(self.view_page(page_no))
+
+    def _records_on_page(self, pg):
         try:
             from mysqlrec import rowfmt
             fmt = rowfmt.detect_format(pg)
@@ -1035,7 +1116,7 @@ yields parsed rows lazily so callers can write them out incrementally instead of
             seen.add(off)
             if fmt == "redundant":
                 field = int.from_bytes(pg[off - 6:off - 2], "big")
-                nxt = int.from_bytes(pg[off - 2:off], "big", signed=True)
+                nxt = int.from_bytes(pg[off - 2:off], "big")
                 status = STATUS_ORDINARY
                 deleted = bool((field >> 29) & 1)
                 heap_no = (field >> 11) & 0x1FFF
@@ -1050,17 +1131,18 @@ yields parsed rows lazily so callers can write them out incrementally instead of
                             "deleted": deleted, "format": fmt})
             if nxt == 0:
                 break
-            off += nxt
+            off = nxt if fmt == "redundant" else (off + nxt) & 0xffff
         return out
 
     # --------------------------------------------------------------- parse
     def parse_record(self, page_no: int, origin: int,
-                     cols: Sequence[Column], pk_count: int = 1
+                     cols: Sequence[Column], pk_count: int = 1, *,
+                     page_image=None, external_fields=None
                      ) -> Optional[Dict[str, Any]]:
         """Decode one record into {column: value} using the column spec.
 
         Dispatches on row format (COMPACT/DYNAMIC vs REDUNDANT)."""
-        pg = self.view_page(page_no)
+        pg = self.view_page(page_no) if page_image is None else page_image
         if origin <= 0 or origin >= self.page_size:
             return None
         try:
@@ -1070,141 +1152,141 @@ yields parsed rows lazily so callers can write them out incrementally instead of
             fmt = "compact"
         if fmt == "redundant":
             return self._parse_record_redundant(pg, origin, cols, pk_count)
-        return self._parse_record_compact(pg, origin, cols, pk_count)
+        return self._parse_record_compact(pg, origin, cols, pk_count,
+                                          external_fields=external_fields)
 
     def _parse_record_compact(self, pg: bytes, origin: int,
-                              cols: Sequence[Column], pk_count: int = 1
-                              ) -> Optional[Dict[str, Any]]:
-        """COMPACT / DYNAMIC record: varlen block (reverse col order) + NULL
-        bitmap + 5-byte header + data."""
-        n_null_bytes = (len([c for c in cols if c.nullable]) + 7) // 8
-        varlens = [c for c in cols if c.is_varlen]
-        lens: Dict[str, int] = {}
-        # The varlen block sits immediately before the NULL bitmap + record
-        # header; its *top* byte (closest to the header) is at origin-6-nb.
-        # For columns whose declared max length exceeds 255 bytes InnoDB
-        # stores the length as two consecutive bytes, layout
-        # [len & 0xFF][0x80 | (len >> 8)] - the flag/high byte closest to the
-        # header.  Reading the pair as one big-endian short turned 268 into
-        # 0x8100=33024 and every wide row surfaced as ''/off-page garbage.
-        base = origin - 6 - n_null_bytes
-        for c in varlens:
-            if c.size > 255:
-                if base - 1 < 0:
-                    return None
-                low, flag = pg[base - 1], pg[base]
-                if flag & 0x80:
-                    # genuine 2-byte length: flag byte always keeps its MSB
-                    lens[c.name] = low | ((flag & 0x7F) << 8)
-                    base -= 2
-                else:
-                    # declared >255 but the lengths block has only one byte
-                    # here (on-disk schema is <=255 - user spec drift):
-                    # trust the single byte, otherwise the huge fake length
-                    # swallows following records and emits binary junk
-                    lens[c.name] = flag
-                    base -= 1
-            else:
-                if base < 0:
-                    return None
-                lens[c.name] = pg[base]
-                base -= 1
-        # InnoDB stores the compact NULL bitmap *byte-reversed*: field i lives
-        # in byte (nb-1 - i//8), bit (i%8).  Reading the bytes in file order
-        # corrupted every record whose NULL pattern was not all-zero.
-        nulls = pg[origin - 5 - n_null_bytes:origin - 5][::-1]
-        null_flags: Dict[str, bool] = {}
-        k = 0
-        for c in cols:
-            if c.nullable:
-                null_flags[c.name] = bool(nulls[k // 8] & (1 << (k % 8)))
-                k += 1
+                              cols: Sequence[Column], pk_count: int = 1,
+                              *, end=None, lob_limits=None,
+                              external_fields=None) -> Optional[Dict[str, Any]]:
+        """Decode reversed lengths, consuming entries only for non-NULL fields."""
+        end = len(pg) if end is None else end
+        bitmap_bytes = (sum(c.nullable for c in cols) + 7) // 8
+        bitmap = origin - 5 - bitmap_bytes
+        if bitmap < 0 or origin > end:
+            return None
+        length_byte = bitmap - 1
+        nullable_idx = 0
         pos = origin
-        out: Dict[str, Any] = {}
-        for idx, c in enumerate(cols):
+        out = {}
+        for idx, col in enumerate(cols):
             if idx == pk_count:
-                pos += TRX_ROLL_LEN          # trx_id + roll_ptr
-            if null_flags.get(c.name):
-                out[c.name] = None
-                continue
-            if c.is_varlen:
-                ln = lens.get(c.name, 0)
-                if ln == 0:
-                    out[c.name] = ""
+                pos += TRX_ROLL_LEN
+                if pos > end:
+                    return None
+            if col.nullable:
+                is_null = pg[origin - 6 - nullable_idx // 8] & (1 << (nullable_idx % 8))
+                nullable_idx += 1
+                if is_null:
+                    out[col.name] = None
                     continue
-                raw = pg[pos:pos + ln]
-                if not raw or len(raw) < ln:
-                    out[c.name] = "<off-page/truncated>"
-                else:
-                    out[c.name] = decode_value(c, raw)
-                pos += ln
-                continue
-            n = c.fixed_size
-            raw = pg[pos:pos + n]
-            if len(raw) < n:
-                out[c.name] = "<truncated>"
+            external = False
+            if col.is_varlen:
+                if length_byte < 0:
+                    return None
+                length = pg[length_byte]
+                length_byte -= 1
+                if (col.size > 255 or col.kind in ("blob", "json", "geometry")) and length & 0x80:
+                    if length_byte < 0:
+                        return None
+                    external = bool(length & 0x40)
+                    length = ((length & 0x3f) << 8) | pg[length_byte]
+                    length_byte -= 1
             else:
-                out[c.name] = decode_value(c, raw)
-            pos += n
+                length = col.fixed_size
+            if length < 0 or pos + length > end or (external and length < 20):
+                return None
+            raw = pg[pos:pos + length]
+            pos += length
+            if external:
+                if lob_limits is None:
+                    if external_fields is not None:
+                        external_fields.add(col.name)
+                    out[col.name] = raw
+                    continue
+                raw = self._restore_compact_lob(raw, pg, *lob_limits)
+                if col.kind == "blob" and col.charset != "binary":
+                    out[col.name] = decode_text(raw, col.charset)
+                    continue
+            out[col.name] = decode_value(col, raw)
         return out
 
-    def _parse_record_redundant(self, pg: bytes, origin: int,
-                                cols: Sequence[Column], pk_count: int = 1
-                                ) -> Optional[Dict[str, Any]]:
-        """REDUNDANT record (5.7 system tables / legacy).
+    def _restore_compact_lob(self, raw, pg, max_pages, max_bytes):
+        from mysqlrec.lob import LobError, PT_BLOB, read_lob_checked
 
-        6-byte header at ``origin-6``; the varlen/NULL block sits before it,
-        descending.  Each column's length byte carries the NULL flag in its
-        top bit and a *cumulative* end-offset in the low bits (so this column's
-        length = its end-offset - previous column's).  1-byte form when every
-        offset fits in 7 bits (``short_flag=1``); 2-byte form otherwise -
-        the 2-byte path is best-effort."""
+        prefix, ref = raw[:-20], raw[-20:]
+        space, root, header, size = struct.unpack(">IIIQ", ref)
+        if (header != 38 or not size or len(prefix) + size > max_bytes
+                or space != struct.unpack_from(">I", pg, F_SPACE_ID)[0]):
+            raise InnoDBError("unsupported or invalid external BLOB reference")
+
+        scanner = self
+
+        class LegacyPages:
+            remaining = size
+            previous = None
+
+            def page(self, number):
+                page = scanner.page(number)
+                if (len(page) != scanner.page_size
+                        or struct.unpack_from(">I", page, F_PAGE_NO)[0] != number
+                        or struct.unpack_from(">I", page, F_SPACE_ID)[0] != space
+                        or struct.unpack_from(">H", page, F_PAGE_TYPE)[0] != PT_BLOB):
+                    raise LobError("external BLOB page identity or payload bounds")
+                if number != self.previous:
+                    length, nxt = struct.unpack_from(">II", page, 38)
+                    if not 0 < length <= min(self.remaining, len(page)-46-F_TRAILER):
+                        raise LobError("external BLOB chunk length mismatch")
+                    self.remaining -= length
+                    if (nxt in (0, FIL_NULL)) != (self.remaining == 0):
+                        raise LobError("external BLOB chain length mismatch")
+                    self.previous = number
+                return page
+
+        try:
+            return prefix + read_lob_checked(
+                LegacyPages(), ref, self.page_size, max_pages=max_pages,
+                max_lob_bytes=max_bytes - len(prefix))
+        except LobError as exc:
+            raise InnoDBError("external BLOB page %d: %s" % (root, exc)) from exc
+
+    def _parse_record_redundant(self, pg: bytes, origin: int,
+                                cols: Sequence[Column], pk_count: int = 1,
+                                *, end=None) -> Optional[Dict[str, Any]]:
+        """Decode REDUNDANT cumulative offsets, including the two system fields."""
         if origin < 6:
             return None
         field = int.from_bytes(pg[origin - 6:origin - 2], "big")
-        short_flag = field & 1
-        lens: Dict[str, int] = {}
-        null_flags: Dict[str, bool] = {}
-        prev = 0
-        base = origin - 6
-        for i, c in enumerate(cols):
-            addr = base - 1 - i
-            if addr < 0:
-                return None
-            b1 = pg[addr]
-            if short_flag:
-                null_flags[c.name] = bool(b1 & 0x80)
-                end = b1 & 0x7F
-            else:
-                null_flags[c.name] = bool(b1 & 0x80)
-                end = b1 & 0x7F
-                if end == 0x7F and addr - 1 >= 0:
-                    b2 = pg[addr - 1]
-                    end = (end << 8) | b2
-            lens[c.name] = end - prev
-            prev = end
+        count = len(cols) + 2
+        width = 1 if field & 1 else 2
+        if ((field >> 1) & 0x3ff) != count or origin - 6 - count * width < 0:
+            return None
+        end = len(pg) if end is None else end
+        out = {}
         pos = origin
-        out: Dict[str, Any] = {}
-        for idx, c in enumerate(cols):
-            if idx == pk_count:
-                pos += TRX_ROLL_LEN
-            if null_flags.get(c.name):
-                out[c.name] = None
-                continue
-            if c.is_varlen:
-                ln = lens.get(c.name, 0)
-                if ln <= 0:
-                    out[c.name] = "" if c.kind in ("varchar", "char") else None
-                    continue
-                raw = pg[pos:pos + ln]
-                out[c.name] = (decode_value(c, raw) if len(raw) >= ln
-                               else "<truncated>")
-                pos += ln
-                continue
-            n = c.fixed_size
-            raw = pg[pos:pos + n]
-            out[c.name] = decode_value(c, raw) if len(raw) >= n else "<truncated>"
-            pos += n
+        layout = [*cols[:pk_count], None, None, *cols[pk_count:]]
+        for i, col in enumerate(layout):
+            addr = origin - 6 - width * (i + 1)
+            entry = int.from_bytes(pg[addr:addr + width], "big")
+            is_null = bool(entry & (0x80 if width == 1 else 0x8000))
+            if width == 2 and entry & 0x4000:
+                return None
+            stop = origin + (entry & (0x7f if width == 1 else 0x3fff))
+            if not pos <= stop <= end:
+                return None
+            raw = pg[pos:stop]
+            pos = stop
+            if col is None:
+                if is_null or len(raw) != (6 if i == pk_count else 7):
+                    return None
+            elif is_null:
+                if not col.nullable:
+                    return None
+                out[col.name] = None
+            else:
+                if not col.is_varlen and len(raw) != col.fixed_size:
+                    return None
+                out[col.name] = decode_value(col, raw)
         return out
 
     # --------------------------------------------------------------- check
@@ -1275,7 +1357,11 @@ def _zip_scalar(col, value, text_codec):
         if col.collation_id == 63:
             return value.hex()
         codec = text_codec or col.charset
-        return value.hex() if codec == "binary" else value.decode(codec, "strict")
+        if codec == "binary":
+            return value.hex()
+        if codec == "latin1":
+            return decode_text(value, codec)
+        return value.decode(codec, "strict")
     if col.kind in ("enum", "set", "bit"):
         code = int.from_bytes(value, "big")
         if col.kind == "enum" and not 1 <= code <= len(col.enum_values):
@@ -1288,8 +1374,6 @@ def _zip_scalar(col, value, text_codec):
         return decode_decimal(value, col.precision, col.scale, strict=True)
     if col.kind == "date":
         return decode_date(value, strict=True)
-    if col.kind == "year" and value == b"\0":
-        return 0
     if col.kind in ("time", "datetime", "timestamp"):
         decoder = {"time": decode_time2, "datetime": decode_datetime2,
                    "timestamp": decode_timestamp2}[col.kind]
@@ -1301,7 +1385,8 @@ def _zip_scalar(col, value, text_codec):
     return result
 
 
-def _zip_values(rec, desc, cols, pk_count, text_codec=None, missing=None, evidence=None):
+def _zip_values(rec, desc, cols, pk_count, text_codec=None, missing=None, evidence=None,
+                *, binary_exact=False):
     """Expand coalesced fixed fields, enforcing boundaries on both sides of TRX."""
     result = {}
     idx = pos = 0
@@ -1339,7 +1424,12 @@ def _zip_values(rec, desc, cols, pk_count, text_codec=None, missing=None, eviden
                         break
                     raise ValueError(item.get("error", "external field requires BLOB=1"))
                 value = item["value"]
-            if col.kind == "json":
+            if binary_exact and (col.kind in ("blob", "hex") or
+                                 (col.kind == "varchar" and col.charset == "binary")):
+                if col.kind == "varchar" and len(value) > col.size:
+                    raise ValueError("binary field exceeds declared width")
+                result[col.name] = {"hex": value.hex()}
+            elif col.kind == "json":
                 try:
                     result[col.name] = decode_json(value, strict=True)
                 except ValueError as exc:
@@ -1439,16 +1529,22 @@ def page_report(pg: bytes, page_size: int = 0) -> Dict[str, Any]:
 def _export_zip_lob(directory, stem, item):
     """Write independent contiguous runs. Never fill gaps or publish torn files."""
     import os
-    import hashlib
+    from tempfile import TemporaryDirectory
     exports = []
+    errors = []
 
     def emit(offset, data, suffix):
         name = f"{stem}-{offset}.{suffix}"
         path = os.path.join(directory, name)
-        with open(path + ".tmp", "xb") as stream:
-            stream.write(data)
-        os.link(path + ".tmp", path)
-        os.unlink(path + ".tmp")
+        try:
+            with TemporaryDirectory(dir=directory, prefix=".lob-") as staging:
+                temporary = os.path.join(staging, "piece")
+                with open(temporary, "wb") as stream:
+                    stream.write(data)
+                os.link(temporary, path)
+        except OSError as exc:
+            errors.append(dict(file=name, offset=offset, length=len(data), error=str(exc)))
+            return
         exports.append(dict(file=name, offset=offset, length=len(data),
                             sha256=hashlib.sha256(data).hexdigest()))
 
@@ -1469,4 +1565,5 @@ def _export_zip_lob(directory, stem, item):
                 run.extend(bytes.fromhex(piece["hex"]))
         if run:
             emit(start, run, "part")
-    return exports
+    return exports, errors
+

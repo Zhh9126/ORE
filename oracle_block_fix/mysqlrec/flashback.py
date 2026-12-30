@@ -40,43 +40,22 @@ def sql_literal(v: Any) -> str:
     if isinstance(v, (dict, list)):
         # MySQL JSON columns decode to Python objects; re-serialise compactly.
         import json as _json
-        return "'%s'" % escape(_json.dumps(v, ensure_ascii=False,
-                                           separators=(",", ":")))
+        return sql_literal(_json.dumps(v, ensure_ascii=False, separators=(",", ":")))
     if isinstance(v, (int, float)):
         if isinstance(v, float) and (v != v or v in (float("inf"),
                                                      float("-inf"))):
             return "NULL"
         return repr(v) if isinstance(v, float) else str(v)
-    if isinstance(v, str) and any(ord(c) < 0x20 and c not in "\t\n\r"
-                                  for c in v):
-        # binary data that happened to be valid UTF-8 (BLOB / VARBINARY) and
-        # any other control characters: escape() only knows \\0 \\n \\r, so a
-        # raw \\x01 would corrupt or truncate the statement -> use hex.
-        return "x'%s'" % v.encode("utf-8").hex()
+    if isinstance(v, str) and ("\\" in v or any(ord(c) < 0x20 for c in v)):
+        # Explicit character data keeps the bytes independent of SQL mode.
+        # Binary column values already use the bytes branch above.
+        return "CONVERT(x'%s' USING utf8mb4)" % v.encode("utf-8").hex()
     if isinstance(v, (datetime.datetime, datetime.date, datetime.time)):
         return "'%s'" % v.isoformat(sep=" ") if isinstance(
             v, datetime.datetime) else "'%s'" % v.isoformat()
     return "'%s'" % escape(str(v))
 
 
-def _quoted(names: Sequence[str]) -> str:
-    return ",".join("`%s`" % n for n in names)
-
-
-def _where(names: Sequence[str], vals: Sequence[Any]) -> str:
-    """NULL-safe equality so rows containing NULLs can still be matched."""
-    return " AND ".join("`%s` <=> %s" % (n, sql_literal(v))
-                        for n, v in zip(names, vals))
-
-
-def _skip(target: str, what: str) -> str:
-    return ("-- SKIP %s on %s: column names unknown (enable "
-            "binlog_row_metadata=FULL or pass COLS=)" % (what, target))
-
-
-# ---------------------------------------------------------------------------
-# statement builders
-# ---------------------------------------------------------------------------
 # ---------------------------------------------------------------------------
 # column naming
 # ---------------------------------------------------------------------------
@@ -95,13 +74,26 @@ def resolve_names(ev, ncol: int, override: Optional[Sequence[str]] = None
     return []
 
 
+def _identifier(name: str) -> str:
+    return "`%s`" % name.replace("`", "``")
+
+
+def matches_table(ev, table: str = "", schema: str = "") -> bool:
+    if schema and schema != ev.schema:
+        return False
+    if not table:
+        return True
+    return (table == getattr(ev, "table_name", None) or table == ev.table
+            or ev.table == "%s.%s" % (_identifier(ev.schema or ""), _identifier(table)))
+
+
 def _quoted(names: Sequence[str]) -> str:
-    return ",".join("`%s`" % n for n in names)
+    return ",".join(_identifier(n) for n in names)
 
 
 def _where(names: Sequence[str], vals: Sequence[Any]) -> str:
     """NULL-safe equality so rows containing NULLs can still be matched."""
-    return " AND ".join("`%s` <=> %s" % (n, sql_literal(v))
+    return " AND ".join("%s <=> %s" % (_identifier(n), sql_literal(v))
                         for n, v in zip(names, vals))
 
 
@@ -123,27 +115,28 @@ def build_insert(target: str, vals: Sequence[Any],
 
 
 def build_delete(target: str, vals: Sequence[Any],
-                 names: Sequence[str]) -> str:
+                 names: Sequence[str], *, single_row=False) -> str:
     if not (names and len(names) == len(vals)):
         return _skip(target, "DELETE")
-    return "DELETE FROM %s WHERE %s;" % (target, _where(names, vals))
+    return "DELETE FROM %s WHERE %s%s;" % (target, _where(names, vals),
+                                         " LIMIT 1" if single_row else "")
 
 
 def build_update(target: str, before: Sequence[Any], after: Sequence[Any],
-                 names: Sequence[str]) -> str:
+                 names: Sequence[str], *, single_row=False) -> str:
     if not (names and len(names) == len(after) and len(names) == len(before)):
         return _skip(target, "UPDATE")
-    sets = ", ".join("`%s` = %s" % (n, sql_literal(v))
+    sets = ", ".join("%s = %s" % (_identifier(n), sql_literal(v))
                      for n, v in zip(names, after))
-    return "UPDATE %s SET %s WHERE %s;" % (target, sets,
-                                           _where(names, before))
+    return "UPDATE %s SET %s WHERE %s%s;" % (target, sets, _where(names, before),
+                                            " LIMIT 1" if single_row else "")
 
 
 # ---------------------------------------------------------------------------
 # main entry point
 # ---------------------------------------------------------------------------
 def undo_sql(events: Iterable[Any], cols: Optional[Sequence[str]] = None,
-             table: str = "", schema: str = "", header: bool = True
+             table: str = "", schema: str = "", header: bool = True, *, single_row=False
              ) -> List[str]:
     """Generate the SQL that rolls the given row events back.
 
@@ -158,9 +151,7 @@ def undo_sql(events: Iterable[Any], cols: Optional[Sequence[str]] = None,
                    "(mysqlrec.flashback)")
         out.append("-- events: %d, order: reversed (newest first)" % len(evs))
     for ev in evs:
-        if table and table not in ev.table:
-            continue
-        if schema and schema not in (ev.schema or ""):
+        if not matches_table(ev, table, schema):
             continue
         rows = ev.rows or []
         if not rows:
@@ -169,16 +160,16 @@ def undo_sql(events: Iterable[Any], cols: Optional[Sequence[str]] = None,
         names = resolve_names(ev, ncol, cols)
         out.append("-- %s %s at %s (pos %d)" % (ev.kind.upper(), ev.table,
                                                 ev.when, ev.start_pos))
-        for before, after in rows:
+        for before, after in reversed(rows):
             if ev.kind == "delete":
                 out.append(build_insert(ev.table, before or [], names))
             elif ev.kind == "insert":
-                out.append(build_delete(ev.table, after or [], names))
+                out.append(build_delete(ev.table, after or [], names, single_row=single_row))
             else:
                 # undo an UPDATE: restore BEFORE image matched by AFTER
                 # (AIDBM-BUG8: was SET(after) WHERE(before) - inverted)
                 out.append(build_update(ev.table, after or [],
-                                        before or [], names))
+                                        before or [], names, single_row=single_row))
     return out
 
 
@@ -195,9 +186,7 @@ def forward_sql(events: Iterable[Any], cols: Optional[Sequence[str]] = None,
                    "(mysqlrec.flashback)")
         out.append("-- events: %d, order: forward" % len(evs))
     for ev in evs:
-        if table and table not in ev.table:
-            continue
-        if schema and schema not in (ev.schema or ""):
+        if not matches_table(ev, table, schema):
             continue
         rows = ev.rows or []
         if not rows:
@@ -218,13 +207,13 @@ def forward_sql(events: Iterable[Any], cols: Optional[Sequence[str]] = None,
     return out
 
 
-def stats(events: Iterable[Any], table: str = "") -> Dict[str, int]:
+def stats(events: Iterable[Any], table: str = "", schema: str = "") -> Dict[str, int]:
     """Count row changes per kind - used by the CLI summary."""
     out = {"insert": 0, "update": 0, "delete": 0}
     for ev in events:
         if getattr(ev, "kind", "") not in out:
             continue
-        if table and table not in ev.table:
+        if not matches_table(ev, table, schema):
             continue
         out[ev.kind] += len(ev.rows or [])
     return out

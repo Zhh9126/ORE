@@ -109,8 +109,8 @@ class TestHelpers(unittest.TestCase):
         # INSERT IGNORE: replaying an already-(partially-)restored table must
         # not abort on duplicate primary keys (M6 idempotency)
         self.assertIn("INSERT IGNORE INTO `db`.`t`", sql)
-        # blob bytes are emitted as a quoted string (decode utf-8), not X'..'
-        self.assertIn("(1, 'alice', 'hello')", sql)
+        # Values decoded as bytes keep their binary representation in SQL.
+        self.assertIn("(1, 'alice', x'68656c6c6f')", sql)
         # NULLs render as NULL, not the python string 'None'
         self.assertIn("(2, NULL, NULL)", sql)
         # deleted row is kept but commented out

@@ -120,3 +120,6 @@ print("ORE_PG_PITR_ACCEPTANCE_OK target_lsn=" + target_lsn)
 print("ORE_PG_TABLE_MANIFEST_OK tables=" + str(database_validation["tables_passed"]))
 print("ORE_UNIFIED_REPORT_WRITTEN_INCOMPLETE_UNTIL_MYSQL_NTFS_XFS=" + unified)
 PY
+
+# Independent source, child timeline and paused recovery on private sockets.
+bash "$(dirname "$0")/cross_timeline_pitr.sh"

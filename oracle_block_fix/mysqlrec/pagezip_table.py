@@ -1,0 +1,114 @@
+"""Read an offline clustered Page-Zip leaf chain into a new SQLite recovery file."""
+import argparse
+import hashlib
+import json
+import mmap
+import os
+import sqlite3
+import struct
+import tempfile
+from pathlib import Path
+
+from mysqlrec.innodb import InnodbScanner, _zip_values, parse_columns
+
+NULL = 0xffffffff
+
+
+def leaves(scanner, space, index):
+    links = {}
+    for n in range(scanner.num_pages):
+        page = scanner.page(n)
+        if (page[24:26] != b"\x45\xbf" or page[64:66] != bytes(2)
+                or int.from_bytes(page[66:74], "big") != index):
+            continue
+        if int.from_bytes(page[34:38], "big") != space or int.from_bytes(page[4:8], "big") != n:
+            raise ValueError("leaf identity mismatch at %d" % n)
+        links[n] = struct.unpack_from(">II", page, 8)
+    roots = [n for n, (prev, _) in links.items() if prev == NULL]
+    if len(roots) != 1:
+        raise ValueError("expected one leftmost clustered leaf")
+    prev, n = NULL, roots[0]
+    while n != NULL:
+        if n not in links or links[n][0] != prev:
+            raise ValueError("broken leaf chain at %d" % n)
+        yield n
+        prev, n = n, links.pop(n)[1]
+    if links:
+        raise ValueError("detached clustered leaves")
+
+
+def export(source, output, *, size, space, index, columns, count, pk=1,
+           logical=16384, expected=None):
+    cols = parse_columns(columns)
+    if (size not in (1024, 2048, 4096, 8192) or not 0 < index < 2**64
+            or not 0 <= space < 2**32 or count < 0 or not 1 <= pk <= len(cols)
+            or any(c.nullable for c in cols[:pk]) or len({c.name for c in cols}) != len(cols)):
+        raise ValueError("invalid schema or geometry")
+    report = dict(rows=0, deleted=0, leaves=0, updates=0, external=0, index=index,
+                  space=space, columns=columns, pk=pk, binary_encoding="hex-object-v1", source_digest_matched=False)
+    digest = hashlib.sha256()
+    with tempfile.TemporaryDirectory(dir=Path(output).parent) as tmp:
+        path = Path(tmp)/"result"
+        db = sqlite3.connect(path)
+        try:
+            db.executescript("""
+                CREATE TABLE recovered(seq INTEGER PRIMARY KEY, key_json TEXT UNIQUE,
+                    values_json TEXT, leaf INTEGER, pos INTEGER, trx INTEGER, raw BLOB);
+                CREATE TABLE external_fields(seq INTEGER, field_group INTEGER, value BLOB,
+                    PRIMARY KEY(seq,field_group));
+                CREATE TABLE evidence(report TEXT);
+            """)
+            with open(source, "rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as image:
+                if len(image) % size:
+                    raise ValueError("partial physical page")
+                scanner = InnodbScanner.from_bytes(image, size)
+                for n in leaves(scanner, space, index):
+                    page = scanner.view_page_zip_records(n, index_is_clustered=True,
+                        logical_page_size=logical, resolve_external=True, resolve_deleted=False)
+                    report["leaves"] += 1
+                    report["updates"] += page["modification_log_operation_count"]
+                    for row in page["records"]:
+                        if row["deleted"]:
+                            report["deleted"] += 1
+                            continue
+                        values = _zip_values(row, page["frame"]["field_descriptor"], cols, pk, binary_exact=True)
+                        key = json.dumps([values[c.name] for c in cols[:pk]], allow_nan=False)
+                        encoded = json.dumps(values, ensure_ascii=False, allow_nan=False,
+                                             separators=(",", ":"))
+                        digest.update((encoded+"\n").encode())
+                        report["rows"] += 1
+                        seq = report["rows"]
+                        db.execute("INSERT INTO recovered VALUES(?,?,?,?,?,?,?)",
+                                   (seq, key, encoded, n, row["offset"], row["trx_id"], row["raw"]))
+                        for field in row["external"]:
+                            db.execute("INSERT INTO external_fields VALUES(?,?,?)",
+                                       (seq, field["field_group"], field["value"]))
+                            report["external"] += 1
+            if report["rows"] != count:
+                raise ValueError("source row count mismatch")
+            report["sha256"] = digest.hexdigest()
+            if expected is not None:
+                if report["sha256"] != expected:
+                    raise ValueError("source digest mismatch")
+                report["source_digest_matched"] = True
+            db.execute("INSERT INTO evidence VALUES(?)", (json.dumps(report),))
+            db.commit()
+            if db.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
+                raise ValueError("SQLite readback failure")
+        finally:
+            db.close()
+        os.link(path, output)
+    return report
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("source")
+    parser.add_argument("output")
+    for name in ("size", "space", "index", "count"):
+        parser.add_argument("--"+name, required=True, type=int)
+    parser.add_argument("--columns", required=True)
+    parser.add_argument("--pk", type=int, default=1)
+    parser.add_argument("--logical", type=int, default=16384)
+    parser.add_argument("--expected")
+    print(json.dumps(export(**vars(parser.parse_args()))))

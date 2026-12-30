@@ -23,14 +23,35 @@ mysqlrec.innodb).
 from __future__ import annotations
 
 import datetime
+import json
+import re
 import struct
 import zlib
 from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
 
 from core.constants import LOG
-from mysqlrec.decoders import decode_text, decode_text_strict
+from mysqlrec.decoders import (
+    decimal_storage_size, decode_datetime2, decode_decimal as _decode_packed_decimal,
+    decode_json, decode_text_strict, decode_time2, decode_timestamp2, decode_year,
+)
 
 MAGIC = b"\xfebin"
+
+_COMPLETION = re.compile(r"(COMMIT|ROLLBACK)(?: WORK)?(?: AND (NO )?CHAIN)?(?: (NO )?RELEASE)?")
+
+
+def transaction_completion(statement):
+    """Return a transaction verb and whether a new transaction starts."""
+    if not statement.isascii():
+        return None
+    text = " ".join(statement.strip().removesuffix(";").split()).upper()
+    marker = _COMPLETION.fullmatch(text)
+    if marker is None:
+        return None
+    chained = " AND CHAIN" in text
+    if chained and text.endswith(" RELEASE") and not text.endswith(" NO RELEASE"):
+        return None
+    return marker.group(1), chained
 
 # ---------------------------------------------------------------------------
 # event type codes
@@ -153,7 +174,7 @@ META_SIZE: Dict[int, int] = {
     TYPE_FLOAT: 1,
     TYPE_DOUBLE: 1,
     TYPE_VARCHAR: 2,
-    TYPE_BIT: 0,
+    TYPE_BIT: 2,
     TYPE_TIMESTAMP2: 1,
     TYPE_DATETIME2: 1,
     TYPE_TIME2: 1,
@@ -173,6 +194,10 @@ META_SIZE: Dict[int, int] = {
 DATETIMEF_INT_OFS = 0x8000000000
 TIMEF_INT_OFS = 0x800000
 _EPOCH = datetime.datetime(1970, 1, 1)
+_INTEGER_BYTES = {TYPE_TINY: 1, TYPE_SHORT: 2, TYPE_INT24: 3,
+                  TYPE_LONG: 4, TYPE_LONGLONG: 8}
+_SIGNEDNESS_TYPES = {*_INTEGER_BYTES, TYPE_YEAR, TYPE_FLOAT, TYPE_DOUBLE,
+                     TYPE_DECIMAL, TYPE_NEWDECIMAL}
 
 
 class BinlogError(Exception):
@@ -197,11 +222,6 @@ def _u32(buf: bytes, pos: int = 0) -> int:
 def _u48(buf: bytes, pos: int = 0) -> int:
     """6-byte little-endian unsigned (table_id)."""
     return struct.unpack_from("<Q", buf[pos:pos + 6] + b"\x00\x00", 0)[0]
-
-
-def _sint(buf: bytes) -> int:
-    """Signed little-endian integer of any length (1/2/3/4/8 bytes)."""
-    return int.from_bytes(buf, "little", signed=True)
 
 
 def _read_lenenc(buf: bytes, pos: int) -> Tuple[Optional[int], int]:
@@ -230,16 +250,17 @@ def _bitmap(buf: bytes, nbits: int) -> List[bool]:
 # ---------------------------------------------------------------------------
 # packed temporal / decimal decoding
 # ---------------------------------------------------------------------------
-def _unpack_date(v: int) -> Optional[datetime.date]:
+def _unpack_date(v: int) -> datetime.date | str:
     day = v & 31
     month = (v >> 5) & 15
     year = v >> 9
-    if year == 0 or month == 0 or day == 0:
-        return None
+    if year > 9999 or month > 12:
+        raise BinlogError("invalid legacy DATE fields")
     try:
         return datetime.date(year, month, day)
     except ValueError:
-        return None
+        # SQL mode can permit zero components and non-calendar combinations.
+        return "%04d-%02d-%02d" % (year, month, day)
 
 
 def _unpack_time(v: int) -> str:
@@ -248,90 +269,35 @@ def _unpack_time(v: int) -> str:
     return "%s%02d:%02d:%02d" % (neg, v // 10000, (v // 100) % 100, v % 100)
 
 
-def _unpack_datetime(v: int) -> Optional[str]:
-    datepart = v // 1000000
-    timepart = v % 1000000
-    year = datepart // 10000
-    month = (datepart // 100) % 100
-    day = datepart % 100
-    if year == 0 or month == 0 or day == 0:
-        return None
-    return "%04d-%02d-%02d %02d:%02d:%02d" % (
-        year, month, day, timepart // 10000, (timepart // 100) % 100,
-        timepart % 100)
+def _unpack_datetime(v: int) -> str:
+    datepart, timepart = divmod(v, 1000000)
+    year, monthday = divmod(datepart, 10000)
+    month, day = divmod(monthday, 100)
+    hour, minsec = divmod(timepart, 10000)
+    minute, second = divmod(minsec, 100)
+    if year > 9999 or month > 12 or day > 31 or hour > 23 or minute > 59 or second > 59:
+        raise BinlogError("invalid legacy DATETIME fields")
+    return "%04d-%02d-%02d %02d:%02d:%02d" % (year, month, day, hour, minute, second)
 
 
-def _json_scalar(raw: bytes, charset: str = "utf-8"):
-    """Decode a *top-level* MySQL binary-JSON scalar (last-resort path)."""
-    if not raw:
-        return None
-    t = raw[0]
-    if t == 0x0C:                                   # string: varint len + bytes
-        ln, p = _read_lenenc(raw, 1)
-        if ln is None:
-            return None
-        return decode_text(raw[p:p + ln], charset)
-    if t == 0x04:                                   # literal null/true/false
-        return {0: None, 1: True, 2: False}.get(raw[1] if len(raw) > 1 else 0)
-    if t in (0x05, 0x06):
-        return int.from_bytes(raw[1:3], "little", signed=(t == 0x05))
-    if t in (0x07, 0x08):
-        return int.from_bytes(raw[1:5], "little", signed=(t == 0x07))
-    if t == 0x0B:
-        import struct as _struct
-        return _struct.unpack("<d", raw[1:9])[0]
-    return None
+_TEMPORAL2 = {
+    TYPE_TIMESTAMP2: (4, decode_timestamp2),
+    TYPE_DATETIME2: (5, decode_datetime2),
+    TYPE_TIME2: (3, decode_time2),
+}
 
 
-def _frac(buf: bytes, pos: int, fsp: int) -> Tuple[int, int]:
-    if fsp <= 0:
-        return 0, pos
-    n = (fsp + 1) // 2
-    return int.from_bytes(buf[pos:pos + n], "big"), pos + n
-
-
-def _datetime2(buf: bytes, pos: int, fsp: int) -> Tuple[Optional[str], int]:
-    # 5-byte big-endian "packed" value, offset by DATETIMEF_INT_OFS.
-    # Layout (verified against MySQL 8.0.46): ymdhms = ymd << 17 | hms with
-    # ymd = (year * 13 + month) << 5 | day  (note: base-13 month encoding).
-    packed = int.from_bytes(buf[pos:pos + 5], "big") - DATETIMEF_INT_OFS
-    frac, pos = _frac(buf, pos + 5, fsp)
-    ymd = packed >> 17
-    hms = packed & 0x1FFFF
-    ym = ymd >> 5
-    day = ymd & 31
-    year = ym // 13
-    month = ym % 13
-    out = None
-    if year and month and day:
-        out = "%04d-%02d-%02d %02d:%02d:%02d" % (
-            year, month, day, hms >> 12, (hms >> 6) & 63, hms & 63)
-        if fsp:
-            out += ".%0*d" % (fsp, frac)
-    return out, pos
-
-
-def _timestamp2(buf: bytes, pos: int, fsp: int) -> Tuple[Optional[str], int]:
-    secs = int.from_bytes(buf[pos:pos + 4], "big")
-    frac, pos = _frac(buf, pos + 4, fsp)
+def _decode_temporal2(ctype, meta, buf, pos):
+    fsp = meta[0] if meta else 0
+    width, decoder = _TEMPORAL2[ctype]
+    end = pos + width + (fsp + 1) // 2
     try:
-        # TIMESTAMP2 has the same UTC-epoch storage; format in local time.
-        out = datetime.datetime.fromtimestamp(secs).strftime(
-            "%Y-%m-%d %H:%M:%S")
-    except (OverflowError, ValueError, OSError):
-        out = None
-    if out and fsp:
-        out += ".%0*d" % (fsp, frac)
-    return out, pos
-
-
-def _time2(buf: bytes, pos: int, fsp: int) -> Tuple[str, int]:
-    v = int.from_bytes(buf[pos:pos + 3], "big") - TIMEF_INT_OFS
-    frac, pos = _frac(buf, pos + 3, fsp)
-    out = _unpack_time(v)
-    if fsp:
-        out += ".%0*d" % (fsp, frac)
-    return out, pos
+        value = decoder(buf[pos:end], fsp, strict=True)
+    except (OSError, ValueError) as exc:
+        raise BinlogError(str(exc)) from exc
+    if value is None:
+        raise BinlogError("invalid packed temporal value")
+    return value, end
 
 
 def decode_decimal(raw: bytes, precision: int, scale: int) -> str:
@@ -340,12 +306,6 @@ def decode_decimal(raw: bytes, precision: int, scale: int) -> str:
 
 
 _DIG2BYTES = (0, 1, 1, 2, 2, 3, 3, 4, 4, 4)
-
-
-def _decimal_size(precision: int, scale: int) -> int:
-    intg0, intg0x = divmod(precision - scale, 9)
-    frac0, frac0x = divmod(scale, 9)
-    return (intg0 * 4 + _DIG2BYTES[intg0x] + frac0 * 4 + _DIG2BYTES[frac0x])
 
 
 def _decimal(raw: bytes, precision: int, scale: int) -> str:
@@ -383,31 +343,26 @@ def _decimal(raw: bytes, precision: int, scale: int) -> str:
 # value decoder
 # ---------------------------------------------------------------------------
 def decode_value(ctype: int, meta: bytes, buf: bytes, pos: int,
-                 charset: str = "utf-8") -> Tuple[Any, int]:
+                 charset: str = "utf-8", *, unsigned: bool = False) -> Tuple[Any, int]:
     """Decode one column value.  Returns (value, new_pos).
 
-    Uncommon / ambiguous types degrade to a hex string instead of raising, so a
-    single odd column never aborts a whole recovery run.  ``charset`` is the
-    same codec name used by ``mysqlrec.innodb`` (CHARSET=); binlog row images
-    carry no per-column collation, so one reader-wide codec is the analogue.
+    Unknown types raise rather than guessing their width. The reader uses
+    the requested CHARSET when per-column decoding metadata is unavailable.
     """
     n = len(buf)
-    if ctype in (TYPE_TINY,):
-        return _sint(buf[pos:pos + 1]), pos + 1
-    if ctype in (TYPE_SHORT,):
-        return _sint(buf[pos:pos + 2]), pos + 2
-    if ctype in (TYPE_INT24,):
-        return _sint(buf[pos:pos + 3]), pos + 3
-    if ctype in (TYPE_LONG,):
-        return _sint(buf[pos:pos + 4]), pos + 4
-    if ctype in (TYPE_LONGLONG,):
-        return _sint(buf[pos:pos + 8]), pos + 8
+    if ctype in _INTEGER_BYTES:
+        end = pos + _INTEGER_BYTES[ctype]
+        return int.from_bytes(buf[pos:end], "little", signed=not unsigned), end
     if ctype == TYPE_FLOAT:
         return struct.unpack_from("<f", buf, pos)[0], pos + 4
     if ctype == TYPE_DOUBLE:
         return struct.unpack_from("<d", buf, pos)[0], pos + 8
     if ctype == TYPE_TIMESTAMP:
         v = _u32(buf, pos)
+        if not v:
+            return "0000-00-00 00:00:00", pos + 4
+        if v > 0x7fffffff:
+            raise BinlogError("legacy TIMESTAMP outside MySQL range")
         try:
             # The binlog stores UTC seconds while the server displays
             # TIMESTAMP in the session timezone: formatting the epoch as UTC
@@ -415,73 +370,77 @@ def decode_value(ctype: int, meta: bytes, buf: bytes, pos: int,
             # seen as 2019-12-31 16:00:01 for a stored 2020-01-01 00:00:01).
             return datetime.datetime.fromtimestamp(v).strftime(
                 "%Y-%m-%d %H:%M:%S"), pos + 4
-        except (OverflowError, ValueError, OSError):
-            return None, pos + 4
+        except (OverflowError, ValueError, OSError) as exc:
+            raise BinlogError("invalid legacy TIMESTAMP value") from exc
     if ctype == TYPE_YEAR:
-        return buf[pos] + 1900, pos + 1
+        return decode_year(buf[pos:pos+1]), pos + 1
     if ctype == TYPE_DATE:
         return _unpack_date(_u24(buf, pos)), pos + 3
     if ctype == TYPE_TIME:
-        return _unpack_time(_u24(buf, pos)), pos + 3
+        end = pos + 3
+        v = int.from_bytes(buf[pos:end], "little", signed=True)
+        hours, rest = divmod(abs(v), 10000)
+        minutes, seconds = divmod(rest, 100)
+        if end > n or hours > 838 or minutes > 59 or seconds > 59:
+            raise BinlogError("invalid legacy TIME value")
+        return _unpack_time(v), end
     if ctype == TYPE_DATETIME:
         return _unpack_datetime(struct.unpack_from("<Q", buf, pos)[0]), pos + 8
-    if ctype == TYPE_TIMESTAMP2:
-        return _timestamp2(buf, pos, meta[0] if meta else 0)
-    if ctype == TYPE_DATETIME2:
-        return _datetime2(buf, pos, meta[0] if meta else 0)
-    if ctype == TYPE_TIME2:
-        return _time2(buf, pos, meta[0] if meta else 0)
+    if ctype in _TEMPORAL2:
+        return _decode_temporal2(ctype, meta, buf, pos)
     if ctype == TYPE_NEWDECIMAL:
-        size = _decimal_size(meta[0], meta[1]) if len(meta) >= 2 else 0
+        if len(meta) != 2:
+            raise BinlogError("invalid DECIMAL layout")
+        precision, scale = meta
+        if not 1 <= precision <= 65 or scale > min(precision, 30):
+            raise BinlogError("invalid DECIMAL layout")
+        end = pos + decimal_storage_size(precision, scale)
         try:
-            # mysqlrec.decoders.decode_decimal is the verified implementation
-            # (negative values are stored 1's-complemented); the local copy
-            # below read the complemented bytes directly and turned e.g.
-            # -0.0000000001 into -12742949672954294967295.42949...
-            from mysqlrec.decoders import decode_decimal as _dec_dec
-            return (_dec_dec(buf[pos:pos + size], meta[0], meta[1]),
-                    pos + size)
-        except Exception:                                    # pragma: no cover
-            return "0x" + buf[pos:pos + size].hex(), pos + size
+            return _decode_packed_decimal(buf[pos:end], precision, scale, strict=True), end
+        except ValueError as exc:
+            raise BinlogError(str(exc)) from exc
     if ctype == TYPE_JSON:
-        # meta[0] = width of the length prefix (1..4).  Treating 245 as
-        # "unknown" used to consume nothing here, desynchronising every
-        # column AFTER the JSON one and finally dropping whole row events
-        # with "index out of range" - silently, with rows: N>0 still reported.
-        nbytes = min(max(int(meta[0]) if meta else 4, 1), 4)
-        ln = int.from_bytes(buf[pos:pos + nbytes], "little")
-        pos += nbytes
-        raw = buf[pos:pos + ln]
+        nbytes = meta[0] if meta else 4
+        start = pos + nbytes
+        if not 1 <= nbytes <= 4 or start > n:
+            raise BinlogError("invalid JSON length prefix")
+        end = start + int.from_bytes(buf[pos:start], "little")
+        if end > n:
+            raise BinlogError("truncated binary JSON")
         try:
-            from mysqlrec.decoders import decode_json as _dec_json
-            val = _dec_json(raw)
-        except Exception:                                    # pragma: no cover
-            val = None
-        if isinstance(val, str) and val.startswith("0x"):
-            # decoders._json_value only understands objects/arrays; fall back
-            # to a top-level scalar (string / literal / int / double).
-            scalar = _json_scalar(raw, charset)
-            if scalar is not None or raw[:1] in (b"\x04", b"\x0c"):
-                val = scalar
-        import json as _json
-        try:
-            txt = _json.dumps(val, ensure_ascii=False, separators=(",", ":"))
-        except Exception:                                    # pragma: no cover
-            txt = "0x" + raw.hex()
-        return JsonText(txt), pos + ln
+            value = decode_json(buf[start:end], strict=True, allow_opaque=False)
+        except ValueError as exc:
+            raise BinlogError(str(exc)) from exc
+        return JsonText(json.dumps(value, ensure_ascii=False, separators=(",", ":"))), end
     if ctype in (TYPE_VARCHAR, TYPE_VAR_STRING):
         maxlen = _u16(meta) if len(meta) >= 2 else 255
         nbytes = 2 if maxlen > 255 else 1
-        ln = _u16(buf, pos) if nbytes == 2 else buf[pos]
-        pos += nbytes
-        return _as_text(buf[pos:pos + ln], charset), pos + ln
+        start = pos + nbytes
+        if start > n:
+            raise BinlogError("truncated VARCHAR length prefix")
+        length = int.from_bytes(buf[pos:start], "little")
+        end = start + length
+        if length > maxlen or end > n:
+            raise BinlogError("invalid VARCHAR payload length")
+        return _as_text(buf[start:end], charset), end
     if ctype in (TYPE_TINY_BLOB, TYPE_MEDIUM_BLOB, TYPE_LONG_BLOB, TYPE_BLOB,
                  TYPE_GEOMETRY):
-        nbytes = meta[0] if meta else 1
-        nbytes = min(max(nbytes, 1), 4)
-        ln = int.from_bytes(buf[pos:pos + nbytes], "little")
-        pos += nbytes
-        return _as_text(buf[pos:pos + ln], charset), pos + ln
+        # TABLE_MAP stores the exact length-prefix width. Clamping malformed
+        # metadata (0 or >4) changes the row boundary and can decode following
+        # columns as part of this value, producing a plausible but wrong row.
+        if len(meta) != 1 or meta[0] not in (1, 2, 3, 4):
+            raise BinlogError("invalid BLOB/GEOMETRY length-prefix width")
+        nbytes = meta[0]
+        start = pos + nbytes
+        if start > n:
+            raise BinlogError("truncated BLOB/GEOMETRY length prefix")
+        length = int.from_bytes(buf[pos:start], "little")
+        end = start + length
+        if end > n:
+            raise BinlogError("truncated BLOB/GEOMETRY payload")
+        if ctype == TYPE_GEOMETRY:
+            return buf[start:end], end
+        return _as_text(buf[start:end], charset), end
     if ctype == TYPE_STRING:
         # metadata = (real type, packed length).  ENUM/SET are transmitted as
         # STRING with the real type in meta[0] and are *integer indexes* in
@@ -489,31 +448,58 @@ def decode_value(ctype: int, meta: bytes, buf: bytes, pos: int,
         # it back to the member), while reading it as text produced "" / \x02.
         real = meta[0] if len(meta) >= 1 else 0
         if real in (TYPE_ENUM, TYPE_SET):
-            size = min(max(int(meta[1]) if len(meta) >= 2 else 1, 1), 8)
-            return int.from_bytes(buf[pos:pos + size], "little"), pos + size
-        maxlen = meta[1] if len(meta) >= 2 else 255
+            if len(meta) != 2:
+                raise BinlogError("invalid ENUM/SET storage metadata")
+            size = meta[1]
+            valid = (1, 2) if real == TYPE_ENUM else tuple(range(1, 9))
+            if size not in valid:
+                raise BinlogError("invalid %s storage width" %
+                                  ("ENUM" if real == TYPE_ENUM else "SET"))
+            end = pos + size
+            if end > n:
+                raise BinlogError("truncated ENUM/SET value")
+            return int.from_bytes(buf[pos:end], "little"), end
+        # The first metadata byte carries the inverted high bits of the
+        # maximum length. Wide CHAR columns have a two-byte row prefix
+        # even when a particular value is short.
+        maxlen = meta[1] | (((real & 0x30) ^ 0x30) << 4) if len(meta) >= 2 else 255
         nbytes = 2 if maxlen > 255 else 1
-        ln = _u16(buf, pos) if nbytes == 2 else buf[pos]
-        if ln > n - pos - nbytes:
-            nbytes = 1 if nbytes == 2 else 2
-            ln = _u16(buf, pos) if nbytes == 2 else buf[pos]
-        pos += nbytes
-        return _as_text(buf[pos:pos + ln], charset), pos + ln
+        start = pos + nbytes
+        if start > n:
+            raise BinlogError("truncated CHAR length prefix")
+        length = int.from_bytes(buf[pos:start], "little")
+        end = start + length
+        if length > maxlen or end > n:
+            raise BinlogError("invalid CHAR payload length")
+        return _as_text(buf[start:end], charset), end
     if ctype in (TYPE_ENUM, TYPE_SET):
-        size = meta[1] if len(meta) >= 2 else 1
-        v = int.from_bytes(buf[pos:pos + size], "little")
-        return v, pos + size
+        if len(meta) != 2:
+            raise BinlogError("invalid ENUM/SET storage metadata")
+        size = meta[1]
+        valid = (1, 2) if ctype == TYPE_ENUM else tuple(range(1, 9))
+        if size not in valid:
+            raise BinlogError("invalid %s storage width" %
+                              ("ENUM" if ctype == TYPE_ENUM else "SET"))
+        end = pos + size
+        if end > n:
+            raise BinlogError("truncated ENUM/SET value")
+        return int.from_bytes(buf[pos:end], "little"), end
     if ctype == TYPE_BIT:
-        # stored as a byte string; report hex
-        size = 8
-        return "0x" + buf[pos:pos + size].hex(), pos + size
-    # fallback: consume nothing and report raw hex (never lose sync badly)
-    LOG.warning("binlog: unsupported column type %d, value dumped as hex",
-                ctype)
-    return "0x" + buf[pos:pos + 8].hex(), pos + 8
+        remainder, whole = meta
+        width = whole * 8 + remainder
+        if remainder >= 8 or not 1 <= width <= 64:
+            raise BinlogError("invalid BIT width")
+        end = pos + (width + 7) // 8
+        value = int.from_bytes(buf[pos:end], "big")
+        if value >= 1 << width:
+            raise BinlogError("nonzero BIT padding")
+        return value, end
+    raise BinlogError("unsupported column type %d" % ctype)
 
 
 def _as_text(raw: bytes, charset: str = "utf-8") -> Any:
+    if charset == "binary":
+        return raw
     text = decode_text_strict(raw, charset)
     return raw if text is None else text
 
@@ -521,6 +507,63 @@ def _as_text(raw: bytes, charset: str = "utf-8") -> Any:
 # ---------------------------------------------------------------------------
 # event container
 # ---------------------------------------------------------------------------
+# MySQL collation IDs, independent of the connection charset. Preserve
+# bytes for binary or unfamiliar collations instead of guessing UTF-8.
+_COLLATIONS = {
+    8: "latin1", 47: "latin1", 11: "ascii", 28: "gbk", 87: "gbk",
+    33: "utf-8", 45: "utf-8", 46: "utf-8", 83: "utf-8", 255: "utf-8",
+    54: "utf-16-be", 55: "utf-16-be", 56: "utf-16-le", 63: "binary",
+    60: "utf-32-be", 61: "utf-32-be", 224: "utf-8", 246: "utf-8",
+}
+
+
+def _column_metadata(tag, data, kinds, codecs, domains):
+    pos = 0
+
+    def number():
+        nonlocal pos
+        value, pos = _read_lenenc(data, pos)
+        if value is None or pos > len(data):
+            raise BinlogError("invalid table_map metadata integer")
+        return value
+
+    if tag in (2, 3):
+        # Indices here count only character columns, excluding ENUM/SET.
+        columns = [i for i, k in enumerate(kinds) if k in (
+            TYPE_STRING, TYPE_VARCHAR, TYPE_VAR_STRING, TYPE_BLOB,
+            TYPE_TINY_BLOB, TYPE_MEDIUM_BLOB, TYPE_LONG_BLOB)]
+        if tag == 2:
+            default = number()
+            ids = [default] * len(columns)
+            changed = set()
+            while pos < len(data):
+                index = number()
+                if index >= len(columns) or index in changed:
+                    raise BinlogError("invalid table_map charset override")
+                changed.add(index)
+                ids[index] = number()
+        else:
+            ids = [number() for _ in columns]
+        for col, cid in zip(columns, ids):
+            codecs[col] = _COLLATIONS.get(cid, "binary")
+    else:
+        target = TYPE_SET if tag == 5 else TYPE_ENUM
+        for col, kind in enumerate(kinds):
+            if kind != target:
+                continue
+            count = number()
+            if not 1 <= count <= (64 if tag == 5 else 65535):
+                raise BinlogError("invalid table_map member count")
+            for _ in range(count):
+                length = number()
+                pos += length
+                if pos > len(data):
+                    raise BinlogError("truncated table_map member")
+            domains[col] = (1 << count) - 1 if tag == 5 else count
+    if pos != len(data):
+        raise BinlogError("table_map optional column count mismatch")
+
+
 class BinlogEvent:
     """One decoded binlog event."""
 
@@ -540,6 +583,7 @@ class BinlogEvent:
         # TABLE_MAP_EVENT / ROWS_EVENT
         self.table_id: Optional[int] = None
         self.table = ""           # qualified `schema`.`table`
+        self.table_name = ""
         self.columns: List[str] = []
         self.column_types: List[int] = []
         # ROWS_EVENT
@@ -586,6 +630,7 @@ class BinlogReader:
         self.checksum_len = 0
         self.post_header_len: Dict[int, int] = {}
         self.file_size = 0
+        self.framing_error: Optional[str] = None
         self._table_maps: Dict[int, BinlogEvent] = {}
 
     # ------------------------------------------------------------------ open
@@ -606,7 +651,11 @@ class BinlogReader:
             raise BinlogError("not a MySQL binlog file (bad magic): %s"
                               % self.path)
         self.file_size = self.fh.seek(0, 2)
-        self._read_fde()
+        try:
+            self._read_fde()
+        except (OSError, BinlogError):
+            self.close()
+            raise
         return self
 
     def close(self) -> None:
@@ -624,6 +673,9 @@ class BinlogReader:
         if len(hdr) < 19:
             raise BinlogError("binlog too short: %s" % self.path)
         _ts, code, _sid, size, _pos, _flags = struct.unpack("<IBIIIH", hdr)
+        if (code != FORMAT_DESCRIPTION_EVENT or not 19+57+20 <= size <= 19+57+100+5
+                or size > self.file_size-4):
+            raise BinlogError("invalid FORMAT_DESCRIPTION event size: %s" % self.path)
         body = self.fh.read(size - 19)
         if code != FORMAT_DESCRIPTION_EVENT or len(body) < 57 + 20:
             raise BinlogError("first event is not FORMAT_DESCRIPTION: %s"
@@ -656,24 +708,36 @@ class BinlogReader:
     # --------------------------------------------------------------- iterate
     def events(self, start_pos: int = 4, stop_pos: Optional[int] = None
                ) -> Iterator[BinlogEvent]:
-        """Yield every event between start_pos and stop_pos (default: EOF)."""
+        """Yield complete events in [start_pos, stop_pos), ending at EOF by default."""
         if self.fh is None:
             raise BinlogError("reader is not open")
         pos = max(int(start_pos or 4), 4)
+        self._table_maps.clear()
+        self.framing_error = None
         self.fh.seek(pos)
-        while True:
+        while stop_pos is None or pos < stop_pos:
+            if stop_pos is not None and stop_pos - pos < self.header_len:
+                break
             hdr = self.fh.read(self.header_len)
-            if len(hdr) < self.header_len:
-                return
+            if not hdr:
+                break
+            if len(hdr) != self.header_len:
+                self.framing_error = "truncated event header at position %d" % pos
+                break
             ts, code, sid, size, _log_pos, flags = struct.unpack(
                 "<IBIIIH", hdr[:19])
-            if size <= self.header_len:
-                LOG.warning("binlog: bad event size %d at %d", size, pos)
-                return
+            if size < self.header_len + self.checksum_len:
+                self.framing_error = "invalid event size %d at position %d" % (size, pos)
+                break
+            if stop_pos is not None and pos + size > stop_pos:
+                break
+            if size > self.file_size-pos:
+                self.framing_error = "truncated event at position %d" % pos
+                break
             body = self.fh.read(size - self.header_len)
             if len(body) < size - self.header_len:
-                LOG.warning("binlog: truncated event at %d", pos)
-                return
+                self.framing_error = "truncated event at position %d" % pos
+                break
             # The FORMAT_DESCRIPTION_EVENT checksum is computed by the server
             # before the checksum-algorithm byte is appended, so it never
             # matches a plain CRC over the stored bytes - skip it.
@@ -688,7 +752,10 @@ class BinlogReader:
             ev = BinlogEvent(code, pos, pos + size, ts, sid, flags)
             ev.integrity_error = integrity_error
             try:
-                self._decode(ev, body)
+                if integrity_error:
+                    self._table_maps.clear()
+                else:
+                    self._decode(ev, body)
             except Exception as e:                            # keep streaming
                 # Record the failure on the event as well: a damaged/unknown
                 # row event used to vanish with only a stderr warning while
@@ -699,11 +766,20 @@ class BinlogReader:
                 self.decode_errors = getattr(self, "decode_errors", 0) + 1
                 LOG.warning("binlog: cannot decode %s at %d: %s",
                             ev.type_name, pos, e)
+            if (code in (XID_EVENT, GTID_LOG_EVENT, ANONYMOUS_GTID_LOG_EVENT,
+                         STOP_EVENT, ROTATE_EVENT, FORMAT_DESCRIPTION_EVENT)
+                    or (code in ROW_EVENT_KIND and len(body) >= 8 and body[6] & 1)):
+                # Table IDs identify tables only within a row statement.
+                self._table_maps.clear()
             yield ev
             pos += size
             self.fh.seek(pos)
-            if stop_pos is not None and pos >= stop_pos:
-                return
+        if self.framing_error:
+            self._table_maps.clear()
+            ev = BinlogEvent(UNKNOWN_EVENT, pos, pos+len(hdr), 0, 0, 0)
+            ev.integrity_error = self.framing_error
+            LOG.warning("binlog: %s", self.framing_error)
+            yield ev
 
     # ---------------------------------------------------------------- decode
     def _decode(self, ev: BinlogEvent, body: bytes) -> None:
@@ -715,49 +791,80 @@ class BinlogReader:
         elif code in ROW_EVENT_KIND:
             self._decode_rows(ev, body)
         elif code == XID_EVENT:
+            if len(body) != 8:
+                raise BinlogError("invalid XID event size")
             ev.xid = struct.unpack_from("<Q", body, 0)[0]
         elif code in (GTID_LOG_EVENT, ANONYMOUS_GTID_LOG_EVENT):
             # GTID event: commit flag, SID (16 bytes), GNO (8 bytes).
-            if len(body) >= 25 and code == GTID_LOG_EVENT:
+            if len(body) < 25:
+                raise BinlogError("truncated GTID transaction marker")
+            if code == GTID_LOG_EVENT:
                 sid = body[1:17].hex()
                 gno = struct.unpack_from("<Q", body, 17)[0]
+                if not 0 < gno < 2**63:
+                    raise BinlogError("invalid GTID sequence number")
                 ev.gtid = "%s:%d" % (sid, gno)
 
     def _decode_query(self, ev: BinlogEvent, body: bytes) -> None:
         # post-header: slave_proxy_id(4) exec_time(4) schema_len(1)
         #              error_code(2) status_vars_len(2)
         if len(body) < 13:
-            return
+            raise BinlogError("truncated query header")
         schema_len = body[8]
         status_len = _u16(body, 11)
         pos = 13 + status_len
-        ev.schema = decode_text(body[pos:pos + schema_len], self.charset)
-        pos += schema_len + 1
-        ev.statement = decode_text(body[pos:], self.charset)
+        stop = pos + schema_len
+        if stop >= len(body) or body[stop] != 0:
+            raise BinlogError("invalid query schema terminator")
+        schema = decode_text_strict(body[pos:stop], self.charset)
+        statement = decode_text_strict(body[stop+1:], self.charset)
+        if schema is None or statement is None or "\x00" in schema or "\x00" in statement:
+            raise BinlogError("invalid query text")
+        ev.schema = schema
+        ev.statement = statement
         ev.query_type = "ddl" if _looks_like_ddl(ev.statement) else "dml"
+        boundary = " ".join(statement.rstrip().rstrip(";").upper().split())
+        if boundary in ("BEGIN", "BEGIN WORK", "START TRANSACTION") or transaction_completion(statement):
+            self._table_maps.clear()
 
     def _decode_table_map(self, ev: BinlogEvent, body: bytes) -> None:
+        ev.table_id = _u48(body, 0)
+        self._table_maps.pop(ev.table_id, None)
+        if ev.integrity_error:
+            return
         pos = 8                       # table_id(6) + flags(2)
-        schema_len = body[pos]; pos += 1
-        schema = decode_text(body[pos:pos + schema_len], self.charset)
-        pos += schema_len + 1
-        table_len = body[pos]; pos += 1
-        table = decode_text(body[pos:pos + table_len], self.charset)
-        pos += table_len + 1
+        def identifier(offset):
+            if offset >= len(body):
+                raise BinlogError("missing table_map identifier")
+            end = offset + 1 + body[offset]
+            if end >= len(body) or body[end] != 0:
+                raise BinlogError("truncated table_map identifier")
+            name = decode_text_strict(body[offset+1:end], self.charset)
+            if not name or "\x00" in name:
+                raise BinlogError("invalid table_map identifier")
+            return name, end + 1
+
+        schema, pos = identifier(pos)
+        table, pos = identifier(pos)
         ncol, pos = _read_lenenc(body, pos)
-        if ncol is None:
-            raise BinlogError("table_map with NULL column count")
+        if not ncol or pos + ncol > len(body):
+            raise BinlogError("invalid table_map column count")
         types = list(body[pos:pos + ncol]); pos += ncol
         mlen, pos = _read_lenenc(body, pos)
-        mlen = mlen or 0
+        if mlen is None or pos + mlen + (ncol + 7) // 8 > len(body):
+            raise BinlogError("truncated table_map metadata")
         meta_blob = body[pos:pos + mlen]
         pos += mlen + (ncol + 7) // 8            # skip null bitmap
         metas = self._split_metadata(types, meta_blob)
-        ev.table_id = _u48(body, 0)
         ev.schema = schema
-        ev.table = "`%s`.`%s`" % (schema, table)
+        ev.table_name = table
+        ev.table = "`%s`.`%s`" % (schema.replace("`", "``"), table.replace("`", "``"))
         ev.column_types = types
-        ev.columns = self._optional_column_names(body, pos, ncol)
+        kinds = [m[0] if t == TYPE_STRING and m[0] in (TYPE_SET, TYPE_ENUM) else t
+                 for t, m in zip(types, metas)]
+        ev._codecs, ev._domains = {}, {}
+        ev.columns, ev._unsigned = self._optional_metadata(
+            body, pos, kinds, ev._codecs, ev._domains)
         ev._meta = metas                                      # type: ignore
         self._table_maps[ev.table_id] = ev
 
@@ -770,58 +877,75 @@ class BinlogReader:
             n = META_SIZE.get(t, 0)
             out.append(blob[pos:pos + n])
             pos += n
+        if pos != len(blob):
+            raise BinlogError("table_map column metadata width mismatch")
         return out
 
-    def _optional_column_names(self, body: bytes, pos: int,
-                               ncol: int) -> List[str]:
-        """Parse the 8.0 optional metadata section (binlog_row_metadata=FULL).
-
-        Best effort: any parse problem simply yields no column names.
-        """
+    def _optional_metadata(self, body: bytes, pos: int, types: Sequence[int],
+                           codecs, domains) -> Tuple[List[str], set[int]]:
         names: List[str] = []
-        try:
-            while pos < len(body):
-                ftype = body[pos]; pos += 1
-                flen, pos = _read_lenenc(body, pos)
-                if flen is None:
-                    break
-                data = body[pos:pos + flen]
-                pos += flen
-                if ftype == 4:                     # COLUMN_NAME
-                    p = 0
-                    while p < len(data):
-                        slen, p = _read_lenenc(data, p)
-                        if slen is None:
-                            break
-                        names.append(decode_text(data[p:p + slen],
-                                                 self.charset))
-                        p += slen
-        except Exception:
-            return []
-        return names if len(names) >= ncol else []
+        unsigned: set[int] = set()
+        seen = set()
+        while pos < len(body):
+            ftype = body[pos]
+            flen, pos = _read_lenenc(body, pos + 1)
+            if flen is None or pos + flen > len(body):
+                raise BinlogError("truncated optional table_map metadata")
+            data = body[pos:pos + flen]
+            pos += flen
+            if ftype in (2, 3) and seen.intersection((2, 3)):
+                raise BinlogError("conflicting table_map charset metadata")
+            if ftype in (1, 4, 5, 6) and ftype in seen:
+                raise BinlogError("duplicate optional table_map metadata")
+            seen.add(ftype)
+            if ftype == 1:                         # SIGNEDNESS, MSB first
+                columns = [i for i, kind in enumerate(types) if kind in _SIGNEDNESS_TYPES]
+                if len(data) != (len(columns) + 7) // 8:
+                    raise BinlogError("invalid table_map signedness bitmap")
+                unsigned = {col for i, col in enumerate(columns)
+                            if data[i // 8] & (0x80 >> (i % 8))}
+            elif ftype in (2, 3, 5, 6):
+                _column_metadata(ftype, data, types, codecs, domains)
+            elif ftype == 4:                       # COLUMN_NAME
+                p = 0
+                while p < len(data):
+                    slen, p = _read_lenenc(data, p)
+                    if not slen or p + slen > len(data):
+                        raise BinlogError("invalid table_map column name")
+                    name = decode_text_strict(data[p:p + slen], self.charset)
+                    if name is None:
+                        raise BinlogError("cannot decode table_map column name")
+                    names.append(name)
+                    p += slen
+                if len(names) != len(types):
+                    raise BinlogError("table_map column name count mismatch")
+        return names, unsigned
 
     def _decode_rows(self, ev: BinlogEvent, body: bytes) -> None:
         ev.kind = ROW_EVENT_KIND[ev.type_code]
+        if ev.type_code == PARTIAL_UPDATE_ROWS_EVENT:
+            raise BinlogError("partial JSON update row event is unsupported")
         if ev.type_code in (WRITE_ROWS_EVENT_V1, UPDATE_ROWS_EVENT_V1,
                             DELETE_ROWS_EVENT_V1):
             pos = 8                                  # table_id(6) + flags(2)
-            post_len = 8
         else:
             extra = _u16(body, 8)
-            pos = 10 + max(extra - 2, 0)
-            post_len = 10
+            if extra < 2:
+                raise BinlogError("invalid row event extra header size")
+            pos = 8 + extra
         ev.table_id = _u48(body, 0)
         tm = self._table_maps.get(ev.table_id)
         if tm is None:
             raise BinlogError("row event without preceding table_map")
         ev.table = tm.table
+        ev.table_name = tm.table_name
         ev.schema = tm.schema
         ev.columns = list(tm.columns)
         ev.column_types = list(tm.column_types)
         metas = getattr(tm, "_meta", [])
         ncol, pos = _read_lenenc(body, pos)
-        if ncol is None:
-            raise BinlogError("row event with NULL column count")
+        if ncol != len(ev.column_types):
+            raise BinlogError("row column count disagrees with table_map")
         nb = (ncol + 7) // 8
         cols1 = _bitmap(body[pos:pos + nb], ncol); pos += nb
         cols2 = cols1
@@ -829,44 +953,55 @@ class BinlogReader:
             cols2 = _bitmap(body[pos:pos + nb], ncol); pos += nb
         ev.rows = []
         ev.row_presence = []
+        if not any(cols1) or not any(cols2) or pos >= len(body):
+            raise BinlogError("row event contains no row image")
+        def image(offset, present):
+            return self._decode_image(body, offset, present, metas,
+                                      ev.column_types, tm)
+
         while pos < len(body):
             if ev.kind == "update":
-                before, pos = self._decode_image(body, pos, cols1, metas,
-                                                 ev.column_types)
-                after, pos = self._decode_image(body, pos, cols2, metas,
-                                                ev.column_types)
+                before, pos = image(pos, cols1)
+                after, pos = image(pos, cols2)
                 ev.rows.append((before, after))
                 ev.row_presence.append((list(cols1), list(cols2)))
             elif ev.kind == "insert":
-                after, pos = self._decode_image(body, pos, cols1, metas,
-                                                ev.column_types)
+                after, pos = image(pos, cols1)
                 ev.rows.append((None, after))
                 ev.row_presence.append(([], list(cols1)))
             else:
-                before, pos = self._decode_image(body, pos, cols1, metas,
-                                                 ev.column_types)
+                before, pos = image(pos, cols1)
                 ev.rows.append((before, None))
                 ev.row_presence.append((list(cols1), []))
-            if pos >= len(body):
-                break
 
     def _decode_image(self, buf: bytes, pos: int, present: Sequence[bool],
-                      metas: Sequence[bytes], types: Sequence[int]
+                      metas: Sequence[bytes], types: Sequence[int], tm
                       ) -> Tuple[List[Any], int]:
         n = len(present)
-        nb = (n + 7) // 8
+        nb = (sum(present) + 7) // 8
         nulls = buf[pos:pos + nb]
+        if len(nulls) != nb:
+            raise BinlogError("truncated row NULL bitmap")
         pos += nb
         values: List[Any] = []
+        bit = 0
         for i in range(n):
             if not present[i]:
                 values.append(None)
                 continue
-            if nulls[i // 8] & (1 << (i % 8)):
+            is_null = nulls[bit // 8] & (1 << (bit % 8))
+            bit += 1
+            if is_null:
                 values.append(None)
                 continue
             meta = metas[i] if i < len(metas) else b""
-            v, pos = decode_value(types[i], meta, buf, pos, self.charset)
+            v, end = decode_value(types[i], meta, buf, pos, tm._codecs.get(i, self.charset),
+                                  unsigned=i in tm._unsigned)
+            if i in tm._domains and v > tm._domains[i]:
+                raise BinlogError("ENUM/SET value outside table_map domain")
+            if not pos < end <= len(buf):
+                raise BinlogError("truncated row column %d" % (i + 1))
+            pos = end
             values.append(v)
         return values, pos
 

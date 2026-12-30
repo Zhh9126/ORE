@@ -30,6 +30,97 @@ def reference(page_no, length):
 
 
 class CheckedLobReaderTests(unittest.TestCase):
+    def test_zlob_damaged_index_and_fragment_cli(self):
+        import contextlib
+        import hashlib
+        import io
+        import json
+        import tempfile
+        import zlib
+        from pathlib import Path
+        from cli.commands import CliRunner
+        from test_mysql_pagezip import ClusteredTest
+
+        scenarios = (
+            ("first_next_link", 5, 12, 4),
+            ("index_start_page", 5, 184, 4),
+            ("index_chunk_revision", 5, 198, 4),
+            ("index_packed_length", 5, 194, 4),
+            ("fragment_directory_offset", 8, 1012, 2),
+        )
+        for method, target, off, width in scenarios:
+            with self.subTest(method=method), tempfile.TemporaryDirectory() as tmp:
+                root, _ = self.indexed()
+                root = root[:1024]
+                struct.pack_into(">I", root, 34, 0)
+                packed = zlib.compress(b"sample")
+                pages = {5:root}
+                if method in ("first_next_link", "index_start_page", "fragment_directory_offset"):
+                    data = bytearray(1024)
+                    data[25] = 26
+                    pages[6] = data
+                    if method == "first_next_link":
+                        split = 5
+                        struct.pack_into(">I", root, 12, 6)
+                        struct.pack_into(">I", root, 54, split)
+                        root[900+split:900+len(packed)] = bytes(len(packed)-split)
+                        payload, following = packed[split:], 0xffffffff
+                    else:
+                        struct.pack_into(">I", root, 54, 0)
+                        struct.pack_into(">I", root, 184, 6)
+                        root[900:900+len(packed)] = bytes(len(packed))
+                        payload, following = packed, 0xffffffff
+                    if method == "fragment_directory_offset":
+                        frag = bytearray(1024)
+                        frag[25] = 27
+                        pages[8] = frag
+                        struct.pack_into(">I", frag, 4, 8)
+                        struct.pack_into(">HH", frag, 1012, 200, 1)
+                        struct.pack_into(">HH", frag, 204, 8+len(packed)-5, 0)
+                        frag[208:208+len(packed)-5] = packed[5:]
+                        struct.pack_into(">H", root, 188, 0)
+                        payload, following = packed[:5], 8
+                    for at, value in ((4,6),(12,following),(39,len(payload))):
+                        struct.pack_into(">I", data, at, value)
+                    data[49:49+len(payload)] = payload
+                leaf = bytearray(ClusteredTest().frame(
+                    slots=(127,), records=1, heap_top=166, descriptor=bytes([9,27,127,1]),
+                    stream=bytes([22,192])+b"key1AB"))
+                leaf[-35:-15] = struct.pack(">IIIQ",0,5,1,6)
+                manifest = dict(page_size=1024, space_id=0, index_id=1234,
+                    pages=[dict(page=7, records=1, sha256=hashlib.sha256(leaf).hexdigest())],
+                    lob_pages=[dict(page=n, sha256=hashlib.sha256(data).hexdigest())
+                               for n,data in pages.items()])
+                pages[target][off:off+width] = b"\xff"*width if method == "index_chunk_revision" else bytes(width)
+                if method == "fragment_directory_offset":
+                    pages[target][204:206] = b"\xff\xff"
+                pages[7] = leaf
+                src, mf = (Path(tmp)/name for name in ("db.ibd", "manifest.json"))
+                image = b"".join(pages.get(i, bytes(1024)) for i in range(max(pages)+1))
+                src.write_bytes(image)
+                for verified in (True, False):
+                    dest = Path(tmp)/str(verified)
+                    if not verified:
+                        next(e for e in manifest["lob_pages"] if e["page"] == target)["sha256"] = "0"*64
+                    mf.write_text(json.dumps(manifest))
+                    output = io.StringIO()
+                    with contextlib.redirect_stdout(output):
+                        rc = CliRunner(["mysql-recover","recover",str(src),"PAGEZIP=1",
+                            "PAGESIZE=1024","INDEX_ID=1234","SPACE_ID=0","BLOB=1",
+                            "COLS=id:int4!,v:blob!","LEAF_MANIFEST="+str(mf),
+                            "LOB_DIR="+str(dest)]).run()
+                    self.assertEqual(src.read_bytes(), image)
+                    row, _ = map(json.loads, output.getvalue().splitlines())
+                    if verified:
+                        self.assertEqual(rc,0,row)
+                        page = next(p for p in row["lobs"][0]["pages"] if p["page"] == target)
+                        self.assertEqual(page["repair"]["method"], method)
+                        self.assertEqual([p.read_bytes() for p in dest.glob("*.bin")],[b"ABsample"])
+                    else:
+                        self.assertNotEqual(rc,0,row)
+                        self.assertNotIn("values",row)
+                        self.assertFalse(list(dest.glob("*.bin")))
+
     def indexed(self):
         import zlib
         raw = bytearray(4096)
@@ -183,6 +274,78 @@ class CheckedLobReaderTests(unittest.TestCase):
             self.assertIn("gap",claim)
             self.assertNotIn("hex",claim)
         self.assertEqual(last["hex"],b"end".hex())
+
+
+    def test_trusted_manifest_requires_lowercase_sha256(self):
+        for digest in ("0"*63, "G"*64, 7):
+            with self.subTest(digest=digest), self.assertRaisesRegex(
+                    LobError, "lowercase SHA-256"):
+                read_lob_checked(Scanner({}), reference(5, 1), 4096,
+                                 zip_space=9, trusted={5: {"sha256": digest}})
+
+    def test_trusted_manifest_rejects_boolean_or_invalid_page_keys(self):
+        for page in (True, 0, -1, 0xFFFFFFFF):
+            with self.subTest(page=page), self.assertRaisesRegex(
+                    LobError, "invalid page number"):
+                read_lob_checked(Scanner({}), reference(5, 1), 4096,
+                                 zip_space=9, trusted={page: {"sha256": "0"*64}})
+
+    def test_trusted_manifest_bounds_replica_copies(self):
+        digest = "0"*64
+        for copies in ([6, 6], [True], list(range(6, 16)), "6"):
+            with self.subTest(copies=copies), self.assertRaises(LobError):
+                read_lob_checked(Scanner({}), reference(5, 1), 4096,
+                                 zip_space=9, trusted={5: {"sha256": digest, "copies": copies}})
+
+    def test_trusted_manifest_bounds_byte_offsets(self):
+        digest = "0"*64
+        for offsets in ([True], [-1], [4096*3], list(range(9))):
+            with self.subTest(offsets=offsets), self.assertRaisesRegex(
+                    LobError, "byte offset"):
+                read_lob_checked(Scanner({}), reference(5, 1), 4096, max_pages=3,
+                                 zip_space=9, trusted={5: {"sha256": digest, "byte_offsets": offsets}})
+
+    def test_trusted_manifest_validates_span_page_ranges(self):
+        digest = "0"*64
+        for spans in ([[6, 4090, 10]], [[6, -1, 1]], [[True, 0, 1]],
+                      [[6, 0, 0]], [[6, 0, 1]]*33):
+            with self.subTest(spans=spans), self.assertRaises(LobError):
+                read_lob_checked(Scanner({}), reference(5, 1), 4096,
+                                 zip_space=9, trusted={5: {"sha256": digest, "spans": spans}})
+        good = [[6, 0, 2048], [7, 0, 2048]]
+        reader = Scanner({6: bytes(4096), 7: bytes(4096)})
+        with self.assertRaises(LobError):
+            read_lob_checked(reader, reference(5, 1), 4096, zip_space=9,
+                             trusted={5: {"sha256": digest, "spans": good}})
+
+    def test_trusted_manifest_requires_bounded_xor_donors(self):
+        digest = "0"*64
+        for donors in ([6], [6]*2+[7], [6]*17, [True, 7]):
+            with self.subTest(donors=donors), self.assertRaises(LobError):
+                read_lob_checked(Scanner({}), reference(5, 1), 4096,
+                                 zip_space=9, trusted={5: {"sha256": digest, "xor_pages": donors}})
+
+    def test_trusted_manifest_page_count_is_bounded_by_read_budget(self):
+        manifest = {n: {"sha256": "0"*64} for n in (5, 6, 7)}
+        with self.assertRaisesRegex(LobError, "exceeds page budget"):
+            read_lob_checked(Scanner({}), reference(5, 1), 4096, max_pages=2,
+                             zip_space=9, trusted=manifest)
+
+    def test_trace_sink_must_be_mutable_list(self):
+        with self.assertRaisesRegex(LobError, "trace must be a list"):
+            read_lob_checked(Scanner({}), reference(5, 1), 4096,
+                             zip_space=9, trace=())
+
+    def test_zblob_page_size_rejects_boolean_and_unsupported_geometry(self):
+        for size in (True, False, 0, 3000, 131072):
+            with self.subTest(size=size), self.assertRaisesRegex(LobError, "unsupported page size"):
+                read_lob_checked(Scanner({}), reference(5, 1), size, zip_space=9)
+
+    def test_zblob_tablespace_id_is_uint32(self):
+        for space in (True, -1, 1 << 32, "9"):
+            with self.subTest(space=space), self.assertRaisesRegex(
+                    LobError, "tablespace id"):
+                read_lob_checked(Scanner({}), reference(5, 1), 4096, zip_space=space)
 
     def test_alias(self):
         root,page,ref = self.shared()

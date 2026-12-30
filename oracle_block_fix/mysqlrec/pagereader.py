@@ -57,89 +57,93 @@ class PageError(Exception):
 # LZ4 block decompression (pure python, no third-party dependency)
 # ---------------------------------------------------------------------------
 def lz4_decompress(data: bytes, expected: int = 0) -> bytes:
-    """Decompress an LZ4 *block* (not frame).  Used by transparent page
-    compression when the on-disk algorithm byte == 2."""
-    out = bytearray()
+    """Decode an LZ4 block with an output bound and exact size if supplied."""
+    output = bytearray()
+    limit = expected or 65536
     pos = 0
-    n = len(data)
-    while pos < n:
+
+    def extended(length):
+        nonlocal pos
+        if length == 15:
+            while True:
+                if pos >= len(data):
+                    raise PageError("truncated LZ4 length")
+                extra = data[pos]
+                pos += 1
+                length += extra
+                if length > limit:
+                    raise PageError("LZ4 length exceeds page")
+                if extra != 255:
+                    break
+        return length
+
+    while pos < len(data):
         token = data[pos]
         pos += 1
-        lit = token >> 4
-        if lit == 15:
-            while pos < n:
-                b = data[pos]; pos += 1
-                lit += b
-                if b != 255:
-                    break
-        if lit:
-            out += data[pos:pos + lit]
-            pos += lit
-        if pos >= n:
+        literal = extended(token >> 4)
+        if pos+literal > len(data) or len(output)+literal > limit:
+            raise PageError("invalid LZ4 literal span")
+        output.extend(data[pos:pos+literal])
+        pos += literal
+        if pos == len(data):
+            if token & 15:
+                raise PageError("missing LZ4 match")
             break
-        if pos + 2 > n:
-            break
-        offset = data[pos] | (data[pos + 1] << 8)
+        if pos+2 > len(data):
+            raise PageError("truncated LZ4 match offset")
+        offset = int.from_bytes(data[pos:pos+2], "little")
         pos += 2
-        mlen = (token & 0x0F) + 4
-        if (token & 0x0F) == 15:
-            while pos < n:
-                b = data[pos]; pos += 1
-                mlen += b
-                if b != 255:
-                    break
-        start = len(out) - offset
-        if start < 0:
-            break
-        for i in range(mlen):
-            out.append(out[start + i])
-    if expected and len(out) >= expected:
-        return bytes(out[:expected])
-    return bytes(out)
+        match = extended(token & 15)+4
+        if not 0 < offset <= len(output) or len(output)+match > limit:
+            raise PageError("invalid LZ4 match span")
+        for _ in range(match):
+            output.append(output[-offset])
+    if expected and len(output) != expected:
+        raise PageError("LZ4 page length mismatch")
+    return bytes(output)
 
 
-# ---------------------------------------------------------------------------
-# transparent page compression  (FIL_PAGE_COMPRESSED, 0x000E)
-# ---------------------------------------------------------------------------
+def logical_page_type(pg: bytes) -> int:
+    if len(pg) < 26:
+        return 0
+    kind = struct.unpack_from(">H", pg, _F_PAGE_TYPE)[0]
+    if kind == FIL_PAGE_COMPRESSED and len(pg) >= 30:
+        return struct.unpack_from(">H", pg, 28)[0]
+    return kind
+
+
 def decompress_page(pg: bytes, page_size: int = 0) -> bytes:
-    """Undo transparent page compression.  Non-compressed pages pass through.
-
-    Layout of a compressed page (fil0fil.h):
-        [FIL header 38B][compression info 8B][compressed payload]
-    The 8-byte info at offset 26 holds:
-        algorithm(1)  original_type(1)  original_size(2)  compress_size(2)
-    We rebuild the original FIL header (type restored, checksum zeroed) and
-    append the decompressed payload so the record decoder sees a normal page.
-    """
-    ps = page_size or len(pg)
-    if len(pg) < 38:
+    """Restore a v1 transparent page while preserving its FIL identity."""
+    if len(pg) < 26 or struct.unpack_from(">H", pg, _F_PAGE_TYPE)[0] != FIL_PAGE_COMPRESSED:
         return pg
-    ptype = struct.unpack_from(">H", pg, _F_PAGE_TYPE)[0]
-    if ptype != FIL_PAGE_COMPRESSED:
-        # leave encrypted pages to the caller; everything else passes through
-        return pg
-    if len(pg) < 38:
-        return pg
-    algorithm = pg[26]
-    original_type = struct.unpack_from(">H", pg, 27)[0]
-    original_size = struct.unpack_from(">H", pg, 29)[0]
-    compress_size = struct.unpack_from(">H", pg, 31)[0]
-    payload = pg[38:38 + compress_size]
-    if algorithm == 1:                       # zlib
-        raw = zlib.decompress(payload, -15) if payload[:2] == b"\x78\x9c" else \
-            zlib.decompress(payload)
-    elif algorithm == 2:                     # lz4
-        raw = lz4_decompress(payload, original_size)
+    header_size = 38
+    size = page_size or len(pg)
+    if len(pg) < header_size:
+        raise PageError("short compression header")
+    version, algorithm, kind, original_size, compressed_size = struct.unpack_from(">BBHHH", pg, 26)
+    if version != 1:
+        raise PageError("unsupported transparent page version %d" % version)
+    if (not header_size < size <= 65536 or original_size != size-header_size
+            or not 0 < compressed_size < original_size or header_size+compressed_size > len(pg)
+            or kind in (0, FIL_PAGE_COMPRESSED, FIL_PAGE_COMPRESSED_ENCRYPTED, FIL_PAGE_ENCRYPTED)):
+        raise PageError("invalid transparent page dimensions or original type")
+    packed = pg[header_size:header_size+compressed_size]
+    if algorithm == 1:
+        decoder = zlib.decompressobj()
+        try:
+            payload = decoder.decompress(packed, original_size+1)
+        except zlib.error as exc:
+            raise PageError("invalid zlib page: %s" % exc) from exc
+        if not decoder.eof or decoder.unused_data or len(payload) != original_size:
+            raise PageError("incomplete or excessive zlib page")
+    elif algorithm == 2:
+        payload = lz4_decompress(packed, original_size)
     else:
         raise PageError("unknown page compression algorithm %d" % algorithm)
-    if original_size and len(raw) > original_size:
-        raw = raw[:original_size]
-    # rebuild a plain FIL header: copy first 24 bytes, restore original type,
-    # zero the checksum field (offset 0..3) - the record decoder does not
-    # re-verify the checksum of a page we just decompressed.
-    head = bytearray(pg[:24])
-    struct.pack_into(">H", head, _F_PAGE_TYPE, original_type or FIL_PAGE_INDEX)
-    return bytes(head) + raw
+    header = bytearray(pg[:header_size])
+    struct.pack_into(">H", header, _F_PAGE_TYPE, kind)
+    header[26:34] = bytes(8)
+    return bytes(header) + payload
 
 
 def is_encrypted(pg: bytes) -> bool:
@@ -183,7 +187,9 @@ def find_root_from_inode(scanner) -> Optional[int]:
     keeps the clustered index in segment slot 0 and the SDI index in slot 1;
     5.7 has no SDI so slot 0 is the clustered index."""
     inode_page = 2
-    while inode_page and inode_page != UINT32_MAX:
+    seen = set()
+    while inode_page and inode_page != UINT32_MAX and inode_page not in seen:
+        seen.add(inode_page)
         pg = scanner.page(inode_page)
         if len(pg) < 50 + SEG_SIZE:
             break

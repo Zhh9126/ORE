@@ -354,6 +354,87 @@ class ChainTests(unittest.TestCase):
                 self.assertEqual(recovered["chain_status"],row["chain_status"])
                 self.assertEqual(recovered["raw"],row["raw"])
 
+    def test_recover_chain_from_incomplete_or_damaged_dbfs_cli(self):
+        import hashlib
+        from core.oracle import OracleBlock
+
+        def digest(data):
+            return hashlib.sha256(data).hexdigest()
+
+        cases = ("peer_image", "missing_primary", "short_chain",
+                 "bad_dependent_checksum", "null_fragment")
+        for case in cases:
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                source, mirror, peer, image, hashes = [
+                    root/name for name in ("primary.dbf", "mirror.dbf", "peer.dbf", "capture", "hashes")]
+                head = bytearray(self.make(2, 0x28, b"A", 3))
+                tail = bytearray(self.make(3, 4, b"B"))
+                extra = []
+                columns = 2
+                if case == "peer_image":
+                    struct.pack_into(">I", head, 8009, 0xc00003)
+                    struct.pack_into("<I", tail, 4, 0xc00003)
+                    block = OracleBlock(bytes(tail), 8192, "<")
+                    block.fix_tailchk()
+                    tail = block.data
+                    peer.write_bytes(bytes(32768))
+                    image.write_bytes(bytes(65533)+tail)
+                    hashes.write_text(json.dumps({"3": digest(tail)}))
+                    extra += ["--chain-file", f"3={peer}", "--chain-hashes", f"3={hashes}",
+                              "--chain-block-image", f"3={image}"]
+                elif case == "missing_primary":
+                    mirror.write_bytes(bytes(16384)+head+tail)
+                    hashes.write_text(json.dumps({"2": digest(head), "3": digest(tail)}))
+                    extra += ["--mirror", str(mirror), "--block-hashes", str(hashes)]
+                elif case == "short_chain":
+                    columns = 3
+                    extra += ["--short-rows"]
+                elif case == "bad_dependent_checksum":
+                    tail[15] |= 4
+                    self.assertFalse(OracleBlock(bytes(tail), 8192, "<").check_checksum())
+                else:
+                    head[8006] = 0x29
+                    head[8008] = 2
+                    head[8017] = 255
+                if case != "missing_primary":
+                    source.write_bytes(bytes(16384)+head+(bytes(8192) if case == "peer_image" else tail))
+                sources = {p: p.read_bytes() for p in (source, mirror, peer, image) if p.exists()}
+                cmd = [sys.executable, "-m", "core.heap_mine", str(source), "2",
+                       "--columns", str(columns), "--slot", "0", "--chains", *extra]
+
+                def mine_chain():
+                    run = subprocess.run(cmd, cwd=Path(__file__).resolve().parents[1], capture_output=True)
+                    self.assertEqual(run.returncode, 0, (run.stdout, run.stderr))
+                    report = json.loads(run.stdout)
+                    for path, initial in sources.items():
+                        self.assertEqual(path.read_bytes(), initial)
+                    return report, report["rows"][0]
+
+                report, row = mine_chain()
+                if case in ("bad_dependent_checksum", "null_fragment"):
+                    self.assertEqual(row["raw"], ["41"])
+                    self.assertEqual(row["chain_status"],
+                                     "dependent_checksum" if case == "bad_dependent_checksum" else case)
+                    self.assertTrue(report["incomplete"])
+                    continue
+                self.assertEqual(row["chain_status"], "assembled")
+                self.assertEqual(row["raw"], ["41", "42"])
+                if case == "short_chain":
+                    self.assertEqual((row["stored_columns"], row["unknown_columns"]), (2, 1))
+                elif case == "missing_primary":
+                    self.assertFalse(source.exists())
+                    self.assertEqual(report["selected_copy"], 1)
+                    self.assertEqual(report["attempts"][0]["reason"], "source_unavailable")
+                else:
+                    attempt, = report["dependent_reads"]
+                    self.assertEqual(attempt["selected_copy"], "image")
+                    self.assertEqual(attempt["attempts"][-1]["image_offset"], 65533)
+                    hashes.write_text(json.dumps({"3": "0"*64}))
+                    rejected, prefix = mine_chain()
+                    self.assertEqual(prefix["raw"], ["41"])
+                    self.assertTrue(rejected["incomplete"])
+
     def test_migration_followed_by_chain(self):
         stub = bytearray(self.make(2, 0x20, b"", 3))
         stub[8008] = 0
@@ -363,7 +444,92 @@ class ChainTests(unittest.TestCase):
         self.pages[3] = bytes(dest)
         self.assertEqual(self.extract(2)["raw"], ["42", "43"])
 
+    def test_mapped_chain_recovers_when_primary_dbf_copy_is_missing(self):
+        import hashlib
+
+        self.pages[2] = self.make(2, 0x28, b"A", 0x400003)
+        target = bytearray(self.make(3, 0, b"B", 4))
+        struct.pack_into("<I", target, 4, 0xc00003)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source, missing, mirror, manifest = map(root.joinpath, ("source", "missing", "mirror", "hashes"))
+            image = bytes(16384) + self.pages[2] + bytes(8192) + self.pages[4]
+            source.write_bytes(image)
+            peer = bytes(24576) + target
+            mirror.write_bytes(peer)
+            manifest.write_text(json.dumps({"3": hashlib.sha256(target).hexdigest()}))
+            cmd = [sys.executable, "-m", "core.heap_mine", str(source),
+                   "2", "--columns", "3", "--chains", "--chain-file", f"3={missing}",
+                   "--chain-mirror", f"3={mirror}", "--chain-hashes", f"3={manifest}"]
+            run = subprocess.run(cmd, capture_output=True)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            report = json.loads(run.stdout)
+            recovered, = [r for r in report["rows"] if r.get("cross_file")]
+            self.assertEqual(recovered["raw"], ["41", "42", "43"])
+            self.assertEqual(report["dependent_reads"][0]["selected_copy"], 1)
+            manifest.write_text(json.dumps({"3": "0"*64}))
+            rejected = subprocess.run(cmd + ["--strict"], capture_output=True)
+            self.assertEqual(rejected.returncode, 2, rejected.stderr)
+            report = json.loads(rejected.stdout)
+            self.assertTrue(all(row["raw"] != ["41", "42", "43"] for row in report["rows"]))
+            self.assertFalse(missing.exists())
+            self.assertEqual(source.read_bytes(), image)
+            self.assertEqual(mirror.read_bytes(), peer)
+
 class BatchTests(unittest.TestCase):
+    def test_verified_oracle_fragment_gaps_and_displaced_metadata_cli(self):
+        import base64
+        import hashlib
+        from core.oracle import OracleBlock
+
+        for order, endian in (("little", "<"), ("big", ">")):
+            block = page(endian)
+            struct.pack_into(endian+"II", block, 4, 3<<22, 0x12345678)
+            block[14] = 7
+            header = OracleBlock(bytes(block), 8192, endian)
+            header.fix_tailchk()
+            good = header.data
+            for mode in ("zero_gaps", "fragment_tail", "image_tailchk", "image_header_from_tail"):
+                with self.subTest(order=order, mode=mode):
+                    if mode == "zero_gaps":
+                        primary, donor = good[:3500], good[3670:]
+                        arg = ("--fragment", f"3670={self.copy}")
+                    elif mode == "fragment_tail":
+                        primary, donor = good[:4300], good[4300:-4]
+                        arg = ("--fragment", f"4300={self.copy}")
+                    else:
+                        primary = bytes(8192)
+                        damaged = bytearray(good)
+                        if mode == "image_tailchk":
+                            damaged[-4:] = bytes(4)
+                        else:
+                            damaged[0] = 0
+                            damaged[14] = 0
+                        donor = bytes(65529) + damaged
+                        arg = ("--block-image", str(self.copy))
+                    self.src.write_bytes(primary)
+                    self.copy.write_bytes(donor)
+                    for verified in (True, False):
+                        digest = hashlib.sha256(good).hexdigest() if verified else "0"*64
+                        self.spec.write_text(json.dumps({"0": digest}))
+                        rc, records = self.recover("--order", order, "--emit-block-base64", *arg)
+                        self.assertEqual(rc, int(not verified), records)
+                        report, = records
+                        if verified:
+                            self.assertEqual(base64.b64decode(report["block_base64"]), good)
+                            self.assertEqual([r["raw"] for r in report["rows"]],
+                                             [["41", None], ["42", None]])
+                            attempt = report["attempts"][-1]
+                            if mode.startswith("image_"):
+                                self.assertEqual(attempt["image_repair"], mode.removeprefix("image_"))
+                                self.assertEqual(attempt["image_offset"], 65529)
+                            else:
+                                self.assertEqual(report["selected_copy"], mode)
+                        else:
+                            self.assertNotIn("block_base64", report)
+                    self.assertEqual(self.src.read_bytes(), primary)
+                    self.assertEqual(self.copy.read_bytes(), donor)
+
     def test_verified_oracle_repairs(self):
         import base64, hashlib
         from core.oracle import OracleBlock
@@ -429,6 +595,47 @@ class BatchTests(unittest.TestCase):
 
     def recover(self, *args):
         return self.cli("0", "--block-hashes", str(self.spec), *args)
+
+    def test_verified_capture_layouts_cli(self):
+        import base64
+        import hashlib
+
+        from core.oracle import OracleBlock
+        original = bytearray(self.copy.read_bytes()[:8192])
+        for i in range(1, 15):
+            if i != 8:
+                original[512*i+19] = i
+        header = OracleBlock(bytes(original), 8192, "<")
+        header.fix_tailchk()
+        original = header.data
+        sectors = [original[i:i+512] for i in range(0, 8192, 512)]
+        swapped = bytearray(len(original))
+        for lane in range(4):
+            swapped[lane::4] = original[3-lane::4]
+        damaged = {
+            "capture_word_order": bytes(swapped),
+            "capture_byte_lanes": b"".join(original[lane::4] for lane in range(4)),
+            "capture_sector_lanes": b"".join(sectors[1::2]+sectors[::2]),
+            "capture_sector_rotation": original[1536:]+original[:1536],
+            "capture_zero_sector": original[:4096]+b"\xff"*512+original[4608:],
+        }
+        for method, image in damaged.items():
+            with self.subTest(method=method):
+                self.src.write_bytes(image)
+                for verified in (True, False):
+                    digest = hashlib.sha256(original).hexdigest() if verified else "0"*64
+                    self.spec.write_text(json.dumps({"0": digest}))
+                    code, result = self.recover("--emit-block-base64")
+                    self.assertEqual(self.src.read_bytes(), image)
+                    self.assertEqual(code, int(not verified), result)
+                    report, = result
+                    if verified:
+                        self.assertEqual(report["selected_copy"], method)
+                        self.assertEqual(base64.b64decode(report["block_base64"]), original)
+                        self.assertEqual(len(report["rows"]), 2)
+                    else:
+                        self.assertNotIn("block_base64", report)
+                        self.assertNotIn("rows", report)
 
     def test_sector_recovery(self):
         block = self.copy.read_bytes()[:8192]
@@ -514,6 +721,71 @@ class BatchTests(unittest.TestCase):
                 self.assertEqual(rc, 1)
                 self.assertNotIn("block_base64", reports[0])
                 self.assertEqual({path:path.read_bytes() for path in before}, before)
+
+    def test_verified_mixed_capture_repairs_cli(self):
+        import base64
+        import hashlib
+
+        recorded = self.copy.read_bytes()[:8192]
+        missing = self.dir/"missing-mirror"
+        donor_a, donor_b = self.dir/"fragment-a", self.dir/"fragment-b"
+        for mode in ("missing_mirror", "damaged_image_tail", "fragment_overlay",
+                     "three_torn_copies", "rotated_full_fragment"):
+            with self.subTest(mode=mode):
+                original = recorded
+                inputs = {self.src: bytes(8192)}
+                if mode == "missing_mirror":
+                    inputs[self.copy] = original
+                    args = ["--mirror", str(missing), "--mirror", str(self.copy)]
+                    method = 2
+                elif mode == "damaged_image_tail":
+                    original = original[:-4] + b"torn"
+                    inputs[self.copy] = bytes(65529)+original
+                    args = ["--block-image", str(self.copy)]
+                    method = "image"
+                elif mode == "fragment_overlay":
+                    spans = [(0,3584), (4096,7680)]
+                    primary = bytearray(original)
+                    args = []
+                    for (start, end), path in zip(spans, (donor_a, donor_b)):
+                        primary[start:end] = b"x"*(end-start)
+                        inputs[path] = original[start:end]
+                        args.extend(["--fragment", f"{start}={path}"])
+                    inputs[self.src] = primary
+                    method = "fragment_overlay"
+                elif mode == "three_torn_copies":
+                    cut = 2187
+                    inputs[self.src] = original[:cut]+b"x"*(8192-cut)
+                    inputs[self.copy] = b"y"*cut+original[cut:]
+                    inputs[donor_a] = b"z"*8192
+                    args = ["--mirror", str(donor_a), "--mirror", str(self.copy)]
+                    method = "torn_mirrors"
+                else:
+                    inputs[donor_a] = original[512:]+original[:512]
+                    args = ["--fragment", f"0={donor_a}"]
+                    method = "capture_sector_rotation"
+                for path, data in inputs.items():
+                    path.write_bytes(data)
+                for valid in (True, False):
+                    digest = hashlib.sha256(original).hexdigest() if valid else "0"*64
+                    self.spec.write_text(json.dumps({"0": digest}))
+                    code, reports = self.recover(*args, "--emit-block-base64")
+                    self.assertEqual(code, int(not valid), reports)
+                    report, = reports
+                    if not valid:
+                        self.assertNotIn("block_base64", report)
+                        continue
+                    self.assertEqual(report["selected_copy"], method)
+                    self.assertEqual(base64.b64decode(report["block_base64"]), original)
+                    self.assertEqual([row["raw"][0] for row in report["rows"]], ["41", "42"])
+                    if mode == "damaged_image_tail":
+                        self.assertFalse(report["tail_ok"])
+                        self.assertTrue(report["incomplete"])
+                    elif mode == "rotated_full_fragment":
+                        self.assertEqual(report["attempts"][-1]["copy"], "fragment:0")
+                    elif mode == "missing_mirror":
+                        self.assertIn(dict(copy=1, reason="source_unavailable"), report["attempts"])
+                self.assertEqual({path:path.read_bytes() for path in inputs}, inputs)
 
     def test_relocated_pack(self):
         self.copy.write_bytes(bytes(16384)+self.copy.read_bytes())

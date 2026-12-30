@@ -82,6 +82,7 @@ class CliRunner:
         "mycarve": H.cmd_mycarve,
         "myfix": H.cmd_myfix,
         "mysql-recover": H.cmd_myrecover,
+        "mysql-verify": H.cmd_mysqlverify,
         # linux filesystem-level recovery
         "linux-recover": H.cmd_linuxrecover,
         "disk-recover": H.cmd_diskrecover,
@@ -370,7 +371,10 @@ class CliRunner:
         sp.add_argument("file")
         sp.add_argument("kwargs", nargs="*")
         sp = sub.add_parser("myflash",
-                            help="generate flashback SQL for DELETE/INSERT")
+                            help="generate flashback SQL for row events",
+                            epilog="END=<position> excludes events crossing the boundary. "
+                                   "STRICT=1 returns a failure status for quarantined input "
+                                   "in committed undo mode.")
         sp.add_argument("file")
         sp.add_argument("kwargs", nargs="*")
         sp = sub.add_parser("mypitr",
@@ -392,6 +396,11 @@ class CliRunner:
         sp = sub.add_parser("myfix",
                             help="recompute a damaged page checksum")
         sp.add_argument("file")
+        sp.add_argument("kwargs", nargs="*")
+        sp = sub.add_parser("mysql-verify",
+                            help="compare source and recovered MySQL JSONL row exports")
+        sp.add_argument("source")
+        sp.add_argument("target")
         sp.add_argument("kwargs", nargs="*")
         sp = sub.add_parser("mysql-recover",
                             help="MySQL/Percona/MariaDB .ibd salvage "
@@ -573,6 +582,12 @@ class CliRunner:
         og.add_argument("--page", type=int, help="only this zero-based block in each file")
         og.add_argument("--slot", type=int, help="only this one-based line pointer")
         og.add_argument("--page-hashes", help="trusted page to SHA-256 JSON map for one segment")
+        og.add_argument("--mirror", action="append", default=[], help="same-snapshot segment copy")
+        og.add_argument("--slice", action="append", nargs=2, default=[], metavar=("OFFSET", "FILE"),
+                        help="captured fragment and its logical byte offset")
+        og.add_argument("--page-image", action="append", default=[],
+                        help="search a raw image for displaced Astore pages")
+        og.add_argument("--export-pages", help="new directory for SHA-256 verified binary pages")
 
         pr = sub.add_parser("pgrecover", help="offline PG heap recovery")
         pr.add_argument("file", nargs="?", default="", help="heap file")
@@ -623,7 +638,8 @@ class CliRunner:
                         help="only this transaction")
         pw.add_argument("--start-lsn", default="",
                         help="LSN range start (0/28009BE8)")
-        pw.add_argument("--end-lsn", default="", help="LSN range end")
+        pw.add_argument("--end-lsn", default="",
+                        help="LSN range end (SQL/COPY require the complete commit record)")
         pw.add_argument("--format", default="csv",
                         help="csv (COLS mode) | sql | copy | json "
                              "(catalog mode)")
@@ -671,16 +687,17 @@ class CliRunner:
         dr.add_argument("--logical-page", help="match header FILE_ID:PAGE_NO even if displaced")
         dr.add_argument("--segment", type=int, help="match exact 32-bit storage id")
         dr.add_argument("--deleted-only", action="store_true", help="only deleted candidates")
-        dr.add_argument("--page-hashes", help="trusted JSON array of SHA-256 strings for all physical pages from page 0, requires --page-size")
+        dr.add_argument("--page-hashes", help="trusted JSON array indexed by physical page number. Use null for unknown pages. Requires --page-size")
         dr.add_argument("--page-map", help='JSON {"0":{"mode":"concat","parts":[[1,32,8192]]}} '
                         'with --page-hashes. Parts are [source,absolute byte offset,length], '
                         '0=primary, 1/2=mirror order. concat joins ranges, xor combines full '
                         'pages, stripe interleaves 512-byte sectors from equal lanes. '
-                        'sparse (zero base) and patch (primary base) append a fourth '
-                        'page-relative destination offset, sorted without overlap.')
-        dr.add_argument("--mirror", action="append", help="same-snapshot DBF copy with same base offset, up to two with --page-hashes")
+                        'sparse and patch add a page-relative destination offset; '
+                        'sparse_choices tries conflicting overlaps against the digest. '
+                        'gzip and zlib decode one mapped extent.')
+        dr.add_argument("--mirror", action="append", help="same-snapshot DBF copy, up to two with --page-hashes. A verified mirror can replace a missing primary.")
         dr.add_argument("--raw-rows", action="store_true", help="include full physical row hex")
-        dr.add_argument("--strict", action="store_true", help="nonzero exit on incomplete salvage")
+        dr.add_argument("--strict", action="store_true", help="nonzero exit on incomplete recovery evidence or export")
         dr.add_argument("--page-size", type=int, choices=(4096, 8192, 16384, 32768),
                         help="known physical page size for --salvage")
         dr.add_argument("--cols", default="",

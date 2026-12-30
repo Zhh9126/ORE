@@ -155,7 +155,7 @@ def _zstd_chunks(fh, chunk_size):
 
 
 def segment_chunks(fh, path, chunk_size, *, partial_members=False):
-    """Strict single stream unless explicitly salvaging partial XZ/BZip2."""
+    """Read bounded gzip members, or a single stream for other codecs by default."""
     suffix = os.path.splitext(os.fspath(path))[1]
     if suffix == ".zst":
         yield from _zstd_chunks(fh, chunk_size)
@@ -163,7 +163,9 @@ def segment_chunks(fh, path, chunk_size, *, partial_members=False):
     windows = {".gz":31, ".zlib":15, ".deflate":-15}
     zstream = suffix in windows
     if zstream:
-        decoder = zlib.decompressobj(windows[suffix])
+        def factory():
+            return zlib.decompressobj(windows[suffix])
+        decoder = factory()
     elif suffix in (".xz", ".lzma"):
         fmt = lzma.FORMAT_XZ if suffix == ".xz" else lzma.FORMAT_ALONE
         def factory():
@@ -181,16 +183,17 @@ def segment_chunks(fh, path, chunk_size, *, partial_members=False):
     buf = bytearray()
     pending = b""
     members = 1
+    multiple = suffix == ".gz" or (partial_members and suffix in (".xz", ".bz2"))
     while True:
         if decoder.eof:
-            if not partial_members or suffix not in (".xz", ".bz2"):
+            if not multiple:
                 break
             pending = decoder.unused_data or fh.read(65536)
             if not pending:
                 break
             members += 1
             if members > 4096:
-                raise WalError("too many partial archive members")
+                raise WalError("too many compressed WAL members")
             decoder = factory()
         if not pending and (zstream or decoder.needs_input):
             pending = fh.read(65536)
@@ -218,10 +221,11 @@ class WalManifestError(WalError):
 
 
 class WalRecord:
-    __slots__ = ("lsn", "xid", "rmid", "info", "op", "blocks", "main_data")
+    __slots__ = ("lsn", "end_lsn", "xid", "rmid", "info", "op", "blocks", "main_data")
 
     def __init__(self, lsn: int, xid: int, rmid: int, info: int):
         self.lsn = lsn
+        self.end_lsn = lsn
         self.xid = xid
         self.rmid = rmid
         self.info = info
@@ -381,7 +385,7 @@ class WalReader:
         previous_page = None
         previous_record = None
 
-        def finish(raw, lsn):
+        def finish(raw, lsn, end_lsn):
             nonlocal previous_record
             if verify_records:
                 from pgrec.wal_integrity import validate_record
@@ -392,7 +396,10 @@ class WalReader:
                 except ValueError as exc:
                     raise WalError("%s at LSN %X" % (exc, lsn)) from exc
                 previous_record = lsn
-            return self._finish_record(raw, lsn)
+            rec = self._finish_record(raw, lsn)
+            if rec is not None:
+                rec.end_lsn = end_lsn
+            return rec
 
         for data in pages:
             page_start = 0
@@ -436,7 +443,7 @@ class WalReader:
                 if rem < rem_len:
                     continue
                 if pending:
-                    rec = finish(bytes(pending), pending_lsn)
+                    rec = finish(bytes(pending), pending_lsn, pageaddr + pos - page_start)
                     if rec:
                         self.records.append(rec)
                     pending.clear()
@@ -464,11 +471,12 @@ class WalReader:
                         data[pos:min(page_start + BLOCKSZ, len(data))])
                     pending_lsn = pageaddr + (pos - page_start)
                     break                              # continuation
-                rec = finish(data[pos:end],
-                                          pageaddr + (pos - page_start))
+                next_pos = pos + ((tot_len + 7) & ~7)
+                rec = finish(data[pos:end], pageaddr + pos - page_start,
+                             pageaddr + next_pos - page_start)
                 if rec:
                     self.records.append(rec)
-                pos += (tot_len + 7) & ~7
+                pos = next_pos
         if pending:
             self.warnings.append("WAL record continues beyond available segment")
         if verify_records and (self.warnings or previous_record is None):
@@ -831,7 +839,8 @@ class WalReader:
         for r in self.records:
             if r.rmid == heap_id:
                 key = {0x00: "insert", 0x10: "delete", 0x20: "update",
-                       0x40: "hot_update", 0x50: "truncate"}.get(r.op, "heap")
+                       0x30: "heap" if self.kes else "truncate", 0x40: "hot_update",
+                       0x50: "truncate" if self.kes else "confirm"}.get(r.op & 0x70, "heap")
             elif r.rmid == heap2_id:
                 key = {0x00: "multi_insert"}.get(r.op, "heap2")
             elif r.rmid == RM_XACT_ID:
