@@ -17,8 +17,8 @@ from pathlib import Path
 from mysqlrec.lob import LobError, PartialZlobError, PT_ZLOB_FIRST, read_lob_checked
 
 
-def recover(scanners, ref, digest, page_size=16384):
-    """Return bytes and a witness per range. Never zero-fill missing slots."""
+def recover(scanners, ref, digest, page_size=16384, *, inline_prefix=b""):
+    """Return external bytes. Digest covers inline_prefix + external bytes."""
     if not 2 <= len(scanners) <= 8 or not re.fullmatch("[0-9a-f]{64}", digest):
         raise LobError("require 2-8 copies and trusted lowercase SHA-256")
     if not isinstance(ref, bytes) or len(ref) != 20:
@@ -29,31 +29,34 @@ def recover(scanners, ref, digest, page_size=16384):
     groups = {}
     errors = {}
     for source, scanner in enumerate(scanners):
-        trace = []
+        trace, parts = [], []
         try:
             value = read_lob_checked(scanner, ref, page_size, zip_space=space,
-                                     max_lob_bytes=16 << 20, trace=trace)
+                                     max_lob_bytes=16 << 20, trace=trace, decoded_slots=parts)
         except PartialZlobError as exc:
             parts = exc.pieces
         except (LobError, OSError) as exc:
             errors[source] = str(exc)
             continue
         else:
-            if trace[0]["page_type"] == PT_ZLOB_FIRST and hashlib.sha256(value).hexdigest() == digest:
+            if trace[0]["page_type"] == PT_ZLOB_FIRST and hashlib.sha256(inline_prefix + value).hexdigest() == digest:
                 return value, [dict(offset=0, length=length, source=source,
                                     pages=[p["page"] for p in trace])]
             errors[source] = "unexpected root or whole digest mismatch"
-            continue
+            # A valid zlib stream can be stale. Its other slots can still
+            # contribute, but only a whole-field digest can authorize output.
+            if not parts:
+                continue
         layout = tuple((p["offset"], p["length"], p["start_page"], p["fragment"]) for p in parts)
         slots = groups.setdefault(layout, [{} for _ in parts])
         for choices, part in zip(slots, parts):
             if "gap" in part:
                 continue
-            data = bytes.fromhex(part["hex"])
+            data = part["data"] if "data" in part else bytes.fromhex(part["hex"])
             if len(data) != part["length"] or hashlib.sha256(data).hexdigest() != part["sha256"]:
                 raise LobError("invalid decoded slot")
             choices.setdefault(data, dict(source=source, **{k: v for k, v in part.items()
-                                                           if k != "hex"}))
+                                                           if k not in ("hex", "data")}))
     budget = 128 << 20
     attempts = 4096
     missing = []
@@ -68,7 +71,7 @@ def recover(scanners, ref, digest, page_size=16384):
             if budget < 0 or attempts < 0:
                 raise LobError("ZLOB combination budget exhausted")
             value = b"".join(candidate)
-            if len(value) == length and hashlib.sha256(value).hexdigest() == digest:
+            if len(value) == length and hashlib.sha256(inline_prefix + value).hexdigest() == digest:
                 return value, [slot[part] for slot, part in zip(slots, candidate)]
     raise LobError("no verified ZLOB reconstruction; missing ranges %s; copies %s" %
                    (missing, errors))
@@ -111,3 +114,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+

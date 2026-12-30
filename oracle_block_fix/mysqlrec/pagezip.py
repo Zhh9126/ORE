@@ -397,11 +397,22 @@ def reconstruct_secondary_leaf_page(raw: bytes, frame: dict, *, index_is_cluster
             raise PageZipError("Page-Zip record offset overlaps or exceeds heap top")
         # The compressed stream ends at the original heap top. New slots
         # receive their first complete image later, in modification order.
+        # A record shortened before recompression may leave unused heap
+        # bytes after its body. Preserve them up to the actual stream end.
+        # _apply_updates still requires an exact fit for the new header.
+        stream_end = current_out + len(record_stream) - cursor
+        ends_before_header = stream_end == floor or floor < stream_end < target
+        if (stream_end == target and floor < target and replay
+                and not descriptor["nullable_fields"]
+                and all(f["kind"] == "fixed" for f in descriptor["fields"])):
+            # A fixed, non-nullable record has no variable header. There
+            # must still be inline bytes for its key if it was in the base.
+            ends_before_header = True
         if replay and (ordinal >= existing or
-                (gap and trailing[0] and cursor + floor-current_out == len(record_stream))):
+                       (gap and trailing[0] and ends_before_header)):
             if ordinal < existing:
                 existing = ordinal
-                allocated = floor
+                allocated = stream_end
             struct.pack_into(">H", page, offset - 4, heap_status)
             heap_status += 1 << REC_HEAP_NO_SHIFT
             stop = frame["directory_start"] - ordinal*13
@@ -698,3 +709,4 @@ def leaf_candidates(raw, entry, space_id, index_id):
             header = (window << 12) | 0x800 | (level << 6)
             struct.pack_into(">H", fixed, PAGE_DATA, header + (-header % 31))
             yield "leaf_wrapper", bytes(fixed)
+
