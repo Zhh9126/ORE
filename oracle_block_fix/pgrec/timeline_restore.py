@@ -42,21 +42,44 @@ def _fetch(roots, directory, name, digest, size=None):
     if not isinstance(digest, str) or not re.fullmatch("[0-9a-f]{64}", digest):
         raise ValueError("missing trusted digest for " + name)
     for root in roots:
+        candidate = root / name
         try:
-            with (root/name).open("rb") as src, (directory/name).open("xb") as dst:
-                remaining = size or (1 << 20)
-                h = hashlib.sha256()
-                while remaining:
-                    chunk = src.read(min(remaining, 1 << 20))
-                    if not chunk:
-                        break
-                    h.update(chunk)
-                    dst.write(chunk)
-                    remaining -= len(chunk)
-                if src.read(1) or (size and remaining) or h.hexdigest() != digest:
-                    raise ValueError("invalid copy")
-                dst.flush()
-                os.fsync(dst.fileno())
+            # Archive inputs are evidence, not trusted filesystem paths. Do not
+            # follow symlinks or accept devices/FIFOs/directories as WAL files.
+            info = candidate.lstat()
+            if candidate.is_symlink() or not stat.S_ISREG(info.st_mode):
+                raise ValueError("archive member is not a regular non-symlink file")
+            if size is None and info.st_size > (1 << 20):
+                raise ValueError("timeline history file exceeds 1 MiB")
+            if size is not None and info.st_size != size:
+                raise ValueError("WAL segment has an unexpected physical size")
+            flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+            fd = os.open(candidate, flags)
+            try:
+                opened = os.fstat(fd)
+                if not __import__("stat").S_ISREG(opened.st_mode) or (
+                        opened.st_dev, opened.st_ino) != (info.st_dev, info.st_ino):
+                    raise ValueError("archive member changed during open")
+                with os.fdopen(fd, "rb", closefd=False) as src, (directory/name).open("xb") as dst:
+                    remaining = info.st_size
+                    h = hashlib.sha256()
+                    while remaining:
+                        chunk = src.read(min(remaining, 1 << 20))
+                        if not chunk:
+                            raise ValueError("archive member truncated during read")
+                        h.update(chunk)
+                        dst.write(chunk)
+                        remaining -= len(chunk)
+                    if src.read(1) or h.hexdigest() != digest:
+                        raise ValueError("invalid copy")
+                    after = os.fstat(fd)
+                    if (opened.st_size, opened.st_mtime_ns, opened.st_ctime_ns) != (
+                            after.st_size, after.st_mtime_ns, after.st_ctime_ns):
+                        raise ValueError("archive member changed while being copied")
+                    dst.flush()
+                    os.fsync(dst.fileno())
+            finally:
+                os.close(fd)
             return
         except (OSError, ValueError):
             (directory/name).unlink(missing_ok=True)
@@ -70,9 +93,14 @@ def stage(roots, parent, *, target, start, stop, segment_size, hashes, max_bytes
             or not isinstance(hashes, dict)):
         raise ValueError("invalid archive range")
     parent = Path(parent).resolve(strict=True)
-    roots = [Path(p).resolve(strict=True) for p in roots]
-    if not roots or any(p == parent or p in parent.parents for p in roots):
-        raise ValueError("separate archive and output required")
+    raw_roots = [Path(p) for p in roots]
+    if not raw_roots or any(p.is_symlink() for p in raw_roots):
+        raise ValueError("archive roots must be explicit non-symlink directories")
+    roots = [p.resolve(strict=True) for p in raw_roots]
+    if (len(set(roots)) != len(roots) or
+            any(not p.is_dir() for p in roots) or
+            any(p == parent or p in parent.parents for p in roots)):
+        raise ValueError("archive roots must be distinct directories separate from output")
     container = Path(tempfile.mkdtemp(dir=parent, prefix="ore-tli-"))
     tmp = container/".pending"
     try:
