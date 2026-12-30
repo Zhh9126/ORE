@@ -377,7 +377,7 @@ def _review_reasons(report):
         if row.get("chain_status", "assembled") != "assembled":
             reasons.add("broken_chain")
         for lob in row.get("lobs", {}).values():
-            if lob.get("status") in ("partial", "unresolved", "physical_candidates"):
+            if lob.get("status") in ("partial", "unresolved", "physical_candidates", "inode_candidate"):
                 reasons.add("lob_" + lob["status"])
             for part in lob.get("pieces", lob.get("trace", [])):
                 integrity(part, "lob_")

@@ -55,7 +55,8 @@ def _num_int(raw, default: int = 0) -> int:
 class Unloader:
     """Row unload + heuristic dictionary scan over one datafile."""
 
-    def __init__(self, io: BlockIO, ncharset: Optional[str] = None):
+    def __init__(self, io: BlockIO, ncharset: Optional[str] = None, *,
+                 secure_maps=None, lob_files=None):
         self.io = io
         # NLS_NCHAR_CHARACTERSET codec for NCHAR/NVARCHAR2 columns; kept
         # separate from the database charset (CHARSET=) on purpose.
@@ -63,7 +64,7 @@ class Unloader:
         # Out-of-row BASICFILE LOB reassembly.  The resolver scans the file
         # lazily (only on the first 20-byte locator), so ordinary scans cost
         # nothing and a full-table unload pays for the scan only once.
-        self.lob = LobResolver(io)
+        self.lob = LobResolver(io, secure_maps=secure_maps, files=lob_files)
 
     # ------------------------------------------------------------------ scan
     def parse_block(self, block_no: int) -> Optional[TableDataBlock]:
@@ -785,3 +786,4 @@ def _txt(raw) -> str:
     if raw is None:
         return ""
     return decode_text(raw)
+

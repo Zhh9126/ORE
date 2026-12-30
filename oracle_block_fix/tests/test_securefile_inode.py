@@ -1,0 +1,161 @@
+import hashlib
+import json
+from pathlib import Path
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+
+from core.oracle import OracleBlock
+from recovery.outrow_lob import LobResolver
+from recovery.securefile_inode import Extent, short_inode, lobmap, read_runs
+
+# Numeric layout from the NoCOUG 2014 slide 39 locator. Payload is synthetic.
+LOC = bytes.fromhex("00540001010c00800001000000010000001a48a400124090000c21002acf010001018000eb02")
+LID = LOC[10:20]
+START = (6 << 22) + 235
+VALUE = bytes(range(251))*43 + bytes(range(166))
+DIGEST = hashlib.sha256(VALUE).hexdigest()
+
+
+def page(addr, payload, endian="<", lid=LID):
+    buf = bytearray(8192)
+    buf[0], buf[14], buf[20], buf[76] = 6, 1, 5, 32
+    for pos in (4, 72):
+        struct.pack_into(endian+"I", buf, pos, addr)
+    buf[84:94] = lid
+    struct.pack_into(endian+"H", buf, 124, len(payload))
+    buf[128:128+len(payload)] = payload
+    block = OracleBlock(bytes(buf), len(buf), endian, layout="oracle")
+    block.fix_tailchk()
+    block.fix_checksum()
+    return block.data
+
+
+class Capture:
+    block_size = 8192
+
+    def __init__(self, endian="<"):
+        self.endian = endian
+        self.blocks = {235: page(START, VALUE[:8060], endian),
+                       236: page(START+1, VALUE[8060:], endian)}
+        self.reads = []
+
+    def num_blocks(self):
+        return 237
+
+    def read_raw(self, n):
+        self.reads.append(n)
+        return self.blocks.get(n, bytes(8192))
+
+
+def listing(i, addr, offset, size):
+    return (f"LOBID = {LID.hex()}\nEXTENT# = {i}\nrdba = {addr} - 0x {addr:X}\n"
+            f"nblks = 1\noffset = {offset}\nlength = {size}\n")
+
+
+class Direct(unittest.TestCase):
+    def test_dump_geometry_and_direct_io(self):
+        self.assertEqual(short_inode(LOC[26:]), [Extent(0, 10959, START, 2)])
+        for order in ("<", ">"):
+            source = Capture(order)
+            result = LobResolver(source, forensic=True).fragments(LOC)
+            self.assertEqual(result["status"], "inode_candidate")
+            self.assertEqual(bytes.fromhex(result["hex"]), VALUE)
+            self.assertEqual(source.reads, [235, 236])
+
+    def test_peer_and_digest(self):
+        spec = {hashlib.sha256(LOC).hexdigest(): dict(length=len(VALUE), sha256=DIGEST,
+                                                       mine_missing=True)}
+        base = Capture()
+        result = LobResolver(base, files={6: Capture()}, forensic=True, secure_maps=spec).fragments(LOC)
+        self.assertEqual(result["status"], "mapped_verified")
+        self.assertEqual(result["ordering_source"], "short_inode")
+        self.assertFalse(base.reads)
+
+    def test_unload_requires_independent_digest(self):
+        from core.rowdata import decode_column_value, TYPE_BLOB
+        from recovery.unloader import Unloader
+        key = hashlib.sha256(LOC).hexdigest()
+        for digest in (None, "0"*64, DIGEST):
+            spec = {key: dict(length=len(VALUE), sha256=digest)} if digest else {}
+            loader = Unloader(Capture(), secure_maps=spec, lob_files={6: Capture()})
+            value = decode_column_value(LOC, TYPE_BLOB, blob_limit=5, lob_resolver=loader.lob)
+            self.assertEqual(value, "0x0001020304...(truncated 5/10959 bytes)"
+                             if digest == DIGEST else "0x"+LOC.hex())
+
+    def test_candidate_review(self):
+        from core.heap_mine import _review_reasons
+        lob = LobResolver(Capture(), forensic=True).fragments(LOC)
+        self.assertIn("lob_inode_candidate", _review_reasons({"rows": [{"lobs": {"1": lob}}]}))
+
+    def test_cli_native(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            dbf, out = Path(tmp)/"file.dbf", Path(tmp)/"out"
+            dbf.write_bytes(bytes(235*8192)+b"".join(Capture().blocks.values()))
+            result = subprocess.run([sys.executable, "-m", "recovery.securefile_inode",
+                                     LOC.hex(), str(out), "--file", "6", str(dbf), "--sha256", DIGEST],
+                                    cwd=Path(__file__).resolve().parents[1], capture_output=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(out.read_bytes(), VALUE)
+            self.assertEqual(json.loads(result.stdout)["ordering_source"], "short_inode")
+
+    def test_damage(self):
+        for idx in (0, 4, 14, 20, 72, 76, 84, 100, 124, 128, -1):
+            capture = Capture()
+            raw = bytearray(capture.blocks[236])
+            raw[idx] ^= 1
+            capture.blocks[236] = bytes(raw)
+            with self.subTest(idx=idx), self.assertRaises(ValueError):
+                read_runs(LID, short_inode(LOC[26:]), lambda _: capture)
+        for bad in (page(START+1, VALUE[8060:], lid=b"x"*10),
+                    page(START+1, VALUE[8060:-1]), page(START, VALUE[8060:])):
+            capture.blocks[236] = bad
+            with self.assertRaises(ValueError):
+                read_runs(LID, short_inode(LOC[26:]), lambda _: capture)
+
+    def test_foreign_or_inconsistent_map(self):
+        row = listing(0, START, 0, 10)
+        for bad in (row+row, row.replace(LID.hex(), "00"*10), row+"HOLE? = y\n",
+                    row+"File = 5\n", row.replace("18000EB", "18000EA"), listing(1, START, 0, 10)):
+            with self.assertRaises(ValueError):
+                lobmap(bad, LID)
+        for runs in ([Extent(1, 10, START, 1)], [Extent(0, 10, START, 2)],
+                     [Extent(0, 1, START, 1), Extent(1, 2, START, 1)]):
+            with self.assertRaises(ValueError):
+                read_runs(LID, runs, lambda _: Capture())
+
+    def test_cli_multifile(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            out = root/"out.bin"
+            second = (7 << 22) + 3
+            mapping = root/"map"
+            mapping.write_text(listing(1, second, 3, 4)+listing(0, START, 0, 3))
+            cmd = [sys.executable, "-m", "recovery.securefile_inode", LOC.hex(), str(out),
+                   "--lobmap", str(mapping)]
+            for n, addr, data in [(6, START, b"abc"), (7, second, b"defg")]:
+                path = root/str(n)
+                path.write_bytes(bytes((addr & 0x3fffff)*8192)+page(addr, data))
+                cmd.extend(["--file", str(n), str(path)])
+            cmd.extend(["--sha256", "0"*64])
+            def run():
+                return subprocess.run(cmd, cwd=Path(__file__).resolve().parents[1], capture_output=True)
+            cmd[3] = (LOC[:26]+bytes(12)).hex()
+            self.assertIn(b"digest mismatch", run().stderr)
+            self.assertFalse(out.exists())
+            cmd[3] = LOC.hex()
+            cmd[-1] = hashlib.sha256(b"abcdefg").hexdigest()
+            result = run()
+            self.assertIn(b"contradicts", result.stderr)
+            self.assertFalse(out.exists())
+            # An opaque locator supplies identity only. Ordering comes from the listing.
+            cmd[3] = (LOC[:26]+bytes(12)).hex()
+            result = run()
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue(json.loads(result.stdout)["integrity_verified"])
+            self.assertEqual(out.read_bytes(), b"abcdefg")
+            out.write_bytes(b"keep")
+            self.assertNotEqual(run().returncode, 0)
+            self.assertEqual(out.read_bytes(), b"keep")
