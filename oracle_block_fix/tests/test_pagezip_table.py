@@ -73,6 +73,26 @@ class Table(unittest.TestCase):
                         columns="id:int4!,v:int2!", count=2, reference=ref)
         self.assertEqual(result["leaf_order"], "backward_only")
 
+    def test_both_directions_damaged(self):
+        # Physical order 1,2,3; logical order 3,1,2. Neither direction spans all pages.
+        self.source.write_bytes(bytes(1024)+leaf(1,3,2,2)+leaf(2,9,NULL,3)+leaf(3,NULL,9,1))
+        opts = dict(size=1024, space=0, index=1234, columns="id:int4!,v:int2!", count=3)
+        with self.assertRaises(ValueError):
+            export(self.source, self.output, **opts)
+        with self.assertRaisesRegex(ValueError, "digest mismatch"):
+            export(self.source, self.output, expected="0"*64, **opts)
+        self.assertFalse(self.output.exists())
+        expected = hashlib.sha256(b'{"id":1,"v":3}\n{"id":2,"v":3}\n{"id":3,"v":3}\n').hexdigest()
+        result = export(self.source, self.output, expected=expected, **opts)
+        self.assertEqual((result["leaf_order"], result["reconstructed_links"]), ("complementary",2))
+
+    def test_no_guessing_missing_edges(self):
+        from mysqlrec.pagezip_table import _complementary_order
+        self.assertIsNone(_complementary_order({1:(NULL,9),2:(9,NULL)}))
+        self.assertIsNone(_complementary_order({1:(2,2),2:(1,1),3:(NULL,NULL)}))
+        with self.assertRaisesRegex(ValueError, "ambiguous"):
+            _complementary_order({1:(NULL,2),2:(3,NULL),3:(NULL,2)})
+
     def test_reject_partial(self):
         for opts in (dict(prev=7), dict(b=1), dict(expected="0"*64)):
             with self.assertRaises((ValueError, sqlite3.IntegrityError)):
