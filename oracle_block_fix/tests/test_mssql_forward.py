@@ -113,6 +113,21 @@ class Forward(unittest.TestCase):
         hashes[1,1] = "0"*64
         self.assertEqual(list(discover(self.files, hashes, layout("i32,utf8"))), [])
 
+    def test_both_slot_counts_and_identity_lost(self):
+        from mssql_forward import discover
+        hashes = {}
+        for fid, row in enumerate((self.stub, self.row), 1):
+            data = image(fid, row)
+            hashes[fid,1] = hashlib.sha256(data).hexdigest()
+            struct.pack_into("<H", data, 22, 0 if fid == 1 else 65535)
+            data[32:38] = bytes(6)
+            self.files[fid].write_bytes(bytes(PAGE)+data)
+        result, = discover(self.files, hashes, layout("i32,utf8"))
+        self.assertEqual(result["values"], [77,"abc"])
+        self.assertEqual([x["repair"]["count"] for x in result["pages"]], [1,1])
+        hashes[2,1] = "0"*64
+        self.assertEqual(list(discover(self.files, hashes, layout("i32,utf8"))), [])
+
     def test_cross_file(self):
         result = self.read()
         self.assertEqual(result["values"], [77, "abc"])
