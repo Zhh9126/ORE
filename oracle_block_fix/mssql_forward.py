@@ -33,6 +33,25 @@ def _restore_slot(data, slot, digest):
     return None
 
 
+def _restore_count(data, digest):
+    """Use intact directory entries to bound the missing m_slotCnt."""
+    free = u16(data, 30)
+    if free and not HEADER < free <= PAGE-2:
+        return None
+    buf = bytearray(data)
+    positions = set()
+    for count in range(1, (PAGE-HEADER)//9 + 1):
+        end = PAGE - count*2
+        pos = u16(data, end)
+        if free > end or not HEADER <= pos < (free or end) or pos in positions:
+            break
+        positions.add(pos)
+        struct.pack_into("<H", buf, 22, count)
+        if hashlib.sha256(buf).hexdigest() == digest:
+            return bytes(buf), count
+    return None
+
+
 def _read(files, hashes, rid, mirrors, repairs):
     fid, page, slot = rid
     if not 0 < fid <= 32767 or not 0 <= page < 0xffffffff or slot < 0:
@@ -64,6 +83,16 @@ def _read(files, hashes, rid, mirrors, repairs):
                 repairs.append(dict(file=fid, page=page, copy=i,
                                     repair=dict(method="rid_identity", original=data[32:38].hex())))
                 data = candidate
+                break
+            recovered = _restore_count(candidate, hashes[fid, page])
+            if recovered:
+                fixed, count = recovered
+                detail = dict(method="rid_identity_count" if identity else "rid_count",
+                              original_count=u16(data, 22), count=count)
+                if identity:
+                    detail["original"] = data[32:38].hex()
+                repairs.append(dict(file=fid, page=page, copy=i, repair=detail))
+                data = fixed
                 break
             restored = _restore_slot(candidate, slot, hashes[fid, page])
             if restored:
@@ -193,6 +222,11 @@ def discover(files, hashes, fields, *, mirrors=None, opaque_complex=False,
             # Physical file position is a hint even with a damaged identity.
             # recover() must authenticate both complete pages and both RIDs.
             damaged_id = struct.unpack_from("<IH", page, 32) != (number, fid)
+            candidate = page[:32] + struct.pack("<IH", number, fid) + page[38:]
+            if hashlib.sha256(candidate).hexdigest() != hashes[fid, number]:
+                recovered = _restore_count(candidate, hashes[fid, number])
+                if recovered:
+                    page = recovered[0]
             try:
                 offsets, end = _slot_offsets(page)
             except ValueError:
