@@ -55,7 +55,7 @@ class Replay(unittest.TestCase):
             state = dict(in_recovery=True, replay_pause_state="paused", replay_lsn=lsn,
                          read_only_handoff_ready=True)
             with patch.object(run.shutil, "which", return_value="/bin/true"), \
-                    patch.object(run.pg, "start_recovery_instance"), \
+                    patch.object(run.pg, "start_recovery_instance", side_effect=lambda path, **kw: (path/"postmaster.pid").touch()), \
                     patch.object(run.pg, "inspect_recovery_instance", return_value=state), \
                     patch.object(run.pg, "stop_recovery_instance") as stop:
                 if lsn == "0/800":
@@ -133,3 +133,39 @@ class Replay(unittest.TestCase):
         for name, digest in self.spec["hashes"].items():
             self.assertEqual(hashlib.sha256((target.parent/"wal"/name).read_bytes()).hexdigest(),
                              digest)
+
+    def test_invalid_restart_budget(self):
+        for value in (True, -1, 4):
+            with self.assertRaisesRegex(ValueError, "restart budget"):
+                with run.paused_recovery(*self.args, max_restarts=value):
+                    self.fail()
+
+    def test_inspection_failure_does_not_restart_live_server(self):
+        with patch.object(run.shutil, "which", return_value="/bin/true"), \
+                patch.object(run.pg, "start_recovery_instance",
+                             side_effect=lambda path, **kw: (path/"postmaster.pid").touch()) as start, \
+                patch.object(run.pg, "inspect_recovery_instance",
+                             side_effect=run.pg.TimelineError("inspection failed")), \
+                patch.object(run.pg, "stop_recovery_instance") as stop:
+            with self.assertRaisesRegex(ValueError, "inspection failed"):
+                with run.paused_recovery(*self.args, max_restarts=2):
+                    self.fail()
+            start.assert_called_once()
+            stop.assert_called_once()
+
+    def test_difference_report_no_overwrite(self):
+        import json
+        ref, dest = self.work/"ref", self.work/"report.json"
+        ref.write_bytes(b"a\na\n")
+        def export(status, schema, table, output, **kwargs):
+            output.write_bytes(b"a\nb\n")
+            return dict(rows=2)
+        with patch.object(run, "export_at_pause", side_effect=export):
+            status = dict(replay_lsn="0/800", requested_timeline=2, native_restarts=1)
+            report = run.verify_at_pause(status, {("public","sample"): ref}, report_path=dest)
+            self.assertFalse(report["consistent"])
+            self.assertEqual(report["totals"]["missing"], 1)
+            self.assertEqual(report["totals"]["extra"], 1)
+            with self.assertRaises(FileExistsError):
+                run.verify_at_pause(status, {("public","sample"): ref}, report_path=dest)
+            self.assertEqual(json.loads(dest.read_text()), report)
