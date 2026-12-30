@@ -664,12 +664,16 @@ def decode_page_zip_frame(raw: bytes, *, logical_page_size: int = 16384,
 
 
 def leaf_candidates(raw, entry, space_id, index_id):
-    """Propose repairs for the scanner's mandatory full-page digest check."""
-    # Validate caller-controlled repair evidence before constructing candidates.
+    """Propose repairs for the scanner's mandatory full-page digest check.
+
+    Validate all caller-controlled evidence before yielding even the first
+    candidate. Candidate generation is intentionally read-only: every repair
+    is returned as an independent buffer and the source buffer is never modified.
+    """
     if not isinstance(raw, (bytes, bytearray, memoryview)):
         raise PageZipError("Page-Zip repair input must be bytes-like")
     raw = bytes(raw)
-    if len(raw) < 1024 or len(raw) > 65536 or len(raw) & (len(raw)-1):
+    if len(raw) < 1024 or len(raw) > 65536 or len(raw) & (len(raw) - 1):
         raise PageZipError("unsupported Page-Zip physical page size")
     if not isinstance(entry, dict) or not {"page", "records"}.issubset(entry):
         raise PageZipError("Page-Zip repair manifest requires page and records")
@@ -677,7 +681,8 @@ def leaf_candidates(raw, entry, space_id, index_id):
     if (type(page_number) is not int or not 0 <= page_number <= 0xFFFFFFFF
             or type(count) is not int or count < 0):
         raise PageZipError("invalid Page-Zip repair page number or record count")
-    if count > (len(raw) - PAGE_DATA - PAGE_DIR_TRAILER_SIZE) // PAGE_ZIP_DIR_SLOT_SIZE:
+    directory_capacity = (len(raw) - PAGE_DATA - PAGE_DIR_TRAILER_SIZE) // PAGE_ZIP_DIR_SLOT_SIZE
+    if count > directory_capacity:
         raise PageZipError("Page-Zip repair record count exceeds directory capacity")
     if (type(space_id) is not int or not 0 <= space_id <= 0xFFFFFFFF
             or type(index_id) is not int or not 0 <= index_id <= 0xFFFFFFFFFFFFFFFF):
