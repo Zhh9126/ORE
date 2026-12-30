@@ -232,7 +232,7 @@ class ToastStore:
                         offset = page_offset+item["offset"]+tup.hoff+8+consumed-len(payload)
                         value[sequence] = (name, offset, len(payload), digest)
 
-    def fetch(self, raw_size, stored_word, value_id, relation_id) -> bytes:
+    def fetch(self, raw_size, stored_word, value_id, relation_id, *, wal_chunks=None) -> bytes:
         if not self.relation_id or self.relation_id != relation_id:
             raise T.DecodeError("unresolved external datum: TOAST relation mismatch or unavailable")
         size = raw_size-4  # external raw size includes the original varlena header
@@ -245,12 +245,22 @@ class ToastStore:
         if value_id in self.duplicates:
             raise T.DecodeError("duplicate TOAST chunk sequence")
         parts = self.chunks.get(value_id, {})
+        if wal_chunks:
+            parts = dict(parts)
+            for seq, payload in wal_chunks.items():
+                signature = len(payload), hashlib.sha256(payload).digest()
+                if seq in parts and parts[seq][2:] != signature:
+                    raise T.DecodeError("TOAST snapshot conflicts with WAL")
+                parts[seq] = (None, 0, *signature)
         if (not parts or max(parts) != len(parts)-1
                 or sum(part[2] for part in parts.values()) != stored):
             raise T.DecodeError("missing TOAST chunk sequence or length mismatch")
         data = bytearray()
         for i in range(len(parts)):
             path, offset, length, digest = parts[i]
+            if path is None:
+                data.extend(wal_chunks[i])
+                continue
             try:
                 with open(path, "rb") as stream:
                     stream.seek(offset)

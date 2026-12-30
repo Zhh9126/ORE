@@ -37,10 +37,10 @@ UPDATE_OLD_KEY = 1 << 3
 class TableSpec:
     """Column layout of one user table, keyed by its rnode."""
 
-    __slots__ = ("rnode", "qname", "columns", "dbname", "toast_path", "toast_oid", "_toast")
+    __slots__ = ("rnode", "qname", "columns", "dbname", "toast_path", "toast_oid", "_toast", "toast_node", "_wal", "_scope")
 
     def __init__(self, rnode: tuple, qname: str, columns: List,
-                 dbname: str = "", *, toast_path=None, toast_oid=0):
+                 dbname: str = "", *, toast_path=None, toast_oid=0, toast_node=None):
         self.rnode = rnode
         self.qname = qname
         self.columns = columns              # pgrec.catalog.Column list
@@ -48,16 +48,23 @@ class TableSpec:
         self.toast_path = toast_path
         self.toast_oid = toast_oid
         self._toast = None
+        self.toast_node = toast_node
+        self._wal = self._scope = None
 
     def fetch(self, raw_size, stored, value_id, relation):
         """Load only the catalog-bound snapshot, on first external WAL datum."""
         from pgrec.recover import ToastStore
         from pgrec.types import DecodeError
-        if not self.toast_path or not relation or relation != self.toast_oid:
+        if not relation or relation != self.toast_oid:
             raise DecodeError("unresolved WAL TOAST relation")
         if self._toast is None:
             self._toast = ToastStore(self.toast_path, self.toast_oid)
-        return self._toast.fetch(raw_size, stored, value_id, relation)
+        chunks = None
+        if self._wal and self._scope:
+            if self._scope in self._wal.invalid:
+                raise DecodeError("ambiguous WAL TOAST chunks")
+            chunks = self._wal.parts.get((self._scope, value_id))
+        return self._toast.fetch(raw_size, stored, value_id, relation, wal_chunks=chunks)
 
     @property
     def col_names(self) -> List[str]:
@@ -88,7 +95,9 @@ def table_map_from_catalog(pgdata: str, dboid: int, dbname: str = "",
         path = (toast_file(c, pgdata, dboid, t) if toast and toast.relkind == "t"
                 and toast.relfilenode > 0 else None)
         out[rnode] = TableSpec(rnode, t.qname, t.columns, dbname,
-                               toast_path=path, toast_oid=t.toast_oid)
+                               toast_path=path, toast_oid=t.toast_oid,
+                               toast_node=(0, dboid, toast.relfilenode)
+                               if toast and toast.relkind == "t" and toast.relfilenode else None)
     return out
 
 
@@ -388,9 +397,58 @@ def _decode_update_new(blk_data: bytes, flags: int, old_payload: bytes) -> Optio
         (old_payload[len(old_payload) - suffix:] if suffix else b"")
 
 
+class _CommittedToast:
+    """Index only earlier chunk inserts of the same committed top-level XID."""
+
+    def __init__(self, tables, owners):
+        from pgrec.catalog import Column
+        self.owners = owners
+        self.layouts = {}
+        self.parts = {}
+        self.invalid = set()
+        self.used = 0
+        for spec in tables.values():
+            if not spec.toast_node or not spec.toast_oid:
+                continue
+            node = self.key(spec.toast_node)
+            self.layouts[node] = TableSpec(node, "toast", [
+                Column("value_id", 26, 4, 1), Column("seq", 23, 4, 2),
+                Column("data", 17, -1, 3)])
+
+    @staticmethod
+    def key(node):
+        return (0 if node[0] == 1663 else node[0], *node[1:])
+
+    def feed(self, rec, block):
+        node = self.key(block["rnode"])
+        if node not in self.layouts:
+            return False
+        owner = self.owners[rec.xid]
+        scope = (owner, node)
+        if (rec.rmid, rec.op & 0x70) not in ((13, 0), (12, 0x50)):
+            return True
+        rows = collect_ops([rec], self.layouts, kes=True)
+        for row in rows:
+            value = row["values"]
+            if not value or not value["value_id"] or value["seq"] is None or not (
+                    0 <= value["seq"] < 65536 and isinstance(value["data"], str)
+                    and value["data"].startswith("\\x")):
+                self.invalid.add(scope)
+                continue
+            payload = bytes.fromhex(value["data"][2:])
+            self.used += len(payload)
+            if not payload or self.used > 64 << 20:
+                self.invalid.add(scope)
+                continue
+            chunks = self.parts.setdefault((scope, value["value_id"]), {})
+            if chunks.setdefault(value["seq"], payload) != payload:
+                self.invalid.add(scope)
+        return True
+
+
 def collect_ops(records: List, tables: Dict[tuple, TableSpec],
                 kes: bool = False, start_lsn: int = 0, end_lsn: int = 0,
-                xid: int = 0) -> List[Dict[str, Any]]:
+                xid: int = 0, *, committed_owners=None) -> List[Dict[str, Any]]:
     """Turn parsed WAL records into redo ops for the given tables.
 
     Ops: {"lsn","xid","rnode","qname","op","values"}.  Records of tables
@@ -405,6 +463,14 @@ def collect_ops(records: List, tables: Dict[tuple, TableSpec],
     ops: List[Dict[str, Any]] = []
     speculative = {}
     cancelled = set()
+    wal = None
+    if kes and committed_owners:
+        import copy
+        tables = {key: copy.copy(spec) for key, spec in tables.items()}
+        wal = _CommittedToast(tables, committed_owners)
+        for spec in tables.values():
+            spec._wal = wal
+            spec._toast = None
 
     def resolve(rnode):
         # WAL block refs carry the default-tablespace oid (1663) while the
@@ -453,10 +519,14 @@ def collect_ops(records: List, tables: Dict[tuple, TableSpec],
         blk = next((b for b in rec.blocks if b.get("id") == 0 and b.get("fork") == 0), None)
         if blk is None or not blk.get("rnode"):
             continue
+        if wal and wal.feed(rec, blk):
+            continue
         rnode = resolve(blk["rnode"])
         if rnode is None:
             continue
         blkno = blk.get("blkno", 0)
+        if wal and tables[rnode].toast_node:
+            tables[rnode]._scope = (committed_owners[rec.xid], wal.key(tables[rnode].toast_node))
         page_key = (rnode, blkno)
         if init_page:
             page_rows.pop(page_key, None)
