@@ -674,6 +674,48 @@ def _fragment_overlay(parts):
     return ranges
 
 
+def _replica_conflict_ranges(copies, *, max_ranges=64):
+    """Summarize byte-level disagreement; votes are evidence, never proof."""
+    if type(max_ranges) is not int or not 1 <= max_ranges <= 1024:
+        raise ValueError("invalid replica conflict range limit")
+    normalized, seen, size = [], set(), None
+    for source, raw in copies:
+        if not isinstance(raw, (bytes, bytearray, memoryview)):
+            raise ValueError("replica evidence must be bytes-like")
+        raw = bytes(raw)
+        if size is None:
+            size = len(raw)
+        if len(raw) != size:
+            raise ValueError("replica block lengths disagree")
+        if source in seen:
+            raise ValueError("duplicate replica identity")
+        seen.add(source)
+        normalized.append((source, raw))
+    if len(normalized) < 2 or not size:
+        return []
+    ranges, active = [], None
+    for offset in range(size):
+        groups = {}
+        for source, raw in normalized:
+            groups.setdefault(raw[offset], []).append(source)
+        pattern = (tuple(sorted(
+            ((value, tuple(sorted(sources, key=str))) for value, sources in groups.items()),
+            key=lambda item: item[0])) if len(groups) > 1 else None)
+        if active is not None and pattern == active[2]:
+            active[1] = offset + 1
+            continue
+        if active is not None:
+            ranges.append(dict(start=active[0], end=active[1], votes=[
+                dict(byte=format(value, "02x"), sources=list(sources)) for value, sources in active[2]]))
+            if len(ranges) >= max_ranges:
+                return ranges
+        active = [offset, offset+1, pattern] if pattern is not None else None
+    if active is not None and len(ranges) < max_ranges:
+        ranges.append(dict(start=active[0], end=active[1], votes=[
+            dict(byte=format(value, "02x"), sources=list(sources)) for value, sources in active[2]]))
+    return ranges
+
+
 def _torn_copies(copies, size, expected, readers, attempts):
     distinct = {}
     for index, data in copies:
@@ -848,6 +890,12 @@ def _select_block(readers, number, size, hashes, attempts):
             attempts.append(dict(reason="word_search_limit"))
         if readers.image_limited:
             attempts.append(dict(reason="image_search_limit"))
+    if len(full_copies) >= 2:
+        conflicts = _replica_conflict_ranges(full_copies, max_ranges=65)
+        if conflicts:
+            truncated = len(conflicts) > 64
+            attempts.append(dict(reason="replica_conflict", ranges=conflicts[:64],
+                                 truncated=truncated))
     raise ValueError(attempts[-1]["reason"])
 
 

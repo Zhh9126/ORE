@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from core.heap_mine import _Sources, _assemble, _fragment_overlay, _select_block, mine
+from core.heap_mine import _replica_conflict_ranges, _Sources, _assemble, _fragment_overlay, _select_block, mine
 
 
 def page(order="<"):
@@ -994,3 +994,53 @@ class BatchTests(unittest.TestCase):
         from core.heap_mine import _review_reasons
         row = dict(chain=[dict(checksum_ok=False, tail_ok=True),dict(tail_ok=False)])
         self.assertEqual(_review_reasons(dict(rows=[row])),["chain_checksum","chain_tail"])
+
+
+class ReplicaConflictEvidenceTests(unittest.TestCase):
+    def test_reports_exact_conflicting_byte_ranges_and_replica_votes(self):
+        copies = [(0, b"abcXefYh"), (1, b"abcZefYh"), (2, b"abcXefWh")]
+        self.assertEqual(_replica_conflict_ranges(copies), [
+            {"start": 3, "end": 4, "votes": [
+                {"byte": "58", "sources": [0, 2]},
+                {"byte": "5a", "sources": [1]}]},
+            {"start": 6, "end": 7, "votes": [
+                {"byte": "57", "sources": [2]},
+                {"byte": "59", "sources": [0, 1]}]},
+        ])
+
+    def test_coalesces_adjacent_identical_conflict_patterns(self):
+        self.assertEqual(_replica_conflict_ranges([
+            ("a", b"aa"), ("b", b"XX")]), [
+            {"start": 0, "end": 2, "votes": [
+                {"byte": "58", "sources": ["b"]},
+                {"byte": "61", "sources": ["a"]}]}])
+
+    def test_rejects_inconsistent_duplicate_and_non_binary_evidence(self):
+        for copies in ([(0, b"ab"), (1, b"a")],
+                       [(0, b"ab"), (0, b"xy")],
+                       [(0, "ab"), (1, b"xy")]):
+            with self.subTest(copies=copies), self.assertRaises(ValueError):
+                _replica_conflict_ranges(copies)
+
+    def test_bounds_conflict_summary(self):
+        copies = [(0, b"aaaa"), (1, b"bbbb")]
+        self.assertEqual(len(_replica_conflict_ranges(copies, max_ranges=1)), 1)
+        with self.assertRaisesRegex(ValueError, "range limit"):
+            _replica_conflict_ranges(copies, max_ranges=0)
+
+    def test_distinct_adjacent_bytes_and_truncation(self):
+        ranges = _replica_conflict_ranges([("a", b"ab"), ("b", b"XY")])
+        self.assertEqual([(r["start"], r["end"]) for r in ranges], [(0, 1), (1, 2)])
+        self.assertEqual([v["byte"] for v in ranges[1]["votes"]], ["59", "62"])
+        files = []
+        for raw in (bytes(8192), bytes(range(256))*32):
+            stream = tempfile.TemporaryFile()
+            self.addCleanup(stream.close)
+            stream.write(raw)
+            stream.flush()
+            files.append(stream)
+        attempts = []
+        with self.assertRaisesRegex(ValueError, "replica_conflict"):
+            _select_block(_Sources(files, 8192), 0, 8192, {"0": "a"*64}, attempts)
+        self.assertTrue(attempts[-1]["truncated"])
+        self.assertEqual(len(attempts[-1]["ranges"]), 64)
