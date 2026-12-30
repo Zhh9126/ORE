@@ -35,6 +35,20 @@ def _order(links, direction):
     return order if direction else order[::-1]
 
 
+def _complementary_order(links):
+    """Join surviving reciprocal edges without guessing across missing pages."""
+    prev, nxt = {}, {}
+    for n, (left, right) in links.items():
+        for a, b in ((left, n), (n, right)):
+            if a not in links or b not in links:
+                continue
+            if a == b or nxt.setdefault(a, b) != b or prev.setdefault(b, a) != a:
+                raise ValueError("ambiguous clustered leaf adjacency")
+    if len(links) < 2 or len(nxt) != len(links)-1:
+        return None
+    return _order({n: (prev.get(n, NULL), nxt.get(n, NULL)) for n in links}, 1)
+
+
 def leaves(scanner, space, index, *, verified_output=False, report=None):
     links = {}
     for n in range(scanner.num_pages):
@@ -49,11 +63,20 @@ def leaves(scanner, space, index, *, verified_output=False, report=None):
     if forward and backward and forward != backward:
         raise ValueError("contradictory clustered leaf orders")
     order = forward or backward
+    if not order and verified_output:
+        order = _complementary_order(links)
     if not order or (not verified_output and not (forward and backward)):
         raise ValueError("broken or detached clustered leaf chain")
     if report is not None:
         report["leaf_order"] = ("reciprocal" if forward and backward else
-                                "forward_only" if forward else "backward_only")
+                                "forward_only" if forward else
+                                "backward_only" if backward else "complementary")
+        if not (forward and backward):
+            report["reconstructed_links"] = sum(
+                links[n][side] != expected
+                for i, n in enumerate(order)
+                for side, expected in enumerate((order[i-1] if i else NULL,
+                    order[i+1] if i+1 < len(order) else NULL)))
     yield from order
 
 
