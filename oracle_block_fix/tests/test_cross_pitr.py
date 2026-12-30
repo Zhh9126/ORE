@@ -24,7 +24,7 @@ class Replay(unittest.TestCase):
         self.spec = dict(target=2, start=40, stop=2048, segment_size=1<<20, hashes={})
         for name, data in [("00000002.history", b"1 0/400 fork\n"),
                            ("%08X%016X" % (1,0), bytes(1<<20)),
-                           ("%08X%016X" % (2,0), b"2"*(1<<20))]:
+                           ("%08X%016X" % (2,0), bytes(1024) + b"2"*((1<<20)-1024))]:
             (self.src/name).write_bytes(data)
             self.spec["hashes"][name] = hashlib.sha256(data).hexdigest()
         self.args = self.base, self.work, [self.src], self.spec, "0/800"

@@ -17,7 +17,10 @@ class Timeline(unittest.TestCase):
         self.put("00000004.history", b"1 0/80000 fork\n2 0/100000 next\n")
         self.put("00000002.history", b"1 0/80000 fork\n")
         for t, n in [(1,0),(2,0),(4,1)]:
-            self.put("%08X%016X" % (t,n), bytes([t])*(1<<20))
+            data = bytes([t])*(1<<20)
+            if t == 2:
+                data = b"\x01"*0x80000 + data[0x80000:]
+            self.put("%08X%016X" % (t,n), data)
 
     def put(self, name, body):
         (self.src/name).write_bytes(body)
@@ -29,7 +32,7 @@ class Timeline(unittest.TestCase):
         (self.src/name).write_bytes(b"bad")
         out = stage([self.src,self.mirror], self.out, **self.spec)
         self.assertEqual({x.name for x in out.iterdir()}, set(self.spec["hashes"]))
-        self.assertEqual((out/name).read_bytes(), bytes([2])*(1<<20))
+        self.assertEqual((out/name).read_bytes(), (self.mirror/name).read_bytes())
 
     def test_parent_mismatch(self):
         self.put("00000002.history", b"1 0/70000")
@@ -149,3 +152,55 @@ class Timeline(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "no verified copy"):
                 stage([self.src], self.out, **self.spec)
             self.assertFalse(list(self.out.iterdir()))
+
+    def test_fork_conflict_despite_trusted_individual_hashes(self):
+        name = "%08X%016X" % (2, 0)
+        data = bytearray((self.src/name).read_bytes())
+        data[0x7ffff] ^= 1
+        self.put(name, data)
+        with self.assertRaisesRegex(ValueError, "conflicting fork prefix"):
+            stage([self.src], self.out, **self.spec)
+        self.assertFalse(list(self.out.iterdir()))
+
+    def test_resume_without_ancestor(self):
+        first = self.src/("%08X%016X" % (1, 0))
+        last = self.src/("%08X%016X" % (4, 1))
+        last.rename(self.mirror/last.name)
+        with self.assertRaisesRegex(ValueError, "no verified copy"):
+            stage([self.src], self.out, resume=True, **self.spec)
+        first.unlink()
+        out = stage([self.src, self.mirror], self.out, resume=True, **self.spec)
+        self.assertEqual((out/first.name).read_bytes(), bytes([1])*(1<<20))
+
+    def test_checkpoint_corruption_repaired_from_archive(self):
+        name = "%08X%016X" % (2, 0)
+        old = stage([self.src], self.out, resume=True, **self.spec)
+        cache = next(self.out.glob(".ore-resume-*"))
+        (cache/name).write_bytes(bytes(1<<20))
+        self.assertEqual((old/name).read_bytes(), (self.src/name).read_bytes())
+        new = stage([self.src], self.out, resume=True, **self.spec)
+        self.assertEqual((cache/name).read_bytes(), (new/name).read_bytes())
+
+    def test_checkpoint_corruption_without_source(self):
+        name = "00000004.history"
+        stage([self.src], self.out, resume=True, **self.spec)
+        (self.src/name).unlink()
+        (next(self.out.glob(".ore-resume-*"))/name).write_bytes(b"1 0/1")
+        with self.assertRaisesRegex(ValueError, "no verified copy"):
+            stage([self.src], self.out, resume=True, **self.spec)
+
+    def test_changed_range_gets_separate_checkpoint(self):
+        stage([self.src], self.out, resume=True, **self.spec)
+        self.spec["stop"] -= 1
+        (self.src/"00000004.history").unlink()
+        with self.assertRaisesRegex(ValueError, "no verified copy"):
+            stage([self.src], self.out, resume=True, **self.spec)
+
+    def test_checkpoint_symlink_refused(self):
+        stage([self.src], self.out, resume=True, **self.spec)
+        cache = next(self.out.glob(".ore-resume-*"))
+        cache.rename(self.out/"prior")
+        cache.symlink_to(self.mirror, target_is_directory=True)
+        with self.assertRaisesRegex(ValueError, "unsafe recovery checkpoint"):
+            stage([self.src], self.out, resume=True, **self.spec)
+        self.assertFalse(list(self.mirror.iterdir()))
