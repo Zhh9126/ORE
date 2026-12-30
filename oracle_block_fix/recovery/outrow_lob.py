@@ -1732,6 +1732,17 @@ class LobResolver:
             if secure.get("error") == "out_of_line_inode":
                 key = hashlib.sha256(raw).hexdigest()
                 secure["locator_sha256"] = key
+                spec = self.secure_maps.get(key)
+                # Explicit node maps retain priority. A direct run never
+                # substitutes for a rejected user-supplied index.
+                if spec is None or self._direct_spec(spec):
+                    try:
+                        result = self._direct_inode(secure, spec)
+                    except (ValueError, OSError, ObfIOError, IndexError, struct.error) as exc:
+                        secure["inode_error"] = str(exc)
+                    else:
+                        secure.pop("error", None)
+                        return dict(secure, **result, ordering_source="short_inode")
                 if key in self.secure_maps:
                     try:
                         mapped = self._mapped_secure(self.secure_maps[key], secure["lob_id"])
@@ -1816,6 +1827,20 @@ class LobResolver:
         return result
 
     # ------------------------------------------------------------- resolve
+    @staticmethod
+    def _direct_spec(spec):
+        return (set(spec) == {"length", "sha256"} or
+                (spec.get("mine_missing") and set(spec) == {"mine_missing", "length", "sha256"}))
+
+    def _direct_inode(self, secure, spec):
+        from recovery.securefile_inode import short_inode, read_runs
+        runs = short_inode(bytes.fromhex(secure["inode_hex"]))
+        if spec and spec["length"] != runs[0].length:
+            raise ValueError("INODE length differs from expected length")
+        return read_runs(bytes.fromhex(secure["lob_id"]), runs,
+                         lambda fid: self.peers.get(fid, self).io,
+                         spec["sha256"] if spec else None)
+
     def resolve(self, raw: bytes, kind: int = 0) -> Optional[bytes]:
         """Return exact LOB bytes for an out-of-row locator, else ``None``.
 
@@ -1825,6 +1850,18 @@ class LobResolver:
         """
         if self.forensic:
             raise ValueError("use fragments for forensic evidence")
+        if kind in (0, BLOB_MARK) and len(raw) == 38 and self.secure_maps:
+            secure = _securefile(raw)
+            spec = self.secure_maps.get(hashlib.sha256(raw).hexdigest())
+            if (secure and secure.get("error") == "out_of_line_inode"
+                    and spec and self._direct_spec(spec)):
+                try:
+                    result = self._direct_inode(secure, spec)
+                except (ValueError, OSError, ObfIOError, IndexError, struct.error) as exc:
+                    self.last_error = str(exc)
+                    return None
+                self.last_error = ""
+                return bytes.fromhex(result["hex"])
         parsed = parse_locator(raw)
         if parsed is None:
             self.last_error = "not a 20-byte out-of-row locator"

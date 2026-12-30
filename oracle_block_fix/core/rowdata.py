@@ -377,7 +377,10 @@ def decode_outrow_lob(raw: bytes, type_code: int, resolver,
     # Imported lazily: recovery.* depends on core.rowdata, not the reverse.
     from recovery.outrow_lob import (BLOB_MARK, CLOB_MARK,
                                      is_outrow_locator)
-    if not is_outrow_locator(raw):
+    direct = (type_code == TYPE_BLOB and len(raw) == 38
+              and raw[:8] == bytes.fromhex("00540001010c0080")
+              and getattr(resolver, "secure_maps", None))
+    if not direct and not is_outrow_locator(raw):
         return None
     kind = BLOB_MARK if type_code == TYPE_BLOB else CLOB_MARK
     data = resolver.resolve(raw, kind)
