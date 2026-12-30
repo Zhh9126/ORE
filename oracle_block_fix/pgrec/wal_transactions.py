@@ -194,7 +194,8 @@ def collect_committed_ops(records: Iterable[Any], tables: Dict[tuple, Any],
     eligible = [r for r in records if r.xid in owners and r.lsn < commits[owners[r.xid]]]
     if kes:
         eligible.sort(key=lambda r: r.lsn)
-    ops = collect_ops(eligible, tables, kes=kes, end_lsn=end_lsn, committed_owners=owners)
+    ops = collect_ops(eligible, tables, kes=kes, end_lsn=end_lsn, committed_owners=owners,
+                      commit_lsns=commits)
     selected_root = owners.get(xid) if xid else None
     before_range = {owners[op["xid"]] for op in ops if op["lsn"] < start_lsn}
     heap_managers = (13, 12) if kes else (RM_HEAP_ID, RM_HEAP2_ID)
