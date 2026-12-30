@@ -21,7 +21,7 @@ class Capture:
 
     def __init__(self, fid, payload, oid=81):
         self.fid = fid
-        self.blocks = [bytes(8192)] * 14
+        self.blocks = [bytes(self.block_size)] * 14
         header = self.block(2, 0x45)
         for off in (20, 64):
             struct.pack_into("<II", header, off, addr(fid, 13), 1)
@@ -35,7 +35,7 @@ class Capture:
         item[128:128+len(payload)] = payload
 
     def block(self, n, kind):
-        data = self.blocks[n] = bytearray(8192)
+        data = self.blocks[n] = bytearray(self.block_size)
         data[0] = kind
         struct.pack_into("<I", data, 4, addr(self.fid, n))
         return data
@@ -44,7 +44,7 @@ class Capture:
         raw = self.block(n, 0x3d)
         for i, target in enumerate(links):
             struct.pack_into("<I", raw, 80+i*4, target)
-        block = OracleBlock(bytes(raw), 8192, "<", layout="oracle")
+        block = OracleBlock(bytes(raw), self.block_size, "<", layout="oracle")
         block.fix_tailchk()
         block.fix_checksum()
         self.blocks[n] = block.data
@@ -108,7 +108,7 @@ class Routes(unittest.TestCase):
         self.assertTrue(all(len(r["leaves"]) == 1 or len(set(r["leaves"])) == 1 for r in routes))
 
     def test_root_with_only_remote_data(self):
-        self.a.blocks[13] = bytes(8192)
+        self.a.blocks[13] = bytes(self.a.block_size)
         self.a.bucket(4, addr(3, 5))
         self.b.bucket(5, *([addr(3, 13)] * 7))
         raw = self.read()
@@ -130,3 +130,42 @@ class Routes(unittest.TestCase):
         self.b = Capture(3, stream[5:-1])
         self.b.bucket(5, addr(2, 13), addr(3, 13))
         self.assertNotIn("hex", self.read(b"firstsecond"))
+
+    def test_non_default_block_routes(self):
+        for size in (4096, 16384, 32768):
+            with self.subTest(size=size):
+                class Sized(Capture):
+                    block_size = size
+                payload = b"q"*(size-132)
+                self.a = Sized(2, payload)
+                self.b = Sized(3, b"tail")
+                self.a.bucket(4, addr(3, 5))
+                self.b.bucket(5, addr(3, 6))
+                self.b.bucket(6, addr(2, 13), addr(3, 13), addr(2, 13))
+                result = self.read(payload+b"tail"+payload)
+                self.assertEqual(result["status"], "mapped_verified")
+                self.assertIn("bucket_word_candidate", str(result["trace"]))
+                struct.pack_into("<H", self.a.blocks[13], 124, size-131)
+                self.assertNotIn("hex", self.read(payload+b"tail"+payload))
+
+    def test_split_stream_surrounded_by_reused_plain_leaves(self):
+        packed = zlib.compress(b"split" * 200)
+        self.a = Capture(2, packed[:7])
+        self.b = Capture(3, packed[7:])
+        c = Capture(4, b"raw")
+        self.a.bucket(4, addr(3, 5), addr(4, 13))
+        self.b.bucket(5, addr(4, 13), addr(2, 13), addr(3, 13))
+        expected = b"raw" + b"split"*200 + b"raw"
+        maps = {hashlib.sha256(LOC).hexdigest(): dict(
+            length=len(expected), sha256=hashlib.sha256(expected).hexdigest(), mine_missing=True)}
+        result = LobResolver(self.a, forensic=True, files={3:self.b, 4:c},
+                             secure_maps=maps).fragments(LOC)
+        self.assertEqual(bytes.fromhex(result["hex"]), expected)
+        self.assertIn("mixed_streams", str(result["trace"]))
+
+    def test_mixed_stream_rejects_trailing_and_limit(self):
+        from recovery.securefile_routes import _mixed_streams
+        packed = zlib.compress(b"x"*100)
+        for suffix, limit in [(b"tail", 1024), (b"", 10), (b"", 0)]:
+            parts = [dict(stored_hex=p.hex()) for p in (b"a", packed[:5], packed[5:]+suffix)]
+            self.assertIsNone(_mixed_streams(parts, [limit]))

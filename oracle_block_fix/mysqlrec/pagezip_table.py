@@ -45,7 +45,7 @@ def export(source, output, *, size, space, index, columns, count, pk=1,
             or any(c.nullable for c in cols[:pk]) or len({c.name for c in cols}) != len(cols)):
         raise ValueError("invalid schema or geometry")
     report = dict(rows=0, deleted=0, leaves=0, updates=0, external=0, index=index,
-                  space=space, columns=columns, pk=pk, source_digest_matched=False)
+                  space=space, columns=columns, pk=pk, binary_encoding="hex-object-v1", source_digest_matched=False)
     digest = hashlib.sha256()
     with tempfile.TemporaryDirectory(dir=Path(output).parent) as tmp:
         path = Path(tmp)/"result"
@@ -71,7 +71,7 @@ def export(source, output, *, size, space, index, columns, count, pk=1,
                         if row["deleted"]:
                             report["deleted"] += 1
                             continue
-                        values = _zip_values(row, page["frame"]["field_descriptor"], cols, pk)
+                        values = _zip_values(row, page["frame"]["field_descriptor"], cols, pk, binary_exact=True)
                         key = json.dumps([values[c.name] for c in cols[:pk]], allow_nan=False)
                         encoded = json.dumps(values, ensure_ascii=False, allow_nan=False,
                                              separators=(",", ":"))

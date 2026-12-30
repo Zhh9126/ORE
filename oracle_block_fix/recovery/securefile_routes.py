@@ -103,6 +103,7 @@ def candidates(graph, pieces):
     data = {p["rdba"]: p for p in pieces if "stored_hex" in p}
     budget = 16 << 20
     inflate_budget = 16 << 20
+    mixed_budget = [16 << 20]
     for route in graph["routes"]:
         parts = [data[a] for a in route["leaves"]]
         if len(parts) < 2:
@@ -126,6 +127,16 @@ def candidates(graph, pieces):
             # only this route, including repeated leaves, never pad gaps.
             if mode != "stored" or not value:
                 continue
+            if mixed_budget[0] > 0:
+                mixed = _mixed_streams(parts, mixed_budget)
+                if mixed:
+                    decoded, spans = mixed
+                    yield decoded, dict(kind="bucket_word_candidate", mode="mixed_streams",
+                                        spans=spans, length=len(decoded), rdbas=route["leaves"],
+                                        root=route["root"], edges=route["edges"],
+                                        tail_ok=all(p["tail_ok"] for p in parts))
+                if mixed_budget[0] <= 0:
+                    graph["limited"] = True
             remaining = value
             chunks, members = [], []
             while remaining and len(members) < 64:
@@ -152,3 +163,48 @@ def candidates(graph, pieces):
                                     tail_ok=all(p["tail_ok"] for p in parts))
             elif len(members) == 64:
                 graph["limited"] = True
+
+
+def _mixed_streams(parts, allowance):
+    """Combine raw leaves with compressed members spanning whole leaves.
+
+    Only try a deterministic framing with at least one raw leaf and one
+    split stream. A compressed member must end at a physical leaf boundary.
+    """
+    chunks, spans = [], []
+    decoder = None
+    split = plain = False
+    for index, part in enumerate(parts):
+        raw = bytes.fromhex(part["stored_hex"])
+        if decoder is None:
+            start = index
+            gzip = raw.startswith(b"\x1f\x8b")
+            zlib_header = (len(raw) >= 2 and raw[0] & 15 == 8 and raw[0] <= 120
+                           and int.from_bytes(raw[:2], "big") % 31 == 0)
+            if gzip or zlib_header:
+                decoder = zlib.decompressobj(31 if gzip else 15)
+                codec = "gzip" if gzip else "zlib"
+                size = 0
+            else:
+                plain = True
+                allowance[0] -= len(raw)
+                if allowance[0] < 0:
+                    return
+                chunks.append(raw)
+                spans.append((index, index, "stored", len(raw)))
+                continue
+        try:
+            chunk = decoder.decompress(raw, allowance[0]+1)
+        except zlib.error:
+            return
+        allowance[0] -= len(chunk)
+        if allowance[0] < 0 or decoder.unused_data or decoder.unconsumed_tail:
+            return
+        chunks.append(chunk)
+        size += len(chunk)
+        if decoder.eof:
+            spans.append((start, index, codec, size))
+            split |= index > start
+            decoder = None
+    if decoder is None and split and plain:
+        return b"".join(chunks), spans

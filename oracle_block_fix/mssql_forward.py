@@ -150,9 +150,73 @@ def recover(files, hashes, source, fields, *, mirrors=None, opaque_complex=False
                 source_sha256=hashes[source[:2]], target_sha256=hashes[target[:2]])
 
 
+def discover(files, hashes, fields, *, mirrors=None, opaque_complex=False,
+             allow_short_layout=False, max_trials=1024):
+    """Find forwarding stubs or reverse RIDs from the supplied heap pages.
+
+    Scanned offsets are hints only. Re-read both records through recover()
+    before exposing values, including when either directory is torn.
+    """
+    if type(max_trials) is not int or not 1 <= max_trials <= 65536:
+        raise ValueError("invalid RID search budget")
+    mirrors = mirrors or {}
+    attempted = set()
+    for fid, number in sorted(hashes):
+        if fid not in files or not 0 < fid <= 32767 or not 0 <= number < 0xffffffff:
+            raise ValueError("invalid file or page")
+        if len(mirrors.get(fid, ())) > 7:
+            raise ValueError("too many mirrors")
+        for path in [files[fid], *mirrors.get(fid, ())]:
+            try:
+                with Path(path).open("rb") as stream:
+                    stream.seek(number * PAGE)
+                    page = stream.read(PAGE)
+            except OSError:
+                continue
+            if (len(page) != PAGE or page[:2] != b"\x01\x01" or page[3]
+                    or struct.unpack_from("<IH", page, 32) != (number, fid)):
+                continue
+            try:
+                offsets, end = _slot_offsets(page)
+            except ValueError:
+                continue
+            end = u16(page, 30) or end
+            if not HEADER <= end <= PAGE - 2*len(offsets):
+                continue
+            hints = []
+            for slot, pos in enumerate(offsets):
+                if HEADER <= pos <= end-9 and page[pos] == 4:
+                    hints.append(((fid, number, slot), "stub", pos))
+            # A lost source slot is discoverable via the target's hidden
+            # backlink even if the target directory was damaged too.
+            if any(HEADER <= pos < end and page[pos] in (50, 114) for pos in offsets) or any(
+                    pos < HEADER or pos >= end for pos in offsets):
+                for pos in range(HEADER, end-7):
+                    src_page, src_file, slot = struct.unpack_from("<IHH", page, pos)
+                    if ((src_file, src_page) in hashes and slot < (PAGE-HEADER)//9
+                            and (src_file, src_page) != (fid, number)):
+                        hints.append(((src_file, src_page, slot), "backlink", pos))
+            for source, kind, pos in hints:
+                if source in attempted:
+                    continue
+                if len(attempted) >= max_trials:
+                    raise ValueError("RID search budget exhausted")
+                attempted.add(source)
+                try:
+                    result = recover(files, hashes, source, fields, mirrors=mirrors,
+                                     opaque_complex=opaque_complex,
+                                     allow_short_layout=allow_short_layout)
+                except (ValueError, OSError, struct.error):
+                    continue
+                result["hint"] = dict(kind=kind, file=fid, page=number, offset=pos)
+                yield result
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("rid", nargs=3, type=int)
+    parser.add_argument("rid", nargs="*", type=int)
+    parser.add_argument("--discover", action="store_true",
+                        help="enumerate verified reciprocal RIDs in supplied pages")
     parser.add_argument("--file", nargs=3, action="append", required=True)
     parser.add_argument("--layout", required=True)
     parser.add_argument("--mirror", nargs=2, action="append", default=[], metavar=("ID", "PATH"))
@@ -173,9 +237,15 @@ def main():
         mirrors = {}
         for fid, path in args.mirror:
             mirrors.setdefault(int(fid), []).append(path)
-        print(json.dumps(recover(files, hashes, tuple(args.rid), layout(args.layout),
-                                 mirrors=mirrors, opaque_complex=args.opaque_complex,
-                                 allow_short_layout=args.allow_short_layout)))
+        options = dict(mirrors=mirrors, opaque_complex=args.opaque_complex,
+                       allow_short_layout=args.allow_short_layout)
+        fields = layout(args.layout)
+        if args.discover and not args.rid:
+            print(json.dumps(list(discover(files, hashes, fields, **options))))
+        elif not args.discover and len(args.rid) == 3:
+            print(json.dumps(recover(files, hashes, tuple(args.rid), fields, **options)))
+        else:
+            parser.error("supply FILE_ID PAGE SLOT or --discover")
     except (ValueError, OSError, struct.error) as exc:
         parser.error(str(exc))
 

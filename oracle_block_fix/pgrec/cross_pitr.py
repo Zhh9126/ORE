@@ -26,7 +26,7 @@ def _backup_start(base):
     return pg._wal_lsn_value(match[1]), match[2]
 
 
-def _prepare(base, work, roots, manifest, lsn, port):
+def _prepare(base, work, roots, manifest, lsn, port, restore_point=None):
     base, work = Path(base).resolve(strict=True), Path(work).resolve(strict=True)
     if base == work or base in work.parents or work in base.parents:
         raise pg.TimelineError("use a separate work directory")
@@ -34,6 +34,9 @@ def _prepare(base, work, roots, manifest, lsn, port):
         raise pg.TimelineError("expected offline plain backup")
     if not isinstance(lsn, str) or not re.fullmatch(r"[0-9A-Fa-f]{1,8}/[0-9A-Fa-f]{1,8}", lsn):
         raise pg.TimelineError("invalid record end LSN")
+    if restore_point is not None and (not isinstance(restore_point, str)
+            or not re.fullmatch(r"[A-Za-z0-9_.-]{1,63}", restore_point)):
+        raise pg.TimelineError("invalid restore point")
     stop = pg._wal_lsn_value(lsn)
     start, name = _backup_start(base)
     parent = int(name[:8], 16)
@@ -55,7 +58,9 @@ def _prepare(base, work, roots, manifest, lsn, port):
         if len(os.fsencode(target)) > 85 or any(c in str(target) for c in "%,\n\r"):
             raise pg.TimelineError("unsupported PostgreSQL socket or archive path")
         restore = 'cp ' + shlex.quote(str(wal)) + '/"%f" "%p"'
-        pg.prepare_recovery_instance(base, target, restore_command=restore, target_lsn=lsn,
+        pg.prepare_recovery_instance(base, target, restore_command=restore,
+                                     target_name=restore_point,
+                                     target_lsn=None if restore_point else lsn,
                                      target_timeline=timeline, base_timeline=parent,
                                      timeline_history_dir=wal, port=port)
         # Never inherit archive hooks, external data_directory, or streaming
@@ -80,14 +85,14 @@ def _prepare(base, work, roots, manifest, lsn, port):
 
 @contextmanager
 def paused_recovery(base, work, roots, manifest, lsn, *, port=55432,
-                    pg_ctl="pg_ctl", psql="psql", user=None, timeout=300):
+                    pg_ctl="pg_ctl", psql="psql", user=None, timeout=300, restore_point=None):
     """Yield an exact, paused native replay or fail without a writable handoff."""
     if type(timeout) is not int or not 1 <= timeout <= 3600:
         raise pg.TimelineError("invalid timeout")
     for executable in (pg_ctl, psql):
         if not shutil.which(executable):
             raise pg.TimelineError("missing executable: " + executable)
-    target = _prepare(base, work, roots, manifest, lsn, port)
+    target = _prepare(base, work, roots, manifest, lsn, port, restore_point)
     started = False
     try:
         pg.start_recovery_instance(target, pg_ctl=pg_ctl, timeout=timeout)
@@ -103,7 +108,8 @@ def paused_recovery(base, work, roots, manifest, lsn, *, port=55432,
                 if (not status["read_only_handoff_ready"] or
                         pg._wal_lsn_value(status["replay_lsn"]) != pg._wal_lsn_value(lsn)):
                     raise pg.TimelineError("paused at unexpected LSN")
-                yield dict(status, requested_timeline=manifest["target"], port=port)
+                yield dict(status, requested_timeline=manifest["target"], port=port,
+                           restore_point=restore_point)
                 return
             if time.monotonic() >= deadline:
                 raise pg.TimelineError("pause timeout")

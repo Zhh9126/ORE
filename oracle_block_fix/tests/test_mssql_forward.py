@@ -51,6 +51,21 @@ class Forward(unittest.TestCase):
         with self.assertRaises(ValueError):
             recover(self.files, hashes, (1, 1, 0), layout("i32,utf8"))
 
+    def test_discover_from_target_without_source_slot(self):
+        from mssql_forward import discover
+        hashes = {}
+        for fid, row in enumerate((self.stub, self.row), 1):
+            page = image(fid, row)
+            hashes[fid, 1] = hashlib.sha256(page).hexdigest()
+            page[-2:] = b"\xff\xff"
+            self.files[fid].write_bytes(bytes(PAGE)+page)
+        result, = discover(self.files, hashes, layout("i32,utf8"))
+        self.assertEqual(result["hint"]["kind"], "backlink")
+        self.assertEqual(result["source"], (1, 1, 0))
+        self.assertEqual(result["values"], [77, "abc"])
+        hashes[2, 1] = "0"*64
+        self.assertEqual(list(discover(self.files, hashes, layout("i32,utf8"))), [])
+
     def test_cross_file(self):
         result = self.read()
         self.assertEqual(result["values"], [77, "abc"])

@@ -41,7 +41,9 @@ for i in {1..60}; do
     [[ $(sql 'SELECT pg_is_in_recovery()') == f ]] && break
     sleep 1
 done
-sql 'INSERT INTO sample VALUES (2)'
+sql 'BEGIN; INSERT INTO sample VALUES (99); ROLLBACK;'
+sql 'BEGIN; INSERT INTO sample VALUES (2); COMMIT;'
+sql 'SELECT id FROM sample ORDER BY id' > "$ROOT/source.copy"
 TARGET=$(sql "SELECT pg_create_restore_point('ore_after_two')")
 export TARGET
 LAST=$(sql "SELECT pg_walfile_name('$TARGET'::pg_lsn)")
@@ -64,11 +66,14 @@ target = os.environ["TARGET"]
 spec = dict(target=2, start=_backup_start(base)[0], stop=_wal_lsn_value(target),
             segment_size=1<<20, hashes={p.name:hashlib.sha256(p.read_bytes()).hexdigest()
                                        for p in archive.iterdir() if p.is_file()})
-with paused_recovery(base, root/"work", [archive], spec, target, user="postgres") as result:
+with paused_recovery(base, root/"work", [archive], spec, target, user="postgres",
+                     restore_point="ore_after_two") as result:
     report = export_at_pause(result, "public", "sample", root/"sample.copy",
                              user="postgres", expected_rows=2)
     if (root/"sample.copy").read_bytes() != b"1\n2\n":
         raise RuntimeError("wrong COPY payload")
+    if (root/"source.copy").read_bytes() != (root/"sample.copy").read_bytes():
+        raise RuntimeError("source and PITR table differ")
     print(report)
     rows = subprocess.check_output(["psql", "-XAt", "-h", result["target_data_directory"],
                                    "-p", str(result["port"]), "-c",

@@ -205,6 +205,22 @@ class DamageTest(unittest.TestCase):
         page[64+len(raw[0])] = 127
         self.assertNotIn("bounded_missing_slots", parse_page(page, 0, PS, salvage=True).damage)
 
+    def test_surviving_internal_run(self):
+        raw = [_mk_row((i, "abc", 3.0, "x"), deleted=i == 2) for i in range(6)]
+        page = bytearray(_mk_page(raw))
+        struct.pack_into("<H", page, 0x26, 65535)
+        struct.pack_into("<HH", page, PS-16, 0, 65535)
+        page[64:66] = bytes(2)
+        tail = 64 + sum(map(len, raw[:5]))
+        page[tail:tail+2] = bytes(2)
+        result = parse_page(page, 0, PS, salvage=True)
+        self.assertEqual([r["body"] for r in result.rows], [v[2:] for v in raw[1:5]])
+        self.assertEqual([r["slot"] for r in result.rows], [1,-1,-1,4])
+        self.assertEqual(result.bad_slots, 4)
+        self.assertTrue(result.rows[1]["deleted"])
+        page[64+len(raw[0])+len(raw[1])] = 127
+        self.assertNotIn("interior_missing_slots", parse_page(page, 0, PS, salvage=True).damage)
+
     def test_protected_slots(self):
         for size in (4096, 8192, 16384, 32768):
             data = self.broken(size)

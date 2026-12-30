@@ -18,6 +18,7 @@ cleanup() {
 }
 trap cleanup EXIT
 mysqld --no-defaults --initialize-insecure --datadir="$root/data"
+start_instance() {
 mysqld --no-defaults --datadir="$root/data" --socket="$root/mysql.sock" \
     --skip-networking --mysqlx=OFF --pid-file="$root/pid" --innodb-file-per-table=ON &
 pid=$!
@@ -25,6 +26,9 @@ for i in {1..60}; do
     if mysqladmin "${client[@]}" ping 2>/dev/null; then break; fi
     sleep 1
 done
+mysqladmin "${client[@]}" ping
+}
+start_instance
 sql() { mysql "${client[@]}" -BN -e "$1"; }
 sql 'SELECT VERSION(); CREATE DATABASE ore;
 CREATE TABLE ore.t (id INT PRIMARY KEY, v INT NOT NULL)
@@ -43,6 +47,7 @@ python3 - "$root" "$idx" "$space" <<'PY'
 import hashlib, json, sqlite3, sys
 from pathlib import Path
 from mysqlrec.pagezip_table import export
+from mysqlrec.pagezip_sql import emit
 
 root = Path(sys.argv[1])
 rows = [dict(id=int(k), v=int(v)) for k,v in
@@ -59,5 +64,15 @@ db.close()
 print(json.dumps(report))
 if actual != rows or not report["updates"] or report["leaves"] < 2:
     raise RuntimeError("need exact rows, multiple leaves and nonempty modification log")
-print("ORE_MYSQL_ZIP_OK")
+emit(root/"out.db", root/"batch.sql", table="restored", expected=digest)
 PY
+
+start_instance
+sql 'CREATE TABLE ore.restored LIKE ore.t'
+mysql "${client[@]}" ore < "$root/batch.sql"
+sql 'SELECT id,v FROM ore.restored ORDER BY id' > "$root/restored.tsv"
+cmp "$root/source.tsv" "$root/restored.tsv"
+mysqladmin "${client[@]}" shutdown
+wait "$pid"
+pid=
+echo "ORE_MYSQL_ZIP_OK 900 rows matched after reimport"

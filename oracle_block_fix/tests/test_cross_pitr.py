@@ -90,3 +90,12 @@ class Replay(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "moved"):
                 run.export_at_pause(status, "public", "sample", self.work/"other")
             self.assertFalse((self.work/"other").exists())
+
+    def test_named_recovery(self):
+        target = run._prepare(*self.args, 55432, restore_point="ore_after_two")
+        conf = (target/"postgresql.auto.conf").read_text()
+        self.assertIn("recovery_target_name = 'ore_after_two'", conf)
+        self.assertNotIn("recovery_target_lsn =", conf)
+        self.assertIn("recovery_target_timeline = '2'", conf)
+        with self.assertRaises(ValueError):
+            run._prepare(*self.args, 55432, restore_point="")
