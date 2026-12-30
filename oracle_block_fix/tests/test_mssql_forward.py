@@ -37,6 +37,36 @@ class Forward(unittest.TestCase):
             hashes[2, 1] = "0"*64
         return recover(self.files, hashes, (1, 1, 0), layout(spec), **options)
 
+    def test_identity_and_slot_damage_both_files(self):
+        for torn in (False, True):
+            hashes = {}
+            originals = {}
+            for fid, row in enumerate((self.stub, self.row), 1):
+                data = image(fid, row)
+                hashes[fid, 1] = hashlib.sha256(data).hexdigest()
+                data[32:38] = b"\xff"*6
+                if torn:
+                    data[-2:] = bytes(2)
+                originals[fid] = bytes(PAGE) + data
+                self.files[fid].write_bytes(originals[fid])
+            result = recover(self.files, hashes, (1,1,0), layout("i32,utf8"))
+            self.assertEqual(result["values"], [77, "abc"])
+            method = "rid_identity_slot" if torn else "rid_identity"
+            self.assertEqual([p["repair"]["method"] for p in result["pages"]], [method]*2)
+            self.assertEqual(originals, {i:p.read_bytes() for i,p in self.files.items()})
+
+    def test_unverified_identity_rejected(self):
+        hashes = {}
+        for fid, row in enumerate((self.stub, self.row), 1):
+            data = image(fid, row)
+            hashes[fid, 1] = hashlib.sha256(data).hexdigest()
+            data[32:38] = bytes(6)
+            if fid == 2:
+                data[101] ^= 1
+            self.files[fid].write_bytes(bytes(PAGE)+data)
+        with self.assertRaisesRegex(ValueError, "digest mismatch"):
+            recover(self.files, hashes, (1,1,0), layout("i32,utf8"))
+
     def test_both_directories_torn(self):
         hashes = {}
         for fid, row in enumerate((self.stub, self.row), 1):
