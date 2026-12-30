@@ -32,6 +32,22 @@ class Table(unittest.TestCase):
         return export(self.source, self.output, size=1024, space=0, index=1234,
                       columns="id:int4!,v:int2!", count=2, **kw)
 
+    def test_reference_readback(self):
+        ref = self.source.with_suffix(".jsonl")
+        ref.write_bytes(b'{"id":1,"v":3}\n{"id":2,"v":3}\n')
+        result = self.run_export(reference=ref)
+        self.assertEqual(result["reference_rows_matched"], 2)
+        self.assertTrue(result["source_digest_matched"])
+
+    def test_reference_mismatch_never_publishes(self):
+        ref = self.source.with_suffix(".jsonl")
+        for tail, error in [(b"", "row 2, leaf 1"), (b'{"id":2,"v":4}\n', "row 2, leaf 1"),
+                            (b'{"id":2,"v":3}\n{}\n', "extra rows")]:
+            ref.write_bytes(b'{"id":1,"v":3}\n'+tail)
+            with self.assertRaisesRegex(ValueError, error):
+                self.run_export(reference=ref)
+            self.assertFalse(self.output.exists())
+
     def test_log_and_chain(self):
         expected = hashlib.sha256(b'{"id":1,"v":3}\n{"id":2,"v":3}\n').hexdigest()
         report = self.run_export(expected=expected)

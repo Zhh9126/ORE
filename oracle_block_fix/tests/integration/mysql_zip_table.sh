@@ -56,8 +56,10 @@ if len(rows) != 900:
     raise RuntimeError("source generation failed")
 digest = hashlib.sha256(b"".join((json.dumps(r, separators=(",", ":"))+"\n").encode()
                                   for r in rows)).hexdigest()
+reference = root/"source.jsonl"
+reference.write_bytes(b"".join((json.dumps(r, separators=(",", ":"))+"\n").encode() for r in rows))
 report = export(root/"data/ore/t.ibd", root/"out.db", size=4096, index=int(sys.argv[2]),
-                space=int(sys.argv[3]), columns="id:int4!,v:int4!", count=len(rows), expected=digest)
+                space=int(sys.argv[3]), columns="id:int4!,v:int4!", count=len(rows), expected=digest, reference=reference)
 db = sqlite3.connect(root/"out.db")
 actual = [json.loads(r[0]) for r in db.execute("SELECT values_json FROM recovered ORDER BY seq")]
 db.close()

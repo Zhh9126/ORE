@@ -37,8 +37,27 @@ def leaves(scanner, space, index):
         raise ValueError("detached clustered leaves")
 
 
+def _verify_rows(db, report, reference):
+    """Re-read committed rows in leaf order against canonical UTF-8 JSONL."""
+    digest = hashlib.sha256()
+    count = 0
+    with open(reference, "rb") as baseline:
+        for seq, leaf, pos, encoded in db.execute(
+                "SELECT seq,leaf,pos,values_json FROM recovered ORDER BY seq"):
+            count += 1
+            raw = (encoded + "\n").encode("utf8")
+            if seq != count or baseline.readline(len(raw)+1) != raw:
+                raise ValueError(f"source mismatch at row {count}, leaf {leaf}, offset {pos}")
+            digest.update(raw)
+        if baseline.read(1):
+            raise ValueError("reference contains extra rows")
+    if count != report["rows"] or digest.hexdigest() != report["sha256"]:
+        raise ValueError("recovered row readback mismatch")
+    report.update(reference_rows_matched=count, source_digest_matched=True)
+
+
 def export(source, output, *, size, space, index, columns, count, pk=1,
-           logical=16384, expected=None):
+           logical=16384, expected=None, reference=None):
     cols = parse_columns(columns)
     if (size not in (1024, 2048, 4096, 8192) or not 0 < index < 2**64
             or not 0 <= space < 2**32 or count < 0 or not 1 <= pk <= len(cols)
@@ -91,6 +110,9 @@ def export(source, output, *, size, space, index, columns, count, pk=1,
                 if report["sha256"] != expected:
                     raise ValueError("source digest mismatch")
                 report["source_digest_matched"] = True
+            if reference is not None:
+                db.commit()
+                _verify_rows(db, report, reference)
             db.execute("INSERT INTO evidence VALUES(?)", (json.dumps(report),))
             db.commit()
             if db.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
@@ -111,4 +133,5 @@ if __name__ == "__main__":
     parser.add_argument("--pk", type=int, default=1)
     parser.add_argument("--logical", type=int, default=16384)
     parser.add_argument("--expected")
+    parser.add_argument("--reference", help="source rows in clustered order as compact UTF-8 JSONL, LF terminated")
     print(json.dumps(export(**vars(parser.parse_args()))))
