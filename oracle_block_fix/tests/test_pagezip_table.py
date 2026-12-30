@@ -99,3 +99,34 @@ class Table(unittest.TestCase):
         for col, value in [(a, {"hex": "00';"}), (c, -1), (c, True), (c, None)]:
             with self.assertRaises(ValueError):
                 literal(col, value)
+
+    def test_sql_with_replayed_external_binary(self):
+        import json
+        from mysqlrec.pagezip_sql import emit
+        data = bytearray(lob.image(log=b"\x04\xc0\x16key2\xff\x00\0"))
+        struct.pack_into(">II", data, 7*1024+8, NULL, NULL)
+        self.source.write_bytes(data)
+        rows = [dict(id=int.from_bytes(key, "big")-2**31,
+                     v={"hex": (prefix+b"onemiddleend").hex()})
+                for key, prefix in [(b"key1", b"AB"), (b"key2", b"\xff\x00")]]
+        expected = hashlib.sha256(b"".join(
+            (json.dumps(row, separators=(",", ":"))+"\n").encode() for row in rows)).hexdigest()
+        export(self.source, self.output, size=1024, space=0, index=1234, expected=expected,
+               columns="id:int4!,v:blob!", count=2)
+        out = self.output.with_suffix(".sql")
+        emit(self.output, out, table="restored", expected=expected)
+        self.assertIn("X'ff006f6e656d6964646c65656e64'", out.read_text())
+        self.assertEqual(self.source.read_bytes(), data)
+        # Execute the generated INSERTs unchanged on an independent SQL
+        # engine. MySQL's session settings and transaction use its own dialect.
+        db = sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        db.execute("CREATE TABLE restored (id INTEGER PRIMARY KEY, v BLOB)")
+        statements = out.read_text().splitlines()
+        self.assertEqual(statements[1], "START TRANSACTION;")
+        self.assertEqual(statements[-1], "COMMIT;")
+        with db:
+            for statement in statements[2:-1]:
+                db.execute(statement)
+        self.assertEqual(db.execute("SELECT id, v FROM restored ORDER BY id").fetchall(),
+                         [(row["id"], bytes.fromhex(row["v"]["hex"])) for row in rows])

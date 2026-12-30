@@ -147,3 +147,25 @@ class Routes(unittest.TestCase):
                 self.assertIn("bucket_word_candidate", str(result["trace"]))
                 struct.pack_into("<H", self.a.blocks[13], 124, size-131)
                 self.assertNotIn("hex", self.read(payload+b"tail"+payload))
+
+    def test_split_stream_surrounded_by_reused_plain_leaves(self):
+        packed = zlib.compress(b"split" * 200)
+        self.a = Capture(2, packed[:7])
+        self.b = Capture(3, packed[7:])
+        c = Capture(4, b"raw")
+        self.a.bucket(4, addr(3, 5), addr(4, 13))
+        self.b.bucket(5, addr(4, 13), addr(2, 13), addr(3, 13))
+        expected = b"raw" + b"split"*200 + b"raw"
+        maps = {hashlib.sha256(LOC).hexdigest(): dict(
+            length=len(expected), sha256=hashlib.sha256(expected).hexdigest(), mine_missing=True)}
+        result = LobResolver(self.a, forensic=True, files={3:self.b, 4:c},
+                             secure_maps=maps).fragments(LOC)
+        self.assertEqual(bytes.fromhex(result["hex"]), expected)
+        self.assertIn("mixed_streams", str(result["trace"]))
+
+    def test_mixed_stream_rejects_trailing_and_limit(self):
+        from recovery.securefile_routes import _mixed_streams
+        packed = zlib.compress(b"x"*100)
+        for suffix, limit in [(b"tail", 1024), (b"", 10), (b"", 0)]:
+            parts = [dict(stored_hex=p.hex()) for p in (b"a", packed[:5], packed[5:]+suffix)]
+            self.assertIsNone(_mixed_streams(parts, [limit]))

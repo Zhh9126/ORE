@@ -33,3 +33,26 @@ bash tests/integration/cross_timeline_pitr.sh
 ```
 
 MySQL 要求真实 900 行源表逐行相等、至少两张叶页及非空修改日志。PostgreSQL 要求跨 Timeline 恢复后仅出现 1 和 2，排除目标之后写入的 3，并逐字节检查 COPY 文件。
+
+## 从压缩表恢复库生成 MySQL 导入事务
+
+先用新版 pagezip_table 导出，二进制列、BLOB 及按 BLOB 读取的 TEXT 使用单键 hex 对象。列值的 JSON 编码会影响源端摘要，必须由源端按相同编码独立计算预期值。整数按原值记录，NULL 与空字节串分开。旧版恢复库缺少 binary_encoding 标记时需要重新导出。
+
+```sh
+python3 -m mysqlrec.pagezip_sql recovered.sqlite restore.sql \
+  --table restored --expected "$SOURCE_SHA256"
+```
+
+仅生成 INSERT 事务。支持整数、字符和二进制列，其他非空值拒绝生成。目标为预先创建且结构相同的空 InnoDB 表，使用隔离数据库的批处理客户端执行，遇错即停，避免 --force。命令不会连接数据库。只在导出顺序、摘要与行数都一致后发布文件，不覆盖已有输出。集成脚本会在临时库运行导入并逐行对比 900 条源数据。
+
+## 本轮离线复验
+
+| 测试 | 构造样本与结果 |
+|---|---|
+| test_pagezip_table | 两条含外置字段的 INSERT 在 SQLite 临时表执行后逐字节读回，第二条为 ff006f6e656d6964646c65656e64。未执行 MySQL 专属会话语句 |
+| test_securefile_routes | 4、16、32 KiB 块的三层地址候选遍历。三个文件中拆分的压缩成员与重复原始片段组合得到 1006 字节。仍需已知目标摘要，不代表完整原生索引解析 |
+| test_cross_pitr | 可传 restore_point 选择命名恢复点，同时要求回放末尾 LSN 精确一致。集成脚本包含已回滚记录 99 和目标之后的记录 3，期望仅剩 1 和 2 |
+| test_mssql_forward | mssql_forward --discover 从目标行反查源 RID。两个文件的槽位均为 0xffff 时恢复 77 和 abc。仍需每页的原始摘要和字段布局，空结果不能证明没有转发行 |
+| test_dmrec | 构造六行页的水位、首尾行、两个内部槽同时损坏，提取中间四行并保留删除标记。仅在 salvage 模式尝试 |
+
+GitHub Actions 运行 52676087286 显示失败，未返回执行步骤或产物。以上结果均未通过真实数据库验收。
