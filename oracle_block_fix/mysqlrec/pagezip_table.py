@@ -14,7 +14,28 @@ from mysqlrec.innodb import InnodbScanner, _zip_values, parse_columns
 NULL = 0xffffffff
 
 
-def leaves(scanner, space, index):
+def _order(links, direction):
+    # The opposite direction may be corrupt. Infer the initial page from
+    # incoming edges in the selected direction alone.
+    incoming = {pair[direction] for pair in links.values()}
+    roots = set(links) - incoming
+    if len(roots) != 1:
+        return None
+    n = roots.pop()
+    order = []
+    seen = set()
+    while n != NULL:
+        if n not in links or n in seen:
+            return None
+        seen.add(n)
+        order.append(n)
+        n = links[n][direction]
+    if len(order) != len(links):
+        return None
+    return order if direction else order[::-1]
+
+
+def leaves(scanner, space, index, *, verified_output=False, report=None):
     links = {}
     for n in range(scanner.num_pages):
         page = scanner.page(n)
@@ -24,17 +45,16 @@ def leaves(scanner, space, index):
         if int.from_bytes(page[34:38], "big") != space or int.from_bytes(page[4:8], "big") != n:
             raise ValueError("leaf identity mismatch at %d" % n)
         links[n] = struct.unpack_from(">II", page, 8)
-    roots = [n for n, (prev, _) in links.items() if prev == NULL]
-    if len(roots) != 1:
-        raise ValueError("expected one leftmost clustered leaf")
-    prev, n = NULL, roots[0]
-    while n != NULL:
-        if n not in links or links[n][0] != prev:
-            raise ValueError("broken leaf chain at %d" % n)
-        yield n
-        prev, n = n, links.pop(n)[1]
-    if links:
-        raise ValueError("detached clustered leaves")
+    forward, backward = _order(links, 1), _order(links, 0)
+    if forward and backward and forward != backward:
+        raise ValueError("contradictory clustered leaf orders")
+    order = forward or backward
+    if not order or (not verified_output and not (forward and backward)):
+        raise ValueError("broken or detached clustered leaf chain")
+    if report is not None:
+        report["leaf_order"] = ("reciprocal" if forward and backward else
+                                "forward_only" if forward else "backward_only")
+    yield from order
 
 
 def _verify_rows(db, report, reference):
@@ -81,7 +101,8 @@ def export(source, output, *, size, space, index, columns, count, pk=1,
                 if len(image) % size:
                     raise ValueError("partial physical page")
                 scanner = InnodbScanner.from_bytes(image, size)
-                for n in leaves(scanner, space, index):
+                for n in leaves(scanner, space, index, report=report,
+                                verified_output=expected is not None or reference is not None):
                     page = scanner.view_page_zip_records(n, index_is_clustered=True,
                         logical_page_size=logical, resolve_external=True, resolve_deleted=False)
                     report["leaves"] += 1

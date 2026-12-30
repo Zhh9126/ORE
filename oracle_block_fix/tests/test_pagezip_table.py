@@ -58,6 +58,21 @@ class Table(unittest.TestCase):
         with self.assertRaises(FileExistsError):
             self.run_export()
 
+    def test_broken_backlink_requires_verified_rows(self):
+        digest = hashlib.sha256(b'{"id":1,"v":3}\n{"id":2,"v":3}\n').hexdigest()
+        with self.assertRaisesRegex(ValueError, "digest mismatch"):
+            self.run_export(prev=7, expected="0"*64)
+        self.assertFalse(self.output.exists())
+        self.assertEqual(self.run_export(prev=7, expected=digest)["leaf_order"], "forward_only")
+
+    def test_broken_next_uses_reverse_order(self):
+        self.source.write_bytes(bytes(1024)+leaf(1,2,NULL,2)+leaf(2,NULL,7,1))
+        ref = self.source.with_suffix(".jsonl")
+        ref.write_bytes(b'{"id":1,"v":3}\n{"id":2,"v":3}\n')
+        result = export(self.source, self.output, size=1024, space=0, index=1234,
+                        columns="id:int4!,v:int2!", count=2, reference=ref)
+        self.assertEqual(result["leaf_order"], "backward_only")
+
     def test_reject_partial(self):
         for opts in (dict(prev=7), dict(b=1), dict(expected="0"*64)):
             with self.assertRaises((ValueError, sqlite3.IntegrityError)):
