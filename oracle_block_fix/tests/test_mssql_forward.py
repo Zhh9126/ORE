@@ -96,6 +96,23 @@ class Forward(unittest.TestCase):
         hashes[2, 1] = "0"*64
         self.assertEqual(list(discover(self.files, hashes, layout("i32,utf8"))), [])
 
+    def test_discover_both_identities_and_directories_torn(self):
+        from mssql_forward import discover
+        hashes = {}
+        for fid, row in enumerate((self.stub, self.row), 1):
+            page = image(fid, row)
+            hashes[fid, 1] = hashlib.sha256(page).hexdigest()
+            page[32:38] = b"\xff"*6
+            page[-2:] = bytes(2)
+            self.files[fid].write_bytes(bytes(PAGE)+page)
+        result, = discover(self.files, hashes, layout("i32,utf8"))
+        self.assertTrue(result["hint"]["damaged_identity"])
+        self.assertEqual(result["values"], [77, "abc"])
+        self.assertEqual([p["repair"]["method"] for p in result["pages"]],
+                         ["rid_identity_slot"]*2)
+        hashes[1,1] = "0"*64
+        self.assertEqual(list(discover(self.files, hashes, layout("i32,utf8"))), [])
+
     def test_cross_file(self):
         result = self.read()
         self.assertEqual(result["values"], [77, "abc"])

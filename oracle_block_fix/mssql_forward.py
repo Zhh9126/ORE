@@ -188,9 +188,11 @@ def discover(files, hashes, fields, *, mirrors=None, opaque_complex=False,
                     page = stream.read(PAGE)
             except OSError:
                 continue
-            if (len(page) != PAGE or page[:2] != b"\x01\x01" or page[3]
-                    or struct.unpack_from("<IH", page, 32) != (number, fid)):
+            if len(page) != PAGE or page[:2] != b"\x01\x01" or page[3]:
                 continue
+            # Physical file position is a hint even with a damaged identity.
+            # recover() must authenticate both complete pages and both RIDs.
+            damaged_id = struct.unpack_from("<IH", page, 32) != (number, fid)
             try:
                 offsets, end = _slot_offsets(page)
             except ValueError:
@@ -204,7 +206,7 @@ def discover(files, hashes, fields, *, mirrors=None, opaque_complex=False,
                     hints.append(((fid, number, slot), "stub", pos))
             # A lost source slot is discoverable via the target's hidden
             # backlink even if the target directory was damaged too.
-            if any(HEADER <= pos < end and page[pos] in (50, 114) for pos in offsets) or any(
+            if damaged_id or any(HEADER <= pos < end and page[pos] in (50, 114) for pos in offsets) or any(
                     pos < HEADER or pos >= end for pos in offsets):
                 for pos in range(HEADER, end-7):
                     src_page, src_file, slot = struct.unpack_from("<IHH", page, pos)
@@ -223,7 +225,10 @@ def discover(files, hashes, fields, *, mirrors=None, opaque_complex=False,
                                      allow_short_layout=allow_short_layout)
                 except (ValueError, OSError, struct.error):
                     continue
-                result["hint"] = dict(kind=kind, file=fid, page=number, offset=pos)
+                hint = dict(kind=kind, file=fid, page=number, offset=pos)
+                if damaged_id:
+                    hint["damaged_identity"] = True
+                result["hint"] = hint
                 yield result
 
 
