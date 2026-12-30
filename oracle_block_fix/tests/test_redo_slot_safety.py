@@ -7,14 +7,14 @@ from pgrec.redo import _decode_update_new, _values_from_fpi
 
 class RedoSlotSafetyTests(unittest.TestCase):
     def test_missing_old_payload(self):
-        self.assertIsNone(_decode_update_new(b"", bytes(14), None, 1))
+        self.assertIsNone(_decode_update_new(b"", 0x20, None))
 
     def test_suffix_cannot_include_tuple_header(self):
         main = bytearray(14)
         main[7] = 0x40
         old = struct.pack("<HHB", 1, 0, 23) + b"ab"
         new = struct.pack("<H", 3) + struct.pack("<HHB", 1, 0, 23)
-        self.assertIsNone(_decode_update_new(new, main, old, 1))
+        self.assertIsNone(_decode_update_new(new, main[7], old))
 
     def test_unknown_fpi_slot_never_scans_other_rows(self):
         with patch("pgrec.pages.Page") as page:
