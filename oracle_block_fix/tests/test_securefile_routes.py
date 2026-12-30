@@ -169,3 +169,40 @@ class Routes(unittest.TestCase):
         for suffix, limit in [(b"tail", 1024), (b"", 10), (b"", 0)]:
             parts = [dict(stored_hex=p.hex()) for p in (b"a", packed[:5], packed[5:]+suffix)]
             self.assertIsNone(_mixed_streams(parts, [limit]))
+
+
+class BrokenParent(unittest.TestCase):
+    def graph(self, broken):
+        a = Capture(2, b"A")
+        b = Capture(3, b"B")
+        a.bucket(4, addr(3, 5), addr(2, 6))
+        b.bucket(5, addr(2, 13), addr(3, 13), addr(2, 13))
+        a.bucket(6, addr(2, 6) if broken else addr(2, 13))
+        return a, b
+
+    def test_cycle_does_not_hide_intact_sibling(self):
+        a, b = self.graph(True)
+        reader = LobResolver(a, forensic=True, files={3:b})
+        info = reader.fragments(LOC)
+        graph = info["bucket_word_evidence"]
+        route, = graph["routes"]
+        self.assertTrue(route["subtree"])
+        self.assertEqual(route["root"], addr(3, 5))
+        self.assertEqual(route["leaves"], [addr(2,13), addr(3,13), addr(2,13)])
+        self.assertFalse(info["ordered"])
+        self.assertNotIn("hex", info)
+
+    def test_whole_tree_suppresses_redundant_routes(self):
+        a, b = self.graph(False)
+        graph = LobResolver(a, forensic=True, files={3:b}).fragments(LOC)["bucket_word_evidence"]
+        route, = graph["routes"]
+        self.assertFalse(route["subtree"])
+        self.assertEqual(len(route["leaves"]), 4)
+
+    def test_subtree_digest(self):
+        a, b = self.graph(True)
+        maps = {hashlib.sha256(LOC).hexdigest(): dict(length=3,
+                sha256=hashlib.sha256(b"ABA").hexdigest(), mine_missing=True)}
+        info = LobResolver(a, forensic=True, files={3:b}, secure_maps=maps).fragments(LOC)
+        self.assertEqual(bytes.fromhex(info["hex"]), b"ABA")
+        self.assertIn("subtree", str(info["trace"]))
