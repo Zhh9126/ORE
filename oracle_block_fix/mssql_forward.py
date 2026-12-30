@@ -53,12 +53,27 @@ def _read(files, hashes, rid, mirrors, repairs):
         if len(data) == PAGE and hashlib.sha256(data).hexdigest() == hashes[fid, page]:
             repairs.append(dict(file=fid, page=page, copy=i))
             break
-        restored = _restore_slot(data, slot, hashes[fid, page])
-        if restored:
-            data, pos = restored
-            repairs.append(dict(file=fid, page=page, copy=i,
-                                repair=dict(method="rid_slot", slot=slot, offset=pos)))
-            break
+        if len(data) == PAGE:
+            # A reciprocal RID supplies physical identity even when the page
+            # header was torn. Only the trusted complete-page hash can accept
+            # either the identity correction alone or a slot repair as well.
+            expected = struct.pack("<IH", page, fid)
+            identity = data[32:38] != expected
+            candidate = data[:32] + expected + data[38:] if identity else data
+            if identity and hashlib.sha256(candidate).hexdigest() == hashes[fid, page]:
+                repairs.append(dict(file=fid, page=page, copy=i,
+                                    repair=dict(method="rid_identity", original=data[32:38].hex())))
+                data = candidate
+                break
+            restored = _restore_slot(candidate, slot, hashes[fid, page])
+            if restored:
+                fixed, pos = restored
+                detail = dict(method="rid_slot", slot=slot, offset=pos)
+                if identity:
+                    detail.update(method="rid_identity_slot", original=data[32:38].hex())
+                repairs.append(dict(file=fid, page=page, copy=i, repair=detail))
+                data = fixed
+                break
         if data:
             parts.append((i, 0, data))
     else:
