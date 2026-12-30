@@ -8,6 +8,7 @@ import struct
 import zlib
 from collections import Counter
 from core.constants import ObfIOError
+from recovery.securefile_inode import short_inode
 
 
 def discover(extents, readers, pieces):
@@ -33,6 +34,7 @@ def discover(extents, readers, pieces):
                 result["limited"] = True
                 return result
     links, children = {}, set()
+    descriptors = result["inode_candidates"] = []
     budget = 4096
     for addr, (bucket, reader) in buckets.items():
         if claims[addr] != 1:
@@ -47,7 +49,40 @@ def discover(extents, readers, pieces):
         endian = getattr(reader.io, "endian", ">")
         if endian not in ("<", ">"):
             continue
+        # Packed short INODE addresses are big endian even in LE files.
+        # Only consider complete, same-object runs with exact payload lengths.
+        # Their presence inside a bucket is a hypothesis, never proof of order.
+        pos = 20
+        packed = set()
+        while True:
+            pos = raw.find(b"\x21\0", pos, len(raw)-4)
+            if pos < 0 or pos + 12 > len(raw)-4:
+                break
+            start = pos
+            pos += 1
+            if raw[start+4:start+7] != b"\x01\0\x01":
+                continue
+            extent, = short_inode(raw[start:start+12])
+            first, count = extent.rdba, extent.blocks
+            if not count or not extent.length or (first & 0x3fffff)+count > 1 << 22:
+                continue
+            budget -= count
+            if budget < 0:
+                result["limited"] = True
+                return result
+            run = range(first, first+count)
+            if any(n not in data or claims[n] != 1 or owners[n] != owners[addr] for n in run):
+                continue
+            if sum(len(data[n]["stored_hex"])//2 for n in run) != extent.length:
+                continue
+            descriptors.append(dict(bucket=addr, offset=start, rdba=first,
+                                    blocks=count, length=extent.length))
+            packed.update(range(start-3, start+12))
+            links.setdefault(addr, []).extend((start, n) for n in run)
+            pos = start + 12
         for off in range(20, len(raw)-7, 4):
+            if off in packed:
+                continue
             target, = struct.unpack_from(endian+"I", raw, off)
             if (not target or claims[target] != 1 or owners[target] != owners[addr]):
                 continue
@@ -58,6 +93,9 @@ def discover(extents, readers, pieces):
             links.setdefault(addr, []).append((off, target))
             if target in buckets:
                 children.add(target)
+
+    for refs in links.values():
+        refs.sort(key=lambda pair: pair[0])
 
     # Keep repeated references, but reject cycles along the active path.
     budget = 8192
