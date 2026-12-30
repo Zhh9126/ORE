@@ -99,3 +99,37 @@ class Replay(unittest.TestCase):
         self.assertIn("recovery_target_timeline = '2'", conf)
         with self.assertRaises(ValueError):
             run._prepare(*self.args, 55432, restore_point="")
+
+    def test_compare_paused_tables(self):
+        status = dict(in_recovery=True, replay_pause_state="paused", replay_lsn="0/800",
+                      target_data_directory=str(self.work), port=55432, requested_timeline=2)
+        a, b = self.work/"a", self.work/"b"
+        a.write_bytes(b"1\t\\N\n2\tline\\nbreak\n")
+        b.write_bytes(b"x\nx\ny\n")
+        outputs = iter([b"2\tline\\nbreak\n1\t\\N\n", b"x\ny\ny\n", b""])
+        def copy(command, **kwargs):
+            kwargs["stdout"].write(next(outputs))
+        with patch("subprocess.run", side_effect=copy), patch.object(
+                run.pg, "inspect_recovery_instance", return_value=status):
+            result = run.verify_at_pause(status, {("public","a"): a, ("public","b"): b})
+            self.assertFalse(result["consistent"])
+            first, second = result["tables"]
+            self.assertTrue(first["consistent"])
+            self.assertEqual((second["matched"], second["missing"], second["extra"]), (2,1,1))
+            b.write_bytes(b"unfinished")
+            with self.assertRaisesRegex(ValueError, "incomplete"):
+                run.verify_at_pause(status, {("public","b"): b})
+
+    def test_no_empty_acceptance(self):
+        with self.assertRaisesRegex(ValueError, "reference table"):
+            run.verify_at_pause({}, {})
+
+    def test_prepare_compressed_segments(self):
+        import gzip
+        for path in list(self.src.iterdir()):
+            path.with_name(path.name+".gz").write_bytes(gzip.compress(path.read_bytes()))
+            path.unlink()
+        target = run._prepare(*self.args, 55432)
+        for name, digest in self.spec["hashes"].items():
+            self.assertEqual(hashlib.sha256((target.parent/"wal"/name).read_bytes()).hexdigest(),
+                             digest)

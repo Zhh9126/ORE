@@ -42,3 +42,110 @@ class Timeline(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "no verified"):
             stage([self.src], self.out, **self.spec)
         self.assertFalse(list(self.out.iterdir()))
+
+    def test_rejects_symlinked_wal_member(self):
+        name = "%08X%016X" % (4, 1)
+        (self.src/name).unlink()
+        outside = self.out/"outside"
+        outside.write_bytes(bytes([4])*(1<<20))
+        (self.src/name).symlink_to(outside)
+        with self.assertRaisesRegex(ValueError, "no verified copy"):
+            stage([self.src], self.out, **self.spec)
+        self.assertFalse(list(self.out.glob("ore-tli-*")))
+
+    def test_rejects_wrong_sized_wal_segment(self):
+        name = "%08X%016X" % (4, 1)
+        (self.src/name).write_bytes(b"short")
+        self.spec["hashes"][name] = hashlib.sha256(b"short").hexdigest()
+        with self.assertRaisesRegex(ValueError, "no verified copy"):
+            stage([self.src], self.out, **self.spec)
+        self.assertFalse(list(self.out.glob("ore-tli-*")))
+
+    def test_rejects_oversized_history(self):
+        name = "00000004.history"
+        self.put(name, b"#" + b"x"*(1<<20))
+        with self.assertRaisesRegex(ValueError, "no verified copy"):
+            stage([self.src], self.out, **self.spec)
+        self.assertFalse(list(self.out.glob("ore-tli-*")))
+
+    def test_rejects_symlinked_archive_root(self):
+        alias = self.out/"archive-link"
+        alias.symlink_to(self.src, target_is_directory=True)
+        with self.assertRaisesRegex(ValueError, "non-symlink"):
+            stage([alias], self.out, **self.spec)
+        self.assertEqual(list(self.out.iterdir()), [alias])
+
+    def test_rejects_duplicate_archive_roots(self):
+        with self.assertRaisesRegex(ValueError, "distinct"):
+            stage([self.src, self.src], self.out, **self.spec)
+        self.assertFalse(list(self.out.iterdir()))
+
+    def test_rejects_non_regular_archive_member(self):
+        import os
+        name = "%08X%016X" % (4, 1)
+        (self.src/name).unlink()
+        (self.src/name).mkdir()
+        with self.assertRaisesRegex(ValueError, "no verified copy"):
+            stage([self.src], self.out, **self.spec)
+        self.assertFalse(list(self.out.glob("ore-tli-*")))
+
+    def test_source_archive_remains_unchanged(self):
+        name = "%08X%016X" % (4, 1)
+        original = (self.src/name).read_bytes()
+        staged = stage([self.src], self.out, **self.spec)
+        self.assertEqual((self.src/name).read_bytes(), original)
+        self.assertEqual((staged/name).read_bytes(), original)
+
+    def test_missing_hash_is_fail_closed_without_output(self):
+        name = "%08X%016X" % (4, 1)
+        self.spec["hashes"].pop(name)
+        with self.assertRaisesRegex(ValueError, "missing trusted digest"):
+            stage([self.src], self.out, **self.spec)
+        self.assertFalse(list(self.out.glob("ore-tli-*")))
+
+    def test_mixed_compressed_mirrors(self):
+        import bz2
+        import gzip
+        import lzma
+        for i, name in enumerate(self.spec["hashes"]):
+            ext, encode = [(".gz", gzip.compress), (".bz2", bz2.compress),
+                           (".xz", lzma.compress)][i % 3]
+            path = self.src/name
+            (self.mirror/(name+ext)).write_bytes(encode(path.read_bytes()))
+            path.unlink()
+        out = stage([self.src, self.mirror], self.out, **self.spec)
+        self.assertEqual({p.name: hashlib.sha256(p.read_bytes()).hexdigest()
+                          for p in out.iterdir()}, self.spec["hashes"])
+
+    def test_corrupt_compressed_primary_falls_back(self):
+        import gzip
+        name = "00000004.history"
+        (self.src/name).rename(self.mirror/name)
+        (self.src/(name+".gz")).write_bytes(gzip.compress(b"bad")[:-2])
+        out = stage([self.src, self.mirror], self.out, **self.spec)
+        self.assertEqual((out/name).read_bytes(), (self.mirror/name).read_bytes())
+
+    def test_decoded_wal_length_even_with_matching_hash(self):
+        import gzip
+        name = "%08X%016X" % (4, 1)
+        (self.src/name).unlink()
+        for n in [(1<<20)-1, (1<<20)+1]:
+            body = bytes(n)
+            (self.src/(name+".gz")).write_bytes(gzip.compress(body))
+            self.spec["hashes"][name] = hashlib.sha256(body).hexdigest()
+            with self.assertRaisesRegex(ValueError, "no verified copy"):
+                stage([self.src], self.out, **self.spec)
+            self.assertFalse(list(self.out.iterdir()))
+
+    def test_compressed_history_limit_and_trailer(self):
+        import gzip
+        name = "00000004.history"
+        data = (self.src/name).read_bytes()
+        (self.src/name).unlink()
+        for body, tail in [(data, b"junk"), (data, gzip.compress(b"")),
+                           (data + b"#" + bytes(1<<20), b"")]:
+            (self.src/(name+".gz")).write_bytes(gzip.compress(body) + tail)
+            self.spec["hashes"][name] = hashlib.sha256(body).hexdigest()
+            with self.assertRaisesRegex(ValueError, "no verified copy"):
+                stage([self.src], self.out, **self.spec)
+            self.assertFalse(list(self.out.iterdir()))
