@@ -111,3 +111,55 @@ def paused_recovery(base, work, roots, manifest, lsn, *, port=55432,
     finally:
         if started or (target / "postmaster.pid").is_file():
             pg.stop_recovery_instance(target, pg_ctl=pg_ctl, timeout=timeout)
+
+
+def export_at_pause(status, schema, table, output, *, database="postgres",
+                    user=None, psql="psql", timeout=300, expected_rows=None):
+    """COPY one ordinary table while inside paused_recovery. Output is COPY text."""
+    import hashlib
+    import subprocess
+    import tempfile
+
+    def name(value):
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,62}", value):
+            raise ValueError("simple PostgreSQL identifiers required")
+        return '"' + value + '"'
+
+    relation = name(schema) + "." + name(table)
+    name(database)
+    target = status["target_data_directory"]
+    port = status["port"]
+    lsn = status["replay_lsn"]
+    if not status["in_recovery"] or status["replay_pause_state"] != "paused":
+        raise pg.TimelineError("not a paused recovery")
+    pg._wal_lsn_value(lsn)
+    command = [psql, "-Xqw", "-v", "ON_ERROR_STOP=1", "-h", target,
+               "-p", str(port), "-d", database]
+    if user:
+        command.extend(["-U", user])
+    command.extend(["-c", "COPY (SELECT * FROM ONLY " + relation +
+                    " ORDER BY ctid) TO STDOUT WITH (FORMAT text, ENCODING 'UTF8')"])
+    env = {k: v for k, v in os.environ.items() if not k.startswith("PG")}
+    env["PGOPTIONS"] = "-c default_transaction_read_only=on -c DateStyle=ISO -c TimeZone=UTC"
+    with tempfile.TemporaryDirectory(dir=Path(output).parent) as tmp:
+        staged = Path(tmp)/"rows"
+        with staged.open("wb") as stream:
+            subprocess.run(command, stdout=stream, stderr=subprocess.PIPE, env=env,
+                           timeout=timeout, check=True)
+        state = pg.inspect_recovery_instance(target, port=port, psql=psql, database=database,
+                                             user=user, timeout=timeout, expected_target_lsn=lsn)
+        if (not state["in_recovery"] or state["replay_pause_state"] != "paused"
+                or state["replay_lsn"] != lsn):
+            raise pg.TimelineError("recovery moved during COPY")
+        digest = hashlib.sha256()
+        count = 0
+        with staged.open("rb") as stream:
+            for chunk in iter(lambda: stream.read(1 << 20), b""):
+                count += chunk.count(b"\n")
+                digest.update(chunk)
+        if expected_rows is not None and count != expected_rows:
+            raise pg.TimelineError("recovered row count mismatch")
+        result = dict(rows=count, sha256=digest.hexdigest(), replay_lsn=lsn,
+                      requested_timeline=status["requested_timeline"], relation=relation)
+        os.link(staged, output)
+        return result
