@@ -169,3 +169,46 @@ def export_at_pause(status, schema, table, output, *, database="postgres",
                       requested_timeline=status["requested_timeline"], relation=relation)
         os.link(staged, output)
         return result
+
+
+def verify_at_pause(status, tables, **connection):
+    """Compare {(schema, table): reference COPY path} at one paused LSN.
+
+    References must use the same UTF8 COPY text format and session settings as
+    export_at_pause. Compare complete rows including duplicate multiplicity,
+    independent of physical order. Only counts and digests leave the workspace.
+    """
+    from contextlib import closing
+    import hashlib
+    import sqlite3
+    import tempfile
+
+    if not isinstance(tables, dict) or not tables:
+        raise ValueError("at least one reference table required")
+    reports = []
+    for (schema, table), reference in tables.items():
+        with tempfile.TemporaryDirectory() as tmp:
+            recovered = Path(tmp)/"recovered"
+            report = export_at_pause(status, schema, table, recovered, **connection)
+            digest = hashlib.sha256()
+            with closing(sqlite3.connect(Path(tmp)/"rows.db")) as db:
+                db.execute("CREATE TABLE counts(row BLOB PRIMARY KEY, delta INTEGER) WITHOUT ROWID")
+                for path, step in ((Path(reference), 1), (recovered, -1)):
+                    with path.open("rb") as stream:
+                        for row in stream:
+                            if not row.endswith(b"\n"):
+                                raise ValueError("incomplete COPY row")
+                            if step == 1:
+                                digest.update(row)
+                            db.execute("INSERT INTO counts VALUES (?, ?) ON CONFLICT(row) "
+                                       "DO UPDATE SET delta=delta+excluded.delta", (row, step))
+                missing, extra = db.execute(
+                    "SELECT coalesce(sum(max(delta,0)),0), coalesce(sum(max(-delta,0)),0) "
+                    "FROM counts").fetchone()
+            report.update(reference_sha256=digest.hexdigest(),
+                          reference_rows=report["rows"] + missing - extra,
+                          missing=missing, extra=extra, matched=report["rows"] - extra,
+                          consistent=missing == extra == 0)
+            reports.append(report)
+    return dict(consistent=all(r["consistent"] for r in reports),
+                replay_lsn=status["replay_lsn"], tables=reports)

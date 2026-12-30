@@ -57,7 +57,7 @@ import hashlib
 import os
 import subprocess
 from pathlib import Path
-from pgrec.cross_pitr import paused_recovery, _backup_start, export_at_pause
+from pgrec.cross_pitr import paused_recovery, _backup_start, export_at_pause, verify_at_pause
 from pgrec.instance_recovery import _wal_lsn_value
 
 root = Path(os.environ["ROOT"])
@@ -75,6 +75,10 @@ with paused_recovery(base, root/"work", [archive], spec, target, user="postgres"
     if (root/"source.copy").read_bytes() != (root/"sample.copy").read_bytes():
         raise RuntimeError("source and PITR table differ")
     print(report)
+    comparison = verify_at_pause(result, {("public", "sample"): root/"source.copy"}, user="postgres")
+    if not comparison["consistent"]:
+        raise RuntimeError(comparison)
+    print(comparison)
     rows = subprocess.check_output(["psql", "-XAt", "-h", result["target_data_directory"],
                                    "-p", str(result["port"]), "-c",
                                    "SELECT id FROM sample ORDER BY id"], text=True)
