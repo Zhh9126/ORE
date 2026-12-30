@@ -236,7 +236,7 @@ def _kes_old_image(block, slot, xid, successor, spec, creator=None):
     return _logged_old_tuple(tup.raw[18:], spec.columns, spec)
 
 
-def _kes_insert_images(block, slots, xid, spec):
+def _insert_payloads(block, slots, xid, kes):
     """Decode a post-insert security page once, in WAL offset order."""
     from pgrec.pages import (BLOCKSZ, HEAP_XMIN_INVALID,
                              HeapTuple, LP_NORMAL, Page, PageError)
@@ -247,7 +247,7 @@ def _kes_insert_images(block, slots, xid, spec):
         page = Page(raw)
     except PageError:
         return None
-    if not page.shift or page.slot_issues:
+    if bool(page.shift) != kes or page.slot_issues:
         return None
     end = page.upper
     for start, length, flag in sorted(page.items):
@@ -267,7 +267,17 @@ def _kes_insert_images(block, slots, xid, spec):
         if (tup.xmin != xid or tup.xmax or tup.infomask & HEAP_XMIN_INVALID
                 or (tup.ctid_block, tup.ctid_off) != (block["blkno"], slot)):
             return None
-        decoded = _logged_old_tuple(tup.raw[18:], spec.columns, spec)
+        rows.append(tup.raw[18:])
+    return rows
+
+
+def _kes_insert_images(block, slots, xid, spec):
+    payloads = _insert_payloads(block, slots, xid, True)
+    if not payloads:
+        return None
+    rows = []
+    for payload in payloads:
+        decoded = _logged_old_tuple(payload, spec.columns, spec)
         if decoded is None:
             return None
         rows.append(decoded)
@@ -342,6 +352,35 @@ def _multi_insert_payloads(data, count):
         if len(batch) == count and pos == len(data):
             matches.append(batch)
     return matches[0] if len(matches) == 1 else None
+
+
+def multi_insert_images(rec, *, kes=False):
+    """Return a complete physical batch in WAL order, without inferring commit."""
+    from pgrec.wal import RM_HEAP2_ID, RM_HEAP2_ID_KES
+    if rec.rmid != (RM_HEAP2_ID_KES if kes else RM_HEAP2_ID) or rec.op & 0x70 != 0x50:
+        return []
+    blocks = [b for b in rec.blocks if b.get("id") == 0]
+    if len(blocks) != 1 or blocks[0].get("fork") != 0:
+        return []
+    block = blocks[0]
+    slots = _multi_insert_slots(rec.main_data or b"", rec.op & 0x80)
+    if not slots or max(slots) > (8192-24)//4:
+        return []
+    packed = block.get("has_data") or block.get("data")
+    payloads = None
+    if packed:
+        payloads = _multi_insert_payloads(block.get("data") or b"", len(slots))
+        if not payloads:
+            return []
+    if block.get("fpi"):
+        page = _insert_payloads(block, slots, rec.xid, kes)
+        if not page or (payloads and payloads != page):
+            return []
+        payloads = page
+    if not payloads:
+        return []
+    images = [_decode_img(payload, 18) for payload in payloads]
+    return list(zip(slots, images)) if all(images) else []
 
 
 def _decode_update_new(blk_data: bytes, flags: int, old_payload: bytes) -> Optional[bytes]:

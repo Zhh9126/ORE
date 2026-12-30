@@ -79,7 +79,7 @@ XLOG_HEAP_DELETE = 0x10
 XLOG_HEAP_UPDATE = 0x20
 XLOG_HEAP_HOT_UPDATE = 0x30
 XLOG_HEAP_TRUNCATE = 0x40
-XLOG_HEAP2_MULTI_INSERT = 0x00        # within RM_HEAP2
+XLOG_HEAP2_MULTI_INSERT = 0x50        # within RM_HEAP2
 XLOG_HEAP2_LOGICAL_MSG = 0x10
 
 SIZEOF_XLOG_RECORD = 24
@@ -842,7 +842,7 @@ class WalReader:
                        0x30: "heap" if self.kes else "truncate", 0x40: "hot_update",
                        0x50: "truncate" if self.kes else "confirm"}.get(r.op & 0x70, "heap")
             elif r.rmid == heap2_id:
-                key = {0x00: "multi_insert"}.get(r.op, "heap2")
+                key = "multi_insert" if r.op & 0x70 == XLOG_HEAP2_MULTI_INSERT else "heap2"
             elif r.rmid == RM_XACT_ID:
                 key = "xact"
             else:
@@ -941,62 +941,23 @@ def extract_rows(rec: WalRecord, columns: List,
                         "blkno": blk["blkno"] if blk else None,
                         "values": None})
     elif rec.rmid == heap2_id and (rec.op & 0x70) == 0x50:  # multi_insert (COPY)
-        main = rec.main_data or b""
-        if len(main) >= 4:
-            # main = flags u8, pad u8, ntuples u16 @2, offsets[] @4; block
-            # data (pg_walex-verified): per tuple, 2-byte aligned,
-            # [datalen u16][im2 u16][infm u16][hoff u8][body]
-            ntuples = struct.unpack_from("<H", main, 2)[0]
-            blk = next((b for b in rec.blocks if b.get("id") == 0 and b.get("fork") == 0), None)
-            if blk and ntuples and blk.get("has_data"):
-                data = blk["data"]
-                from pgrec.pages import HeapTuple
-                # PG14+/KES: the block payload opens with a 2-byte prefix
-                # [0xff][ntuples u8] before the first per-tuple unit
-                # (byte-verified on PG16 COPY: ff 04 + 4x{datalen...}).
-                # Older layouts start directly at the first datalen.
-                ptr = 2 if len(data) > 2 and data[0] == 0xFF else 0
-                for i in range(ntuples):
-                    ptr = (ptr + 1) & ~1
-                    if ptr + 7 > len(data):
-                        break
-                    datalen = struct.unpack_from("<H", data, ptr)[0]
-                    if ptr + 7 + datalen > len(data):
-                        break
-                    im2, infm = struct.unpack_from("<HH", data, ptr + 2)
-                    hoff = data[ptr + 6]
-                    body = data[ptr + 7:ptr + 7 + datalen]
-                    ptr += 7 + datalen
-                    chunk = struct.pack("<HHB", im2, infm, hoff) + body
-                    img = _rebuild_tuple(18, chunk)
-                    if not img:
-                        continue
-                    try:
-                        tup = HeapTuple(img)
-                        out.append({"op": "INSERT", "xid": rec.xid,
-                                    "lsn": rec.lsn,
-                                    "values": dec.decode(tup)})
-                    except Exception:
-                        pass
-            elif blk and blk.get("fpi") and 0 < ntuples <= (BLOCKSZ - 24) // 4:
-                # The page image can include older rows. The WAL record,
-                # rather than the image, identifies the inserted slots.
-                if rec.op & 0x80:
-                    if len(main) != 4:
-                        return out
-                    offsets = range(1, ntuples+1)
-                else:
-                    if len(main) != 4 + 2*ntuples:
-                        return out
-                    offsets = struct.unpack_from("<%dH" % ntuples, main, 4)
-                    if not all(offsets) or len(set(offsets)) != ntuples:
-                        return out
-                from pgrec.redo import _values_from_fpi
-                for offnum in offsets:
-                    vals = _values_from_fpi(blk["fpi"], columns, offnum)
-                    if vals is not None:
-                        out.append({"op": "INSERT", "xid": rec.xid, "lsn": rec.lsn,
-                                    "blkno": blk["blkno"], "values": vals})
+        from pgrec.redo import multi_insert_images
+        from pgrec.pages import HeapTuple
+        from pgrec.types import DecodeError
+        images = multi_insert_images(rec, kes=kes)
+        if not images:
+            return []
+        block = next(b for b in rec.blocks if b.get("id") == 0)
+        try:
+            for slot, image in images:
+                tup = HeapTuple(image)
+                if tup.natts != len(columns):
+                    return []
+                out.append({"op": "INSERT", "xid": rec.xid, "lsn": rec.lsn,
+                            "blkno": block.get("blkno"), "slot": slot,
+                            "values": dec.decode(tup, strict_inline=True)})
+        except (DecodeError, ValueError, OverflowError, struct.error):
+            return []
     return out
 
 
