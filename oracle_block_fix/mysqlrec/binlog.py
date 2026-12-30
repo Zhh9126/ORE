@@ -438,6 +438,8 @@ def decode_value(ctype: int, meta: bytes, buf: bytes, pos: int,
         end = start + length
         if end > n:
             raise BinlogError("truncated BLOB/GEOMETRY payload")
+        if ctype == TYPE_GEOMETRY:
+            return buf[start:end], end
         return _as_text(buf[start:end], charset), end
     if ctype == TYPE_STRING:
         # metadata = (real type, packed length).  ENUM/SET are transmitted as
@@ -496,6 +498,8 @@ def decode_value(ctype: int, meta: bytes, buf: bytes, pos: int,
 
 
 def _as_text(raw: bytes, charset: str = "utf-8") -> Any:
+    if charset == "binary":
+        return raw
     text = decode_text_strict(raw, charset)
     return raw if text is None else text
 
@@ -503,6 +507,63 @@ def _as_text(raw: bytes, charset: str = "utf-8") -> Any:
 # ---------------------------------------------------------------------------
 # event container
 # ---------------------------------------------------------------------------
+# MySQL collation IDs, independent of the connection charset. Preserve
+# bytes for binary or unfamiliar collations instead of guessing UTF-8.
+_COLLATIONS = {
+    8: "latin1", 47: "latin1", 11: "ascii", 28: "gbk", 87: "gbk",
+    33: "utf-8", 45: "utf-8", 46: "utf-8", 83: "utf-8", 255: "utf-8",
+    54: "utf-16-be", 55: "utf-16-be", 56: "utf-16-le", 63: "binary",
+    60: "utf-32-be", 61: "utf-32-be", 224: "utf-8", 246: "utf-8",
+}
+
+
+def _column_metadata(tag, data, kinds, codecs, domains):
+    pos = 0
+
+    def number():
+        nonlocal pos
+        value, pos = _read_lenenc(data, pos)
+        if value is None or pos > len(data):
+            raise BinlogError("invalid table_map metadata integer")
+        return value
+
+    if tag in (2, 3):
+        # Indices here count only character columns, excluding ENUM/SET.
+        columns = [i for i, k in enumerate(kinds) if k in (
+            TYPE_STRING, TYPE_VARCHAR, TYPE_VAR_STRING, TYPE_BLOB,
+            TYPE_TINY_BLOB, TYPE_MEDIUM_BLOB, TYPE_LONG_BLOB)]
+        if tag == 2:
+            default = number()
+            ids = [default] * len(columns)
+            changed = set()
+            while pos < len(data):
+                index = number()
+                if index >= len(columns) or index in changed:
+                    raise BinlogError("invalid table_map charset override")
+                changed.add(index)
+                ids[index] = number()
+        else:
+            ids = [number() for _ in columns]
+        for col, cid in zip(columns, ids):
+            codecs[col] = _COLLATIONS.get(cid, "binary")
+    else:
+        target = TYPE_SET if tag == 5 else TYPE_ENUM
+        for col, kind in enumerate(kinds):
+            if kind != target:
+                continue
+            count = number()
+            if not 1 <= count <= (64 if tag == 5 else 65535):
+                raise BinlogError("invalid table_map member count")
+            for _ in range(count):
+                length = number()
+                pos += length
+                if pos > len(data):
+                    raise BinlogError("truncated table_map member")
+            domains[col] = (1 << count) - 1 if tag == 5 else count
+    if pos != len(data):
+        raise BinlogError("table_map optional column count mismatch")
+
+
 class BinlogEvent:
     """One decoded binlog event."""
 
@@ -799,7 +860,11 @@ class BinlogReader:
         ev.table_name = table
         ev.table = "`%s`.`%s`" % (schema.replace("`", "``"), table.replace("`", "``"))
         ev.column_types = types
-        ev.columns, ev._unsigned = self._optional_metadata(body, pos, types)
+        kinds = [m[0] if t == TYPE_STRING and m[0] in (TYPE_SET, TYPE_ENUM) else t
+                 for t, m in zip(types, metas)]
+        ev._codecs, ev._domains = {}, {}
+        ev.columns, ev._unsigned = self._optional_metadata(
+            body, pos, kinds, ev._codecs, ev._domains)
         ev._meta = metas                                      # type: ignore
         self._table_maps[ev.table_id] = ev
 
@@ -816,8 +881,8 @@ class BinlogReader:
             raise BinlogError("table_map column metadata width mismatch")
         return out
 
-    def _optional_metadata(self, body: bytes, pos: int, types: Sequence[int]
-                           ) -> Tuple[List[str], set[int]]:
+    def _optional_metadata(self, body: bytes, pos: int, types: Sequence[int],
+                           codecs, domains) -> Tuple[List[str], set[int]]:
         names: List[str] = []
         unsigned: set[int] = set()
         seen = set()
@@ -828,7 +893,9 @@ class BinlogReader:
                 raise BinlogError("truncated optional table_map metadata")
             data = body[pos:pos + flen]
             pos += flen
-            if ftype in (1, 4) and ftype in seen:
+            if ftype in (2, 3) and seen.intersection((2, 3)):
+                raise BinlogError("conflicting table_map charset metadata")
+            if ftype in (1, 4, 5, 6) and ftype in seen:
                 raise BinlogError("duplicate optional table_map metadata")
             seen.add(ftype)
             if ftype == 1:                         # SIGNEDNESS, MSB first
@@ -837,6 +904,8 @@ class BinlogReader:
                     raise BinlogError("invalid table_map signedness bitmap")
                 unsigned = {col for i, col in enumerate(columns)
                             if data[i // 8] & (0x80 >> (i % 8))}
+            elif ftype in (2, 3, 5, 6):
+                _column_metadata(ftype, data, types, codecs, domains)
             elif ftype == 4:                       # COLUMN_NAME
                 p = 0
                 while p < len(data):
@@ -888,7 +957,7 @@ class BinlogReader:
             raise BinlogError("row event contains no row image")
         def image(offset, present):
             return self._decode_image(body, offset, present, metas,
-                                      ev.column_types, tm._unsigned)
+                                      ev.column_types, tm)
 
         while pos < len(body):
             if ev.kind == "update":
@@ -906,7 +975,7 @@ class BinlogReader:
                 ev.row_presence.append((list(cols1), []))
 
     def _decode_image(self, buf: bytes, pos: int, present: Sequence[bool],
-                      metas: Sequence[bytes], types: Sequence[int], unsigned: set[int]
+                      metas: Sequence[bytes], types: Sequence[int], tm
                       ) -> Tuple[List[Any], int]:
         n = len(present)
         nb = (sum(present) + 7) // 8
@@ -926,8 +995,10 @@ class BinlogReader:
                 values.append(None)
                 continue
             meta = metas[i] if i < len(metas) else b""
-            v, end = decode_value(types[i], meta, buf, pos, self.charset,
-                                  unsigned=i in unsigned)
+            v, end = decode_value(types[i], meta, buf, pos, tm._codecs.get(i, self.charset),
+                                  unsigned=i in tm._unsigned)
+            if i in tm._domains and v > tm._domains[i]:
+                raise BinlogError("ENUM/SET value outside table_map domain")
             if not pos < end <= len(buf):
                 raise BinlogError("truncated row column %d" % (i + 1))
             pos = end

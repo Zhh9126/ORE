@@ -1318,3 +1318,40 @@ class RecoveryBoundaryCliTest(unittest.TestCase):
         self.assertEqual(run.stdout, "")
         self.assertFalse(dest.exists())
         self.assertEqual(self.source.read_bytes(), data)
+
+    def test_odd_first_byte_lane_capture(self):
+        source = self.good[1::2] + self.good[::2]
+        self.assert_repaired({self.source: bytes(PAGE)+source}, [], "odd_first_byte_lanes")
+
+    def test_four_sector_stripe_capture(self):
+        page = bytearray(self.good)
+        for i in range(1, 16):
+            page[i*512+64] = i
+        self.good = bytes(page)
+        sectors = [page[i:i+512] for i in range(0, PAGE, 512)]
+        source = b"".join(sectors[i] for lane in range(4) for i in range(lane, 16, 4))
+        self.assert_repaired({self.source: bytes(PAGE)+source}, [], "four_sector_stripes")
+
+    def test_word_swap_and_sector_rotation(self):
+        rotated = self.good[512:] + self.good[:512]
+        source = bytearray(PAGE)
+        source[::2], source[1::2] = rotated[1::2], rotated[::2]
+        self.assert_repaired({self.source: bytes(PAGE)+source}, [], "word_swap_sector_rotation")
+
+    def test_byte_rotation_with_wrapped_page_identity(self):
+        source = self.good[35:] + self.good[:35]
+        self.assert_repaired({self.source: bytes(PAGE)+source}, [], "byte_rotation")
+
+    def test_combines_in_sector_damage_from_complete_and_partial_copy(self):
+        original = bytearray(self.good)
+        original[2300] = 0xAB
+        self.good = bytes(original)
+        left = bytearray(self.good)
+        origin = 1800
+        right = bytearray(self.good[origin:])
+        for pos in (2201, 2261):
+            left[pos] ^= 0x18
+        right[2230-origin] ^= 0x19
+        fragment = self.root / "suffix.bin"
+        self.assert_repaired({self.source: bytes(PAGE) + left, fragment: right},
+                             ["--slice", str(PAGE+origin), str(fragment)], "slice_runs")

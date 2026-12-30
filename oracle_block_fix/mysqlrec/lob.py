@@ -41,7 +41,9 @@ PT_LOB_FIRST = 0x0018
 PT_ZLOB_FIRST = 0x0019
 PT_LOB_DATA = 0x0017
 PT_ZLOB_DATA = 0x001A
-PT_ZLOB_FRAG = 0x001B
+PT_ZLOB_INDEX = 0x001B
+PT_ZLOB_FRAG = 0x001B  # historical capture profile, data path only
+PT_ZLOB_FRAG_NATIVE = 0x001C
 PT_LOB_INDEX = 0x0016
 
 UINT32_MAX = 0xFFFFFFFF
@@ -97,14 +99,14 @@ def read_legacy_blob(scanner, first_page: int, real_size: int,
 # 8.0+ FIRST_BLOB: LOB index of 60-byte entries
 # ---------------------------------------------------------------------------
 def read_first_blob(scanner, first_page: int, real_size: int,
-                    page_size: int) -> Optional[bytes]:
+                    page_size: int, *, first_image=None) -> Optional[bytes]:
     """8.0 LOB format.  The first page carries a LOB index: 60-byte entries
     starting at offset 96.  Each entry's last 12 bytes hold
     ``[page_no 4B][data_len 4B >> 16][lob_version 4B]`` and ``entry[6:12]``
     links to the next entry.  The first page's own data starts at 696; data
     pages start at 49."""
     out = bytearray()
-    pg0 = scanner.page(first_page)
+    pg0 = scanner.page(first_page) if first_image is None else first_image
     if len(pg0) < 100:
         return None
     entry_off = 96
@@ -991,8 +993,57 @@ class PartialZlobError(LobError):
         self.pieces = pieces
 
 
-def _indexed_zlob(reader, root, number, space, version, length):
-    """Current version only. Local index, data chains and shared fragment slots."""
+def _zlob_index_entries(reader, root, number, space, length):
+    """Follow 6-byte FIL addresses in list order, including external pages.
+
+    Keep the root's local slot alignment rule. External nodes are addressed
+    by the links themselves, never by scanning for plausible compressed data.
+    """
+    null = (UINT32_MAX, 0)
+    count, = struct.unpack_from(">I", root, 88)
+    if not 1 <= count <= min(length, 65536):
+        raise LobError("invalid ZLOB index count")
+    link = struct.unpack_from(">IH", root, 92)
+    last = struct.unpack_from(">IH", root, 98)
+    pages = {number: root}
+    occupied = {number: set()}
+    prev = null
+    entries = []
+    for _ in range(count):
+        pg, off = link
+        if pg in (0, UINT32_MAX) or off+66 > len(root)-_FIL_TRAILER_SIZE:
+            raise LobError("invalid ZLOB index address")
+        if pg == number:
+            if off < 136 or (off-136) % 66:
+                raise LobError("invalid local ZLOB index link")
+        elif off < 39:
+            raise LobError("external ZLOB index overlaps page header")
+        if pg not in pages:
+            page = reader.page(pg)
+            if (_page_type(page) != PT_ZLOB_INDEX or page[38] != 0
+                    or struct.unpack_from(">I", page, 4)[0] != pg
+                    or struct.unpack_from(">I", page, 34)[0] != space):
+                raise LobError("external ZLOB index identity mismatch")
+            pages[pg] = page
+            occupied[pg] = set()
+            if reader.trace is not None:
+                reader.trace[-1]["role"] = "zlob_index"
+        page = pages[pg]
+        # A 66-byte interval can conflict only with starts in this window.
+        if any(i in occupied[pg] for i in range(off-65, off+66)):
+            raise LobError("cyclic or overlapping ZLOB index nodes")
+        if struct.unpack_from(">IH", page, off) != prev:
+            raise LobError("nonreciprocal ZLOB index link")
+        occupied[pg].add(off)
+        entries.append(struct.unpack_from(">IHIII", page, off+48))
+        prev, link = link, struct.unpack_from(">IH", page, off+6)
+    if prev != last or link != null:
+        raise LobError("ZLOB index coverage mismatch")
+    return entries, max(occupied[number], default=70)+66, set(pages)-{number}
+
+
+def _indexed_zlob(reader, root, number, space, version, length, decoded_slots=None):
+    """Current version only. Linked index, data chains and shared fragment slots."""
     def word(page, off):
         return struct.unpack_from(">I", page, off)[0]
 
@@ -1004,12 +1055,10 @@ def _indexed_zlob(reader, root, number, space, version, length):
     check(root, number, PT_ZLOB_FIRST)
     if not version or word(root, 40) != version:
         raise LobError("unsupported ZLOB version")
-    offsets = _local_zlob_offsets(root, number)
-    payload_start = max(offsets)+66
+    nodes, payload_start, index_pages = _zlob_index_entries(reader, root, number, space, length)
     payload_end = len(root) - _FIL_TRAILER_SIZE
     entries = []
-    for off in offsets:
-        start, frag, size, packed, revision = struct.unpack_from(">IHIII", root, off+48)
+    for start, frag, size, packed, revision in nodes:
         issue = None
         if not 0 < revision <= version:
             issue = "unsupported ZLOB chunk revision"
@@ -1043,6 +1092,8 @@ def _indexed_zlob(reader, root, number, space, version, length):
         chunks = bytearray()
         root_len = 0
         while num != UINT32_MAX:
+            if num in index_pages:
+                raise LobError("ZLOB index page reused as payload")
             context = (num, packed-root_len-len(chunks), frag if needs_slot else None)
             if num not in shared and context in rejected_probes:
                 pages.append(num)
@@ -1088,8 +1139,10 @@ def _indexed_zlob(reader, root, number, space, version, length):
                     # Keep the original cause for every dependent fragment.
                     unreadable[num] = str(exc)
                     raise
-                if _page_type(page) == PT_ZLOB_FRAG:
-                    check(page, num, PT_ZLOB_FRAG)
+                if _page_type(page) in (PT_ZLOB_FRAG, PT_ZLOB_FRAG_NATIVE):
+                    if index_pages and _page_type(page) == PT_ZLOB_INDEX:
+                        raise LobError("unexpected ZLOB index in data chain")
+                    check(page, num, _page_type(page))
                     # A damaged slot must not poison independent siblings.
                     del visited[num]
                     shared[num] = page
@@ -1133,7 +1186,7 @@ def _indexed_zlob(reader, root, number, space, version, length):
                                 fragment_length=remaining)
                     if reader.trace is not None:
                         if cached:
-                            reader.trace.append(dict(page=num, page_type=PT_ZLOB_FRAG,
+                            reader.trace.append(dict(page=num, page_type=_page_type(page),
                                                      cached=True, sha256=hashlib.sha256(page).hexdigest()))
                         reader.trace[-1].update(fragment=frag, offset=pos+8, length=remaining)
                     needs_slot = False
@@ -1220,12 +1273,62 @@ def _indexed_zlob(reader, root, number, space, version, length):
             if "data" in part:
                 part["hex"] = part.pop("data").hex()
         raise PartialZlobError(pieces)
+    if decoded_slots is not None:
+        decoded_slots.extend(pieces)
     return b"".join(p["data"] for p in pieces)
+
+
+
+def _read_legacy_blob_checked(scanner, first_page: int, real_size: int,
+                              page_size: int, space_id: int, *,
+                              first_image=None) -> bytes:
+    """Read a legacy BLOB chain only when every physical page is attributable.
+
+    Unlike the compatibility reader, this path never truncates an overlong
+    chain, accepts a repeated page, or treats an unrelated LOB page as BLOB.
+    """
+    out = bytearray()
+    page = first_page
+    seen = set()
+    while page != UINT32_MAX:
+        if page == 0 or page in seen:
+            raise LobError("cyclic or invalid legacy BLOB page chain")
+        if len(seen) >= 4096:
+            raise LobError("legacy BLOB page read budget exceeded")
+        seen.add(page)
+        if first_image is not None:
+            pg, first_image = first_image, None
+        else:
+            pg = scanner.page(page)
+        if len(pg) != page_size:
+            raise LobError("legacy BLOB page is short or oversized")
+        if _page_type(pg) != PT_BLOB:
+            raise LobError("unexpected page type in legacy BLOB chain")
+        if struct.unpack_from(">I", pg, 4)[0] != page:
+            raise LobError("legacy BLOB page number mismatch")
+        if struct.unpack_from(">I", pg, 34)[0] != space_id:
+            raise LobError("legacy BLOB space id mismatch")
+        size, nxt = struct.unpack_from(">II", pg, 38)
+        if not 0 < size <= page_size - 46 - _FIL_TRAILER_SIZE:
+            raise LobError("legacy BLOB payload exceeds page boundary")
+        if len(out) + size > real_size:
+            raise LobError("legacy BLOB chain exceeds reference length")
+        out.extend(pg[46:46 + size])
+        if nxt == UINT32_MAX:
+            break
+        if nxt == page or nxt == 0 or nxt in seen:
+            raise LobError("cyclic or invalid legacy BLOB next pointer")
+        page = nxt
+    if len(out) != real_size:
+        raise LobError("incomplete LOB: legacy BLOB expected %d bytes, recovered %d"
+                       % (real_size, len(out)))
+    return bytes(out)
 
 
 def read_lob_checked(scanner, ref: bytes, page_size: int = 16384,
                      max_pages: int = 4096,
-                     max_lob_bytes: int = 256 * 1024 * 1024, *, zip_space=None, trace=None, trusted=None) -> bytes:
+                     max_lob_bytes: int = 256 * 1024 * 1024, *, zip_space=None, trace=None, trusted=None,
+                     decoded_slots=None) -> bytes:
     """Fail-closed LOB read with explicit resource and completeness checks.
 
     The legacy readers remain available for compatibility. This entry point
@@ -1262,7 +1365,7 @@ def read_lob_checked(scanner, ref: bytes, page_size: int = 16384,
         root = bounded.page(page_no, zlob=dict(space=_space, version=_hdr,
                                              logical_length=real_size))
         if _page_type(root) == PT_ZLOB_FIRST:
-            return _indexed_zlob(bounded, root, page_no, _space, _hdr, real_size)
+            return _indexed_zlob(bounded, root, page_no, _space, _hdr, real_size, decoded_slots)
         if _hdr not in (12, 38):
             raise LobError("unsupported ZBLOB offset")
         return read_zblob(bounded,
@@ -1271,7 +1374,16 @@ def read_lob_checked(scanner, ref: bytes, page_size: int = 16384,
         return b""
     bounded = _BoundedScanner(scanner, page_size, max_pages)
     try:
-        data = read_lob(bounded, bytes(ref), page_size)
+        first = bounded.page(page_no)
+        if _page_type(first) == PT_BLOB:
+            data = _read_legacy_blob_checked(bounded, page_no, real_size,
+                                             page_size, _space, first_image=first)
+        elif _page_type(first) == PT_LOB_FIRST:
+            data = read_first_blob(bounded, page_no, real_size, page_size, first_image=first)
+        elif _page_type(first) in (PT_ZLOB_FIRST, PT_ZBLOB, PT_ZBLOB2):
+            data = read_zblob(bounded, page_no, real_size, page_size, first_image=first)
+        else:
+            raise LobError("unexpected page type in LOB chain")
     except LobError:
         raise
     except Exception as exc:
@@ -1288,3 +1400,4 @@ __all__ = [
     "LobError", "read_lob", "read_lob_checked", "read_legacy_blob", "read_first_blob",
     "read_zblob",
 ]
+

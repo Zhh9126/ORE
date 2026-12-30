@@ -1385,7 +1385,8 @@ def _zip_scalar(col, value, text_codec):
     return result
 
 
-def _zip_values(rec, desc, cols, pk_count, text_codec=None, missing=None, evidence=None):
+def _zip_values(rec, desc, cols, pk_count, text_codec=None, missing=None, evidence=None,
+                *, binary_exact=False):
     """Expand coalesced fixed fields, enforcing boundaries on both sides of TRX."""
     result = {}
     idx = pos = 0
@@ -1423,7 +1424,12 @@ def _zip_values(rec, desc, cols, pk_count, text_codec=None, missing=None, eviden
                         break
                     raise ValueError(item.get("error", "external field requires BLOB=1"))
                 value = item["value"]
-            if col.kind == "json":
+            if binary_exact and (col.kind in ("blob", "hex") or
+                                 (col.kind == "varchar" and col.charset == "binary")):
+                if col.kind == "varchar" and len(value) > col.size:
+                    raise ValueError("binary field exceeds declared width")
+                result[col.name] = {"hex": value.hex()}
+            elif col.kind == "json":
                 try:
                     result[col.name] = decode_json(value, strict=True)
                 except ValueError as exc:
@@ -1560,3 +1566,4 @@ def _export_zip_lob(directory, stem, item):
         if run:
             emit(start, run, "part")
     return exports, errors
+

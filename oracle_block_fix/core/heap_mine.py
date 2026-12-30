@@ -568,7 +568,9 @@ def _assemble(parts, size, expected, attempts, order="little"):
             attempts.append(detail)
             return data, method
     if gaps:
-        attempts.append(dict(reason="uncovered_range", start=gaps[0][0], end=gaps[0][1]))
+        # Report every hole in the logical block. A single first-gap marker
+        # hid later missing ranges and made fragment repair triage incomplete.
+        attempts.append(dict(reason="uncovered_ranges", ranges=gaps))
 
 
 def _repair_tail_metadata(raw, size, order, method):
@@ -591,7 +593,9 @@ def _oracle_candidates(raw, size, number, order, readers):
     if not size-4 <= len(raw) <= size:
         return
     endian = "<" if order == "little" else ">"
-    block = OracleBlock(raw, size, endian)
+    # Only inspect KCBH on a complete buffer. Rebuild every tail byte
+    # from the header and require the trusted full-block digest downstream.
+    block = OracleBlock(raw.ljust(size, b"\0"), size, endian)
     tail = block.tailchk_value().to_bytes(4, order)
     if len(raw) < size:
         yield "short_tail", raw[:size-4]+tail, size-4
@@ -702,7 +706,9 @@ def _torn_copies(copies, size, expected, readers, attempts):
 
 def _select_block(readers, number, size, hashes, attempts):
     expected = hashes.get(str(number)) if hashes is not None else None
-    if hashes is not None and (not isinstance(expected, str) or len(expected) != 64):
+    if hashes is not None and (
+            not isinstance(expected, str) or len(expected) != 64
+            or any(ch not in "0123456789abcdefABCDEF" for ch in expected)):
         raise ValueError("missing or invalid trusted block digest")
     expected = expected and expected.lower()
     base = number * size
@@ -807,7 +813,7 @@ def _select_block(readers, number, size, hashes, attempts):
         result = _assemble(parts, size, expected, attempts, readers.order)
         if result:
             return result
-        if attempts[-1]["reason"] not in ("combination_limit", "fragment_limit", "uncovered_range"):
+        if attempts[-1]["reason"] not in ("combination_limit", "fragment_limit", "uncovered_ranges"):
             attempts.append(dict(reason="digest_mismatch"))
     # Two torn mirrors can meet within a physical sector. Equivalent
     # splices inside equal-byte runs only need one digest trial.

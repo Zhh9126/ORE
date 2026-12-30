@@ -1,10 +1,10 @@
 # ORE recovery capability acceptance ledger
 
-This ledger is the source of truth for planning. A merged PR is evidence of a code change, not proof of a complete recovery capability.
+Use this ledger together with current master and test results. A merged PR is evidence of a code change, not proof of a complete recovery capability.
 
-## Mandatory no-duplicate rule
+## Review workflow
 
-Before every development round:
+Suggested checks for each round
 
 1. Read the latest `master` SHA, merged PRs since the previous round, all open PRs, and this ledger.
 2. Map the requested work to a stable capability ID and inspect its implementation, CLI/Web entry points, and tests.
@@ -24,6 +24,20 @@ Before every development round:
 - **Unsupported / explicitly rejected**: tool safely reports the boundary and does not claim recovery.
 
 Unknown status must remain **unverified** until source and evidence are inspected. Do not silently promote it to accepted.
+
+## Active database scope after PR 314
+
+These five deliverables overlap the historical rows below. Do not add the two counts. The original 19 entries included 11 partial or gap-review entries and eight awaiting validation. They are a dated baseline, not an exhaustive inventory.
+
+| Deliverable | Merged implementation | Still outstanding |
+|---|---|---|
+| MySQL compressed table | #312–314 replay, ZLOB extraction, SQLite export and binary-preserving MySQL insert generation | Run the 900-row compressed table round trip on a real instance and separately confirm external values on a real tablespace |
+| Oracle SecureFile | #304, #313–314 digest-confirmed candidate routes across files | Decode native variable-length bucket entries and logical order, then verify against database contents |
+| PostgreSQL cross-timeline PITR | #307, #313–314 named recovery point and paused table extraction | Execute on native PostgreSQL and compare the recovered table to the source at the target, excluding rolled-back and later changes |
+| SQL Server MDF/NDF | #306, #313–314 reciprocal RID extraction and slot repair | Verify damaged file pairs against known rows and report rejected records |
+| DM8 data pages | #295, #313–314 anchored runs with damaged slot directories | Compare against production page samples including delete flags and unresolved areas |
+
+[Offline procedures and evidence](../oracle_block_fix/OFFLINE_RECOVERY.md) document the present limitations. The additional MySQL and Oracle fixes in #153, #179, #217, #225 and #226 have separate tests. They do not establish native database acceptance.
 
 ## Initial evidence snapshot
 

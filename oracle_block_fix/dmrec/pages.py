@@ -40,6 +40,7 @@ free_end)`` and the rows tile it exactly - which is what
 """
 from __future__ import annotations
 
+import mmap
 import struct
 from dataclasses import dataclass, field
 from typing import List, Optional, Tuple
@@ -272,6 +273,82 @@ def _counted_heap(pg, p):
     return p
 
 
+def _bridge_torn_directory(pg, p):
+    """Two surviving slot anchors bound an exact run of missing heap rows."""
+    if p.n_slot != p.n_rec or p.n_rec < 3:
+        return None
+    offsets = struct.unpack_from("<%dH" % p.n_slot, pg, p.slot_start)
+    known = {off: i for i, off in enumerate(offsets) if ROW_AREA_START <= off < p.slot_start}
+    if (not 2 <= len(known) < p.n_rec or ROW_AREA_START not in known
+            or any(off not in (0, 65535) and off not in known for off in offsets)
+            or sum(off in known for off in offsets) != len(known)):
+        return None
+    rows = []
+    cursor = ROW_AREA_START
+    for _ in range(p.n_rec):
+        if cursor + MIN_ROW_SIZE > p.slot_start:
+            return None
+        word = struct.unpack_from(">H", pg, cursor)[0]
+        length = word & 0x7fff
+        if length < MIN_ROW_SIZE or cursor + length > p.slot_start:
+            return None
+        rows.append(_heap_candidate(pg, cursor, cursor+length, known.get(cursor, -1),
+                                    "bounded_slot_chain", word))
+        cursor += length
+    if rows[-1]["offset"] != max(known) or not known.keys() <= {r["offset"] for r in rows}:
+        return None
+    p.damage.append("bounded_missing_slots")
+    p.bad_slots = p.n_slot - len(known)
+    return rows
+
+
+def _interior_runs(pg, p, rows):
+    """Salvage complete internal runs despite damage outside both anchors."""
+    if p.n_slot != p.n_rec or p.n_rec < 4:
+        return rows
+    offsets = struct.unpack_from("<%dH" % p.n_slot, pg, p.slot_start)
+    missing = sum(off in (0, 65535) for off in offsets)
+    if not missing:
+        return rows
+    starts = sorted((off, i) for i, off in enumerate(offsets) if off not in (0, 65535))
+    if (len(starts) < 2 or starts[0][0] < ROW_AREA_START or starts[-1][0] >= p.slot_start
+            or len(set(o for o, _ in starts)) != len(starts)):
+        return rows
+    found = {}
+    inferred = 0
+    for i, ((left, slot), (right, following)) in enumerate(zip(starts, starts[1:])):
+        limit = starts[i+2][0] if i+2 < len(starts) else p.slot_start
+        if right + MIN_ROW_SIZE > limit:
+            continue
+        anchor = struct.unpack_from(">H", pg, right)[0]
+        end = right + (anchor & 0x7fff)
+        if not right + MIN_ROW_SIZE <= end <= limit:
+            continue
+        cursor, run = left, []
+        while cursor + MIN_ROW_SIZE <= right:
+            word = struct.unpack_from(">H", pg, cursor)[0]
+            stop = cursor + (word & 0x7fff)
+            if not cursor + MIN_ROW_SIZE <= stop <= right:
+                break
+            run.append(_heap_candidate(pg, cursor, stop, slot if cursor == left else -1,
+                                       "interior_slot_chain", word))
+            cursor = stop
+        if cursor != right or len(run) < 2:
+            continue
+        inferred += len(run)-1
+        if inferred > missing:
+            return rows
+        for item in run:
+            found[item["offset"]] = item
+        found[right] = _heap_candidate(pg, right, end, following, "interior_slot_chain", anchor)
+    if not inferred:
+        return rows
+    found.update((r["offset"], r) for r in rows)
+    p.damage.append("interior_missing_slots")
+    p.bad_slots = p.n_slot - sum(r["slot"] >= 0 for r in found.values())
+    return [found[o] for o in sorted(found)]
+
+
 def _repair_heap(pg, p, rows):
     """Use independent physical boundaries to corroborate damaged rows."""
     offsets = struct.unpack_from("<%dH" % p.n_slot, pg, p.slot_start)
@@ -334,9 +411,21 @@ def parse_page(data: bytes, off: int, page_size: int,
                protected: bool = False, *, salvage=False, allow_partial=False) -> Optional[DMPage]:
     """Parse one DM page at ``off``.  Returns None when the header does
     not look like a plausible DM page (used by the carver)."""
-    if off < 0 or page_size not in VALID_PAGE_SIZES or off + ROW_AREA_START > len(data):
+    # Treat offsets and sizes as untrusted caller input.  In particular,
+    # bool is an int subclass in Python and must not silently select page 0/1.
+    if (type(off) is not int or off < 0
+            or type(page_size) is not int or page_size not in VALID_PAGE_SIZES
+            or not isinstance(data, (bytes, bytearray, memoryview, mmap.mmap))):
         return None
-    pg = data[off:off + page_size]
+    try:
+        # Byte offsets also apply to typed views. Detach this page so recovered
+        # row bodies are immutable bytes and cannot pin the source mapping.
+        with memoryview(data).cast("B") as view:
+            if off + ROW_AREA_START > len(view):
+                return None
+            pg = bytes(view[off:off + page_size])
+    except (TypeError, ValueError, BufferError):
+        return None
     partial = len(pg) < page_size
     if partial and not (salvage and allow_partial):
         return None
@@ -379,6 +468,11 @@ def parse_page(data: bytes, off: int, page_size: int,
             p.damage.append("invalid_free_end")
             if not salvage or page_kind != PAGE_KIND_DATA:
                 return p
+        if heap and damaged:
+            bridged = _bridge_torn_directory(pg, p)
+            if bridged:
+                p.rows = bridged
+                return p
         slots = _slot_rows(pg, page_size, slot_start if damaged else free_end,
                            tail=tail, salvage=damaged)
         p.bad_slots = n_slot - len(slots)
@@ -388,6 +482,8 @@ def parse_page(data: bytes, off: int, page_size: int,
             match = by_offset.get(row["offset"])
             if match and match["length"] == row["length"]:
                 row["slot"] = match["slot"]
+        if heap and damaged:
+            rows = _interior_runs(pg, p, rows)
         if heap and not damaged:
             if p.bad_slots:
                 rows = _repair_heap(pg, p, rows)

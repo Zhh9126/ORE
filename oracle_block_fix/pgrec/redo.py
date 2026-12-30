@@ -182,6 +182,32 @@ def _values_from_fpi(fpi: bytes, columns, offnum: int) -> Optional[List]:
     return _decode_vals(image, columns) if image is not None else None
 
 
+def _kes_old_image(block, slot, xid, successor, columns):
+    """Extract a superseded tuple from a post-change KES security page."""
+    from pgrec.pages import (BLOCKSZ, HEAP_HASEXTERNAL, HeapTuple, LP_NORMAL,
+                             Page, PageError)
+    raw = block.get("fpi")
+    if not raw or len(raw) != BLOCKSZ or not slot or xid < 3:
+        return None
+    try:
+        page = Page(raw)
+    except PageError:
+        return None
+    if not page.shift or page.slot_issues or not 1 <= slot <= len(page.items):
+        return None
+    start, length, flag = page.items[slot-1]
+    if flag != LP_NORMAL or length < 23 or not page.upper <= start <= page.special-length:
+        return None
+    for i, (pos, size, state) in enumerate(page.items, 1):
+        if i != slot and state and pos < start+length and start < pos+size:
+            return None
+    tup = HeapTuple(raw[start:start+length])
+    if (not tup.deleted or tup.xmax != xid or tup.infomask & HEAP_HASEXTERNAL
+            or (tup.ctid_block, tup.ctid_off) != successor):
+        return None
+    return _logged_old_tuple(tup.raw[18:], columns)
+
+
 def _multi_insert_slots(main, init_page):
     from pgrec.pages import BLOCKSZ, PAGE_HEADER_SZ
 
@@ -390,6 +416,9 @@ def collect_ops(records: List, tables: Dict[tuple, TableSpec],
                             and resolve(old_ref["rnode"]) == rnode):
                         old_slots = page_rows.get((rnode, old_ref.get("blkno", 0)), {})
                         old = old_slots.pop(old_off, None)
+                        if kes and old is None and offnum_hint(main):
+                            old = _kes_old_image(old_ref, old_off, rec.xid,
+                                                 (blkno, offnum_hint(main)), spec.columns)
                         if not kes and flags & UPDATE_OLD_TUPLE:
                             old = _logged_old_tuple(main[mo+14:], spec.columns)
                     values = None
@@ -438,6 +467,9 @@ def collect_ops(records: List, tables: Dict[tuple, TableSpec],
                 if not kes and flags & DELETE_SPECULATIVE_ABORT and entry and entry[0]["xid"] == rec.xid:
                     cancelled.add(id(entry[0]))
                     continue
+                if kes and old is None:
+                    old = _kes_old_image(blk, offnum, rec.xid, (blkno, offnum),
+                                         tables[rnode].columns)
                 if not kes and flags & DELETE_OLD_TUPLE:
                     old = _logged_old_tuple(main[8:], tables[rnode].columns) if offnum else None
                 op = emit(rec, rnode, "DELETE", old[0] if old else None)

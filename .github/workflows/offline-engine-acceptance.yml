@@ -1,0 +1,27 @@
+name: Offline engine acceptance
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/offline-engine-acceptance.yml'
+      - 'oracle_block_fix/tests/integration/mysql_zip_table.sh'
+      - 'oracle_block_fix/tests/integration/cross_timeline_pitr.sh'
+permissions:
+  contents: read
+jobs:
+  recovery:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [mysql_zip_table, cross_timeline_pitr]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Run isolated engine recovery
+        working-directory: oracle_block_fix
+        run: |
+          export PATH="/usr/lib/postgresql/16/bin:/usr/sbin:$PATH"
+          bash tests/integration/${{ matrix.engine }}.sh

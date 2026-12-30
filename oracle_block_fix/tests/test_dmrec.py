@@ -134,6 +134,31 @@ class RowsTest(unittest.TestCase):
 
 
 class PageTest(unittest.TestCase):
+    def test_mapped_rows_survive_source_close(self):
+        import mmap
+        import tempfile
+        page = _mk_page([_mk_row((1, "张三", 8500.5, "普通员工"))])
+        with tempfile.TemporaryFile() as stream:
+            stream.write(bytes(PS) + page)
+            stream.flush()
+            with mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as source:
+                parsed = parse_page(source, PS, PS)
+        body = parsed.rows[0]["body"]
+        self.assertIsInstance(body, bytes)
+        self.assertEqual(decode_row(body, COLS)["values"][1], "张三")
+        self.assertIsNone(parse_page(source, 0, PS))
+
+    def test_typed_offsets_and_mutable_source(self):
+        page = _mk_page([_mk_row((1, "李四", 9200.0, "离职"), deleted=True)])
+        data = bytearray(bytes(PS) + page)
+        view = memoryview(data).cast("I")
+        parsed = parse_page(view, PS, PS)
+        view.release()
+        data.clear()
+        self.assertTrue(parsed.rows[0]["deleted"])
+        self.assertEqual(decode_row(parsed.rows[0]["body"], COLS)["values"][1], "李四")
+        self.assertIsNone(parse_page(view, 0, PS))
+
     def test_parse_page_and_rows(self):
         rows = [_mk_row((1, "张三", 8500.5, "普通员工")),
                 _mk_row((2, "李四", 9200.0, "离职"), deleted=True)]
@@ -166,6 +191,35 @@ class DamageTest(unittest.TestCase):
             b[off:off+len(row)] = row
             struct.pack_into("<H", b, start+2*i, off)
         return bytes(b)
+
+    def test_missing_run_and_torn_watermark(self):
+        raw = [_mk_row((i, "abc", 3.0, "x"), deleted=i == 2) for i in range(4)]
+        page = bytearray(_mk_page(raw))
+        struct.pack_into("<H", page, 0x26, 65535)
+        struct.pack_into("<HH", page, PS-14, 0, 65535)
+        result = parse_page(page, 0, PS, salvage=True)
+        self.assertEqual([r["slot"] for r in result.rows], [0, -1, -1, 3])
+        self.assertEqual([r["body"] for r in result.rows], [v[2:] for v in raw])
+        self.assertTrue(result.rows[2]["deleted"])
+        self.assertEqual(result.bad_slots, 2)
+        page[64+len(raw[0])] = 127
+        self.assertNotIn("bounded_missing_slots", parse_page(page, 0, PS, salvage=True).damage)
+
+    def test_surviving_internal_run(self):
+        raw = [_mk_row((i, "abc", 3.0, "x"), deleted=i == 2) for i in range(6)]
+        page = bytearray(_mk_page(raw))
+        struct.pack_into("<H", page, 0x26, 65535)
+        struct.pack_into("<HH", page, PS-16, 0, 65535)
+        page[64:66] = bytes(2)
+        tail = 64 + sum(map(len, raw[:5]))
+        page[tail:tail+2] = bytes(2)
+        result = parse_page(page, 0, PS, salvage=True)
+        self.assertEqual([r["body"] for r in result.rows], [v[2:] for v in raw[1:5]])
+        self.assertEqual([r["slot"] for r in result.rows], [1,-1,-1,4])
+        self.assertEqual(result.bad_slots, 4)
+        self.assertTrue(result.rows[1]["deleted"])
+        page[64+len(raw[0])+len(raw[1])] = 127
+        self.assertNotIn("interior_missing_slots", parse_page(page, 0, PS, salvage=True).damage)
 
     def test_protected_slots(self):
         for size in (4096, 8192, 16384, 32768):
@@ -208,6 +262,24 @@ class DamageTest(unittest.TestCase):
         off = struct.unpack_from("<H", b, PS-10)[0]
         struct.pack_into(">H", b, off, PS-off)
         self.assertFalse(parse_page(b, 0, PS, salvage=True).rows)
+
+    def test_rejects_invalid_page_parser_arguments(self):
+        page = self.broken()
+        for off, size, data in (
+            (True, PS, page), (1.0, PS, page), (-1, PS, page),
+            (0, True, page), (0, 1234, page), (0, PS, None),
+            (0, PS, object()),
+        ):
+            with self.subTest(off=off, size=size, data_type=type(data).__name__):
+                self.assertIsNone(parse_page(data, off, size, salvage=True))
+
+    def test_accepts_bytes_like_page_buffers(self):
+        page = self.broken()
+        for data in (page, bytearray(page), memoryview(page)):
+            with self.subTest(data_type=type(data).__name__):
+                parsed = parse_page(data, 0, PS, salvage=True)
+                self.assertIsNotNone(parsed)
+                self.assertEqual(parsed.page_size, PS)
 
     def test_bounds(self):
         b = self.broken()
