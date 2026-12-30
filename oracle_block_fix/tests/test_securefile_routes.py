@@ -219,3 +219,19 @@ class BrokenParent(unittest.TestCase):
             self.assertEqual([s[:2] for s in spans], [(0,0),(1,2),(2,3),(4,4)])
             self.assertIsNone(_mixed_streams(parts, [18]))
             self.assertIsNone(_mixed_streams(parts[:3], [100]))
+
+    def test_intact_adjacent_children_of_broken_parent(self):
+        a, b = self.graph(True)
+        a.bucket(4, addr(2,13), addr(3,5), addr(2,6), addr(3,13))
+        expected = b"AABA"
+        maps = {hashlib.sha256(LOC).hexdigest(): dict(length=4,
+                sha256=hashlib.sha256(expected).hexdigest(), mine_missing=True)}
+        info = LobResolver(a, forensic=True, files={3:b}, secure_maps=maps).fragments(LOC)
+        self.assertEqual(bytes.fromhex(info["hex"]), expected)
+        self.assertIn("partial_parent", str(info["trace"]))
+
+    def test_no_join_across_broken_child(self):
+        a, b = self.graph(True)
+        a.bucket(4, addr(2,13), addr(2,6), addr(3,13))
+        graph = LobResolver(a, forensic=True, files={3:b}).fragments(LOC)["bucket_word_evidence"]
+        self.assertFalse(graph["ranges"])
