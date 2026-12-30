@@ -25,6 +25,7 @@ if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
 from pgrec import types as T                     # noqa: E402
+from pgrec.pages import HeapTuple
 from pgrec.catalog import Column                 # noqa: E402
 from pgrec.recover import RowDecoder             # noqa: E402
 from pgrec.types import KES_TYPE_NAMES           # noqa: E402
@@ -49,20 +50,9 @@ def _mk_tuple(cols, values) -> bytes:
     return body
 
 
-class _FakeTup:
-    """RowDecoder.decode 需要的最小元组接口（null 位图 + body）。"""
-
-    def __init__(self, cols, values):
-        self.natts = len(cols)
-        self._nullmap = b"\x00" * ((len(cols) + 7) // 8)
-        self.raw = self._nullmap + _mk_tuple(cols, values)
-        self._off = len(self._nullmap)
-
-    def body(self):
-        return self.raw[self._off:]
-
-    def is_null(self, idx):
-        return bool(self._nullmap[idx // 8] & (1 << (idx % 8)))
+def _heap_tuple(natts, body):
+    header = struct.pack("<III6sHHB", 20, 0, 0, bytes(6), natts, 0, 24)
+    return HeapTuple(header + b"\x00" + body)
 
 
 class KesTypeCompatTest(unittest.TestCase):
@@ -98,9 +88,8 @@ class KesTypeCompatTest(unittest.TestCase):
 
     def test_row_decoder_handles_kes_varlena_types(self):
         dec, cols = self._decoder()
-        vals = dec.decode(_FakeTup(
-            cols, [1, "金仓字节varchar", "超长clob内容ABC", b"\x01\x02\xff",
-                   -7]))
+        body = _mk_tuple(cols, [1, "金仓字节varchar", "超长clob内容ABC", b"\x01\x02\xff", -7])
+        vals = dec.decode(_heap_tuple(len(cols), body))
         self.assertEqual(1, vals[0])
         self.assertEqual("金仓字节varchar", vals[1],
                          "varcharbyte must decode as text")
@@ -168,17 +157,8 @@ class KesDateTypeTest(unittest.TestCase):
         body = (struct.pack("<i", 7) + b"\x00" * 4 +
                 bytes.fromhex("00c0bf285bea0200") + struct.pack("<i", 42))
 
-        class _Tup:
-            natts = 3
-
-            def body(self):
-                return body
-
-            def is_null(self, idx):
-                return False
-
         self.assertEqual([7, "2026-01-02 00:00:00", 42],
-                         RowDecoder(cols).decode(_Tup()))
+                         RowDecoder(cols).decode(_heap_tuple(len(cols), body)))
 
     def test_cols_spec_widens_date_only_for_kes(self):
         from cli.handlers import _pg_columns_from_spec

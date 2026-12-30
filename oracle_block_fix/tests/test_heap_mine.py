@@ -120,8 +120,9 @@ class MineTests(unittest.TestCase):
 
 class FragmentEvidenceIntegrityTests(unittest.TestCase):
     def test_trusted_block_digest_rejects_non_hex_and_wrong_length(self):
-        import io
-        readers = _Sources([io.BytesIO(bytes(8192))], 8192)
+        stream = tempfile.TemporaryFile()
+        self.addCleanup(stream.close)
+        readers = _Sources([stream], 8192)
         for digest in ("g" * 64, "0" * 63, "0" * 65, None):
             with self.subTest(digest=digest), self.assertRaisesRegex(
                     ValueError, "trusted block digest"):
@@ -129,9 +130,12 @@ class FragmentEvidenceIntegrityTests(unittest.TestCase):
 
     def test_trusted_block_digest_accepts_uppercase_hex(self):
         import hashlib
-        import io
         raw = bytes(8192)
-        readers = _Sources([io.BytesIO(raw)], 8192)
+        stream = tempfile.TemporaryFile()
+        self.addCleanup(stream.close)
+        stream.write(raw)
+        stream.flush()
+        readers = _Sources([stream], 8192)
         selected, source = _select_block(
             readers, 0, 8192, {"0": hashlib.sha256(raw).hexdigest().upper()}, [])
         self.assertEqual(selected, raw)

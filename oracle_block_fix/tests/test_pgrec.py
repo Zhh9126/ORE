@@ -437,7 +437,7 @@ class WalLayoutTest(unittest.TestCase):
              ["--start-lsn", "second"], [[202]]),
             ("row_after_commit", [a, finish(31), insert(31, 102, 3), b, finish(32)],
              [], [[202]]),
-            ("commit_cutoff", [a, b, finish(32), finish(31)], ["--end-lsn", "third"], [[202]]),
+            ("commit_cutoff", [a, b, finish(32), finish(31)], ["--end-lsn", "after-third"], [[202]]),
             ("commit_order", [a, b, insert(31, 102, 3), finish(32), finish(31)], [], [[202], [101, 102]]),
             ("malformed_commit", [a, xact(0x80, 31, bytes(8)), b, finish(32)], [], [[202]]),
             ("conflicting_children", [a, b, c, finish(31, children=(33,)),
@@ -462,8 +462,8 @@ class WalLayoutTest(unittest.TestCase):
                 src.write_bytes(image)
                 if expected is None:
                     out.hardlink_to(src)
-                if options and options[-1] in ("third", "second"):
-                    options = [*options[:-1], str(lsns[2 if options[-1] == "third" else 1])]
+                if options and options[-1] in ("after-third", "second"):
+                    options = [*options[:-1], str(lsns[3 if options[-1] == "after-third" else 1])]
                 stdout = io.StringIO()
                 with patch("pgrec.redo.table_map_from_catalog", return_value=tables), \
                      contextlib.redirect_stdout(stdout):
@@ -475,7 +475,8 @@ class WalLayoutTest(unittest.TestCase):
                     self.assertIn("cannot create WAL SQL output", stdout.getvalue())
                     continue
                 quarantined = mode in ("cut_transaction", "row_after_commit")
-                self.assertEqual(rc, int(quarantined), stdout.getvalue())
+                self.assertEqual(rc, int(quarantined or mode in ("malformed_commit", "conflicting_children")),
+                                 stdout.getvalue())
                 sql = out.read_text()
                 if quarantined:
                     self.assertIn("QUARANTINED xid=31", sql)

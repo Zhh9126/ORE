@@ -4,9 +4,10 @@ from __future__ import annotations
 import os
 import json
 import math
+import struct
 from typing import Callable, Dict, List, Optional
 
-from dmrec.pages import PAGE_KIND_NAMES, parse_page, VALID_PAGE_SIZES
+from dmrec.pages import PAGE_KIND_DATA, PAGE_KIND_NAMES, parse_page, VALID_PAGE_SIZES
 from dmrec.rows import decode_row, decode_row_real, DmRowError
 
 
@@ -216,6 +217,43 @@ def _mapped_page(spec, primary, data, streams, size, matches, choice_budget, una
     return bytes(page)
 
 
+def _capture_layout_candidates(copies, prefixes, size):
+    """Propose acquisition repairs for verification by the existing digest gate."""
+    if len(copies) == 2:
+        (first, a), (second, b) = copies.items()
+        for index, prefix in prefixes.items():
+            end = len(prefix)
+            x, y, z = (int.from_bytes(span, "little") for span in (a[:end], b[:end], prefix))
+            voted = ((x & y) | (x & z) | (y & z)).to_bytes(end, "little")
+            for donor, raw in ((first, a), (second, b)):
+                if donor == second and a[end:] == b[end:]:
+                    continue
+                yield (voted+raw[end:], "bit_vote_prefix", sorted((first, second, index)),
+                       {"prefix_bytes": end, "suffix_copy": donor})
+    for index, raw in copies.items():
+        restored = bytearray(size)
+        restored[::2], restored[1::2] = raw[1::2], raw[::2]
+        yield restored, "word_order", [index], {}
+    for index, raw in copies.items():
+        # A surviving page-type word points to a potential circular header.
+        # Check the full header even if it crosses the acquisition seam.
+        wrapped = raw + raw[:64]
+        for kind in PAGE_KIND_NAMES:
+            marker = struct.pack("<I", kind)
+            pos = wrapped.find(marker)
+            while 0 <= pos < size:
+                cut = (pos-0x14) % size
+                slots, free_end = struct.unpack_from("<HH", wrapped, cut+0x24)
+                if cut % 512 and 0 < slots <= size//4 and 64 <= free_end <= size-8-2*slots:
+                    yield raw[cut:]+raw[:cut], "header_rotation", [index], {"cut": cut}
+                pos = wrapped.find(marker, pos+1)
+    zero = bytes(512)
+    for index, raw in copies.items():
+        for start in range(0, size, 512):
+            if raw[start:start+512] != zero:
+                yield raw[:start]+zero+raw[start+512:], "zero_sector", [index], {"sector": start//512}
+
+
 def _verified_page(primary, streams, offset, size, digest, budgets, recipes=(), data_source=None):
     """Use the snapshot digest as the only admission test for repairs."""
     import hashlib
@@ -275,7 +313,12 @@ def _verified_page(primary, streams, offset, size, digest, budgets, recipes=(), 
             if matches(joined):
                 return joined, "prefix", [prefix_index,suffix_index], {"prefix_bytes":len(prefix)}
 
-    sector_budget, splice_budget, rotation_budget = budgets
+    for index, prefix in prefixes.items():
+        candidate = prefix.ljust(size, b"\0")
+        if matches(candidate):
+            return candidate, "zero_tail", [index], {"missing_bytes": size-len(prefix)}
+
+    sector_budget, splice_budget, rotation_budget, layout_budget = budgets
     limited = False
     for index, raw in copies.items():
         for cut in range(512, size, 512):
@@ -366,6 +409,14 @@ def _verified_page(primary, streams, offset, size, digest, budgets, recipes=(), 
                 joined = left[:cut]+right[cut:]
                 if matches(joined):
                     return joined, "torn_join", [left_idx,right_idx], {"cut":cut}
+    for number, (candidate, method, inputs, detail) in enumerate(
+            _capture_layout_candidates(copies, prefixes, size), 1):
+        if number > 512 or layout_budget[0] < size:
+            limited = True
+            break
+        layout_budget[0] -= size
+        if matches(candidate):
+            return bytes(candidate), method, inputs, detail
     return None, "limit" if limited else "failed", list(copies), {}
 
 
@@ -430,7 +481,7 @@ def scan_file(path: str, cols: List[dict],
     stack = ExitStack()
     checks = []
     hashes = None
-    budgets = ([4096], [128 << 20], [128 << 20])
+    budgets = ([4096], [128 << 20], [128 << 20], [64 << 20])
     try:
         if page_map is not None and not page_hashes:
             raise ValueError("page map requires page hashes")
@@ -486,10 +537,13 @@ def scan_file(path: str, cols: List[dict],
         matches = 0
         bad = 0
         skipped_segs = set()
+        encountered_segments = set()
+        row_count_shortfalls = 0
+        rejected_data_pages = 0
         protected = ps in (16384, 32768)
         def selected_pages():
             if not salvage:
-                for number, page in parse_stream(data, ps, protected):
+                for number, page in parse_stream(data, ps, protected, include_rejected=True):
                     yield number, page, None
                 return
             for number in range(begin, stop):
@@ -515,6 +569,17 @@ def scan_file(path: str, cols: List[dict],
                     yield number, page, image
 
         for i, pg, image in selected_pages():
+            if pg is None:
+                offset = i * ps
+                kind, = struct.unpack_from("<I", data, offset + 0x14)
+                file_id, = struct.unpack_from("<H", data, offset + 2)
+                count, = struct.unpack_from("<H", data, offset + 0x2C)
+                if kind == PAGE_KIND_DATA and file_id and count:
+                    storage, = struct.unpack_from("<I", data, offset + 0x3A)
+                    if segment is None or storage == segment:
+                        rejected_data_pages += 1
+                        encountered_segments.add(storage)
+                continue
             if salvage and i > next_page:
                 unparsed.append([next_page, i])
             next_page = i + 1
@@ -526,6 +591,9 @@ def scan_file(path: str, cols: List[dict],
             if target and (pg.file_id, pg.page_no) != target:
                 continue
             matches += 1
+            encountered_segments.add(pg.storage_id)
+            if pg.n_rec > len(pg.rows):
+                row_count_shortfalls += 1
             if salvage and (pg.damage or pg.bad_slots):
                 damaged_pages.append(dict(page=i, issues=pg.damage, rejected_slots=pg.bad_slots))
             spec = cols
@@ -534,7 +602,7 @@ def scan_file(path: str, cols: List[dict],
                 if not spec and pg.rows:
                     skipped_segs.add(pg.storage_id)
             for r in (pg.rows if spec else ()):
-                if deleted_only and not salvage and not r["deleted"]:
+                if deleted_only and not r["deleted"]:
                     continue
                 try:
                     if layout == "real":
@@ -552,8 +620,6 @@ def scan_file(path: str, cols: List[dict],
                                                   seg=pg.storage_id, error=str(exc),
                                                   raw_hex=image[r["offset"]:r["offset"]+r["length"]].hex()))
                     bad += 1
-                    continue
-                if deleted_only and not deleted:
                     continue
                 vals = decoded["values"]
                 # The cluster guess is evidence, not a replacement for a stored value.
@@ -606,6 +672,13 @@ def scan_file(path: str, cols: List[dict],
                "pages_hit": pages_hit, "rows": rows, "live": live,
                "deleted": len(rows) - live, "bad_rows": bad,
                "id_fixed": 0, "matching_pages": matches,
+               "encountered_segments": sorted(encountered_segments),
+               "trailing_bytes": tail, "row_count_shortfalls": row_count_shortfalls,
+               "rejected_data_pages": rejected_data_pages,
+               "uncertain_rows": sum(bool(row.get("stale") or row.get("oversize")
+                                          or row.get("decode_warnings")
+                                          or any(_unresolved_value(v) for v in row["values"]))
+                                     for row in rows),
                "stale_rows": stale_rows, "oversize_rows": oversize,
                "skipped_segs": sorted(skipped_segs),
                "engine_note": ("dmrec-adaptive: page=%dB walk-chain guard="
@@ -640,10 +713,11 @@ def scan_file(path: str, cols: List[dict],
             data.close()                 # release the mmap
 
 
-def parse_stream(data: bytes, ps: int, protected: bool = False, *, salvage=False):
+def parse_stream(data: bytes, ps: int, protected: bool = False, *, salvage=False,
+                 include_rejected=False):
     for i in range(len(data) // ps):
         p = parse_page(data, i * ps, ps, protected, salvage=salvage)
-        if p is not None:
+        if p is not None or include_rejected:
             yield i, p
 
 
@@ -657,25 +731,41 @@ def write_csv_grouped(out: str, cols: List[dict],
     3 tables of the reference MAIN.DBF with zero conflicts - grouping on it
     makes every output file single-table without parsing DM dictionaries.
     """
-    import os as _os
-    files = [write_csv(out, cols, rows)]
+    from pathlib import Path
+
     groups = {}
     for r in rows:
         groups.setdefault(r.get("seg", 0), []).append(r)
+    outputs = [(out, rows)]
     if len(groups) > 1:
-        ext = _os.path.splitext(out)[1] or ".csv"
+        source = Path(out)
+        ext = source.suffix or ".csv"
         for seg, rs in sorted(groups.items()):
-            fname = "%s.seg%d%s" % (_os.path.splitext(out)[0], seg, ext)
-            files.append(write_csv(fname, cols, rs))
-    return files
+            name = source.with_name("%s.seg%d%s" % (source.stem, seg, ext))
+            outputs.append((str(name), rs))
+    for name, _ in outputs:
+        target = Path(name)
+        if target.exists() or target.is_symlink():
+            raise FileExistsError("DM output already exists: %s" % target)
+    return [write_csv(name, cols, items) for name, items in outputs]
+
+
+CSV_METADATA = ("_page", "_deleted", "_trx", "_seg", "_null_columns", "_warnings")
+
+
+def validate_csv_columns(cols):
+    names = [c["name"].strip('"').casefold() for c in cols]
+    if len(set(names)) != len(names) or set(names).intersection(CSV_METADATA) or "" in names:
+        raise ValueError("empty, duplicate or reserved DM CSV column name")
 
 
 def write_csv(out: str, cols: List[dict], rows: List[dict]) -> str:
     import csv
+    validate_csv_columns(cols)
     with open(out, "x", newline="", encoding="utf-8") as fh:
         w = csv.writer(fh)
         w.writerow([c["name"] for c in cols] +
-                   ["_page", "_deleted", "_trx", "_seg", "_null_columns", "_warnings"])
+                   list(CSV_METADATA))
         ncols = len(cols)
         for r in rows:
             vals = []
@@ -699,7 +789,12 @@ def write_csv(out: str, cols: List[dict], rows: List[dict]) -> str:
     return out
 
 
-def write_sql(out: str, table: str, cols: List[dict], rows: List[dict], *, review=None, inferred_table=False) -> str:
+def _unresolved_value(v):
+    return (isinstance(v, dict) or (isinstance(v, float) and not math.isfinite(v))
+            or (isinstance(v, str) and "\0" in v))
+
+
+def write_sql(out: str, table: str, cols: List[dict], rows: List[dict], *, review=None, inferred_table=False, encountered_segments=()) -> str:
     """Emit named inserts and single-line evidence for non-replayable rows."""
     def identifier(name):
         name = name.strip()
@@ -728,7 +823,7 @@ def write_sql(out: str, table: str, cols: List[dict], rows: List[dict], *, revie
         raise ValueError("invalid qualified DM table name")
     target = ".".join(identifier(part) for part in re.findall(component, table))
     names = ", ".join(identifier(c["name"]) for c in cols)
-    mixed = len({r.get("seg") for r in rows}) > 1
+    mixed = len(set(encountered_segments) | {r.get("seg") for r in rows}) > 1
     with open(out, "x", encoding="utf-8") as fh:
         fh.write("-- DM recovery generated by oracle_block_fix (dmrec)\n")
         for r in rows:
@@ -740,10 +835,11 @@ def write_sql(out: str, table: str, cols: List[dict], rows: List[dict], *, revie
                 reason = "inferred_table"
             elif mixed:
                 reason = "mixed_segments"
+            elif r.get("oversize"):
+                reason = "possible_migrated_row"
             elif r.get("stale") or r.get("decode_warnings") or len(values) != len(cols):
                 reason = "uncertain_row"
-            elif any(isinstance(v, dict) or (isinstance(v, float) and not math.isfinite(v))
-                     or (isinstance(v, str) and "\0" in v) for v in values):
+            elif any(_unresolved_value(v) for v in values):
                 reason = "unresolved_value"
             if reason:
                 if review is not None:

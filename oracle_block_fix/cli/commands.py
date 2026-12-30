@@ -82,6 +82,7 @@ class CliRunner:
         "mycarve": H.cmd_mycarve,
         "myfix": H.cmd_myfix,
         "mysql-recover": H.cmd_myrecover,
+        "mysql-verify": H.cmd_mysqlverify,
         # linux filesystem-level recovery
         "linux-recover": H.cmd_linuxrecover,
         "disk-recover": H.cmd_diskrecover,
@@ -370,7 +371,10 @@ class CliRunner:
         sp.add_argument("file")
         sp.add_argument("kwargs", nargs="*")
         sp = sub.add_parser("myflash",
-                            help="generate flashback SQL for DELETE/INSERT")
+                            help="generate flashback SQL for row events",
+                            epilog="END=<position> excludes events crossing the boundary. "
+                                   "STRICT=1 returns a failure status for quarantined input "
+                                   "in committed undo mode.")
         sp.add_argument("file")
         sp.add_argument("kwargs", nargs="*")
         sp = sub.add_parser("mypitr",
@@ -392,6 +396,11 @@ class CliRunner:
         sp = sub.add_parser("myfix",
                             help="recompute a damaged page checksum")
         sp.add_argument("file")
+        sp.add_argument("kwargs", nargs="*")
+        sp = sub.add_parser("mysql-verify",
+                            help="compare source and recovered MySQL JSONL row exports")
+        sp.add_argument("source")
+        sp.add_argument("target")
         sp.add_argument("kwargs", nargs="*")
         sp = sub.add_parser("mysql-recover",
                             help="MySQL/Percona/MariaDB .ibd salvage "
@@ -629,7 +638,8 @@ class CliRunner:
                         help="only this transaction")
         pw.add_argument("--start-lsn", default="",
                         help="LSN range start (0/28009BE8)")
-        pw.add_argument("--end-lsn", default="", help="LSN range end")
+        pw.add_argument("--end-lsn", default="",
+                        help="LSN range end (SQL/COPY require the complete commit record)")
         pw.add_argument("--format", default="csv",
                         help="csv (COLS mode) | sql | copy | json "
                              "(catalog mode)")
@@ -687,7 +697,7 @@ class CliRunner:
                         'gzip and zlib decode one mapped extent.')
         dr.add_argument("--mirror", action="append", help="same-snapshot DBF copy, up to two with --page-hashes. A verified mirror can replace a missing primary.")
         dr.add_argument("--raw-rows", action="store_true", help="include full physical row hex")
-        dr.add_argument("--strict", action="store_true", help="nonzero exit on incomplete salvage")
+        dr.add_argument("--strict", action="store_true", help="nonzero exit on incomplete recovery evidence or export")
         dr.add_argument("--page-size", type=int, choices=(4096, 8192, 16384, 32768),
                         help="known physical page size for --salvage")
         dr.add_argument("--cols", default="",

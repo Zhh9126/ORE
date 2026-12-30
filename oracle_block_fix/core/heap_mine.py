@@ -593,7 +593,9 @@ def _oracle_candidates(raw, size, number, order, readers):
     if not size-4 <= len(raw) <= size:
         return
     endian = "<" if order == "little" else ">"
-    block = OracleBlock(raw, size, endian)
+    # Only inspect KCBH on a complete buffer. Rebuild every tail byte
+    # from the header and require the trusted full-block digest downstream.
+    block = OracleBlock(raw.ljust(size, b"\0"), size, endian)
     tail = block.tailchk_value().to_bytes(4, order)
     if len(raw) < size:
         yield "short_tail", raw[:size-4]+tail, size-4
@@ -811,7 +813,7 @@ def _select_block(readers, number, size, hashes, attempts):
         result = _assemble(parts, size, expected, attempts, readers.order)
         if result:
             return result
-        if attempts[-1]["reason"] not in ("combination_limit", "fragment_limit", "uncovered_range"):
+        if attempts[-1]["reason"] not in ("combination_limit", "fragment_limit", "uncovered_ranges"):
             attempts.append(dict(reason="digest_mismatch"))
     # Two torn mirrors can meet within a physical sector. Equivalent
     # splices inside equal-byte runs only need one digest trial.

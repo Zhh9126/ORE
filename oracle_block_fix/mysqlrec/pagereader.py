@@ -187,7 +187,9 @@ def find_root_from_inode(scanner) -> Optional[int]:
     keeps the clustered index in segment slot 0 and the SDI index in slot 1;
     5.7 has no SDI so slot 0 is the clustered index."""
     inode_page = 2
-    while inode_page and inode_page != UINT32_MAX:
+    seen = set()
+    while inode_page and inode_page != UINT32_MAX and inode_page not in seen:
+        seen.add(inode_page)
         pg = scanner.page(inode_page)
         if len(pg) < 50 + SEG_SIZE:
             break

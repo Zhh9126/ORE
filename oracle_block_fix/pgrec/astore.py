@@ -33,7 +33,11 @@ def page_manifest(path):
 def _page_repairs(raw):
     """Propose page-local corrections for the supported Astore profile."""
     if HEADER <= len(raw) < BLOCKSZ:
-        yield "zero_tail", raw.ljust(BLOCKSZ, b"\x00"), {"missing_bytes": BLOCKSZ-len(raw)}
+        padded = raw.ljust(BLOCKSZ, b"\x00")
+        detail = {"missing_bytes": BLOCKSZ-len(raw)}
+        yield "zero_tail", padded, detail
+        if padded[16:20] != PAGE_PROFILE:
+            yield "zero_tail_profile", padded[:16]+PAGE_PROFILE+padded[20:], detail
         return
     if len(raw) != BLOCKSZ:
         return
@@ -130,6 +134,13 @@ def _page_repairs(raw):
                 for header_size in range((23+bitmap+7) & ~7, min(130, length)+1, 8):
                     yield "tuple_header_size", patch(pos+22, "B", header_size), detail
     yield from directory_ends()
+    # A fragmented heap can have unreferenced space below its first live
+    # tuple. The earliest live offset is only an upper bound for pd_upper.
+    if placed:
+        first = min(placed)
+        if not lower <= upper <= first:
+            for start in range(first-8, lower-1, -8):
+                yield "tuple_area_start", patch(14, "H", start), {}
 
 
 def _metadata_repairs(raw, expected_columns):
@@ -167,7 +178,7 @@ def _metadata_repairs(raw, expected_columns):
 
     def redirect_proposals():
         for i, (target, state, length) in enumerate(slots, 1):
-            if state == LP_REDIRECT and not length and target in physical:
+            if state == LP_REDIRECT and not length:
                 for alternate in physical:
                     if alternate not in (i, target):
                         yield "redirect_retarget", i, HEADER+4*(i-1), "I", (LP_REDIRECT<<15)|alternate
@@ -200,7 +211,18 @@ def _metadata_repairs(raw, expected_columns):
                     offset = pos+23+bit//8
                     yield "tuple_null_bitmap", i, offset, "B", raw[offset] ^ (1 << (bit%8))
 
-    for family in (redirect_proposals, alias_proposals, flag_proposals, width_proposals, null_proposals):
+    def length_proposals():
+        starts = sorted(offsets)
+        stops = dict(zip(starts, starts[1:] + [special]))
+        for i, (pos, state, size) in physical.items():
+            for bit in range(13):
+                corrected = size ^ (1 << bit)
+                if raw[pos+22] <= corrected <= stops[pos]-pos:
+                    yield ("slot_length_bit", i, HEADER+4*(i-1), "I",
+                           pos | (state<<15) | (corrected<<17))
+
+    for family in (redirect_proposals, alias_proposals, flag_proposals, width_proposals,
+                   null_proposals, length_proposals):
         for method, slot, offset, fmt, value in islice(family(), 256):
             yield method, patch(offset, fmt, value), {"slot": slot}
 
@@ -219,8 +241,39 @@ def _verify_page(raw, expected, budgets, expected_columns):
     return None, None
 
 
-def _assemble_capture(parts, expected, budgets, expected_columns):
+def _difference_spans(first, second):
+    """Return up to eight contiguous conflict ranges, or None if too many."""
+    spans = []
+    for i, (a, b) in enumerate(zip(first, second)):
+        if a == b:
+            continue
+        if spans and spans[-1][1] == i:
+            spans[-1][1] += 1
+        else:
+            spans.append([i, i+1])
+            if len(spans) > 8:
+                return None
+    return spans
+
+
+def _fragment_conflict_edges(parts):
+    edges = set()
+    for (_, start, first), (_, other, second) in combinations(parts, 2):
+        lo, hi = max(start, other), min(start+len(first), other+len(second))
+        if lo >= hi or hi-lo == BLOCKSZ:
+            continue
+        spans = _difference_spans(first[lo-start:hi-start], second[lo-other:hi-other])
+        if spans is None:
+            continue
+        edges.update(lo + boundary for span in spans for boundary in span)
+        if len(edges) > 16:
+            return ()
+    return edges
+
+
+def _assemble_capture(parts, expected, budgets, expected_columns, conflict_edges=()):
     edges = set(range(0, BLOCKSZ+1, 512))
+    edges.update(conflict_edges)
     for _, start, data in parts:
         edges.update((start, start+len(data)))
     edges = sorted(edges)
@@ -240,15 +293,23 @@ def _assemble_capture(parts, expected, budgets, expected_columns):
         candidate = b"".join(data for data, _ in selection)
         method = "capture_zero_gaps" if gaps else "capture_fragments"
         if hashlib.sha256(candidate).hexdigest() != expected:
-            if gaps or not mixed or candidate[16:20] == PAGE_PROFILE:
+            if not (gaps or mixed) or candidate[16:20] == PAGE_PROFILE:
                 continue
             candidate = candidate[:16] + PAGE_PROFILE + candidate[20:]
             if hashlib.sha256(candidate).hexdigest() != expected:
                 continue
-            method = "capture_fragments_profile"
+            method = "capture_zero_gaps_profile" if gaps else "capture_fragments_profile"
         sources = list(dict.fromkeys(name for _, name in selection if name is not None))
         detail = dict(method=method, sources=sources)
-        if gaps:
+        if method == "capture_zero_gaps_profile":
+            # The profile bytes are known metadata, separate from zero fill.
+            detail["profile_range"] = [16, 20]
+            detail["zero_gaps"] = [
+                [start, end] for lo, hi in gaps
+                for start, end in ((lo, min(hi, 16)), (max(lo, 20), hi))
+                if start < end
+            ]
+        elif gaps:
             detail["zero_gaps"] = gaps
         return candidate, detail
     if not gaps and not mixed:
@@ -309,12 +370,7 @@ def _index_image(stream, wanted, found, profile_budget):
         carry = window[-(BLOCKSZ-1):]
 
 
-def _capture_corrections(parts):
-    distinct = {}
-    for name, start, data in parts:
-        if not start and len(data) == BLOCKSZ:
-            distinct.setdefault(data, name)
-    full = [(name, data) for data, name in distinct.items()]
+def _capture_corrections(full):
     if len(full) >= 3:
         merged = bytearray()
         for column in zip(*(data for _, data in full)):
@@ -327,18 +383,22 @@ def _capture_corrections(parts):
     for name, data in full:
         for cut in range(512, BLOCKSZ, 512):
             yield data[cut:] + data[:cut], dict(method="capture_rotation", source=name, cut=cut)
+    for name, data in full:
+        # The profile starts 16 bytes into the logical page. Search the
+        # circular buffer, including a signature split across its endpoints.
+        wrapped = data + data[:len(PAGE_PROFILE)-1]
+        pos = wrapped.find(PAGE_PROFILE)
+        while pos >= 0:
+            cut = (pos-16) % BLOCKSZ
+            if cut % 512:
+                candidate = data[cut:] + data[:cut]
+                lower, upper = struct.unpack_from("<HH", candidate, 12)
+                if lower % 4 == 0 and HEADER <= lower <= upper <= BLOCKSZ:
+                    yield candidate, dict(method="capture_rotation", source=name, cut=cut)
+            pos = wrapped.find(PAGE_PROFILE, pos+1)
     for (first_name, first), (second_name, second) in combinations(full, 2):
-        spans = []
-        for i, (a, b) in enumerate(zip(first, second)):
-            if a == b:
-                continue
-            if spans and spans[-1][1] == i:
-                spans[-1][1] += 1
-            else:
-                spans.append([i, i+1])
-                if len(spans) > 8:
-                    break
-        else:
+        spans = _difference_spans(first, second)
+        if spans is not None:
             # An entire sector can disagree at independent byte ranges.
             for mask in range(1, (1 << len(spans))-1):
                 selected = [span for i, span in enumerate(spans) if mask & (1 << i)]
@@ -355,7 +415,66 @@ def _capture_corrections(parts):
                                                   sources=[second_name, first_name], cut=cut)
 
 
-def _recover_capture(primary, sources, images, offset, expected, budgets, expected_columns, capture_budget):
+def _capture_layout_corrections(full):
+    """Try acquisition layout hypotheses for validation by the page digest."""
+    if len(full) >= 3 and len(full) % 2:
+        # Count all per-bit votes in parallel using binary count planes.
+        planes = [0] * len(full).bit_length()
+        for _, data in full:
+            carry = int.from_bytes(data, "little")
+            for index, plane in enumerate(planes):
+                planes[index] = plane ^ carry
+                carry &= plane
+        majority = 0
+        threshold = len(full) // 2
+        for index, plane in enumerate(planes):
+            if threshold & (1 << index):
+                majority &= plane
+            else:
+                majority |= plane
+        yield majority.to_bytes(BLOCKSZ, "little"), dict(
+            method="capture_bit_majority", sources=[name for name, _ in full])
+    for name, data in full:
+        swapped = bytearray(BLOCKSZ)
+        swapped[::2], swapped[1::2] = data[1::2], data[::2]
+        yield swapped, dict(method="capture_word_swap", source=name)
+        if data[16:20] == PAGE_PROFILE[::-1]:
+            for lane in range(4):
+                swapped[lane::4] = data[3-lane::4]
+            yield swapped, dict(method="capture_dword_swap", source=name)
+    if len(full) == 2:
+        yield from _capture_torn_seams(full)
+    for name, data in full:
+        sectors = [data[i:i+512] for i in range(0, BLOCKSZ, 512)]
+        for left, right in combinations(range(len(sectors)), 2):
+            if sectors[left] != sectors[right]:
+                candidate = sectors[:]
+                candidate[left], candidate[right] = candidate[right], candidate[left]
+                yield b"".join(candidate), dict(method="capture_sector_swap",
+                                               source=name, sectors=[left, right])
+    if len(full) > 2:
+        yield from _capture_torn_seams(full)
+
+
+def _capture_torn_seams(full):
+    for (first_name, first), (second_name, second) in combinations(full, 2):
+        # Allow a byte-level seam inside one narrow mismatch window.
+        changed = []
+        for pos, (a, b) in enumerate(zip(first, second)):
+            if a != b:
+                if changed and pos-changed[0] >= 128:
+                    break
+                changed.append(pos)
+        else:
+            for pos in changed[:-1]:
+                cut = pos+1
+                yield first[:cut]+second[cut:], dict(method="capture_torn_seam",
+                      sources=[first_name, second_name], cut=cut)
+                yield second[:cut]+first[cut:], dict(method="capture_torn_seam",
+                      sources=[second_name, first_name], cut=cut)
+
+def _recover_capture(primary, sources, images, offset, expected, budgets, expected_columns,
+                     capture_budget, layout_budget):
     parts = []
     inputs = ([(primary, 0, "original")] if primary else []) + sources
     for src, base, kind in inputs:
@@ -389,7 +508,7 @@ def _recover_capture(primary, sources, images, offset, expected, budgets, expect
                 method = "displaced_capture_profile"
             if hashlib.sha256(data).hexdigest() == expected:
                 return data, dict(method=method, source=src.name, source_offset=pos)
-    if len(parts) > 1:
+    if len(parts) > 1 or (parts and parts[0][1] > 0):
         page, detail = _assemble_capture(parts, expected, budgets, expected_columns)
         if page is not None:
             return page, detail
@@ -401,10 +520,22 @@ def _recover_capture(primary, sources, images, offset, expected, budgets, expect
             if primary is None or name != primary.name:
                 detail["source"] = name
             return page, detail
-    for candidate, detail in islice(_capture_corrections(parts), min(512, capture_budget[0])):
-        capture_budget[0] -= 1
-        if hashlib.sha256(candidate).hexdigest() == expected:
-            return candidate, detail
+    extra_edges = _fragment_conflict_edges(parts)
+    if extra_edges:
+        page, detail = _assemble_capture(parts, expected, budgets, expected_columns, extra_edges)
+        if page is not None:
+            return page, detail
+    distinct = {}
+    for name, start, data in parts:
+        if not start and len(data) == BLOCKSZ:
+            distinct.setdefault(data, name)
+    full = [(name, data) for data, name in distinct.items()]
+    for corrections, budget in ((_capture_corrections, capture_budget),
+                                (_capture_layout_corrections, layout_budget)):
+        for candidate, detail in islice(corrections(full), min(512, budget[0])):
+            budget[0] -= 1
+            if hashlib.sha256(candidate).hexdigest() == expected:
+                return candidate, detail
     return None, None
 
 
@@ -585,7 +716,7 @@ def scan(path, columns=None, dead=False, page=None, slot=None, *,
                 primary_error = str(exc)
             if hashes is not None:
                 budgets = ([8192], [4096])
-                capture_budget, profile_budget = [8192], [8192]
+                capture_budget, profile_budget, layout_budget = [8192], [8192], [8192]
                 count = len(decoder.cols) if decoder and len(decoder.cols) <= 2047 else None
                 numbers = sorted(hashes) if page is None else [page]
                 sources = []
@@ -611,7 +742,8 @@ def scan(path, columns=None, dead=False, page=None, slot=None, *,
                         yield dict(loc, error="missing trusted page digest")
                         continue
                     buf, repair = _recover_capture(
-                        src, sources, found, number*BLOCKSZ, hashes[number], budgets, count, capture_budget)
+                        src, sources, found, number*BLOCKSZ, hashes[number], budgets, count,
+                        capture_budget, layout_budget)
                     if buf is None:
                         if primary_error is not None:
                             loc["primary_error"] = primary_error
