@@ -273,6 +273,35 @@ def _counted_heap(pg, p):
     return p
 
 
+def _bridge_torn_directory(pg, p):
+    """Two surviving slot anchors bound an exact run of missing heap rows."""
+    if p.n_slot != p.n_rec or p.n_rec < 3:
+        return None
+    offsets = struct.unpack_from("<%dH" % p.n_slot, pg, p.slot_start)
+    known = {off: i for i, off in enumerate(offsets) if ROW_AREA_START <= off < p.slot_start}
+    if (not 2 <= len(known) < p.n_rec or ROW_AREA_START not in known
+            or any(off not in (0, 65535) and off not in known for off in offsets)
+            or sum(off in known for off in offsets) != len(known)):
+        return None
+    rows = []
+    cursor = ROW_AREA_START
+    for _ in range(p.n_rec):
+        if cursor + MIN_ROW_SIZE > p.slot_start:
+            return None
+        word = struct.unpack_from(">H", pg, cursor)[0]
+        length = word & 0x7fff
+        if length < MIN_ROW_SIZE or cursor + length > p.slot_start:
+            return None
+        rows.append(_heap_candidate(pg, cursor, cursor+length, known.get(cursor, -1),
+                                    "bounded_slot_chain", word))
+        cursor += length
+    if rows[-1]["offset"] != max(known) or not known.keys() <= {r["offset"] for r in rows}:
+        return None
+    p.damage.append("bounded_missing_slots")
+    p.bad_slots = p.n_slot - len(known)
+    return rows
+
+
 def _repair_heap(pg, p, rows):
     """Use independent physical boundaries to corroborate damaged rows."""
     offsets = struct.unpack_from("<%dH" % p.n_slot, pg, p.slot_start)
@@ -391,6 +420,11 @@ def parse_page(data: bytes, off: int, page_size: int,
         if damaged:
             p.damage.append("invalid_free_end")
             if not salvage or page_kind != PAGE_KIND_DATA:
+                return p
+        if heap and damaged:
+            bridged = _bridge_torn_directory(pg, p)
+            if bridged:
+                p.rows = bridged
                 return p
         slots = _slot_rows(pg, page_size, slot_start if damaged else free_end,
                            tail=tail, salvage=damaged)
