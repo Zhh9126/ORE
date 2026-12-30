@@ -99,14 +99,14 @@ def read_legacy_blob(scanner, first_page: int, real_size: int,
 # 8.0+ FIRST_BLOB: LOB index of 60-byte entries
 # ---------------------------------------------------------------------------
 def read_first_blob(scanner, first_page: int, real_size: int,
-                    page_size: int) -> Optional[bytes]:
+                    page_size: int, *, first_image=None) -> Optional[bytes]:
     """8.0 LOB format.  The first page carries a LOB index: 60-byte entries
     starting at offset 96.  Each entry's last 12 bytes hold
     ``[page_no 4B][data_len 4B >> 16][lob_version 4B]`` and ``entry[6:12]``
     links to the next entry.  The first page's own data starts at 696; data
     pages start at 49."""
     out = bytearray()
-    pg0 = scanner.page(first_page)
+    pg0 = scanner.page(first_page) if first_image is None else first_image
     if len(pg0) < 100:
         return None
     entry_off = 96
@@ -1278,6 +1278,53 @@ def _indexed_zlob(reader, root, number, space, version, length, decoded_slots=No
     return b"".join(p["data"] for p in pieces)
 
 
+
+def _read_legacy_blob_checked(scanner, first_page: int, real_size: int,
+                              page_size: int, space_id: int, *,
+                              first_image=None) -> bytes:
+    """Read a legacy BLOB chain only when every physical page is attributable.
+
+    Unlike the compatibility reader, this path never truncates an overlong
+    chain, accepts a repeated page, or treats an unrelated LOB page as BLOB.
+    """
+    out = bytearray()
+    page = first_page
+    seen = set()
+    while page != UINT32_MAX:
+        if page == 0 or page in seen:
+            raise LobError("cyclic or invalid legacy BLOB page chain")
+        if len(seen) >= 4096:
+            raise LobError("legacy BLOB page read budget exceeded")
+        seen.add(page)
+        if first_image is not None:
+            pg, first_image = first_image, None
+        else:
+            pg = scanner.page(page)
+        if len(pg) != page_size:
+            raise LobError("legacy BLOB page is short or oversized")
+        if _page_type(pg) != PT_BLOB:
+            raise LobError("unexpected page type in legacy BLOB chain")
+        if struct.unpack_from(">I", pg, 4)[0] != page:
+            raise LobError("legacy BLOB page number mismatch")
+        if struct.unpack_from(">I", pg, 34)[0] != space_id:
+            raise LobError("legacy BLOB space id mismatch")
+        size, nxt = struct.unpack_from(">II", pg, 38)
+        if not 0 < size <= page_size - 46 - _FIL_TRAILER_SIZE:
+            raise LobError("legacy BLOB payload exceeds page boundary")
+        if len(out) + size > real_size:
+            raise LobError("legacy BLOB chain exceeds reference length")
+        out.extend(pg[46:46 + size])
+        if nxt == UINT32_MAX:
+            break
+        if nxt == page or nxt == 0 or nxt in seen:
+            raise LobError("cyclic or invalid legacy BLOB next pointer")
+        page = nxt
+    if len(out) != real_size:
+        raise LobError("incomplete LOB: legacy BLOB expected %d bytes, recovered %d"
+                       % (real_size, len(out)))
+    return bytes(out)
+
+
 def read_lob_checked(scanner, ref: bytes, page_size: int = 16384,
                      max_pages: int = 4096,
                      max_lob_bytes: int = 256 * 1024 * 1024, *, zip_space=None, trace=None, trusted=None,
@@ -1327,7 +1374,16 @@ def read_lob_checked(scanner, ref: bytes, page_size: int = 16384,
         return b""
     bounded = _BoundedScanner(scanner, page_size, max_pages)
     try:
-        data = read_lob(bounded, bytes(ref), page_size)
+        first = bounded.page(page_no)
+        if _page_type(first) == PT_BLOB:
+            data = _read_legacy_blob_checked(bounded, page_no, real_size,
+                                             page_size, _space, first_image=first)
+        elif _page_type(first) == PT_LOB_FIRST:
+            data = read_first_blob(bounded, page_no, real_size, page_size, first_image=first)
+        elif _page_type(first) in (PT_ZLOB_FIRST, PT_ZBLOB, PT_ZBLOB2):
+            data = read_zblob(bounded, page_no, real_size, page_size, first_image=first)
+        else:
+            raise LobError("unexpected page type in LOB chain")
     except LobError:
         raise
     except Exception as exc:
