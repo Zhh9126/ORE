@@ -206,3 +206,16 @@ class BrokenParent(unittest.TestCase):
         info = LobResolver(a, forensic=True, files={3:b}, secure_maps=maps).fragments(LOC)
         self.assertEqual(bytes.fromhex(info["hex"]), b"ABA")
         self.assertIn("subtree", str(info["trace"]))
+
+    def test_split_header_and_nested_member_boundary(self):
+        import gzip
+        from recovery.securefile_routes import _mixed_streams
+        for one, two in [(gzip.compress(b"first"), zlib.compress(b"second")),
+                         (zlib.compress(b"first"), gzip.compress(b"second"))]:
+            parts = [dict(stored_hex=v.hex()) for v in
+                     (b"plain", one[:1], one[1:]+two[:1], two[1:], b"end")]
+            value, spans = _mixed_streams(parts, [19])
+            self.assertEqual(value, b"plainfirstsecondend")
+            self.assertEqual([s[:2] for s in spans], [(0,0),(1,2),(2,3),(4,4)])
+            self.assertIsNone(_mixed_streams(parts, [18]))
+            self.assertIsNone(_mixed_streams(parts[:3], [100]))
