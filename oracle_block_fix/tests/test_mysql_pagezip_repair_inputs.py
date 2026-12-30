@@ -22,7 +22,7 @@ class LeafCandidateInputTests(unittest.TestCase):
     def test_rejects_unsupported_physical_page_geometry(self):
         for raw in (bytes(512), bytes(1536), bytes(131072)):
             with self.subTest(size=len(raw)), self.assertRaisesRegex(
-                    PageZipError, "physical Page-Zip page size"):
+                    PageZipError, "Page-Zip physical page size"):
                 self.candidate(raw=raw)
 
     def test_requires_manifest_page_and_record_fields(self):
