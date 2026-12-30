@@ -188,7 +188,7 @@ def _mixed_streams(parts, allowance):
     """Combine raw leaves with compressed members spanning whole leaves.
 
     Only try a deterministic framing with at least one raw leaf and one
-    split stream. A compressed member must end at a physical leaf boundary.
+    split stream. A chain of compressed members must end at a leaf boundary.
     """
     chunks, spans = [], []
     decoder = None
@@ -197,9 +197,12 @@ def _mixed_streams(parts, allowance):
         raw = bytes.fromhex(part["stored_hex"])
         if decoder is None:
             start = index
-            gzip = raw.startswith(b"\x1f\x8b")
-            zlib_header = (len(raw) >= 2 and raw[0] & 15 == 8 and raw[0] <= 120
-                           and int.from_bytes(raw[:2], "big") % 31 == 0)
+            prefix = raw[:2]
+            if len(prefix) == 1 and index + 1 < len(parts):
+                prefix += bytes.fromhex(parts[index+1]["stored_hex"][:2])
+            gzip = prefix.startswith(b"\x1f\x8b")
+            zlib_header = (len(prefix) == 2 and prefix[0] & 15 == 8 and prefix[0] <= 120
+                           and int.from_bytes(prefix, "big") % 31 == 0)
             if gzip or zlib_header:
                 decoder = zlib.decompressobj(31 if gzip else 15)
                 codec = "gzip" if gzip else "zlib"
@@ -212,18 +215,28 @@ def _mixed_streams(parts, allowance):
                 chunks.append(raw)
                 spans.append((index, index, "stored", len(raw)))
                 continue
-        try:
-            chunk = decoder.decompress(raw, allowance[0]+1)
-        except zlib.error:
-            return
-        allowance[0] -= len(chunk)
-        if allowance[0] < 0 or decoder.unused_data or decoder.unconsumed_tail:
-            return
-        chunks.append(chunk)
-        size += len(chunk)
-        if decoder.eof:
+        # Another member can begin inside this leaf. Never interpret
+        # unconsumed bytes after an end marker as plain text.
+        while raw:
+            try:
+                chunk = decoder.decompress(raw, allowance[0]+1)
+            except zlib.error:
+                return
+            allowance[0] -= len(chunk)
+            if allowance[0] < 0 or decoder.unconsumed_tail:
+                return
+            chunks.append(chunk)
+            size += len(chunk)
+            if not decoder.eof:
+                break
             spans.append((start, index, codec, size))
             split |= index > start
+            raw = decoder.unused_data
             decoder = None
+            if raw:
+                if len(spans) >= 512:
+                    return
+                decoder = zlib.decompressobj(47)
+                start, size, codec = index, 0, "auto"
     if decoder is None and split and plain:
         return b"".join(chunks), spans
