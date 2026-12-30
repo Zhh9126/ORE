@@ -66,3 +66,27 @@ class Replay(unittest.TestCase):
                         with run.paused_recovery(*self.args):
                             self.fail("unexpected handoff")
                 stop.assert_called_once()
+
+    def test_paused_table_export(self):
+        status = dict(in_recovery=True, replay_pause_state="paused", replay_lsn="0/800",
+                      target_data_directory=str(self.work), port=55432, requested_timeline=2)
+        out = self.work/"rows"
+
+        def copy(command, **kwargs):
+            self.assertIn('ONLY "public"."sample"', command[-1])
+            self.assertNotIn("PGHOSTADDR", kwargs["env"])
+            kwargs["stdout"].write(b"1\tline\\nbreak\n2\t\\N\n")
+
+        with patch("subprocess.run", side_effect=copy), patch.object(
+                run.pg, "inspect_recovery_instance", return_value=status) as check:
+            with self.assertRaises(ValueError):
+                run.export_at_pause(status, "public", "bad;", out)
+            with self.assertRaisesRegex(ValueError, "row count"):
+                run.export_at_pause(status, "public", "sample", out, expected_rows=3)
+            self.assertFalse(out.exists())
+            report = run.export_at_pause(status, "public", "sample", out, expected_rows=2)
+            self.assertEqual(report["sha256"], hashlib.sha256(out.read_bytes()).hexdigest())
+            check.return_value = dict(status, replay_lsn="0/801")
+            with self.assertRaisesRegex(ValueError, "moved"):
+                run.export_at_pause(status, "public", "sample", self.work/"other")
+            self.assertFalse((self.work/"other").exists())

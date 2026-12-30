@@ -12,6 +12,27 @@ from pathlib import Path
 from mssql_heap import HEADER, PAGE, _repair, _slot_offsets, decode, layout, u16
 
 
+def _restore_slot(data, slot, digest):
+    """Reconstruct one torn slot from the record type and trusted page hash."""
+    if len(data) != PAGE or data[:2] != b"\x01\x01":
+        return None
+    count = u16(data, 22)
+    end = PAGE - count*2
+    if not 0 <= slot < count <= (PAGE-HEADER)//9:
+        return None
+    limit = u16(data, 30) or end
+    if not HEADER < limit <= end:
+        return None
+    buf = bytearray(data)
+    for pos in range(HEADER, limit-6):
+        if data[pos] not in (4, 0x32, 0x72):
+            continue
+        struct.pack_into("<H", buf, PAGE-2-2*slot, pos)
+        if hashlib.sha256(buf).hexdigest() == digest:
+            return bytes(buf), pos
+    return None
+
+
 def _read(files, hashes, rid, mirrors, repairs):
     fid, page, slot = rid
     if not 0 < fid <= 32767 or not 0 <= page < 0xffffffff or slot < 0:
@@ -31,6 +52,12 @@ def _read(files, hashes, rid, mirrors, repairs):
             continue
         if len(data) == PAGE and hashlib.sha256(data).hexdigest() == hashes[fid, page]:
             repairs.append(dict(file=fid, page=page, copy=i))
+            break
+        restored = _restore_slot(data, slot, hashes[fid, page])
+        if restored:
+            data, pos = restored
+            repairs.append(dict(file=fid, page=page, copy=i,
+                                repair=dict(method="rid_slot", slot=slot, offset=pos)))
             break
         if data:
             parts.append((i, 0, data))

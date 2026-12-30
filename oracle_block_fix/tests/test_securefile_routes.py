@@ -115,3 +115,18 @@ class Routes(unittest.TestCase):
         self.assertEqual([c["file_id"] for c in raw["native_catalog"]["candidates"]], [3])
         self.assertEqual(raw["bucket_word_evidence"]["routes"][0]["root"], addr(2, 4))
         self.assertEqual(self.read(b"BB"*7)["status"], "mapped_verified")
+
+    def test_split_mixed_members(self):
+        import gzip
+        stream = zlib.compress(b"first") + gzip.compress(b"second")
+        self.a = Capture(2, stream[:5])
+        self.b = Capture(3, stream[5:])
+        self.a.bucket(4, addr(3, 5))
+        self.b.bucket(5, addr(2, 13), addr(3, 13))
+        result = self.read(b"firstsecond")
+        self.assertEqual(result["status"], "mapped_verified")
+        self.assertIn("route_stream", str(result["trace"]))
+        self.assertNotIn("hex", self.read(b"firstseconX"))
+        self.b = Capture(3, stream[5:-1])
+        self.b.bucket(5, addr(2, 13), addr(3, 13))
+        self.assertNotIn("hex", self.read(b"firstsecond"))

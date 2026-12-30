@@ -37,6 +37,20 @@ class Forward(unittest.TestCase):
             hashes[2, 1] = "0"*64
         return recover(self.files, hashes, (1, 1, 0), layout(spec), **options)
 
+    def test_both_directories_torn(self):
+        hashes = {}
+        for fid, row in enumerate((self.stub, self.row), 1):
+            page = image(fid, row)
+            hashes[fid, 1] = hashlib.sha256(page).hexdigest()
+            page[-2:] = b"\xff\xff"
+            self.files[fid].write_bytes(bytes(PAGE)+page)
+        result = recover(self.files, hashes, (1, 1, 0), layout("i32,utf8"))
+        self.assertEqual(result["values"], [77, "abc"])
+        self.assertEqual([p["repair"]["offset"] for p in result["pages"]], [96, 96])
+        hashes[1, 1] = "0"*64
+        with self.assertRaises(ValueError):
+            recover(self.files, hashes, (1, 1, 0), layout("i32,utf8"))
+
     def test_cross_file(self):
         result = self.read()
         self.assertEqual(result["values"], [77, "abc"])

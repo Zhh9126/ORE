@@ -55,7 +55,7 @@ import hashlib
 import os
 import subprocess
 from pathlib import Path
-from pgrec.cross_pitr import paused_recovery, _backup_start
+from pgrec.cross_pitr import paused_recovery, _backup_start, export_at_pause
 from pgrec.instance_recovery import _wal_lsn_value
 
 root = Path(os.environ["ROOT"])
@@ -65,6 +65,11 @@ spec = dict(target=2, start=_backup_start(base)[0], stop=_wal_lsn_value(target),
             segment_size=1<<20, hashes={p.name:hashlib.sha256(p.read_bytes()).hexdigest()
                                        for p in archive.iterdir() if p.is_file()})
 with paused_recovery(base, root/"work", [archive], spec, target, user="postgres") as result:
+    report = export_at_pause(result, "public", "sample", root/"sample.copy",
+                             user="postgres", expected_rows=2)
+    if (root/"sample.copy").read_bytes() != b"1\n2\n":
+        raise RuntimeError("wrong COPY payload")
+    print(report)
     rows = subprocess.check_output(["psql", "-XAt", "-h", result["target_data_directory"],
                                    "-p", str(result["port"]), "-c",
                                    "SELECT id FROM sample ORDER BY id"], text=True)

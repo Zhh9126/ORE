@@ -5,6 +5,7 @@ these paths as candidate orders for independently digest-verified mining.
 """
 import hashlib
 import struct
+import zlib
 from collections import Counter
 from core.constants import ObfIOError
 
@@ -101,6 +102,7 @@ def candidates(graph, pieces):
     """Try stored and independently inflated member sequences, bounded globally."""
     data = {p["rdba"]: p for p in pieces if "stored_hex" in p}
     budget = 16 << 20
+    inflate_budget = 16 << 20
     for route in graph["routes"]:
         parts = [data[a] for a in route["leaves"]]
         if len(parts) < 2:
@@ -119,3 +121,34 @@ def candidates(graph, pieces):
             yield value, dict(kind="bucket_word_candidate", mode=mode, length=length,
                               rdbas=route["leaves"], root=route["root"], edges=route["edges"],
                               tail_ok=all(p["tail_ok"] for p in parts))
+
+            # A member may start in one DBF and end in another. Follow
+            # only this route, including repeated leaves, never pad gaps.
+            if mode != "stored" or not value:
+                continue
+            remaining = value
+            chunks, members = [], []
+            while remaining and len(members) < 64:
+                decoder = zlib.decompressobj(47)
+                try:
+                    chunk = decoder.decompress(remaining, inflate_budget + 1)
+                except zlib.error:
+                    break
+                inflate_budget -= len(chunk)
+                if inflate_budget <= 0:
+                    graph["limited"] = True
+                    inflate_budget = 0
+                    break
+                if not decoder.eof or decoder.unconsumed_tail:
+                    break
+                members.append((len(remaining)-len(decoder.unused_data), len(chunk)))
+                chunks.append(chunk)
+                remaining = decoder.unused_data
+            if not remaining and any(chunks):
+                decoded = b"".join(chunks)
+                yield decoded, dict(kind="bucket_word_candidate", mode="route_stream",
+                                    members=members, length=len(decoded), rdbas=route["leaves"],
+                                    root=route["root"], edges=route["edges"],
+                                    tail_ok=all(p["tail_ok"] for p in parts))
+            elif len(members) == 64:
+                graph["limited"] = True
