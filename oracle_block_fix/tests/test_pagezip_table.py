@@ -59,3 +59,43 @@ class Table(unittest.TestCase):
         self.addCleanup(db.close)
         self.assertEqual(db.execute("SELECT value FROM external_fields WHERE seq=2").fetchone()[0],
                          lob.VALUE)
+
+    def test_binary_batch(self):
+        from mysqlrec.pagezip_sql import emit
+        data = leaf(1, NULL, NULL, 1)
+        self.source.write_bytes(bytes(1024)+data)
+        result = export(self.source, self.output, size=1024, space=0, index=1234,
+                        columns="id:int4!,v:binary(2)!", count=1)
+        out = self.output.with_suffix(".sql")
+        expected = hashlib.sha256(b'{"id":1,"v":{"hex":"8003"}}\n').hexdigest()
+        self.assertEqual(result["sha256"], expected)
+        emit(self.output, out, table="restore_t", expected=expected)
+        self.assertIn("VALUES (1,X'8003');", out.read_text())
+        with self.assertRaises(FileExistsError):
+            emit(self.output, out, table="restore_t", expected=expected)
+
+    def test_insert_rejects_tampering(self):
+        from mysqlrec.pagezip_sql import emit
+        report = self.run_export()
+        out = self.output.with_suffix(".sql")
+        with self.assertRaises(ValueError):
+            emit(self.output, out, table="bad;name", expected=report["sha256"])
+        db = sqlite3.connect(self.output)
+        db.execute("DELETE FROM recovered WHERE seq=2")
+        db.commit()
+        db.close()
+        with self.assertRaises(ValueError):
+            emit(self.output, out, table="t", expected=report["sha256"])
+        self.assertFalse(out.exists())
+
+    def test_binary_and_text_literals(self):
+        from mysqlrec.innodb import parse_columns
+        from mysqlrec.pagezip_sql import literal
+        a,b,c = parse_columns("a:blob,b:varchar(30),c:uint2!")
+        self.assertEqual(literal(a, {"hex": "00ff"}), "X'00ff'")
+        self.assertEqual(literal(a, {"hex": ""}), "X''")
+        self.assertEqual(literal(a, None), "NULL")
+        self.assertEqual(literal(b, "'字"), "CONVERT(X'27e5ad97' USING utf8mb4)")
+        for col, value in [(a, {"hex": "00';"}), (c, -1), (c, True), (c, None)]:
+            with self.assertRaises(ValueError):
+                literal(col, value)

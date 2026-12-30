@@ -302,6 +302,53 @@ def _bridge_torn_directory(pg, p):
     return rows
 
 
+def _interior_runs(pg, p, rows):
+    """Salvage complete internal runs despite damage outside both anchors."""
+    if p.n_slot != p.n_rec or p.n_rec < 4:
+        return rows
+    offsets = struct.unpack_from("<%dH" % p.n_slot, pg, p.slot_start)
+    missing = sum(off in (0, 65535) for off in offsets)
+    if not missing:
+        return rows
+    starts = sorted((off, i) for i, off in enumerate(offsets) if off not in (0, 65535))
+    if (len(starts) < 2 or starts[0][0] < ROW_AREA_START or starts[-1][0] >= p.slot_start
+            or len(set(o for o, _ in starts)) != len(starts)):
+        return rows
+    found = {}
+    inferred = 0
+    for i, ((left, slot), (right, following)) in enumerate(zip(starts, starts[1:])):
+        limit = starts[i+2][0] if i+2 < len(starts) else p.slot_start
+        if right + MIN_ROW_SIZE > limit:
+            continue
+        anchor = struct.unpack_from(">H", pg, right)[0]
+        end = right + (anchor & 0x7fff)
+        if not right + MIN_ROW_SIZE <= end <= limit:
+            continue
+        cursor, run = left, []
+        while cursor + MIN_ROW_SIZE <= right:
+            word = struct.unpack_from(">H", pg, cursor)[0]
+            stop = cursor + (word & 0x7fff)
+            if not cursor + MIN_ROW_SIZE <= stop <= right:
+                break
+            run.append(_heap_candidate(pg, cursor, stop, slot if cursor == left else -1,
+                                       "interior_slot_chain", word))
+            cursor = stop
+        if cursor != right or len(run) < 2:
+            continue
+        inferred += len(run)-1
+        if inferred > missing:
+            return rows
+        for item in run:
+            found[item["offset"]] = item
+        found[right] = _heap_candidate(pg, right, end, following, "interior_slot_chain", anchor)
+    if not inferred:
+        return rows
+    found.update((r["offset"], r) for r in rows)
+    p.damage.append("interior_missing_slots")
+    p.bad_slots = p.n_slot - sum(r["slot"] >= 0 for r in found.values())
+    return [found[o] for o in sorted(found)]
+
+
 def _repair_heap(pg, p, rows):
     """Use independent physical boundaries to corroborate damaged rows."""
     offsets = struct.unpack_from("<%dH" % p.n_slot, pg, p.slot_start)
@@ -435,6 +482,8 @@ def parse_page(data: bytes, off: int, page_size: int,
             match = by_offset.get(row["offset"])
             if match and match["length"] == row["length"]:
                 row["slot"] = match["slot"]
+        if heap and damaged:
+            rows = _interior_runs(pg, p, rows)
         if heap and not damaged:
             if p.bad_slots:
                 rows = _repair_heap(pg, p, rows)

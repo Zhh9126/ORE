@@ -121,6 +121,7 @@ def _validate_secure_maps(maps):
 
 
 _BLOCK_LOB_DATA = 0x28          # kcbh.type of a BASICFILE LOB data block
+_SECURE_SIZES = (4096, 8192, 16384, 32768)
 _BLOCK_INDEX = 0x06             # kcbh.type of a LOB index block
 _KTBBH_INDEX = 0x02             # ktbbh.typ == 2 (BASICFILE index, not table)
 _BLOCK_NGLOB_HASH = 0x3D
@@ -310,7 +311,7 @@ class LobResolver:
                     if d[0] == _BLOCK_LOB_DATA or d[20] in (_KTBBH_INDEX, 5):
                         self.unreadable.append(bno)
                     continue
-            if (self.forensic and len(d) == 8192 and d[0] == 6 and d[20] == 5
+            if (self.forensic and len(d) in _SECURE_SIZES and d[0] == 6 and d[20] == 5
                     and d[76:78] == bytes([32, 0])):
                 # Short-rowid KDLICH, one ITL. Keep only physical references.
                 lid = bytes(d[84:94])
@@ -444,7 +445,7 @@ class LobResolver:
                     if len(page) != reader.block_size:
                         gap(number, number + 1, "short_block")
                         continue
-                    if len(page) != 8192 or page[0] != 0x06 or page[20] != 5 or page[76:78] != b"\x20\x00":
+                    if len(page) not in _SECURE_SIZES or page[0] != 0x06 or page[20] != 5 or page[76:78] != b"\x20\x00":
                         continue
                     rdba = struct.unpack_from(endian + "I", page, 4)[0]
                     if rdba != (file_id << 22) + number:
@@ -559,7 +560,7 @@ class LobResolver:
                 except (OSError, ObfIOError):
                     part["gap"] = "read_error"
                     continue
-                if len(page) != 8192 or hashlib.sha256(page).hexdigest() != digest:
+                if len(page) != reader.block_size or len(page) not in _SECURE_SIZES or hashlib.sha256(page).hexdigest() != digest:
                     part["gap"] = "changed_block"
                     continue
                 endian = reader.io.endian
@@ -579,11 +580,11 @@ class LobResolver:
                     part["gap"] = "unsupported_flags_or_hash"
                     continue
                 used = struct.unpack_from(endian+"H", page, 124)[0]
-                if not 0 < used <= 8060 or any(page[126:128]):
+                if not 0 < used <= len(page)-132 or any(page[126:128]):
                     part["gap"] = "invalid_high_water_mark"
                     continue
                 payload = page[128:128+used]
-                part.update(offset_in_block=128, length=used, stored_hex=payload.hex(),
+                part.update(offset_in_block=128, block_size=len(page), length=used, stored_hex=payload.hex(),
                             stored_sha256=hashlib.sha256(payload).hexdigest())
                 part["storage_flag"] = page[100]
                 codec = _wrapper(payload)
@@ -976,7 +977,7 @@ class LobResolver:
             # Bound the full-page hashing work across all extents of the locator.
             # The original full-block digest authorizes the exact used length.
             old = struct.unpack_from(endian+"H", page, 124)[0]
-            for used in range(1, 8061):
+            for used in range(1, len(page)-131):
                 if used == old:
                     continue
                 if not block_digest_trials:
@@ -1461,14 +1462,14 @@ class LobResolver:
                 if not fallback_allowed:
                     raise
                 data = b""
-            digest_matches = len(data) == 8192 and hashlib.sha256(data).hexdigest() == expected
+            digest_matches = len(data) == io.block_size and len(data) in _SECURE_SIZES and hashlib.sha256(data).hexdigest() == expected
             alternative = b""
             if fallback_allowed and not digest_matches:
                 try:
                     alternative = self.io.read_raw(physical_block)
                 except (OSError, ObfIOError, IndexError):
                     alternative = b""
-                if len(alternative) == 8192 and hashlib.sha256(alternative).hexdigest() == expected:
+                if len(alternative) == self.block_size and len(alternative) in _SECURE_SIZES and hashlib.sha256(alternative).hexdigest() == expected:
                     data, io = alternative, self.io
                     primary_fallback = True
                     digest_matches = True
@@ -1481,7 +1482,7 @@ class LobResolver:
                 choices = [(data, io)]
                 if fallback_allowed:
                     choices.append((alternative, self.io))
-                choices = [(raw, capture) for raw, capture in choices if len(raw) == 8192]
+                choices = [(raw, capture) for raw, capture in choices if len(raw) == capture.block_size and len(raw) in _SECURE_SIZES]
                 if not choices:
                     raise ValueError("mapped block identity mismatch")
                 for raw, capture in choices:
@@ -1504,7 +1505,7 @@ class LobResolver:
                     or (header.flg & 4 and not header.check_checksum())):
                 raise ValueError("mapped address or checksum mismatch")
             used = struct.unpack_from(io.endian+"H", data, 124)[0]
-            if not 0 < used <= 8060:
+            if not 0 < used <= len(data)-132:
                 raise ValueError("invalid high water mark")
             start = item.get("payload_offset", 0)
             length = item.get("payload_length", used-start) if type(start) is int else None
