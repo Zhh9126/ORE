@@ -210,7 +210,7 @@ def _values_from_fpi(fpi: bytes, columns, offnum: int) -> Optional[List]:
 
 def _kes_old_image(block, slot, xid, successor, spec, creator=None):
     """Extract a superseded tuple from a post-change KES security page."""
-    from pgrec.pages import (BLOCKSZ, HeapTuple, LP_NORMAL,
+    from pgrec.pages import (BLOCKSZ, HEAP_HASEXTERNAL, HeapTuple, LP_NORMAL,
                              Page, PageError)
     raw = block.get("fpi")
     if not raw or len(raw) != BLOCKSZ or not slot or xid < 3:
@@ -233,7 +233,19 @@ def _kes_old_image(block, slot, xid, successor, spec, creator=None):
     if (not tup.deleted or tup.xmax != xid
             or (tup.ctid_block, tup.ctid_off) != successor):
         return None
-    return _logged_old_tuple(tup.raw[18:], spec.columns, spec)
+    loader = spec
+    if spec._wal and spec._scope and tup.xmin != xid and tup.infomask & HEAP_HASEXTERNAL:
+        # A DELETE/UPDATE image belongs to the creator, not the modifier.
+        # Never use the modifier's chunks just because the value ID matches.
+        import copy
+        loader = copy.copy(spec)
+        loader._scope = None
+        owner = spec._wal.owners.get(tup.xmin)
+        if owner is not None:
+            if owner != spec._scope[0] and spec._wal.commits.get(owner, 2**64) >= spec._wal.lsn:
+                return None
+            loader._scope = (owner, spec._scope[1])
+    return _logged_old_tuple(tup.raw[18:], spec.columns, loader)
 
 
 def _insert_payloads(block, slots, xid, kes):
@@ -437,11 +449,13 @@ def _decode_update_new(blk_data: bytes, flags: int, old_payload: bytes) -> Optio
 
 
 class _CommittedToast:
-    """Index only earlier chunk inserts of the same committed top-level XID."""
+    """Keep TOAST versions separate by committed owner and physical relation."""
 
-    def __init__(self, tables, owners):
+    def __init__(self, tables, owners, commits):
         from pgrec.catalog import Column
         self.owners = owners
+        self.commits = commits or {}
+        self.lsn = 0
         self.layouts = {}
         self.parts = {}
         self.invalid = set()
@@ -459,6 +473,7 @@ class _CommittedToast:
         return (0 if node[0] == 1663 else node[0], *node[1:])
 
     def feed(self, rec, block):
+        self.lsn = rec.lsn
         node = self.key(block["rnode"])
         if node not in self.layouts:
             return False
@@ -487,7 +502,7 @@ class _CommittedToast:
 
 def collect_ops(records: List, tables: Dict[tuple, TableSpec],
                 kes: bool = False, start_lsn: int = 0, end_lsn: int = 0,
-                xid: int = 0, *, committed_owners=None) -> List[Dict[str, Any]]:
+                xid: int = 0, *, committed_owners=None, commit_lsns=None) -> List[Dict[str, Any]]:
     """Turn parsed WAL records into redo ops for the given tables.
 
     Ops: {"lsn","xid","rnode","qname","op","values"}.  Records of tables
@@ -506,7 +521,7 @@ def collect_ops(records: List, tables: Dict[tuple, TableSpec],
     if kes and committed_owners:
         import copy
         tables = {key: copy.copy(spec) for key, spec in tables.items()}
-        wal = _CommittedToast(tables, committed_owners)
+        wal = _CommittedToast(tables, committed_owners, commit_lsns)
         for spec in tables.values():
             spec._wal = wal
             spec._toast = None
