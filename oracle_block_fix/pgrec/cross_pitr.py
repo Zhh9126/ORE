@@ -99,9 +99,16 @@ def paused_recovery(base, work, roots, manifest, lsn, *, port=55432,
         if not shutil.which(executable):
             raise pg.TimelineError("missing executable: " + executable)
     target = _prepare(base, work, roots, manifest, lsn, port, restore_point)
+    with _replay(target, manifest, lsn, port, pg_ctl, psql, user, timeout,
+                 restore_point, max_restarts, start=True) as result:
+        yield result
+
+
+@contextmanager
+def _replay(target, manifest, lsn, port, pg_ctl, psql, user, timeout,
+            restore_point, max_restarts, *, start):
     restarts = 0
     deadline = time.monotonic() + timeout
-    start = True
     try:
         while True:
             remaining = deadline - time.monotonic()
@@ -196,7 +203,7 @@ def export_at_pause(status, schema, table, output, *, database="postgres",
         return result
 
 
-def verify_at_pause(status, tables, *, report_path=None, **connection):
+def verify_at_pause(status, tables, *, report_path=None, expected_digests=None, **connection):
     """Compare {(schema, table): reference COPY path} at one paused LSN.
 
     References must use the same UTF8 COPY text format and session settings as
@@ -230,6 +237,8 @@ def verify_at_pause(status, tables, *, report_path=None, **connection):
                 missing, extra = db.execute(
                     "SELECT coalesce(sum(max(delta,0)),0), coalesce(sum(max(-delta,0)),0) "
                     "FROM counts").fetchone()
+            if expected_digests is not None and digest.hexdigest() != expected_digests[str(reference)]:
+                raise ValueError("reference changed during verification")
             report.update(reference_sha256=digest.hexdigest(),
                           reference_rows=report["rows"] + missing - extra,
                           missing=missing, extra=extra, matched=report["rows"] - extra,
@@ -237,6 +246,7 @@ def verify_at_pause(status, tables, *, report_path=None, **connection):
             reports.append(report)
     result = dict(consistent=all(r["consistent"] for r in reports),
                   replay_lsn=status["replay_lsn"], tables=reports,
+                  controller_attempt=status.get("controller_attempt", 1),
                   timeline=status["requested_timeline"],
                   native_restarts=status.get("native_restarts", 0),
                   database=connection.get("database", "postgres"),
