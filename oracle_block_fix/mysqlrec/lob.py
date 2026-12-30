@@ -1042,7 +1042,7 @@ def _zlob_index_entries(reader, root, number, space, length):
     return entries, max(occupied[number], default=70)+66, set(pages)-{number}
 
 
-def _indexed_zlob(reader, root, number, space, version, length):
+def _indexed_zlob(reader, root, number, space, version, length, decoded_slots=None):
     """Current version only. Linked index, data chains and shared fragment slots."""
     def word(page, off):
         return struct.unpack_from(">I", page, off)[0]
@@ -1273,12 +1273,15 @@ def _indexed_zlob(reader, root, number, space, version, length):
             if "data" in part:
                 part["hex"] = part.pop("data").hex()
         raise PartialZlobError(pieces)
+    if decoded_slots is not None:
+        decoded_slots.extend(pieces)
     return b"".join(p["data"] for p in pieces)
 
 
 def read_lob_checked(scanner, ref: bytes, page_size: int = 16384,
                      max_pages: int = 4096,
-                     max_lob_bytes: int = 256 * 1024 * 1024, *, zip_space=None, trace=None, trusted=None) -> bytes:
+                     max_lob_bytes: int = 256 * 1024 * 1024, *, zip_space=None, trace=None, trusted=None,
+                     decoded_slots=None) -> bytes:
     """Fail-closed LOB read with explicit resource and completeness checks.
 
     The legacy readers remain available for compatibility. This entry point
@@ -1315,7 +1318,7 @@ def read_lob_checked(scanner, ref: bytes, page_size: int = 16384,
         root = bounded.page(page_no, zlob=dict(space=_space, version=_hdr,
                                              logical_length=real_size))
         if _page_type(root) == PT_ZLOB_FIRST:
-            return _indexed_zlob(bounded, root, page_no, _space, _hdr, real_size)
+            return _indexed_zlob(bounded, root, page_no, _space, _hdr, real_size, decoded_slots)
         if _hdr not in (12, 38):
             raise LobError("unsupported ZBLOB offset")
         return read_zblob(bounded,
@@ -1341,3 +1344,4 @@ __all__ = [
     "LobError", "read_lob", "read_lob_checked", "read_legacy_blob", "read_first_blob",
     "read_zblob",
 ]
+
