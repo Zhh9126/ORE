@@ -79,9 +79,14 @@ class DatafileHeader:
     def is_valid_header(self) -> bool:
         """True when block 1 looks like a real datafile header."""
         if self.layout == "oracle":
+            actual_size = getattr(self.block, "block_size", 0)
+            rfile = (self.rdba >> 22) & 0x3FF
             return (self.typ == C.KCBH_TYPE_FILE_HEADER
-                    and self.bsz in C.BLOCK_SIZES
-                    and ((self.rdba & 0x3FFFFF) == 1))
+                    and actual_size in C.BLOCK_SIZES
+                    and self.bsz == actual_size
+                    and self.frmt == C.frmt_for_block_size(actual_size)
+                    and 1 <= rfile <= 1023
+                    and (self.rdba & 0x3FFFFF) == 1)
         return (self.acid == 1
                 and self.bsz in C.BLOCK_SIZES
                 and self.fno >= 0

@@ -116,14 +116,18 @@ class BlockIO:
 
         # ---- pass 1: real Oracle datafile header (kcbh type 0x0B @ block 1)
         for bs in cands:
-            if bs <= 0 or fsize < bs + 32:
+            # The real kcvfh block-size field is at byte 48 (not the legacy
+            # offset 4). Read through it before accepting a candidate size.
+            if bs <= 0 or fsize < bs + 52:
                 continue
-            h1 = self._read_at(bs, 32)
-            if len(h1) < 32 or h1[0] != C.KCBH_TYPE_FILE_HEADER:
+            h1 = self._read_at(bs, 52)
+            if (len(h1) < 52 or h1[0] != C.KCBH_TYPE_FILE_HEADER
+                    or h1[1] != C.frmt_for_block_size(bs)):
                 continue
             for endian in ("<", ">"):
                 rdba1 = struct.unpack_from(endian + "I", h1, 4)[0]
-                if (rdba1 & 0x3FFFFF) != 1:
+                bsz = struct.unpack_from(endian + "I", h1, 48)[0]
+                if bsz != bs or (rdba1 & 0x3FFFFF) != 1:
                     continue
                 rfile1 = rdba1 >> 22
                 if not (1 <= rfile1 <= 1023):
@@ -135,6 +139,8 @@ class BlockIO:
                                       and (rdba2 >> 22) == rfile1):
                         return bs, endian, "oracle"
                 else:
+                    # A missing block 2 is acceptable only after the block-1
+                    # format byte, kcvfh block size and RDBA all agree.
                     return bs, endian, "oracle"
 
         # ---- pass 2: legacy OS-header / synthetic fixture (acid == 1)
