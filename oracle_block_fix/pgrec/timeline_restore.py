@@ -57,7 +57,7 @@ def _fetch(roots, directory, name, digest, size=None):
             fd = os.open(candidate, flags)
             try:
                 opened = os.fstat(fd)
-                if not __import__("stat").S_ISREG(opened.st_mode) or (
+                if not stat.S_ISREG(opened.st_mode) or (
                         opened.st_dev, opened.st_ino) != (info.st_dev, info.st_ino):
                     raise ValueError("archive member changed during open")
                 with os.fdopen(fd, "rb", closefd=False) as src, (directory/name).open("xb") as dst:
