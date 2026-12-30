@@ -163,3 +163,44 @@ class UHeapTests(unittest.TestCase):
     def test_wrong_column_count(self):
         row = extract(self.page, 160, slot=1, packed="x:int2,y:int2")["rows"][0]
         self.assertIn("column count", row["decode_error"])
+
+    def test_undo_candidate(self):
+        struct.pack_into("<QQ", self.page, 96, 9011, 0xf123456789abcdef)
+        report = extract(self.page, 160, block=2, td_offset=96)
+        self.assertEqual(report["rows"][0]["td_link"], "no_slot")
+        self.assertEqual(report["rows"][1]["undo_candidate_hex"], "f123456789abcdef")
+        self.assertEqual(report["td_entries"][0]["file_offset"], 16480)
+        self.assertEqual(report["visibility"], "unknown")
+
+    def test_shared_td_reuse(self):
+        self.page[8176+4] = 1
+        struct.pack_into("<QQ", self.page, 96, 9011, 1234)
+        report = extract(self.page, 160, td_offset=96)
+        self.assertEqual(report["td_entries"][0]["slots"], [1, 2])
+        self.assertEqual(report["rows"][0]["td_link"], "xid_mismatch")
+        self.assertNotIn("undo_candidate_hex", report["rows"][0])
+
+    def test_no_pointer(self):
+        for pointer in (0, 2**64-1):
+            struct.pack_into("<QQ", self.page, 96, 9011, pointer)
+            row, = extract(self.page, 160, slot=2, td_offset=96)["rows"]
+            self.assertEqual(row["td_link"], "missing_pointer")
+
+    def test_descriptor_bounds(self):
+        for offset in (48, 95, 100, True):
+            with self.assertRaisesRegex(ValueError, "TD array"):
+                extract(self.page, 160, td_offset=offset)
+
+    def test_special_xid(self):
+        struct.pack_into("<I", self.page, 8152, 2)
+        struct.pack_into("<QQ", self.page, 96, 9002, 200)
+        row, = extract(self.page, 160, slot=2, td_offset=96)["rows"]
+        self.assertEqual(row["td_link"], "unresolved_xid")
+
+    def test_td_cli(self):
+        with tempfile.NamedTemporaryFile() as f, redirect_stdout(io.StringIO()) as out:
+            f.write(self.page)
+            f.flush()
+            self.assertEqual(main([f.name, "--directory-offset", "160",
+                                   "--td-offset", "96", "--slot", "2"]), 0)
+            self.assertEqual(json.loads(out.getvalue())["td_entries"][0]["slots"], [2])

@@ -2,6 +2,7 @@
 
 Run python -m pgrec.ustore RELATION --directory-offset N --page 0.
 Supply the byte offset of the first RowPtr from the producer's page dump.
+Optional --td-offset selects 16-byte little-endian (xid, undo pointer) slots.
 No automatic format detection, UNDO reconstruction or visibility inference.
 """
 import argparse
@@ -107,7 +108,39 @@ def _packed(raw, hoff, columns):
     return values
 
 
-def extract(page, directory_offset, block=0, slot=None, sha256=None, layout=None, packed=None):
+def _td_links(page, offset, count, rows, base, block):
+    """Physical pointers only. Reused TD slots may refer to another transaction."""
+    linked = {}
+    for row in rows:
+        td = row["td_id"]
+        if not td:
+            row["td_link"] = "no_slot"
+            continue
+        linked.setdefault(td, []).append(row)
+    descriptors = []
+    for td, members in sorted(linked.items()):
+        pos = offset + (td - 1) * 16
+        xid, undo = struct.unpack_from("<QQ", page, pos)
+        descriptors.append(dict(td_id=td, file_offset=block * BLOCK + pos,
+                                xid=xid, undo_pointer_hex=f"{undo:016x}",
+                                raw_hex=page[pos:pos+16].hex(),
+                                slots=[r["slot"] for r in members]))
+        for row in members:
+            short = row["short_xid"]
+            if xid < 3 or short < 3 or base + short >= 1 << 64:
+                row["td_link"] = "unresolved_xid"
+            elif base + short != xid:
+                row["td_link"] = "xid_mismatch"
+            elif undo in (0, (1 << 64) - 1):
+                row["td_link"] = "missing_pointer"
+            else:
+                row["td_link"] = "candidate"
+                row["undo_candidate_hex"] = f"{undo:016x}"
+    return descriptors
+
+
+def extract(page, directory_offset, block=0, slot=None, sha256=None, layout=None, packed=None,
+            *, td_offset=None):
     """Return normal physical tuples and rejected slots for one relation block."""
     if len(page) != BLOCK or block < 0:
         raise ValueError("expected a complete 8 KiB block and nonnegative block number")
@@ -123,6 +156,9 @@ def extract(page, directory_offset, block=0, slot=None, sha256=None, layout=None
             not 52 + 16 * count <= directory_offset <= lower <= upper <= special <= BLOCK
             or directory_offset % 4 or lower % 4):
         raise ValueError("inconsistent UHeap geometry or TD count")
+    if td_offset is not None and (type(td_offset) is not int or td_offset < 52
+                                  or td_offset % 4 or td_offset + count * 16 > directory_offset):
+        raise ValueError("invalid TD array bounds")
     size = (lower - directory_offset) // 4
     if slot is not None and not 1 <= slot <= size:
         raise ValueError("slot outside directory")
@@ -169,18 +205,23 @@ def extract(page, directory_offset, block=0, slot=None, sha256=None, layout=None
                     _packed(raw, hoff, columns) if columns else _decode(raw, hoff, fields))
             except ValueError as exc:
                 rows[-1]["decode_error"] = str(exc)
-    return dict(packed=packed, layout=layout, block=block, page_sha256=digest, page_version=version,
+    report = dict(packed=packed, layout=layout, block=block, page_sha256=digest, page_version=version,
                 td_count=count, xid_base=base, multi_base=multi,
                 directory_offset=directory_offset, slot_count=size,
                 visibility="unknown", rows=rows,
                 rejected=[dict(slot=i, reason=reason) for i, reason in sorted(errors.items())
                           if slot is None or i == slot])
+    if td_offset is not None:
+        report["td_offset"] = td_offset
+        report["td_entries"] = _td_links(page, td_offset, count, rows, base, block)
+    return report
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("relation")
     parser.add_argument("--directory-offset", required=True, type=int)
+    parser.add_argument("--td-offset", type=int, help="Verified byte offset of first <uint64 xid, uint64 undo> descriptor")
     parser.add_argument("--page", type=int, default=0)
     parser.add_argument("--slot", type=int)
     parser.add_argument("--sha256", help="expected digest of this block")
@@ -196,7 +237,8 @@ def main(argv=None):
         with open(args.relation, "rb") as source:
             source.seek(args.page * BLOCK)
             page = source.read(BLOCK)
-        report = extract(page, args.directory_offset, args.page, args.slot, args.sha256, args.layout, args.packed)
+        report = extract(page, args.directory_offset, args.page, args.slot, args.sha256, args.layout, args.packed,
+                         td_offset=args.td_offset)
     except (ValueError, OSError, OverflowError) as exc:
         parser.error(str(exc))
     print(json.dumps(report))
