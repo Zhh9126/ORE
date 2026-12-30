@@ -20,7 +20,7 @@ def change(update=False, swapped=True, xmax=42, mask=0, next_slot=None, separate
     for i in range(2):
         off = 8000 + i*32
         link = (next_slot or (2 if update else 1)) if not i else 2
-        struct.pack_into("<IIIHHHHHBxi", page, off, 11, 0 if i else xmax,
+        struct.pack_into("<IIIHHHHHBxi", page, off, 42 if update and i else 11, 0 if i else xmax,
                          0, 0, 7, link, 1, 0 if i else mask, 24, 88+i)
         parts = (28, off | 0x8000) if swapped else (off | 0x8000, 57)
         struct.pack_into("<HH", page, 56+i*4, *parts)
