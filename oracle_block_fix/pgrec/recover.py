@@ -64,6 +64,7 @@ class RowDecoder:
         out: List[Any] = []
         off = 0
         n = len(buf)
+        saw_external = False
         for idx, col in enumerate(self.cols):
             if idx >= tup.natts:                  # added-later column (pre-
                 out.append(None)                  # existing tuple): NULL
@@ -79,6 +80,7 @@ class RowDecoder:
                 if col.typlen == -1:
                     marker = buf[off] if off < n else 0
                     if marker == 1:
+                        saw_external = True
                         # Only the on-disk tag has a known physical extent.
                         if (not tup.infomask & HEAP_HASEXTERNAL or off+18 > n
                                 or buf[off+1] != 18):
@@ -103,7 +105,7 @@ class RowDecoder:
                         payload, consumed = T.varlena_read(buf, off)
                         off += consumed
                         bounded = True
-                    if strict_inline and col.typid in (T.T_TEXT, T.T_VARCHAR):
+                    if strict_inline and T.semantic_oid(col.typid) in (T.T_TEXT, T.T_VARCHAR):
                         val = payload.decode(encoding, "strict")
                     elif strict_inline and col.typid in T.ARRAY_ELEMENTS:
                         val = T._array_text(col.typid, payload, encoding)
@@ -133,6 +135,8 @@ class RowDecoder:
                     return out  # no reliable starting point for subsequent fields
                 val = None  # omitted by the caller, never emitted as SQL NULL
             out.append(val)
+        if strict_inline and tup.infomask & HEAP_HASEXTERNAL and not saw_external:
+            raise T.DecodeError("external tuple flag without pointer")
         if strict_inline and off != n:
             raise T.DecodeError("unconsumed tuple bytes")
         return out
@@ -210,7 +214,7 @@ class ToastStore:
                         if tup.natts != 3 or any(tup.is_null(i) for i in range(3)):
                             continue
                         body = tup.body()
-                        if len(body) <= 8 or not body[8] or body[8] == 1 or body[8] & 3 == 2:
+                        if len(body) <= 8 or body[8] == 1 or body[8] & 3 == 2:
                             continue
                         try:
                             value_id, sequence = struct.unpack_from("<II", body)
