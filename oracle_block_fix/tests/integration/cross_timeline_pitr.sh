@@ -67,6 +67,8 @@ cat >>"$ROOT/source/postgresql.conf" <<EOF
 listen_addresses = '$host'
 unix_socket_directories = '$sock'
 port = 55436
+max_connections = 125
+max_prepared_transactions = 4
 archive_mode = on
 archive_command = 'test ! -f $ROOT/archive/%f && cp %p $ROOT/archive/%f'
 EOF

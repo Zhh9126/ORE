@@ -20,6 +20,25 @@ from . import instance_recovery as pg
 from .timeline_restore import stage, _history
 
 
+def _standby_settings(base):
+    """Copy only hot-standby capacity minima recorded in the backup control file."""
+    tool = shutil.which("pg_controldata")
+    if not tool:
+        return ""
+    result = subprocess.run([tool, str(base)], env=dict(os.environ, LC_ALL="C"),
+                            capture_output=True, text=True, timeout=15)
+    if result.returncode or result.stderr.strip():
+        raise pg.TimelineError("cannot verify backup control settings")
+    lines = []
+    for key, minimum in (("max_connections", 100), ("max_worker_processes", 8),
+                         ("max_wal_senders", 10), ("max_prepared_transactions", 0),
+                         ("max_locks_per_transaction", 64)):
+        match = re.search(r"^" + key + r" setting:[ \t]+([0-9]+)[ \t]*$", result.stdout, re.M)
+        if match and int(match[1]) > minimum:
+            lines.append(f"{key} = {int(match[1])}\n")
+    return "".join(lines)
+
+
 def _backup_start(base):
     label = (base / "backup_label").read_text(encoding="utf-8")
     match = re.search(r"^START WAL LOCATION: ([0-9a-fA-F]{1,8}/[0-9a-fA-F]{1,8}) "
@@ -45,6 +64,7 @@ def _prepare(base, work, roots, manifest, lsn, port, restore_point=None):
     parent = int(name[:8], 16)
     if manifest["start"] != start or manifest["stop"] != stop or stop <= start:
         raise pg.TimelineError("archive bounds must match backup and target")
+    capacity = _standby_settings(base)
     wal = stage(roots, work, **manifest)
     run = wal.parent
     target = run / "data"
@@ -70,7 +90,7 @@ def _prepare(base, work, roots, manifest, lsn, port, restore_point=None):
         # settings. Keep only the recovery settings written by our preparer.
         auto = target / "postgresql.auto.conf"
         config = auto.read_text().rsplit("# ORE isolated recovery configuration\n", 1)[1]
-        auto.write_text(config + "archive_mode = off\nrecovery_target_inclusive = on\n"
+        auto.write_text(config + capacity + "archive_mode = off\nrecovery_target_inclusive = on\n"
                         "unix_socket_permissions = 0700\n", encoding="utf-8")
         (target / "postgresql.conf").write_text("", encoding="utf-8")
         # Only the verified archive may supply replay bytes.

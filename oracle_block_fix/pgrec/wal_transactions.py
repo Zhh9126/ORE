@@ -194,14 +194,17 @@ def collect_committed_ops(records: Iterable[Any], tables: Dict[tuple, Any],
     eligible = [r for r in records if r.xid in owners and r.lsn < commits[owners[r.xid]]]
     if kes:
         eligible.sort(key=lambda r: r.lsn)
-    ops = collect_ops(eligible, tables, kes=kes, end_lsn=end_lsn, committed_owners=owners,
-                      commit_lsns=commits)
-    selected_root = owners.get(xid) if xid else None
-    before_range = {owners[op["xid"]] for op in ops if op["lsn"] < start_lsn}
     heap_managers = (13, 12) if kes else (RM_HEAP_ID, RM_HEAP2_ID)
     after_commit = {owners[r.xid] for r in records
                     if r.rmid in heap_managers and r.xid in owners
                     and r.lsn > commits[owners[r.xid]] and (not end_lsn or getattr(r, "end_lsn", r.lsn) <= end_lsn)}
+    # Keep suspect owners for reporting, but never borrow their TOAST
+    # versions for a later, otherwise valid transaction.
+    history_commits = {root: lsn for root, lsn in commits.items() if root not in after_commit}
+    ops = collect_ops(eligible, tables, kes=kes, end_lsn=end_lsn, committed_owners=owners,
+                      commit_lsns=history_commits)
+    selected_root = owners.get(xid) if xid else None
+    before_range = {owners[op["xid"]] for op in ops if op["lsn"] < start_lsn}
     selected = []
     for op in ops:
         row_xid = op["xid"]

@@ -52,6 +52,36 @@ def _restore_count(data, digest):
     return None
 
 
+def _count_and_slot(data, slot, digest):
+    """Bound joint directory reconstruction using the other intact slots."""
+    free = u16(data, 30)
+    if not HEADER < free <= PAGE-2 or not 0 <= slot < (PAGE-HEADER)//9:
+        return None
+    candidates = [p for p in range(HEADER, free-6) if data[p] in (4,50,114)]
+    buf = bytearray(data)
+    positions = set()
+    budget = 1024
+    for i in range(min((PAGE-free)//2, (PAGE-HEADER)//9)):
+        if i != slot:
+            pos = u16(data, PAGE-2-2*i)
+            if not HEADER <= pos < free or pos in positions:
+                break
+            positions.add(pos)
+        if i < slot:
+            continue
+        struct.pack_into("<H", buf, 22, i+1)
+        for p in candidates:
+            if p in positions:
+                continue
+            if not budget:
+                return None
+            budget -= 1
+            struct.pack_into("<H", buf, PAGE-2-2*slot, p)
+            if hashlib.sha256(buf).hexdigest() == digest:
+                return bytes(buf), i+1, p
+    return None
+
+
 def _repair_pointer(data, slot, peer, digest, stub):
     """Repair only the eight RID bytes identified by an intact row directory."""
     try:
@@ -148,6 +178,16 @@ def _read(files, hashes, rid, mirrors, repairs, *, peer=None, stub=False):
                 detail = dict(method="rid_slot", slot=slot, offset=pos)
                 if identity:
                     detail.update(method="rid_identity_slot", original=data[32:38].hex())
+                repairs.append(dict(file=fid, page=page, copy=i, repair=detail))
+                data = fixed
+                break
+            joint = _count_and_slot(candidate, slot, hashes[fid, page])
+            if joint:
+                fixed, count, pos = joint
+                detail = dict(method="rid_count_slot", original_count=u16(data,22),
+                              count=count, slot=slot, offset=pos)
+                if identity:
+                    detail["original_identity"] = data[32:38].hex()
                 repairs.append(dict(file=fid, page=page, copy=i, repair=detail))
                 data = fixed
                 break
@@ -279,7 +319,9 @@ def discover(files, hashes, fields, *, mirrors=None, opaque_complex=False,
             try:
                 offsets, end = _slot_offsets(page)
             except ValueError:
-                continue
+                # Still scan the bounded data region for a backlink. The
+                # full-page digest must validate the inferred directory.
+                offsets, end = [], PAGE
             end = u16(page, 30) or end
             if not HEADER <= end <= PAGE - 2*len(offsets):
                 continue
@@ -289,7 +331,7 @@ def discover(files, hashes, fields, *, mirrors=None, opaque_complex=False,
                     hints.append(((fid, number, slot), "stub", pos))
             # A lost source slot is discoverable via the target's hidden
             # backlink even if the target directory was damaged too.
-            if damaged_id or any(HEADER <= pos < end and page[pos] in (50, 114) for pos in offsets) or any(
+            if not offsets or damaged_id or any(HEADER <= pos < end and page[pos] in (50, 114) for pos in offsets) or any(
                     pos < HEADER or pos >= end for pos in offsets):
                 for pos in range(HEADER, end-7):
                     src_page, src_file, slot = struct.unpack_from("<IHH", page, pos)

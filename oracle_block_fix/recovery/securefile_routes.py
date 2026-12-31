@@ -35,6 +35,7 @@ def discover(extents, readers, pieces):
                 return result
     links, children = {}, set()
     descriptors = result["inode_candidates"] = []
+    packed_widths = {}
     budget = 4096
     for addr, (bucket, reader) in buckets.items():
         if claims[addr] != 1:
@@ -77,6 +78,7 @@ def discover(extents, readers, pieces):
                 continue
             descriptors.append(dict(bucket=addr, offset=start, rdba=first,
                                     blocks=count, length=extent.length))
+            packed_widths[addr, start] = 12
             packed.update(range(start-3, start+12))
             links.setdefault(addr, []).extend((start, n) for n in run)
             pos = start + 12
@@ -150,7 +152,9 @@ def discover(extents, readers, pieces):
             leaves.clear()
 
         for off, target in links[root]:
-            if previous is not None and off != previous + 4:
+            if previous is not None and off not in (
+                    previous, previous + packed_widths.get((root, previous), 4)):
+                # Multiple leaves from one INODE share its physical offset.
                 flush()
             previous = off
             budget -= 1

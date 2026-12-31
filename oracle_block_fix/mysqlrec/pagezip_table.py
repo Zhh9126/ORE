@@ -49,7 +49,7 @@ def _complementary_order(links):
     return _order({n: (prev.get(n, NULL), nxt.get(n, NULL)) for n in links}, 1)
 
 
-def leaves(scanner, space, index, *, verified_output=False, report=None):
+def leaves(scanner, space, index, *, verified_output=False, report=None, numeric_key=None):
     links = {}
     for n in range(scanner.num_pages):
         page = scanner.page(n)
@@ -65,10 +65,24 @@ def leaves(scanner, space, index, *, verified_output=False, report=None):
     order = forward or backward
     if not order and verified_output:
         order = _complementary_order(links)
+    by_key = False
+    if not order and verified_output and numeric_key and len(links) >= 2:
+        # Both copies of a boundary can be gone. Rebuild a candidate only
+        # for disjoint ascending integer ranges, then require whole-table proof.
+        ranges = []
+        for n in links:
+            lo, hi = numeric_key(n)
+            ranges.append((lo, hi, n))
+        ranges.sort()
+        if any(a[1] >= b[0] for a, b in zip(ranges, ranges[1:])):
+            raise ValueError("overlapping clustered key ranges")
+        order = [n for _, _, n in ranges]
+        by_key = True
     if not order or (not verified_output and not (forward and backward)):
         raise ValueError("broken or detached clustered leaf chain")
     if report is not None:
-        report["leaf_order"] = ("reciprocal" if forward and backward else
+        report["leaf_order"] = ("integer_ranges" if by_key else
+                                "reciprocal" if forward and backward else
                                 "forward_only" if forward else
                                 "backward_only" if backward else "complementary")
         if not (forward and backward):
@@ -124,7 +138,26 @@ def export(source, output, *, size, space, index, columns, count, pk=1,
                 if len(image) % size:
                     raise ValueError("partial physical page")
                 scanner = InnodbScanner.from_bytes(image, size)
-                for n in leaves(scanner, space, index, report=report,
+                def bounds(n):
+                    page = scanner.view_page_zip_records(n, index_is_clustered=True,
+                        logical_page_size=logical, resolve_external=True, resolve_deleted=False)
+                    low = high = None
+                    for row in page["records"]:
+                        if row["deleted"]:
+                            continue
+                        values = _zip_values(row, page["frame"]["field_descriptor"], cols, pk,
+                                             binary_exact=True)
+                        key = tuple(values[c.name] for c in cols[:pk])
+                        if any(type(v) is not int for v in key) or (high is not None and key <= high):
+                            raise ValueError("expected strictly ascending integer keys")
+                        if low is None:
+                            low = key
+                        high = key
+                    if low is None:
+                        raise ValueError("empty disconnected leaf")
+                    return low, high
+
+                for n in leaves(scanner, space, index, report=report, numeric_key=bounds,
                                 verified_output=expected is not None or reference is not None):
                     page = scanner.view_page_zip_records(n, index_is_clustered=True,
                         logical_page_size=logical, resolve_external=True, resolve_deleted=False)

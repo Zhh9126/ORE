@@ -7,8 +7,25 @@ from unittest.mock import patch
 from pgrec import cross_pitr as run
 
 
+class Capacity(unittest.TestCase):
+    def test_capacity_from_control(self):
+        with patch.object(run.shutil, "which", return_value="pg_controldata"), \
+                patch.object(run.subprocess, "run") as command:
+            command.return_value = run.subprocess.CompletedProcess([], 0,
+                "max_connections setting: 125\nmax_worker_processes setting: 2\n"
+                "archive_command setting: 1\nmax_prepared_transactions setting: 4\n", "")
+            self.assertEqual(run._standby_settings(Path('backup')),
+                             "max_connections = 125\nmax_prepared_transactions = 4\n")
+            command.return_value.stderr = "invalid CRC"
+            with self.assertRaises(run.pg.TimelineError):
+                run._standby_settings(Path('backup'))
+
+
 class Replay(unittest.TestCase):
     def setUp(self):
+        control = patch.object(run, "_standby_settings", return_value="")
+        control.start()
+        self.addCleanup(control.stop)
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.base, self.work, self.src = (Path(temp.name)/n for n in ("base", "work", "src"))

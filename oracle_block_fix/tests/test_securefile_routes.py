@@ -238,11 +238,14 @@ class BrokenParent(unittest.TestCase):
 
 
 class PackedInode(unittest.TestCase):
-    def graph(self, size=1, oid=81):
+    def graph(self, size=1, oid=81, broken=False, gap=0):
         a, b = Capture(2,b"A"), Capture(3,b"B",oid)
         a.bucket(4,addr(3,5),addr(2,13))
         raw = b.block(5,0x3d)
-        for pos in (81,93):
+        if broken:
+            b.bucket(6,addr(3,6))
+            struct.pack_into("<I",raw,112,addr(3,6))
+        for pos in (81,93+gap):
             raw[pos:pos+12] = b"\x21\0"+struct.pack(">H",size)+b"\1\0\1"+struct.pack(">IB",addr(3,13),1)
         block = OracleBlock(bytes(raw), b.block_size, "<", layout="oracle")
         block.fix_tailchk()
@@ -257,3 +260,8 @@ class PackedInode(unittest.TestCase):
 
     def test_wrong_run_length(self):
         self.assertFalse(self.graph(size=2)["inode_candidates"])
+
+    def test_packed_siblings_survive_cycle(self):
+        graph = self.graph(broken=True)
+        self.assertEqual(graph["ranges"][0]["leaves"], [addr(3,13)]*2)
+        self.assertFalse(self.graph(broken=True,gap=4)["ranges"])
