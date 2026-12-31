@@ -3,7 +3,9 @@
 Run python -m pgrec.ustore RELATION --directory-offset N --page 0.
 Supply the byte offset of the first RowPtr from the producer's page dump.
 Optional --td-offset selects 16-byte little-endian (xid, undo pointer) slots.
-No automatic format detection, UNDO reconstruction or visibility inference.
+--undo-image accepts a separately extracted complete prior UHeap tuple.
+Supply pointer/XID/block/slot and SHA-256 from the independent UNDO dump.
+No automatic UNDO segment parsing, delta replay or visibility inference.
 """
 import argparse
 import hashlib
@@ -217,6 +219,35 @@ def extract(page, directory_offset, block=0, slot=None, sha256=None, layout=None
     return report
 
 
+def recover_before_image(report, raw, *, pointer, xid, block, slot, sha256):
+    """Join one full tuple image to a TD candidate, retaining physical evidence.
+
+    The caller supplies record metadata from a decoded UNDO dump. Never
+    substitute a prior image for the current row or infer a commit outcome.
+    """
+    if block != report["block"] or not 0 < pointer < (1 << 64)-1:
+        raise ValueError("wrong UNDO block or pointer")
+    row = next((r for r in report["rows"] if r["slot"] == slot), None)
+    if not row or row.get("undo_candidate_hex") != f"{pointer:016x}" or (
+            report["xid_base"] + row["short_xid"] != xid):
+        raise ValueError("UNDO record does not match TD, XID and slot")
+    if not HEADER.size <= len(raw) <= BLOCK or hashlib.sha256(raw).hexdigest() != sha256.lower():
+        raise ValueError("invalid UNDO tuple length or digest")
+    short, td, locker, flags, flags2, hoff = HEADER.unpack_from(raw)
+    if not HEADER.size <= hoff <= len(raw) or td > report["td_count"]:
+        raise ValueError("invalid previous tuple header")
+    prior = dict(block=block, slot=slot, undo_pointer_hex=f"{pointer:016x}",
+                 undo_xid=xid, short_xid=short, td_id=td, locker_byte=locker,
+                 flags=flags, flags2=flags2, hoff=hoff, tuple_hex=raw.hex(),
+                 tuple_sha256=sha256.lower(), payload_hex=raw[hoff:].hex(),
+                 visibility="unknown", source="external_full_tuple")
+    if report["packed"]:
+        prior["physical_values"] = _packed(raw, hoff, _columns(report["packed"]))
+    elif report["layout"]:
+        prior["physical_values"] = _decode(raw, hoff, _layout(report["layout"]))
+    return prior
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("relation")
@@ -232,6 +263,8 @@ def main(argv=None):
     group.add_argument("--layout", help="Known fixed non-null fields only, e.g. "
                         "id:int4:0,active:bool:4. Byte offsets from payload start. "
                         "Types: int2,int4,int8,oid,bool. No null bitmap interpretation.")
+    parser.add_argument("--undo-image", nargs=6,
+                        metavar=("FILE","PTR_HEX","XID","BLOCK","SLOT","SHA256"))
     args = parser.parse_args(argv)
     try:
         with open(args.relation, "rb") as source:
@@ -239,6 +272,12 @@ def main(argv=None):
             page = source.read(BLOCK)
         report = extract(page, args.directory_offset, args.page, args.slot, args.sha256, args.layout, args.packed,
                          td_offset=args.td_offset)
+        if args.undo_image:
+            path, pointer, xid, block, slot, digest = args.undo_image
+            with open(path, "rb") as image:
+                report["before_image"] = recover_before_image(
+                    report, image.read(BLOCK+1), pointer=int(pointer,16), xid=int(xid),
+                    block=int(block), slot=int(slot), sha256=digest)
     except (ValueError, OSError, OverflowError) as exc:
         parser.error(str(exc))
     print(json.dumps(report))

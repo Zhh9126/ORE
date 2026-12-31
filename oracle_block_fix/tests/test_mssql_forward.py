@@ -217,3 +217,30 @@ class Forward(unittest.TestCase):
         self.assertEqual(report["values"][:2], [77, "abc"])
         self.assertEqual(report["warnings"], list(range(3, 10)))
         self.assertEqual(report["values"][-1], {"warning": "not_stored"})
+
+    def test_joint_count_slot_identity_damage(self):
+        hashes = {}
+        for fid, row in enumerate((self.stub,self.row),1):
+            data = image(fid,row)
+            hashes[fid,1] = hashlib.sha256(data).hexdigest()
+            data[22:24] = data[-2:] = bytes(2)
+            data[32:38] = bytes(6)
+            self.files[fid].write_bytes(bytes(PAGE)+data)
+        result = recover(self.files, hashes, (1,1,0), layout("i32,utf8"))
+        self.assertEqual(result["values"], [77,"abc"])
+        self.assertEqual([p["repair"]["method"] for p in result["pages"]], ["rid_count_slot"]*2)
+        hashes[2,1] = "0"*64
+        with self.assertRaisesRegex(ValueError,"digest mismatch"):
+            recover(self.files, hashes, (1,1,0), layout("i32,utf8"))
+
+    def test_discover_joint_damage_without_header_hint(self):
+        from mssql_forward import discover
+        hashes = {}
+        for fid, row in enumerate((self.stub, self.row),1):
+            data = image(fid, row)
+            hashes[fid,1] = hashlib.sha256(data).hexdigest()
+            data[22:24] = b"\xff\xff"
+            data[-2:] = bytes(2)
+            self.files[fid].write_bytes(bytes(PAGE)+data)
+        result, = discover(self.files, hashes, layout("i32,utf8"))
+        self.assertEqual(result["values"], [77,"abc"])

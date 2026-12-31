@@ -86,6 +86,19 @@ class Table(unittest.TestCase):
         result = export(self.source, self.output, expected=expected, **opts)
         self.assertEqual((result["leaf_order"], result["reconstructed_links"]), ("complementary",2))
 
+    def test_missing_both_boundary_pointers(self):
+        self.source.write_bytes(bytes(1024)+leaf(1,9,NULL,2)+leaf(2,NULL,9,1))
+        opts = dict(size=1024, space=0, index=1234, columns="id:int4!,v:int2!", count=2)
+        with self.assertRaises(ValueError):
+            export(self.source, self.output, **opts)
+        with self.assertRaisesRegex(ValueError,"digest mismatch"):
+            export(self.source, self.output, expected="0"*64, **opts)
+        self.assertFalse(self.output.exists())
+        ref = self.source.with_suffix(".jsonl")
+        ref.write_bytes(b'{"id":1,"v":3}\n{"id":2,"v":3}\n')
+        report = export(self.source, self.output, reference=ref, **opts)
+        self.assertEqual((report["leaf_order"],report["reconstructed_links"]),("integer_ranges",2))
+
     def test_no_guessing_missing_edges(self):
         from mysqlrec.pagezip_table import _complementary_order
         self.assertIsNone(_complementary_order({1:(NULL,9),2:(9,NULL)}))

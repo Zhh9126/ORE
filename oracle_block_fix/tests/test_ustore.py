@@ -204,3 +204,31 @@ class UHeapTests(unittest.TestCase):
             self.assertEqual(main([f.name, "--directory-offset", "160",
                                    "--td-offset", "96", "--slot", "2"]), 0)
             self.assertEqual(json.loads(out.getvalue())["td_entries"][0]["slots"], [2])
+
+    def test_prior_image(self):
+        from pgrec.ustore import recover_before_image
+        struct.pack_into("<QQ", self.page, 96, 9011, 1234)
+        report = extract(self.page, 160, td_offset=96, layout="id:int4:0")
+        raw = struct.pack("<IBBHHBi", 9, 1, 0, 0, 1, 11, 42)
+        opts = dict(pointer=1234, xid=9011, block=0, slot=2, sha256=hashlib.sha256(raw).hexdigest())
+        prior = recover_before_image(report, raw, **opts)
+        self.assertEqual(prior["physical_values"], {"id":42})
+        self.assertEqual(prior["visibility"], "unknown")
+        for changes in (dict(pointer=999), dict(xid=9012), dict(block=1), dict(slot=1),
+                        dict(sha256="0"*64)):
+            with self.assertRaises(ValueError):
+                recover_before_image(report, raw, **{**opts, **changes})
+
+    def test_prior_image_cli_packed_null(self):
+        struct.pack_into("<QQ", self.page, 96, 9011, 1234)
+        raw = struct.pack("<IBBHHBB", 9, 0, 0, 1, 1, 12, 0)
+        with tempfile.NamedTemporaryFile() as page, tempfile.NamedTemporaryFile() as image, \
+                redirect_stdout(io.StringIO()) as out:
+            page.write(self.page)
+            page.flush()
+            image.write(raw)
+            image.flush()
+            main([page.name, "--directory-offset","160","--td-offset","96","--slot","2",
+                  "--packed","id:int4","--undo-image",image.name,"4d2","9011","0","2",
+                  hashlib.sha256(raw).hexdigest()])
+            self.assertEqual(json.loads(out.getvalue())["before_image"]["physical_values"], {"id":None})

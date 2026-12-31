@@ -15,7 +15,7 @@ def finish(xid, lsn, abort=False):
     return r
 
 
-def history(commit=80, abort=False, creator=41, update=False, omit=False):
+def history(commit=80, abort=False, creator=41, update=False, omit=False, late=False):
     spec = TableSpec(NODE,"public.docs",[Column("v",8014,-1,1)],
                      toast_oid=700,toast_node=(0,100,905))
     def version(xmin, xmax, slot):
@@ -30,6 +30,8 @@ def history(commit=80, abort=False, creator=41, update=False, omit=False):
     rec.blocks = [dict(id=0,fork=0,rnode=NODE,blkno=7,fpi=_kes_page(rows))]
     records = [piece(0,b"old",40,41),finish(41,commit,abort),
                piece(0,b"newval",110,42),rec,finish(42,200)]
+    if late:
+        records.append(piece(2,b"late",90,41))
     if not omit:
         records.append(piece(1,b"val",50,41))
     return collect_committed_ops(records,{NODE:spec},kes=True,xid=42)[0]
@@ -53,3 +55,7 @@ class HistoryToast(unittest.TestCase):
 
     def test_incomplete_creator(self):
         self.assertEqual(incomplete_redo_xids(history(omit=True)), {42})
+
+    def test_disputed_creator_cannot_supply_history(self):
+        for update in (True, False):
+            self.assertEqual(incomplete_redo_xids(history(late=True, update=update)), {42})
