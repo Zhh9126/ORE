@@ -32,13 +32,15 @@ class Segment(unittest.TestCase):
                          sha256=hashlib.sha256(self.prior).hexdigest())
         self.write()
 
-    def write(self, old=False, xid=9011, prev=None, node=55):
+    def write(self, old=False, xid=9011, prev=None, node=55, delta=None):
         def header(slot,link):
             return struct.pack("<QIII2BQIH",xid,3,34,node,2,1,link,0,slot)
         pages = bytearray(8192*3)
         pages[2*8192+80:2*8192+116] = header(1,self.prev if prev is None else prev)
         data = header(2,0)
-        if old:
+        if delta is not None:
+            data += struct.pack('<HQ',len(delta),9009)+delta
+        elif old:
             data += struct.pack("<QHQ",1234,11,9009)+self.prior[4:]
         else:
             data += struct.pack("<H",15)+self.prior
@@ -82,3 +84,61 @@ class Segment(unittest.TestCase):
                        "--undo-target","34","55",self.opts["sha256"],"24"])
         self.assertEqual(rc,0)
         self.assertEqual(json.loads(output.getvalue())["before_image"]["physical_values"],{"id":42})
+
+    def test_inplace_suffix(self):
+        self.write(delta=self.prior[4:11]+struct.pack("<BH",2,3)+b"*")
+        prior = self.read()
+        self.assertEqual(prior["image_mode"],"inplace_delta")
+        self.assertEqual(prior["delta"]["suffix_bytes"],3)
+        self.assertEqual(prior["physical_values"],{"id":42})
+        self.assertEqual(prior["visibility"],"unknown")
+        with self.assertRaises(ValueError):
+            self.read(sha256="0"*64)
+
+    def test_changed_header_and_middle_length(self):
+        self.report["layout"] = None
+        row, = self.report["rows"]
+        row["tuple_hex"] = (bytes.fromhex(row["tuple_hex"])[:11]+b"helloNEWworld").hex()
+        row["length"] = len(bytes.fromhex(row["tuple_hex"]))
+        row["tuple_sha256"] = hashlib.sha256(bytes.fromhex(row["tuple_hex"])).hexdigest()
+        header = self.prior[:10]+bytes([12,1])
+        self.write(delta=bytes([12])+header[4:]+struct.pack("<BHH",3,5,5)+b"old value")
+        expected = header+b"helloold valueworld"
+        digest = hashlib.sha256(expected).hexdigest()
+        result = self.read(sha256=digest)
+        self.assertEqual(result["tuple_hex"],expected.hex())
+        self.assertEqual(result["delta"]["saved_bytes"],9)
+        self.assertTrue(result["delta"]["explicit_hoff"])
+        row["tuple_hex"] = (bytes.fromhex(row["tuple_hex"])[:-1]+b"!").hex()
+        with self.assertRaisesRegex(ValueError,"inconsistent current"):
+            self.read(sha256=digest)
+        row["tuple_sha256"] = hashlib.sha256(bytes.fromhex(row["tuple_hex"])).hexdigest()
+        with self.assertRaisesRegex(ValueError,"unverified"):
+            self.read(sha256=digest)
+
+    def test_delta_rejects_overlap_flags_and_truncation(self):
+        from pgrec.undo_segment import _deltas
+        for suffix in (bytes([4]),bytes([1,1]),struct.pack("<BHH",3,3,2),
+                       struct.pack("<BH",2,5),struct.pack("<BH",1,0)):
+            self.assertFalse(list(_deltas(self.prior[4:11]+suffix,self.prior[:4],self.prior)))
+
+    def test_compare_old_page_and_sql_export(self):
+        from integration.verify_ustore import check
+        self.write(delta=self.prior[4:11]+struct.pack("<BH",2,3)+b"*")
+        after = self.root/"heap"
+        before = self.root/"old"
+        raw = bytearray(after.read_bytes())
+        raw[8152:8167] = self.prior
+        struct.pack_into("<QQ",raw,96,9009,0)
+        before.write_bytes(raw)
+        case = dict(build="constructed",block=0,slot=2,td_offset=96,directory_offset=160,
+                    before=before,after=after,layout="id:int4:0",page_header=24,reloid=34,
+                    relfilenode=55,segments=[(7,18,self.root/"a"),(7,19,self.root/"b")],
+                    before_sha256=hashlib.sha256(raw).hexdigest(),sql_before={"id":42},
+                    after_sha256=hashlib.sha256(after.read_bytes()).hexdigest(),sql_after={"id":49})
+        self.assertEqual(check(case)["old_sha256"],self.opts["sha256"])
+        with self.assertRaisesRegex(ValueError,"SQL values"):
+            check(dict(case,sql_before={"id":11}))
+        self.write()
+        with self.assertRaisesRegex(ValueError,"in-place delta"):
+            check(case)

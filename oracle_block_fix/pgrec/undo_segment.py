@@ -2,7 +2,7 @@
 
 Experimental little-endian packed header and block layout. Optional fields
 vary with the build. A trusted full previous-tuple digest is required to
-resolve payload placement. Never infer visibility or undo delta semantics.
+resolve payload placement. Only digest-confirmed in-place candidates are returned. Visibility is unknown.
 """
 import hashlib
 import os
@@ -54,7 +54,51 @@ class SegmentReader:
         return bytes(result)
 
 
-def _payload(reader, ptr, expected, base):
+def _deltas(data, short, current):
+    """Probe compact old headers with optional explicit t_hoff.
+
+    Copy unchanged bytes from the new *body* only. The previous null bitmap
+    and header extension are part of the saved header, never the new header.
+    Lengths are physical bytes, including any physical padding.
+    """
+    if not 11 <= len(current) <= PAGE or not 11 <= current[10] <= len(current):
+        return
+    body = current[current[10]:]
+    for skip in (0, 1):
+        if len(data) < skip+8:
+            continue
+        hoff = data[skip+6]
+        pos = skip + hoff - 4
+        if hoff < 11 or pos >= len(data) or (skip and data[0] != hoff):
+            continue
+        flags = data[pos]
+        if flags & ~3:
+            continue
+        header = short + data[skip:pos]
+        pos += 1
+        sizes = []
+        for bit in (1,2):
+            if flags & bit:
+                if pos+2 > len(data):
+                    break
+                n, = struct.unpack_from("<H",data,pos)
+                if not n:
+                    break
+                pos += 2
+                sizes.append(n)
+            else:
+                sizes.append(0)
+        if len(sizes) != 2 or sum(sizes) > len(body):
+            continue
+        prefix,suffix = sizes
+        if hoff + prefix + suffix + len(data)-pos > PAGE:
+            continue
+        old = header + body[:prefix] + data[pos:] + body[len(body)-suffix:]
+        yield ("inplace_delta",old,dict(prefix_bytes=prefix,suffix_bytes=suffix,
+               saved_bytes=len(data)-pos,explicit_hoff=bool(skip)))
+
+
+def _payload(reader, ptr, expected, base, current):
     # Try optional prevurp (8), uint16 payload length, optional oldxactid
     # (8), partition and tablespace (4 each). Unknown field combinations
     # are candidates only. Never accept a parse on header plausibility alone.
@@ -74,18 +118,20 @@ def _payload(reader, ptr, expected, base):
             except ValueError:
                 continue
             data = record[offset:]
-            options = [("full", data)]
+            options = [("full", data, None)]
             if extra >= 8 and size <= PAGE-4:
                 old, = struct.unpack_from("<Q",record,start+2)
                 if 3 <= old-base < 1 << 32:
-                    options.append(("old_xid",struct.pack("<I",old-base)+data))
-            for mode, raw in options:
+                    short = struct.pack("<I",old-base)
+                    options.append(("old_xid",short+data,None))
+                    options.extend(_deltas(data,short,current))
+            for mode, raw, delta in options:
                 if hashlib.sha256(raw).hexdigest() == expected:
-                    matches[offset,mode] = raw
+                    matches[offset,mode,prev,bool(delta and delta["explicit_hoff"])] = raw,delta
     if len(matches) != 1:
-        raise ValueError("missing, conflicting or unverified UNDO full image")
-    ((offset,mode),raw), = matches.items()
-    return raw, offset, mode
+        raise ValueError("missing, conflicting or unverified UNDO image")
+    ((offset,mode,_,_),(raw,delta)), = matches.items()
+    return raw, offset, mode, delta
 
 
 def from_segments(report, segments, *, slot, reloid, relfilenode, sha256, page_header):
@@ -98,6 +144,11 @@ def from_segments(report, segments, *, slot, reloid, relfilenode, sha256, page_h
         raise ValueError("missing verified TD candidate")
     ptr = int(row["undo_candidate_hex"],16)
     xid = report["xid_base"]+row["short_xid"]
+    current = bytes.fromhex(row["tuple_hex"])
+    if (not 11 <= len(current) <= PAGE or row.get("length") != len(current)
+            or current[10] != row["hoff"] or int.from_bytes(current[:4],"little") != row["short_xid"]
+            or hashlib.sha256(current).hexdigest() != row.get("tuple_sha256")):
+        raise ValueError("inconsistent current tuple evidence")
     records, seen = [], set()
     while ptr and len(records) < 4096:
         if ptr in seen or ptr == (1<<64)-1:
@@ -111,13 +162,15 @@ def from_segments(report, segments, *, slot, reloid, relfilenode, sha256, page_h
                       blockno=block, uoffset=pos, blkprev=prev)
         records.append(record)
         if pos == slot:
-            raw,offset,mode = _payload(reader,ptr,sha256.lower(),report["xid_base"])
+            raw,offset,mode,delta = _payload(reader,ptr,sha256.lower(),report["xid_base"],current)
             record.update(tuple_hex=raw.hex(),tuple_sha256=sha256)
             prior = recover_from_chain(report,records,slot=slot,reloid=oid,relfilenode=node)
             prior.update(source="undo_segment_candidate", zone=ptr>>44,
                          undo_page=(ptr>>13)&0x7fffffff, undo_offset=ptr&8191,
                          command_id=cid,utype=kind,uinfo=flags,
                          payload_offset=offset,image_mode=mode)
+            if delta is not None:
+                prior['delta'] = delta
             return prior
         ptr = prev
     raise ValueError("missing UNDO slot or chain limit exceeded")

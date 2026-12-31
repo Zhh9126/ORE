@@ -323,3 +323,51 @@ class InodeTree(unittest.TestCase):
         loc = LOC[:20]+struct.pack(">HBBH",30,64,144,24)+b"".join(self.runs)
         self.assertEqual(self.make(loc).resolve(loc), b"firstlast")
         self.assertIsNone(self.make(loc,value=b"lastfirst").resolve(loc))
+
+    def test_compressed_member_across_bucket_leaves(self):
+        value = b"lob"*4000
+        packed = zlib.compress(value)
+        for reader,index,piece in ((self.a,6,packed[:5]),(self.b,7,packed[5:])):
+            for n in (index,13):
+                block = OracleBlock(bytes(reader.blocks[n]),8192,"<",layout="oracle")
+                if n == index:
+                    block.set_u8(95,len(piece) >> 8)
+                    block.set_u8(96,len(piece) & 255)
+                else:
+                    block.set_u8(100,16)
+                    block.set_u16(124,len(piece))
+                    for i,b in enumerate(piece):
+                        block.set_u8(128+i,b)
+                block.fix_tailchk()
+                block.fix_checksum()
+                reader.blocks[n] = block.data
+        self.assertEqual(self.make(value=value).resolve(LOC),value)
+        self.assertIsNone(self.make(value=value[:-1]).resolve(LOC))
+
+    def test_bucket_cli_export(self):
+        import json
+        from pathlib import Path
+        import subprocess
+        import sys
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            out = root/"lob.bin"
+            cmd = [sys.executable,"-m","recovery.securefile_inode",LOC.hex(),str(out),
+                   "--scan-inodes","2","9"]
+            for reader in (self.a,self.b):
+                path = root/f"{reader.fid}.dbf"
+                path.write_bytes(b"".join(reader.blocks))
+                cmd.extend(["--file",str(reader.fid),str(path)])
+            cmd.extend(["--sha256","0"*64])
+            def run():
+                return subprocess.run(cmd,capture_output=True,cwd=Path(__file__).resolve().parents[1])
+            self.assertNotEqual(run().returncode,0)
+            self.assertFalse(out.exists())
+            cmd[-1] = hashlib.sha256(b"firstlast").hexdigest()
+            result = run()
+            self.assertEqual(result.returncode,0,result.stderr)
+            report = json.loads(result.stdout)
+            self.assertEqual(report["ordering_source"],"bucket_inode_candidate")
+            self.assertTrue(report["integrity_verified"])
+            self.assertEqual(out.read_bytes(),b"firstlast")

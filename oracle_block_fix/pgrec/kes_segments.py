@@ -4,18 +4,84 @@ Use page digests from a trusted pre-damage snapshot. Each segment has one
 primary and an optional same-snapshot mirror. No mutation of source files.
 """
 from contextlib import ExitStack
+import hashlib
 import json
 from pathlib import Path
 import struct
 import tempfile
 
 from core.torn_page import recover_page, SIZE
+from .pages import Page, PageError
 from .wal import WalReader, WalError, validate_segment_filename
 from .wal_transactions import collect_committed_ops
 from .redo import incomplete_redo_xids
 
 
-def recover(segments, tables, *, xid=0):
+def _heap_recovery(requests,tables,records,ops,budget):
+    """Only use main-fork images associated with selected committed row changes."""
+    if not isinstance(requests,list) or not 1 <= len(requests) <= 1024:
+        raise ValueError("invalid heap page count")
+    targets = {}
+    for item in requests:
+        node,block = tuple(item["rnode"]),item["block"]
+        if (node not in tables or any(type(x) is not int for x in node)
+                or type(block) is not int or not 0 <= block < 0xffffffff
+                or (node,block) in targets):
+            raise ValueError("invalid or duplicate heap address")
+        targets[node,block] = []
+    selected = {(op["lsn"],op["source_xid"],tuple(op["rnode"])):op["xid"] for op in ops}
+    for record in records:
+        for ref in record.blocks:
+            node = tuple(ref["rnode"])
+            key = (node,ref["blkno"])
+            root = selected.get((record.lsn,record.xid,node))
+            image = ref.get("fpi")
+            if (key in targets and root and ref["fork"] == 0 and image and len(image) == SIZE):
+                targets[key].append((record.lsn,record.xid,root,image))
+
+    pages = []
+    for item in requests:
+        node,block = tuple(item["rnode"]),item["block"]
+        digest = item["sha256"]
+        with open(item["source"],"rb") as src:
+            src.seek(block*SIZE)
+            damaged = src.read(SIZE)
+        candidates = targets[node,block]
+        if not candidates:
+            raise WalError("missing matching committed heap image")
+        # Try exact images before spending trials on page tears, free space
+        # or differences in page LSN/checksum between WAL and disk.
+        for lsn,tx,root,image in reversed(candidates):
+            if hashlib.sha256(image).hexdigest() == digest:
+                page,detail = recover_page(damaged,image,digest,budget=budget)
+                break
+        else:
+            for lsn,tx,root,image in reversed(candidates):
+                try:
+                    page,detail = recover_page(damaged,image,digest,budget=budget)
+                    break
+                except ValueError:
+                    if not budget[0]:
+                        raise
+            else:
+                raise WalError("no matching heap reconstruction")
+        try:
+            parsed = Page(page)
+        except PageError as exc:
+            raise WalError("invalid recovered heap header") from exc
+        if (not parsed.shift or parsed.slot_issues or not parsed.items or
+                any(flag and not (parsed.upper <= off and 23 <= size <= parsed.special-off)
+                    for off,size,flag in parsed.items)):
+            raise WalError("invalid or ambiguous KES heap slots")
+        unchanged = detail.get("copy") == 0
+        pages.append(dict(rnode=node,block=block,source_sha256=hashlib.sha256(damaged).hexdigest(),
+                          sha256=digest,repaired=not unchanged,repair=detail,
+                          wal_lsn=None if unchanged else lsn,source_xid=None if unchanged else tx,
+                          xid=None if unchanged else root,recovered_hex=page.hex()))
+    return pages
+
+
+def recover(segments, tables, *, xid=0, heap_pages=None):
     if not 1 <= len(segments) <= 128 or not tables or not 0 <= xid < 1 << 32:
         raise ValueError("missing relations or invalid segment count")
     budget, repairs, paths = [16384], [], []
@@ -58,7 +124,10 @@ def recover(segments, tables, *, xid=0):
             raise WalError("incomplete or conflicting transaction history")
         if not ops:
             raise WalError("no matching committed changes")
-        return dict(operations=ops,repairs=repairs,stats=stats,transactions=outcome)
+        result = dict(operations=ops,repairs=repairs,stats=stats,transactions=outcome)
+        if heap_pages is not None:
+            result["heap_pages"] = _heap_recovery(heap_pages,tables,reader.records,ops,budget)
+        return result
 
 
 def _unique(pairs):
@@ -93,7 +162,7 @@ def main(argv=None):
                 columns.append(Column(*col,i))
             tables[node] = TableSpec(node,t["name"],columns,toast_path=t.get("toast_path"),
                                      toast_oid=t.get("toast_oid",0),toast_node=tuple(t.get("toast_node",())))
-        result = recover(spec["segments"],tables,xid=args.xid)
+        result = recover(spec["segments"],tables,xid=args.xid,heap_pages=spec.get("heap_pages"))
         print(json.dumps(result,ensure_ascii=False,allow_nan=False))
     except (ValueError,TypeError,OSError,KeyError,WalError,struct.error,IndexError) as exc:
         parser.error(str(exc))

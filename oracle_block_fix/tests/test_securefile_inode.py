@@ -159,3 +159,42 @@ class Direct(unittest.TestCase):
             out.write_bytes(b"keep")
             self.assertNotEqual(run().returncode, 0)
             self.assertEqual(out.read_bytes(), b"keep")
+
+
+class Transformed(unittest.TestCase):
+    def setUp(self):
+        import gzip, zlib
+        self.src = Capture()
+        self.value = b"x" * 20000 + b"end"
+        self.packed = zlib.compress(self.value[:-3]) + gzip.compress(b"end")
+        self.runs = []
+        for i, data in enumerate((self.packed[:1], self.packed[1:])):
+            block = OracleBlock(page(START+i, data),8192,"<",layout="oracle")
+            block.set_u8(100,16)
+            block.fix_checksum()
+            self.src.blocks[235+i] = block.data
+            self.runs.append(Extent(i,len(data),START+i,1))
+
+    def test_repeat_compressed_split_members(self):
+        runs = self.runs + [r._replace(offset=r.offset+len(self.packed)) for r in self.runs]
+        digest = hashlib.sha256(self.value*2).hexdigest()
+        result = read_runs(LID,runs,lambda _:self.src,digest,logical_length=len(self.value)*2)
+        self.assertEqual(bytes.fromhex(result["hex"]),self.value*2)
+        self.assertEqual(result["compressed_members"],4)
+        self.assertEqual(result["repeated_blocks"],2)
+        self.assertEqual(self.src.reads,[235,236])
+
+    def test_direct_unload(self):
+        desc = b"".join(b"\x21\0"+struct.pack(">H",r.length)+b"\1\0\1"+
+                        struct.pack(">IB",r.rdba,1) for r in self.runs)
+        loc = LOC[:20]+struct.pack(">HBBH",30,64,144,24)+desc
+        spec = {hashlib.sha256(loc).hexdigest():dict(length=len(self.value),
+                sha256=hashlib.sha256(self.value).hexdigest())}
+        self.assertEqual(LobResolver(self.src,secure_maps=spec).resolve(loc),self.value)
+
+    def test_truncation_limit_untrusted_and_mismatch(self):
+        for runs,digest,limit in [(self.runs[:1],"0"*64,100),
+                                  (self.runs,"0"*64,20003),(self.runs,"0"*64,2),
+                                  (self.runs,None,None)]:
+            with self.assertRaises(ValueError):
+                read_runs(LID,runs,lambda _:self.src,digest,logical_length=limit)

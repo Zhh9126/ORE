@@ -270,6 +270,15 @@ def recover(files, hashes, source, fields, *, mirrors=None, opaque_complex=False
     if target == source:
         raise ValueError("self reference")
     row, offset = _read(files, hashes, target, mirrors or {}, repairs, peer=source)
+    decoded = decode_forwarded(row,source,fields,opaque_complex=opaque_complex,
+                               allow_short_layout=allow_short_layout)
+    return dict(status="forwarded_candidate", pages=repairs, source=source, target=target,
+                source_offset=origin, target_offset=offset, stub_hex=stub[:9].hex(),
+                source_sha256=hashes[source[:2]], target_sha256=hashes[target[:2]], **decoded)
+
+
+def decode_forwarded(row, source, fields, *, opaque_complex=False, allow_short_layout=False):
+    """Validate a bounded target slot against its originating RID and decode user columns."""
     if len(row) < 7 or row[:2] not in (b"\x32\0", b"\x72\0"):
         raise ValueError("unsupported forwarded record")
     fixed = u16(row, 2)
@@ -309,13 +318,10 @@ def recover(files, hashes, source, fields, *, mirrors=None, opaque_complex=False
                               allow_short_layout=allow_short_layout)
     if consumed != len(user):
         raise ValueError("unclaimed record bytes")
-    return dict(status="forwarded_candidate", pages=repairs, source=source, target=target,
-                source_offset=origin, target_offset=offset, values=values,
-                stub_hex=stub[:9].hex(), record_hex=row[:record_end].hex(),
+    return dict(values=values,record_hex=row[:record_end].hex(),
                 version_tag=row[end:record_end].hex() if record_end > end else None,
                 stored_columns=stored, warnings=[i+1 for i, v in enumerate(values)
-                                                if isinstance(v, dict) and "warning" in v],
-                source_sha256=hashes[source[:2]], target_sha256=hashes[target[:2]])
+                                                if isinstance(v, dict) and "warning" in v])
 
 
 def discover(files, hashes, fields, *, mirrors=None, opaque_complex=False,

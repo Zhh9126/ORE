@@ -106,3 +106,61 @@ class Segments(unittest.TestCase):
         segments[0]["pages"][-1] = "0"*64
         with self.assertRaises(ValueError):
             recover(segments,TABLES)
+
+    def damaged_heap(self,lsn=False):
+        original = bytearray(change(True).blocks[0]["fpi"])
+        if lsn:
+            original[:4] = b"abcd"
+        path = self.path/"500"
+        damaged = bytearray(original)
+        damaged[8024:8028] = b"lost"
+        path.write_bytes(bytes(7*8192)+damaged)
+        return original,dict(rnode=NODE,block=7,source=path,
+                             sha256=hashlib.sha256(original).hexdigest())
+
+    def test_heap_and_wal_both_torn(self):
+        self.build()
+        for lsn in (True,False):
+            original,item = self.damaged_heap(lsn)
+            result = recover(self.capture(True),TABLES,heap_pages=[item])
+            page, = result["heap_pages"]
+            self.assertTrue(page["repaired"])
+            self.assertEqual(page["repair"]["method"],"disjoint" if lsn else "copy")
+            self.assertEqual(page["wal_lsn"],result["operations"][0]["lsn"])
+            self.assertEqual(page["xid"],42)
+            self.assertEqual(bytes.fromhex(page["recovered_hex"]),original)
+            self.assertEqual(item["source"].read_bytes()[-168:-164],b"lost")
+
+    def test_no_unrelated_image_or_untrusted_repair(self):
+        self.build()
+        original,item = self.damaged_heap()
+        for req in ([dict(item,block=6)],[dict(item,sha256="0"*64)],[item,item],
+                    [dict(item,rnode=(1663,100,501))]):
+            with self.assertRaises((WalError,ValueError)):
+                recover(self.capture(),TABLES,heap_pages=req)
+        item["source"].write_bytes(bytes(7*8192)+original)
+        page, = recover(self.capture(),TABLES,heap_pages=[item])["heap_pages"]
+        self.assertFalse(page["repaired"])
+        self.assertIsNone(page["wal_lsn"])
+        self.build(abort=True)
+        with self.assertRaises(WalError):
+            recover(self.capture(),TABLES,heap_pages=[item])
+
+    def test_end_to_end_damage_drill(self):
+        from integration.damaged_files import run
+        import json
+        self.build()
+        data,item = self.damaged_heap()
+        item["source"].write_bytes(bytes(7*8192)+data)
+        spec,ref = self.path/"spec.json",self.path/"sql.json"
+        spec.write_text(json.dumps(dict(
+            tables=[dict(name="public.test",rnode=NODE,columns=[["id",23,4]])],
+            segments=self.capture(),heap_pages=[item],xid=42),default=str))
+        ref.write_text(json.dumps([dict(qname="public.test",xid=42,op="UPDATE",
+                                        where={"id":88},values={"id":89})]))
+        result = run("kes",spec,ref)
+        self.assertEqual(result["result"],dict(wal_pages=256,heap_pages=1,changes=1))
+        self.assertEqual(item["source"].read_bytes()[7*8192:],data)
+        ref.write_text("[]")
+        with self.assertRaisesRegex(ValueError,"SQL truth"):
+            run("kes",spec,ref)

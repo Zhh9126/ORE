@@ -633,7 +633,7 @@ class LobResolver:
             roots = [c for c in route_extents if not c["matching_data_blocks"]
                      and c["object_id"] in objects]
             info["bucket_word_evidence"] = discover(
-                matches + roots, {None: self, **self.peers}, pieces)
+                matches + roots, {self.expected_rfile: self, **self.peers}, pieces)
             info.pop("error", None)
             info["status"] = "physical_candidates"
         return info
@@ -1847,9 +1847,8 @@ class LobResolver:
         else:
             if len(runs) > 1 and not spec:
                 raise ValueError("packed INODE needs independent whole-value evidence")
-            if spec and spec["length"] != sum(r.length for r in runs):
-                raise ValueError("INODE length differs from expected length")
-            result = read_runs(lid,runs,reader,spec["sha256"] if spec else None)
+            result = read_runs(lid,runs,reader,spec["sha256"] if spec else None,
+                               logical_length=spec["length"] if spec else None)
             result["ordering_source"] = "short_inode" if len(runs)==1 else "packed_candidate"
             return result
 
@@ -1866,14 +1865,14 @@ class LobResolver:
         if graph.get("changed") or graph.get("limited") or evidence.get("scan_limited"):
             raise ValueError("unstable or incomplete bucket scan")
         remaining = 8192
+        output_budget = 128 << 20
         for route, runs in bucket_runs(graph):
-            if sum(r.length for r in runs) != spec["length"]:
-                continue
             remaining -= sum(r.blocks for r in runs)
-            if remaining < 0:
+            output_budget -= spec["length"]
+            if remaining < 0 or output_budget < 0:
                 break
             try:
-                result = read_runs(lid,runs,reader,spec["sha256"])
+                result = read_runs(lid,runs,reader,spec["sha256"],logical_length=spec["length"])
             except (OSError, ValueError, ObfIOError, IndexError):
                 continue
             result.update(ordering_source="bucket_inode_candidate",
