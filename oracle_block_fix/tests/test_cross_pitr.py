@@ -13,9 +13,9 @@ class Capacity(unittest.TestCase):
                 patch.object(run.subprocess, "run") as command:
             command.return_value = run.subprocess.CompletedProcess([], 0,
                 "max_connections setting: 125\nmax_worker_processes setting: 2\n"
-                "archive_command setting: 1\nmax_prepared_transactions setting: 4\n", "")
+                "archive_command setting: 1\nmax_prepared_xacts setting: 4\nmax_locks_per_xact setting: 128\n", "")
             self.assertEqual(run._standby_settings(Path('backup')),
-                             "max_connections = 125\nmax_prepared_transactions = 4\n")
+                             "max_connections = 125\nmax_prepared_transactions = 4\nmax_locks_per_transaction = 128\n")
             command.return_value.stderr = "invalid CRC"
             with self.assertRaises(run.pg.TimelineError):
                 run._standby_settings(Path('backup'))
