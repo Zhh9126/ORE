@@ -33,7 +33,9 @@ def _standby_settings(base):
     for key, minimum in (("max_connections", 100), ("max_worker_processes", 8),
                          ("max_wal_senders", 10), ("max_prepared_transactions", 0),
                          ("max_locks_per_transaction", 64)):
-        match = re.search(r"^" + key + r" setting:[ \t]+([0-9]+)[ \t]*$", result.stdout, re.M)
+        # pg_controldata prints abbreviated control-file field names.
+        label = key.replace("transaction", "xact")
+        match = re.search(r"^(?:" + label + "|" + key + ")" + r" setting:[ \t]+([0-9]+)[ \t]*$", result.stdout, re.M)
         if match and int(match[1]) > minimum:
             lines.append(f"{key} = {int(match[1])}\n")
     return "".join(lines)
