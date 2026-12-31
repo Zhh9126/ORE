@@ -230,6 +230,21 @@ class BrokenParent(unittest.TestCase):
         self.assertEqual(bytes.fromhex(info["hex"]), expected)
         self.assertIn("partial_parent", str(info["trace"]))
 
+    def test_nested_suffix_and_prefix(self):
+        a, b = self.graph(True)
+        a.bucket(4, addr(3,5), addr(3,7))
+        b.bucket(5, addr(2,6), addr(2,13), addr(3,13))
+        b.bucket(7, addr(3,13), addr(2,13), addr(2,6))
+        graph = LobResolver(a,forensic=True,files={3:b}).fragments(LOC)["bucket_word_evidence"]
+        route, = [r for r in graph["ranges"] if r["root"] == addr(2,4)]
+        self.assertEqual(route["leaves"], [addr(2,13),addr(3,13),addr(3,13),addr(2,13)])
+        self.assertEqual(len(route["edges"]),6)
+        maps = {hashlib.sha256(LOC).hexdigest(): dict(length=4,
+                sha256=hashlib.sha256(b"ABBA").hexdigest(), mine_missing=True)}
+        info = LobResolver(a,forensic=True,files={3:b},secure_maps=maps).fragments(LOC)
+        self.assertEqual(bytes.fromhex(info["hex"]), b"ABBA")
+        self.assertIn("partial_parent", str(info["trace"]))
+
     def test_no_join_across_broken_child(self):
         a, b = self.graph(True)
         a.bucket(4, addr(2,13), addr(2,6), addr(3,13))

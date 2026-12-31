@@ -121,6 +121,33 @@ def _repair_pointer(data, slot, peer, digest, stub):
                            offset=start, original_pointer=data[start:start+8].hex())
 
 
+def _repair_slot_pointer(data, slot, peer, digest, stub):
+    """Use the other page to repair a torn slot and its RID together."""
+    count = u16(data, 22)
+    if not 0 <= slot < count <= (PAGE-HEADER)//9:
+        return None
+    bound = PAGE-2*count
+    free = u16(data,30) or bound
+    if not HEADER < free <= bound:
+        return None
+    buf = bytearray(data)
+    kinds = (4,) if stub else (50,114)
+    trials = 0
+    for pos in range(HEADER, free-8):
+        if data[pos] not in kinds:
+            continue
+        trials += 1
+        if trials > 512:
+            return None
+        struct.pack_into("<H",buf,PAGE-2-2*slot,pos)
+        result = _repair_pointer(bytes(buf),slot,peer,digest,stub)
+        if result:
+            fixed, info = result
+            info.update(method=info["method"]+"_slot",slot=slot,slot_offset=pos)
+            return fixed, info
+    return None
+
+
 def _read(files, hashes, rid, mirrors, repairs, *, peer=None, stub=False):
     fid, page, slot = rid
     if not 0 < fid <= 32767 or not 0 <= page < 0xffffffff or slot < 0:
@@ -181,6 +208,15 @@ def _read(files, hashes, rid, mirrors, repairs, *, peer=None, stub=False):
                 repairs.append(dict(file=fid, page=page, copy=i, repair=detail))
                 data = fixed
                 break
+            if peer is not None:
+                restored = _repair_slot_pointer(candidate, slot, peer, hashes[fid,page], stub)
+                if restored:
+                    fixed, detail = restored
+                    if identity:
+                        detail["original_identity"] = data[32:38].hex()
+                    repairs.append(dict(file=fid, page=page, copy=i, repair=detail))
+                    data = fixed
+                    break
             joint = _count_and_slot(candidate, slot, hashes[fid, page])
             if joint:
                 fixed, count, pos = joint

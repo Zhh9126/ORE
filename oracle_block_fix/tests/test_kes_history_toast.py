@@ -15,9 +15,9 @@ def finish(xid, lsn, abort=False):
     return r
 
 
-def history(commit=80, abort=False, creator=41, update=False, omit=False, late=False):
+def history(commit=80, abort=False, creator=41, update=False, omit=False, late=False, path=None):
     spec = TableSpec(NODE,"public.docs",[Column("v",8014,-1,1)],
-                     toast_oid=700,toast_node=(0,100,905))
+                     toast_path=path,toast_oid=700,toast_node=(0,100,905))
     def version(xmin, xmax, slot):
         ptr = struct.pack("<BBIIII",1,18,10,6,71,700)
         return struct.pack("<IIIHHHHHBx",xmin,xmax,0,0,7,slot,1,6,24)+ptr
@@ -59,3 +59,31 @@ class HistoryToast(unittest.TestCase):
     def test_disputed_creator_cannot_supply_history(self):
         for update in (True, False):
             self.assertEqual(incomplete_redo_xids(history(late=True, update=update)), {42})
+
+    def test_dead_snapshot_supplies_missing_wal_chunk(self):
+        import tempfile
+        from pathlib import Path
+        from test_kes_toast_wal import chunk
+        def part(xmin,xmax,payload):
+            return (struct.pack("<II",xmin,xmax)+chunk(1,payload)[8:],False)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)/"905"
+            for swapped in (False,True):
+                path.write_bytes(_kes_page([part(41,42,b"val"),part(49,0,b"BAD")],
+                                           swap_itemid=swapped))
+                self.assertEqual(history(omit=True,path=path)[0]["values"], {"v":"oldval"})
+                path.write_bytes(_kes_page([part(41,42,b"val")],swap_itemid=swapped))
+                self.assertEqual(incomplete_redo_xids(history(omit=True,path=path,abort=True)),{42})
+                for foreign in (part(41,43,b"val"),part(49,42,b"val"),part(49,0,b"BAD")):
+                    path.write_bytes(_kes_page([foreign],swap_itemid=swapped))
+                    self.assertEqual(incomplete_redo_xids(history(omit=True,path=path)),{42})
+
+    def test_dead_snapshot_conflicts_with_wal(self):
+        import tempfile
+        from pathlib import Path
+        from test_kes_toast_wal import chunk
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)/"905"
+            raw = struct.pack("<II",41,42)+chunk(1,b"BAD")[8:]
+            path.write_bytes(_kes_page([(raw,False)]))
+            self.assertEqual(incomplete_redo_xids(history(path=path)),{42})

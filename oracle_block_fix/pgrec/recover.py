@@ -174,7 +174,8 @@ class ToastStore:
     """Read a known TOAST relation from the same snapshot as the heap."""
     MAX_VALUE = 16 << 20
 
-    def __init__(self, path: Optional[str], relation_id: Optional[int] = None):
+    def __init__(self, path: Optional[str], relation_id: Optional[int] = None, *, history=False):
+        self.history = history
         self.relation_id = relation_id
         self.chunks = {}
         self.duplicates = set()
@@ -209,8 +210,16 @@ class ToastStore:
                         page = Page(data)
                     except PageError:
                         continue
-                    for item in page.tuples(include_deleted=False):
+                    if self.history and (not page.shift or page.slot_issues):
+                        continue
+                    for item in page.tuples(include_deleted=self.history):
                         tup = item["tuple"]
+                        if self.history:
+                            from pgrec.pages import HEAP_XMIN_INVALID
+                            if (tup.xmin < 3 or tup.infomask & HEAP_XMIN_INVALID
+                                    or tup.hoff < 23 or tup.hoff > item["len"]
+                                    or (tup.deleted and tup.xmax < 3)):
+                                continue
                         if tup.natts != 3 or any(tup.is_null(i) for i in range(3)):
                             continue
                         body = tup.body()
@@ -223,16 +232,18 @@ class ToastStore:
                             continue
                         if not value_id or not payload or 8+consumed != len(body):
                             continue
-                        value = self.chunks.setdefault(value_id, {})
+                        key = ((value_id, tup.xmin, tup.xmax if tup.deleted else 0)
+                               if self.history else value_id)
+                        value = self.chunks.setdefault(key, {})
                         digest = hashlib.sha256(payload).digest()
                         if sequence in value:
                             if value[sequence][2:] != (len(payload), digest):
-                                self.duplicates.add(value_id)
+                                self.duplicates.add(key)
                             continue
                         offset = page_offset+item["offset"]+tup.hoff+8+consumed-len(payload)
                         value[sequence] = (name, offset, len(payload), digest)
 
-    def fetch(self, raw_size, stored_word, value_id, relation_id, *, wal_chunks=None) -> bytes:
+    def fetch(self, raw_size, stored_word, value_id, relation_id, *, wal_chunks=None, version=None) -> bytes:
         if not self.relation_id or self.relation_id != relation_id:
             raise T.DecodeError("unresolved external datum: TOAST relation mismatch or unavailable")
         size = raw_size-4  # external raw size includes the original varlena header
@@ -242,6 +253,16 @@ class ToastStore:
             raise T.DecodeError("invalid external datum lengths")
         if method not in (0, 1) or (stored == size and method != 0):
             raise T.DecodeError("unsupported TOAST compression method")
+        if self.history != (version is not None):
+            raise T.DecodeError("expected matching TOAST version scope")
+        if version is not None:
+            # Prefer one complete physical version. Never join parts from
+            # a different creator, or from a different deleting transaction.
+            xmin, xmax = version
+            dead, live = (value_id,xmin,xmax), (value_id,xmin,0)
+            if dead in self.chunks and live in self.chunks:
+                raise T.DecodeError("ambiguous historical TOAST versions")
+            value_id = dead if dead in self.chunks else live
         if value_id in self.duplicates:
             raise T.DecodeError("duplicate TOAST chunk sequence")
         parts = self.chunks.get(value_id, {})
