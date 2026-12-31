@@ -5,6 +5,9 @@ Supply the byte offset of the first RowPtr from the producer's page dump.
 Optional --td-offset selects 16-byte little-endian (xid, undo pointer) slots.
 --undo-image accepts a separately extracted complete prior UHeap tuple.
 Supply pointer/XID/block/slot and SHA-256 from the independent UNDO dump.
+--undo-chain takes a JSON array of gs_undo_dump_record rows and relation
+identifiers. Provide decimal values or 0x-prefixed hex. The target record needs
+tuple_hex and tuple_sha256 for its independently extracted full before-image.
 No automatic UNDO segment parsing, delta replay or visibility inference.
 """
 import argparse
@@ -248,6 +251,65 @@ def recover_before_image(report, raw, *, pointer, xid, block, slot, sha256):
     return prior
 
 
+def recover_from_chain(report, records, *, slot, reloid, relfilenode):
+    """Follow same-block undo links past intervening changes to other rows.
+
+    The TD identifies the latest change, not necessarily the requested row.
+    Never walk into a different transaction or skip a matching slot whose
+    payload is missing. This finds a physical candidate, not a visible row.
+    """
+    if not isinstance(records, list) or not 1 <= len(records) <= 4096:
+        raise ValueError("expected 1..4096 UNDO dump records")
+
+    def number(item, key, bits=64):
+        value = item.get(key) if isinstance(item, dict) else None
+        if isinstance(value, str) and 0 < len(value) <= 22:
+            value = int(value, 16 if value.lower().startswith("0x") else 10)
+        if type(value) is not int or not 0 <= value < 1 << bits:
+            raise ValueError("invalid UNDO " + key)
+        return value
+
+    if not (0 < reloid < 1 << 32 and 0 < relfilenode < 1 << 32):
+        raise ValueError("invalid relation identity")
+    index = {}
+    for item in records:
+        ptr = number(item, "undoptr")
+        if not ptr or ptr == (1 << 64)-1 or ptr in index:
+            raise ValueError("invalid or duplicate UNDO pointer")
+        index[ptr] = item
+    row = next((r for r in report["rows"] if r["slot"] == slot), None)
+    if not row or row.get("td_link") != "candidate":
+        raise ValueError("no matching TD candidate")
+    head = ptr = int(row["undo_candidate_hex"],16)
+    xid = report["xid_base"] + row["short_xid"]
+    seen, path = set(), []
+    while ptr:
+        if ptr in seen or ptr not in index:
+            raise ValueError("cyclic or incomplete UNDO chain")
+        seen.add(ptr)
+        path.append(f"{ptr:016x}")
+        item = index[ptr]
+        if (number(item, "xactid") != xid or number(item, "blockno",32) != report["block"]
+                or number(item, "reloid",32) != reloid
+                or number(item, "relfilenode",32) != relfilenode):
+            raise ValueError("foreign UNDO transaction, relation or block")
+        offset = number(item,"uoffset",16)
+        if not 1 <= offset <= report["slot_count"]:
+            raise ValueError("invalid UNDO slot")
+        if offset == slot:
+            encoded, digest = item.get("tuple_hex"), item.get("tuple_sha256")
+            if (not isinstance(encoded,str) or len(encoded) > BLOCK*2
+                    or not isinstance(digest,str)):
+                raise ValueError("missing complete UNDO tuple evidence")
+            prior = recover_before_image(report, bytes.fromhex(encoded), pointer=head, xid=xid,
+                                         block=report["block"], slot=slot, sha256=digest)
+            prior.update(td_head_hex=path[0], undo_pointer_hex=path[-1], undo_path=path,
+                         reloid=reloid, relfilenode=relfilenode)
+            return prior
+        ptr = number(item, "blkprev")
+    raise ValueError("UNDO chain contains no matching slot")
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("relation")
@@ -263,7 +325,9 @@ def main(argv=None):
     group.add_argument("--layout", help="Known fixed non-null fields only, e.g. "
                         "id:int4:0,active:bool:4. Byte offsets from payload start. "
                         "Types: int2,int4,int8,oid,bool. No null bitmap interpretation.")
-    parser.add_argument("--undo-image", nargs=6,
+    undo = parser.add_mutually_exclusive_group()
+    undo.add_argument("--undo-chain", nargs=3, metavar=("JSON","RELOID","RELFILENODE"))
+    undo.add_argument("--undo-image", nargs=6,
                         metavar=("FILE","PTR_HEX","XID","BLOCK","SLOT","SHA256"))
     args = parser.parse_args(argv)
     try:
@@ -272,6 +336,14 @@ def main(argv=None):
             page = source.read(BLOCK)
         report = extract(page, args.directory_offset, args.page, args.slot, args.sha256, args.layout, args.packed,
                          td_offset=args.td_offset)
+        if args.undo_chain:
+            path, oid, node = args.undo_chain
+            with open(path,"rb") as stream:
+                raw = stream.read((16 << 20)+1)
+            if len(raw) > 16 << 20:
+                raise ValueError("UNDO dump exceeds 16 MiB")
+            report["before_image"] = recover_from_chain(
+                report,json.loads(raw),slot=args.slot,reloid=int(oid),relfilenode=int(node))
         if args.undo_image:
             path, pointer, xid, block, slot, digest = args.undo_image
             with open(path, "rb") as image:

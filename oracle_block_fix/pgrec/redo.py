@@ -37,7 +37,7 @@ UPDATE_OLD_KEY = 1 << 3
 class TableSpec:
     """Column layout of one user table, keyed by its rnode."""
 
-    __slots__ = ("rnode", "qname", "columns", "dbname", "toast_path", "toast_oid", "_toast", "toast_node", "_wal", "_scope")
+    __slots__ = ("rnode", "qname", "columns", "dbname", "toast_path", "toast_oid", "_toast", "toast_node", "_wal", "_scope", "_version")
 
     def __init__(self, rnode: tuple, qname: str, columns: List,
                  dbname: str = "", *, toast_path=None, toast_oid=0, toast_node=None):
@@ -49,7 +49,7 @@ class TableSpec:
         self.toast_oid = toast_oid
         self._toast = None
         self.toast_node = toast_node
-        self._wal = self._scope = None
+        self._wal = self._scope = self._version = None
 
     def fetch(self, raw_size, stored, value_id, relation):
         """Load only the catalog-bound snapshot, on first external WAL datum."""
@@ -57,6 +57,11 @@ class TableSpec:
         from pgrec.types import DecodeError
         if not relation or relation != self.toast_oid:
             raise DecodeError("unresolved WAL TOAST relation")
+        if self._version is not None:
+            key = (self.toast_path, self.toast_oid)
+            if key not in self._wal.history:
+                self._wal.history[key] = ToastStore(*key, history=True)
+            self._toast = self._wal.history[key]
         if self._toast is None:
             self._toast = ToastStore(self.toast_path, self.toast_oid)
         chunks = None
@@ -64,7 +69,7 @@ class TableSpec:
             if self._scope in self._wal.invalid:
                 raise DecodeError("ambiguous WAL TOAST chunks")
             chunks = self._wal.parts.get((self._scope, value_id))
-        return self._toast.fetch(raw_size, stored, value_id, relation, wal_chunks=chunks)
+        return self._toast.fetch(raw_size, stored, value_id, relation, wal_chunks=chunks, version=self._version)
 
     @property
     def col_names(self) -> List[str]:
@@ -240,11 +245,12 @@ def _kes_old_image(block, slot, xid, successor, spec, creator=None):
         import copy
         loader = copy.copy(spec)
         loader._scope = None
+        loader._version = (tup.xmin, xid)
         owner = spec._wal.owners.get(tup.xmin)
-        if owner is not None:
-            if owner != spec._scope[0] and spec._wal.commits.get(owner, 2**64) >= spec._wal.lsn:
-                return None
-            loader._scope = (owner, spec._scope[1])
+        if owner is None or (owner != spec._scope[0] and
+                             spec._wal.commits.get(owner, 2**64) >= spec._wal.lsn):
+            return None
+        loader._scope = (owner, spec._scope[1])
     return _logged_old_tuple(tup.raw[18:], spec.columns, loader)
 
 
@@ -453,6 +459,7 @@ class _CommittedToast:
 
     def __init__(self, tables, owners, commits):
         from pgrec.catalog import Column
+        self.history = {}
         self.owners = owners
         self.commits = commits or {}
         self.lsn = 0

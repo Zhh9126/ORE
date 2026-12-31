@@ -232,3 +232,25 @@ class UHeapTests(unittest.TestCase):
                   "--packed","id:int4","--undo-image",image.name,"4d2","9011","0","2",
                   hashlib.sha256(raw).hexdigest()])
             self.assertEqual(json.loads(out.getvalue())["before_image"]["physical_values"], {"id":None})
+
+    def test_td_history_uses_block_chain(self):
+        from pgrec.ustore import recover_from_chain
+        struct.pack_into("<QQ", self.page, 96, 9011, 1234)
+        report = extract(self.page, 160, td_offset=96, layout="id:int4:0")
+        raw = struct.pack("<IBBHHBi", 9, 1, 0, 0, 1, 11, 42)
+        head = dict(undoptr="1234",blkprev="0x400",prevurp="1",uoffset="1",
+                    blockno="0",reloid="100",relfilenode="200",xactid="9011")
+        tail = dict(head,undoptr=1024,uoffset=2,blkprev=0,tuple_hex=raw.hex(),
+                    tuple_sha256=hashlib.sha256(raw).hexdigest())
+        def read(*items):
+            return recover_from_chain(report,list(items),slot=2,reloid=100,relfilenode=200)
+        result = read(tail,head)
+        self.assertEqual(result["physical_values"],{"id":42})
+        self.assertEqual(result["undo_path"],["00000000000004d2","0000000000000400"])
+        for changes in (dict(xactid=1),dict(blockno=1),dict(reloid=99),dict(relfilenode=9),
+                        dict(tuple_hex="00"),dict(uoffset=1,blkprev=1234),dict(uoffset=1)):
+            with self.assertRaises(ValueError):
+                read(head,dict(tail,**changes))
+        for rows in ([head],[head,tail,tail],[dict(head,uoffset=2),tail]):
+            with self.assertRaises(ValueError):
+                read(*rows)

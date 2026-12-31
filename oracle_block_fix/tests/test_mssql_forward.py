@@ -244,3 +244,22 @@ class Forward(unittest.TestCase):
             self.files[fid].write_bytes(bytes(PAGE)+data)
         result, = discover(self.files, hashes, layout("i32,utf8"))
         self.assertEqual(result["values"], [77,"abc"])
+
+    def test_joint_slot_pointer_damage(self):
+        from mssql_forward import discover
+        for broken, method in ((1,"forward_rid_slot"),(2,"backlink_rid_slot")):
+            hashes = {}
+            for fid, row in enumerate((self.stub,self.row),1):
+                data = image(fid, row)
+                hashes[fid,1] = hashlib.sha256(data).hexdigest()
+                if fid == broken:
+                    pos = 97 if fid == 1 else 118
+                    data[pos:pos+8] = bytes(8)
+                    data[-2:] = bytes(2)
+                    data[32:38] = bytes(6)
+                self.files[fid].write_bytes(bytes(PAGE)+data)
+            result, = discover(self.files,hashes,layout("i32,utf8"))
+            self.assertEqual(result["values"],[77,"abc"])
+            self.assertEqual(result["pages"][broken-1]["repair"]["method"],method)
+            hashes[broken,1] = "0"*64
+            self.assertFalse(list(discover(self.files,hashes,layout("i32,utf8"))))

@@ -137,45 +137,66 @@ def discover(extents, readers, pieces):
                 incoming[target] -= 1
                 if not incoming[target]:
                     pending.append(target)
+
     def salvage(root):
-        """Keep adjacent, independently traversable children of a broken node."""
-        nonlocal budget
+        """Follow contiguous suffixes/prefixes through damaged nested buckets.
+
+        Emit a boundary for each missing branch, cycle or offset gap. Carry
+        the path to each leaf so a range starting mid-child retains provenance.
+        """
+        def paths(node, active, path):
+            nonlocal budget
+            if node in active or not links.get(node):
+                yield None
+                return
+            if len(active) >= 16:
+                result["limited"] = True
+                yield None
+                return
+            previous = None
+            for off, target in links[node]:
+                budget -= 1
+                if budget < 0:
+                    result["limited"] = True
+                    yield None
+                    return
+                if previous is not None and off not in (
+                        previous, previous + packed_widths.get((node, previous), 4)):
+                    yield None
+                previous = off
+                branch = path + ((node, off, target),)
+                if target in buckets:
+                    yield from paths(target, active + (node,), branch)
+                else:
+                    yield branch
+
+        if len(result["ranges"]) >= 128:
+            result["limited"] = True
+            return
+        from itertools import chain
         edges, leaves = [], []
-        previous = None
-
-        def flush():
-            if len(leaves) >= 2 and sum(e[0] == root for e in edges) >= 2:
-                result["ranges"].append(dict(root=root, object_id=owners[root],
-                                             edges=list(edges), leaves=list(leaves),
-                                             subtree=True, partial_parent=True))
-            edges.clear()
-            leaves.clear()
-
-        for off, target in links[root]:
-            if previous is not None and off not in (
-                    previous, previous + packed_widths.get((root, previous), 4)):
-                # Multiple leaves from one INODE share its physical offset.
-                flush()
-            previous = off
-            budget -= 1
-            if budget < 0 or len(result["ranges"]) >= 128:
+        last = ()
+        for path in chain(paths(root, (), ()), (None,)):
+            if path is None:
+                if len(leaves) >= 2 and sum(e[0] == root for e in edges) >= 2:
+                    result["ranges"].append(dict(root=root, object_id=owners[root],
+                        edges=edges, leaves=leaves, subtree=True, partial_parent=True))
+                    if len(result["ranges"]) >= 128:
+                        result["limited"] = True
+                        return
+                edges, leaves, last = [], [], ()
+                continue
+            common = 0
+            for a, b in zip(last[:-1], path[:-1]):
+                if a != b:
+                    break
+                common += 1
+            edges.extend(path[common:])
+            if len(edges) > 512:
                 result["limited"] = True
                 return
-            branch, values = [(root, off, target)], []
-            if target in buckets:
-                try:
-                    walk(target, (root,), branch, values)
-                except ValueError:
-                    flush()
-                    continue
-            else:
-                values.append(target)
-            if len(edges) + len(branch) > 512:
-                result["limited"] = True
-                return
-            edges.extend(branch)
-            leaves.extend(values)
-        flush()
+            leaves.append(path[-1][2])
+            last = path
 
     covered = set()
     for root in order + sorted(set(links) - set(order)):
