@@ -280,3 +280,46 @@ class PackedInode(unittest.TestCase):
         graph = self.graph(broken=True)
         self.assertEqual(graph["ranges"][0]["leaves"], [addr(3,13)]*2)
         self.assertFalse(self.graph(broken=True,gap=4)["ranges"])
+
+
+class InodeTree(unittest.TestCase):
+    def setUp(self):
+        self.a,self.b = Capture(2,b"first"), Capture(3,b"last")
+        self.a.bucket(4,addr(3,5))
+        self.b.bucket(5,addr(2,6),addr(3,7))
+        self.runs = []
+        for reader,index,length in ((self.a,6,5),(self.b,7,4)):
+            inode = b"\x21\0"+struct.pack(">H",length)+b"\1\0\1"+struct.pack(">IB",addr(reader.fid,13),1)
+            self.runs.append(inode)
+            raw = reader.block(index,0x3d)
+            raw[93:105] = inode
+            for n in (index,13):
+                block = OracleBlock(bytes(reader.blocks[n]),8192,"<",layout="oracle")
+                block.fix_tailchk()
+                block.fix_checksum()
+                reader.blocks[n] = block.data
+
+    def make(self,loc=LOC,value=b"firstlast",forensic=False):
+        maps = {hashlib.sha256(loc).hexdigest():dict(
+            length=len(value),sha256=hashlib.sha256(value).hexdigest(),mine_missing=True)}
+        return LobResolver(self.a,files={3:self.b},secure_maps=maps,forensic=forensic)
+
+    def test_three_levels_and_row_unload(self):
+        from core.rowdata import decode_column_value,TYPE_BLOB
+        result = self.make(forensic=True).fragments(LOC)
+        self.assertEqual(result.get("ordering_source"),"bucket_inode_candidate")
+        self.assertEqual(result["inode_root"],addr(2,4))
+        self.assertEqual(len(result["inode_edges"]),5)
+        self.assertEqual(self.make().resolve(LOC), b"firstlast")
+        self.assertEqual(decode_column_value(LOC,TYPE_BLOB,lob_resolver=self.make()),
+                         "0x"+b"firstlast".hex())
+
+    def test_wrong_digest_or_unbacked_terminal(self):
+        self.assertIsNone(self.make(value=b"firstlost").resolve(LOC))
+        self.b.bucket(7,addr(3,13))
+        self.assertIsNone(self.make().resolve(LOC))
+
+    def test_inline_descriptor_vector(self):
+        loc = LOC[:20]+struct.pack(">HBBH",30,64,144,24)+b"".join(self.runs)
+        self.assertEqual(self.make(loc).resolve(loc), b"firstlast")
+        self.assertIsNone(self.make(loc,value=b"lastfirst").resolve(loc))

@@ -87,4 +87,40 @@ SecureFile 损坏父桶可联合提取多级子桶的连续后缀与相邻子桶
 
 金仓按历史行 xmin 和删除事务 xmax 隔离旧 TOAST 切片，用提交 WAL 补齐同一版本。相同序号内容冲突、创建事务未确认、版本不匹配均拒绝。SQL Server 非压缩堆转发行可借对端 RID 联合修复页标识、槽偏移及隐藏指针，仍要求可信原页摘要。
 
-openGauss 可配合 --slot、--td-offset 使用 `--undo-chain dump.json RELOID RELFILENODE`。输入为 gs_undo_dump_record 字段组成的 JSON 数组，需 undoptr、xactid、reloid、relfilenode、blockno、uoffset 和 blkprev。使用十进制或带 0x 前缀的整数。匹配行另需从独立证据获取完整旧元组 tuple_hex 及 tuple_sha256。沿同事务同块链跳过别的行，遇缺片、环或身份不符停止。尚不能直接读取 UNDO 段或回放差量。以上三个模块均未完成本轮实库验收。
+openGauss 可配合 --slot、--td-offset 使用 `--undo-chain dump.json RELOID RELFILENODE`。输入为 gs_undo_dump_record 字段组成的 JSON 数组，需 undoptr、xactid、reloid、relfilenode、blockno、uoffset 和 blkprev。使用十进制或带 0x 前缀的整数。匹配行另需从独立证据获取完整旧元组 tuple_hex 及 tuple_sha256。沿同事务同块链跳过别的行，遇缺片、环或身份不符停止。上述 JSON 入口需要已导出的完整旧元组。下文的二进制段入口可独立使用。
+
+## 四项离线复验入口
+
+以下四项使用构造文件做回归。没有真实厂商实例的比对结果。只读源文件，测试损坏请使用单独副本。摘要必须取自未损坏的可信来源。
+
+### openGauss 二进制 UNDO 段
+
+```sh
+python3 -m pgrec.ustore heap --page 0 --slot 2 --directory-offset 160 \
+  --td-offset 96 --layout id:int4:0 --undo-segment 7 18 segment-a \
+  --undo-segment 7 19 segment-b --undo-target 34 55 "$OLD_TUPLE_SHA256" 24
+```
+
+参数为演示值。每段依次指定 zone、逻辑起始页和路径。目标参数依次为关系 OID、relfilenode、独立旧元组 SHA-256、续页跳过的页头字节数。按 TD 地址读取 8 KiB 页，沿 blkprev 跳过同事务其他槽，验证事务、块、表和槽。旧元组不需要另存为 JSON。实验布局假定小端、22 字节主头和 14 字节块头紧凑排列。按可选头长度尝试完整旧行或用 oldxactid 减去页基准补回 4 字节短事务号。只有唯一匹配摘要的图像才返回。保留 utype、uinfo 和路径，不判定可见性。不能回放原地更新差量，不支持任意版本。字段顺序参考[Ustore 存储结构说明](https://www.modb.pro/db/236025)。
+
+### Oracle SecureFile
+
+行导出在 secure_maps 中以 locator 的 SHA-256 为键，同时提供 length、sha256 和 mine_missing=true，可在缺少直接映射时扫描同对象的桶树。只对所有终端边均能对应短 INODE 的完整根路径尝试严格重读。逐块验证文件、地址、LOBID、高水位、块尾以及启用的校验值，最后匹配整个 BLOB 摘要。构造文件覆盖三级跨文件路径、非对齐叶描述符和多段紧凑向量。裸地址命中不进入这一行导出路径。该方法仅验证候选内容，不能证明任意 Oracle 版本的索引布局。
+
+### 金仓二进制 WAL
+
+```sh
+python3 -m pgrec.kes_segments kes.json --xid 42
+```
+
+kes.json 含 tables 和 segments 两个数组。每个表使用 name、rnode 和 columns。rnode 为 [表空间号,数据库号,物理文件号]，列按物理顺序提供 [名称,类型 OID,定长字节数或 -1]。外置列可补充 toast_oid、toast_node、toast_path。每段含 name（24 位十六进制文件名）、source（路径）、可选的 mirror 以及 pages（依次列出每个 8192 字节页的 SHA-256 小写字符串）。
+
+仅使用匹配该实验布局的 V9 完整段。段首至段尾须能闭合记录，魔数 0xD101 本身不能区分 KES 和 PG12。每页先校验原件、镜像或组合结果，再验段名、连续地址、系统标识、时间线、24 字节记录头、CRC32C、前向追溯链和提交证据。输出已提交操作的 JSON，保留 UPDATE 的 where 前镜像。遇不完整事务图像、校验失败或空结果拒绝输出。不要把构造样本上的 CRC 兼容性外推至所有版本。
+
+### SQL Server 多文件堆表
+
+```sh
+python3 -m mssql_table table.json source.jsonl recovered.sqlite
+```
+
+table.json 中 layout 是 mssql_heap 的物理字段布局。files 数组中每项包含整数 file_id、source、可选 mirror、pages。pages 是从页号十进制字符串到可信原页 SHA-256 的映射。对同一快照的同一张未压缩堆表指定全部目标数据页。source.jsonl 每行是源库独立导出的 JSON 数组，按物理列顺序，类型与解码值一致。比较不依赖行序，保留重复次数，区分空串和 NULL。只在全部页面、逐行对比和 SQLite 完整性检查通过后创建新输出。返回的 SQLite 包含 recovered、pages 和 evidence。转发行使用独立的 mssql_forward 入口。构造文件通过不代表真实 MDF/NDF、压缩页或数据库联机恢复已通过。

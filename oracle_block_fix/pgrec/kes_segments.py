@@ -1,0 +1,103 @@
+"""Offline KES V9 segment recovery for the explicit 24-byte CRC32C profile.
+
+Use page digests from a trusted pre-damage snapshot. Each segment has one
+primary and an optional same-snapshot mirror. No mutation of source files.
+"""
+from contextlib import ExitStack
+import json
+from pathlib import Path
+import struct
+import tempfile
+
+from core.torn_page import recover_page, SIZE
+from .wal import WalReader, WalError, validate_segment_filename
+from .wal_transactions import collect_committed_ops
+from .redo import incomplete_redo_xids
+
+
+def recover(segments, tables, *, xid=0):
+    if not 1 <= len(segments) <= 128 or not tables or not 0 <= xid < 1 << 32:
+        raise ValueError("missing relations or invalid segment count")
+    budget, repairs, paths = [16384], [], []
+    with tempfile.TemporaryDirectory() as work:
+        for item in segments:
+            name = item["name"]
+            hashes = item["pages"]
+            if not isinstance(hashes,list) or not 128 <= len(hashes) <= 131072:
+                raise ValueError("invalid WAL page count")
+            size = len(hashes)*SIZE
+            with ExitStack() as stack:
+                src = stack.enter_context(open(item["source"],"rb"))
+                peer = (stack.enter_context(open(item["mirror"],"rb"))
+                        if item.get("mirror") else None)
+                out = None
+                for index, digest in enumerate(hashes):
+                    page, evidence = recover_page(src.read(SIZE),peer.read(SIZE) if peer else b"",
+                                                  digest,budget=budget)
+                    magic,flags,tli,addr = struct.unpack_from("<HHIQ",page)
+                    if magic != 0xd101 or flags & 8:
+                        raise WalError("expected KES V9 profile without overwrite continuation")
+                    if not index:
+                        validate_segment_filename(name,tli,size,addr)
+                        if Path(name).name != name:
+                            raise ValueError("expected basename")
+                        path = Path(work)/name
+                        out = stack.enter_context(path.open("xb"))
+                        paths.append(path)
+                    if evidence.get("copy") != 0:
+                        repairs.append(dict(segment=name,page=index,**evidence))
+                    out.write(page)
+                if src.read(1) or (peer and peer.read(1)):
+                    raise ValueError("unaccounted WAL data")
+        reader = WalReader(str(paths[0]))
+        stats = reader._parse_pages(reader._pages(paths,True,True),verify_records=True,
+                                    kes_crc_profile=True)
+        ops,outcome = collect_committed_ops(reader.records,tables,kes=True,xid=xid)
+        if (outcome["malformed_xact_lsns"] or outcome["conflicting_xids"]
+                or incomplete_redo_xids(ops)):
+            raise WalError("incomplete or conflicting transaction history")
+        if not ops:
+            raise WalError("no matching committed changes")
+        return dict(operations=ops,repairs=repairs,stats=stats,transactions=outcome)
+
+
+def _unique(pairs):
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError("duplicate KES input key")
+    return obj
+
+
+def main(argv=None):
+    import argparse
+    from .catalog import Column
+    from .redo import TableSpec
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("spec",type=Path)
+    parser.add_argument("--xid",type=int,default=0)
+    args = parser.parse_args(argv)
+    try:
+        spec = json.loads(args.spec.read_text(encoding="utf-8"),object_pairs_hook=_unique)
+        tables = {}
+        for t in spec["tables"]:
+            node = tuple(t["rnode"])
+            if len(node) != 3 or node in tables or not t["columns"]:
+                raise ValueError("invalid relation or column layout")
+            columns = []
+            names = set()
+            for i, col in enumerate(t["columns"],1):
+                if (not isinstance(col,list) or len(col) != 3 or not isinstance(col[0],str)
+                        or not col[0] or col[0] in names):
+                    raise ValueError("duplicate or invalid KES column")
+                names.add(col[0])
+                columns.append(Column(*col,i))
+            tables[node] = TableSpec(node,t["name"],columns,toast_path=t.get("toast_path"),
+                                     toast_oid=t.get("toast_oid",0),toast_node=tuple(t.get("toast_node",())))
+        result = recover(spec["segments"],tables,xid=args.xid)
+        print(json.dumps(result,ensure_ascii=False,allow_nan=False))
+    except (ValueError,TypeError,OSError,KeyError,WalError,struct.error,IndexError) as exc:
+        parser.error(str(exc))
+
+
+if __name__ == "__main__":
+    main()

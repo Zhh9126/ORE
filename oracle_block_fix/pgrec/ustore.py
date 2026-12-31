@@ -8,7 +8,9 @@ Supply pointer/XID/block/slot and SHA-256 from the independent UNDO dump.
 --undo-chain takes a JSON array of gs_undo_dump_record rows and relation
 identifiers. Provide decimal values or 0x-prefixed hex. The target record needs
 tuple_hex and tuple_sha256 for its independently extracted full before-image.
-No automatic UNDO segment parsing, delta replay or visibility inference.
+--undo-segment reads a packed binary segment using the TD head and blkprev.
+Pass --undo-target with the previous tuple digest and continuation header size.
+No delta replay or visibility inference.
 """
 import argparse
 import hashlib
@@ -329,13 +331,31 @@ def main(argv=None):
     undo.add_argument("--undo-chain", nargs=3, metavar=("JSON","RELOID","RELFILENODE"))
     undo.add_argument("--undo-image", nargs=6,
                         metavar=("FILE","PTR_HEX","XID","BLOCK","SLOT","SHA256"))
+    undo.add_argument("--undo-segment", action="append", nargs=3,
+                      metavar=("ZONE","FIRST_PAGE","FILE"))
+    parser.add_argument("--undo-target", nargs=4,
+                        metavar=("RELOID","RELFILENODE","SHA256","PAGE_HEADER"))
     args = parser.parse_args(argv)
+    if bool(args.undo_segment) != bool(args.undo_target):
+        parser.error("--undo-segment and --undo-target must be used together")
     try:
         with open(args.relation, "rb") as source:
             source.seek(args.page * BLOCK)
             page = source.read(BLOCK)
         report = extract(page, args.directory_offset, args.page, args.slot, args.sha256, args.layout, args.packed,
                          td_offset=args.td_offset)
+        if args.undo_segment:
+            from contextlib import ExitStack
+            from .undo_segment import from_segments
+            oid,node,digest,header = args.undo_target
+            if len(args.undo_segment) > 128:
+                raise ValueError("too many UNDO segments")
+            with ExitStack() as stack:
+                segments = [(int(zone),int(first),stack.enter_context(open(path,"rb")))
+                            for zone,first,path in args.undo_segment]
+                report["before_image"] = from_segments(
+                    report, segments, slot=args.slot, reloid=int(oid), relfilenode=int(node),
+                    sha256=digest, page_header=int(header))
         if args.undo_chain:
             path, oid, node = args.undo_chain
             with open(path,"rb") as stream:
