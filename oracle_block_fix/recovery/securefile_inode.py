@@ -28,6 +28,45 @@ def short_inode(inode):
     return [Extent(0, length, rdba, inode[11])]
 
 
+def packed_runs(raw):
+    """A candidate vector of contiguous short descriptors. Require external proof."""
+    if not raw or len(raw) % 12 or len(raw) > 4096*12:
+        raise ValueError("invalid packed INODE size")
+    runs, offset = [], 0
+    for start in range(0,len(raw),12):
+        item, = short_inode(raw[start:start+12])
+        runs.append(item._replace(offset=offset))
+        offset += item.length
+    return runs
+
+
+def bucket_runs(graph):
+    """Expand only complete root paths with descriptor-backed terminal edges."""
+    descriptors = {(d["bucket"],d["offset"]):d for d in graph.get("inode_candidates",())}
+    for route in graph.get("routes",()):
+        if route.get("subtree"):
+            continue
+        parents = {node for node,_,_ in route["edges"]}
+        terminal = [(node,pos,target) for node,pos,target in route["edges"]
+                    if target not in parents]
+        if [t for _,_,t in terminal] != route["leaves"]:
+            continue
+        runs, logical, i = [], 0, 0
+        while i < len(terminal):
+            node,pos,addr = terminal[i]
+            d = descriptors.get((node,pos))
+            if d is None or addr != d["rdba"] or not 0 < d["blocks"] <= 255:
+                break
+            count = d["blocks"]
+            if terminal[i:i+count] != [(node,pos,addr+j) for j in range(count)]:
+                break
+            runs.append(Extent(logical,d["length"],addr,count))
+            logical += d["length"]
+            i += count
+        if runs and i == len(terminal):
+            yield route, runs
+
+
 def lobmap(text, lid):
     """Read a single BLOB's DBMS_LOBUTIL.GETLOBMAP diagnostic listing."""
     if not isinstance(text, str) or len(text) > 2**20:
@@ -167,7 +206,7 @@ def main():
             if direct and direct != runs:
                 raise ValueError("LOBMAP contradicts direct INODE")
         else:
-            runs = short_inode(inode)
+            runs = packed_runs(inode)
         with ExitStack() as stack:
             files = {}
             for number, path in args.file:
@@ -180,7 +219,7 @@ def main():
             report = read_runs(lid, runs, files.get, expected=args.sha256)
         data = bytes.fromhex(report.pop("hex"))
         report.update(export_stream(args.output, BytesIO(data), len(data), args.sha256))
-        report.update(lob_id=lid.hex(), ordering_source="lobmap" if args.lobmap else "short_inode")
+        report.update(lob_id=lid.hex(), ordering_source="lobmap" if args.lobmap else ("short_inode" if len(runs)==1 else "packed_candidate"))
         print(json.dumps(report))
     except (ValueError, OSError, ObfIOError) as exc:
         parser.error(str(exc))

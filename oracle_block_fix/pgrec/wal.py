@@ -374,7 +374,7 @@ class WalReader:
                 if manifest is not None and digest.hexdigest() != hashes[index].lower():
                     raise WalManifestError("wal_digest_mismatch", index)
 
-    def _parse_pages(self, pages, verify_records=False) -> Dict[str, int]:
+    def _parse_pages(self, pages, verify_records=False, *, kes_crc_profile=False) -> Dict[str, int]:
         self.records.clear()
         self.fpis.clear()
         self.warnings.clear()
@@ -389,7 +389,7 @@ class WalReader:
             nonlocal previous_record
             if verify_records:
                 from pgrec.wal_integrity import validate_record
-                if self.kes:
+                if self.kes and not kes_crc_profile:
                     raise WalError("record verification not validated for Kingbase")
                 try:
                     validate_record(raw, lsn, previous_record)

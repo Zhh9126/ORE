@@ -203,6 +203,7 @@ class LobResolver:
         self.unreadable = []
         self.io = io
         self._scanned = False
+        self._inode_scanner = None
         self._secure_blocks = {}
         self._secure_extent_headers = []
         self._secure_segment_headers = []
@@ -1742,7 +1743,7 @@ class LobResolver:
                         secure["inode_error"] = str(exc)
                     else:
                         secure.pop("error", None)
-                        return dict(secure, **result, ordering_source="short_inode")
+                        return dict(secure, **result)
                 if key in self.secure_maps:
                     try:
                         mapped = self._mapped_secure(self.secure_maps[key], secure["lob_id"])
@@ -1833,13 +1834,52 @@ class LobResolver:
                 (spec.get("mine_missing") and set(spec) == {"mine_missing", "length", "sha256"}))
 
     def _direct_inode(self, secure, spec):
-        from recovery.securefile_inode import short_inode, read_runs
-        runs = short_inode(bytes.fromhex(secure["inode_hex"]))
-        if spec and spec["length"] != runs[0].length:
-            raise ValueError("INODE length differs from expected length")
-        return read_runs(bytes.fromhex(secure["lob_id"]), runs,
-                         lambda fid: self.peers.get(fid, self).io,
-                         spec["sha256"] if spec else None)
+        from recovery.securefile_inode import bucket_runs, packed_runs, read_runs
+        lid = bytes.fromhex(secure["lob_id"])
+        inode = bytes.fromhex(secure["inode_hex"])
+        def reader(fid):
+            return self.peers.get(fid,self).io
+        try:
+            runs = packed_runs(inode)
+        except ValueError:
+            if not spec or not spec.get("mine_missing"):
+                raise
+        else:
+            if len(runs) > 1 and not spec:
+                raise ValueError("packed INODE needs independent whole-value evidence")
+            if spec and spec["length"] != sum(r.length for r in runs):
+                raise ValueError("INODE length differs from expected length")
+            result = read_runs(lid,runs,reader,spec["sha256"] if spec else None)
+            result["ordering_source"] = "short_inode" if len(runs)==1 else "packed_candidate"
+            return result
+
+        # A missing locator run may be recovered from a catalog root whose
+        # terminal links are all short INODEs. Never promote bare address hits.
+        scanner = self
+        if not self.forensic:
+            if self._inode_scanner is None:
+                self._inode_scanner = LobResolver(self.io, forensic=True,
+                    files={fid: peer.io for fid, peer in self.peers.items()})
+            scanner = self._inode_scanner
+        evidence = scanner._secure_fragments(dict(lob_id=lid.hex()))
+        graph = evidence.get("bucket_word_evidence",{})
+        if graph.get("changed") or graph.get("limited") or evidence.get("scan_limited"):
+            raise ValueError("unstable or incomplete bucket scan")
+        remaining = 8192
+        for route, runs in bucket_runs(graph):
+            if sum(r.length for r in runs) != spec["length"]:
+                continue
+            remaining -= sum(r.blocks for r in runs)
+            if remaining < 0:
+                break
+            try:
+                result = read_runs(lid,runs,reader,spec["sha256"])
+            except (OSError, ValueError, ObfIOError, IndexError):
+                continue
+            result.update(ordering_source="bucket_inode_candidate",
+                          inode_root=route["root"], inode_edges=route["edges"])
+            return result
+        raise ValueError("no digest-confirmed INODE path")
 
     def resolve(self, raw: bytes, kind: int = 0) -> Optional[bytes]:
         """Return exact LOB bytes for an out-of-row locator, else ``None``.
@@ -1850,7 +1890,7 @@ class LobResolver:
         """
         if self.forensic:
             raise ValueError("use fragments for forensic evidence")
-        if kind in (0, BLOB_MARK) and len(raw) == 38 and self.secure_maps:
+        if kind in (0, BLOB_MARK) and 26 <= len(raw) <= 26+4096*12 and self.secure_maps:
             secure = _securefile(raw)
             spec = self.secure_maps.get(hashlib.sha256(raw).hexdigest())
             if (secure and secure.get("error") == "out_of_line_inode"
