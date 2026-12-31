@@ -101,7 +101,7 @@ python3 -m pgrec.ustore heap --page 0 --slot 2 --directory-offset 160 \
   --undo-segment 7 19 segment-b --undo-target 34 55 "$OLD_TUPLE_SHA256" 24
 ```
 
-参数为演示值。每段依次指定 zone、逻辑起始页和路径。目标参数依次为关系 OID、relfilenode、独立旧元组 SHA-256、续页跳过的页头字节数。按 TD 地址读取 8 KiB 页，沿 blkprev 跳过同事务其他槽，验证事务、块、表和槽。旧元组不需要另存为 JSON。实验布局假定小端、22 字节主头和 14 字节块头紧凑排列。按可选头长度尝试完整旧行或用 oldxactid 减去页基准补回 4 字节短事务号。只有唯一匹配摘要的图像才返回。保留 utype、uinfo 和路径，不判定可见性。不能回放原地更新差量，不支持任意版本。字段顺序参考[Ustore 存储结构说明](https://www.modb.pro/db/236025)。
+参数为演示值。每段依次指定 zone、逻辑起始页和路径。目标参数依次为关系 OID、relfilenode、独立旧元组 SHA-256、续页跳过的页头字节数。按 TD 地址读取 8 KiB 页，沿 blkprev 跳过同事务其他槽，验证事务、块、表和槽。旧元组不需要另存为 JSON。实验布局假定小端、22 字节主头和 14 字节块头紧凑排列。按可选头长度尝试完整旧行或用 oldxactid 减去页基准补回 4 字节短事务号。只有唯一匹配摘要的图像才返回。保留 utype、uinfo 和路径，不判定可见性。差量候选将短事务号、旧行头、当前行体未变前缀、差量中的旧值和未变后缀拼回。旧头可带额外 hoff 字节，标志位 1 和 2 分别指定小端两字节前缀和后缀长度。禁止区间重叠或从当前头部借字节。此布局是待实库验证的假设，不能按版本号推定兼容。字段顺序参考[Ustore 存储结构说明](https://www.modb.pro/db/236025)。
 
 ### Oracle SecureFile
 
@@ -123,4 +123,36 @@ kes.json 含 tables 和 segments 两个数组。每个表使用 name、rnode 和
 python3 -m mssql_table table.json source.jsonl recovered.sqlite
 ```
 
-table.json 中 layout 是 mssql_heap 的物理字段布局。files 数组中每项包含整数 file_id、source、可选 mirror、pages。pages 是从页号十进制字符串到可信原页 SHA-256 的映射。对同一快照的同一张未压缩堆表指定全部目标数据页。source.jsonl 每行是源库独立导出的 JSON 数组，按物理列顺序，类型与解码值一致。比较不依赖行序，保留重复次数，区分空串和 NULL。只在全部页面、逐行对比和 SQLite 完整性检查通过后创建新输出。返回的 SQLite 包含 recovered、pages 和 evidence。转发行使用独立的 mssql_forward 入口。构造文件通过不代表真实 MDF/NDF、压缩页或数据库联机恢复已通过。
+table.json 中 layout 是 mssql_heap 的物理字段布局。files 数组中每项包含整数 file_id、source、可选 mirror、pages。pages 是从页号十进制字符串到可信原页 SHA-256 的映射。对同一快照的同一张未压缩堆表指定全部目标数据页。source.jsonl 每行是源库独立导出的 JSON 数组，按物理列顺序，类型与解码值一致。比较不依赖行序，保留重复次数，区分空串和 NULL。只在全部页面、逐行对比和 SQLite 完整性检查通过后创建新输出。返回的 SQLite 包含 recovered、pages 和 evidence。整表入口还会将 9 字节转发指针与带 10 字节隐藏反向引用的目标行匹配。forward_links 保留两端 RID，recovered 按来源 RID 只计一次，raw_hex 为目标行记录。缺失、孤立、重复或反向不一致的记录阻止发布。构造文件通过不代表真实 MDF/NDF、压缩页或数据库联机恢复已通过。
+
+## 损坏复演和独立比对
+
+所有命令在 oracle_block_fix 目录执行。使用离线、脱敏、同一实例同一快照的副本。当前回归只使用构造文件。工具无法证明文件来自哪个数据库版本，需一并保存厂商版本输出和采集记录。
+
+### Oracle 多级桶扫描
+
+```sh
+python3 -m recovery.securefile_inode "$LOCATOR_HEX" recovered.bin \
+  --file 2 a.dbf --file 3 b.dbf --scan-inodes 2 "$BLOB_BYTES" --sha256 "$BLOB_SHA256"
+```
+
+提供 SQL 独立导出 BLOB 的逻辑长度及 SHA-256。扫描入口只接受完整桶路径，直接短描述符或 LOBMAP 另用原有命令。报告的 trace.offset 是存储流偏移。相同 LOBID 下完整重复的物理范围只读取一次，部分重叠拒绝。尝试按块偏移 100 的候选标志 0x10 解析跨块 zlib 或 gzip 流，要求正常结尾、逻辑长度与摘要一致，存储和解压后各限 16 MiB。重复地址命中只能证明复用，不能证明已解析厂商的跨 LOBID 去重字典。不同压缩级别、独立去重和组合场景均需对照 DBF、源端 BLOB 和段配置实测。
+
+### openGauss 前后页比对
+
+```sh
+PYTHONPATH=. python3 tests/integration/verify_ustore.py cases.json
+```
+
+每种版本分别采集原地更新前后的关系文件及更新后的 UNDO 段。cases.json 为数组，每项包含 build、before、after、before_sha256、after_sha256、block、slot、directory_offset、td_offset、layout 或 packed、reloid、relfilenode、page_header、segments、sql_before、sql_after。两个摘要分别取对应版本的目标 8192 字节页。segments 每项是 [zone,起始页,路径]。两个 SQL 结果是按列名组织的独立行值。工具从旧页计算旧行摘要，将新页与 UNDO 段送入解码器。回放必须使用差量路径，同时与旧行字节、新旧 SQL 值一致。完整镜像不能代替差量验收。
+
+### 金仓与 SQL Server 损坏复演
+
+```sh
+python3 tests/integration/damaged_files.py kes clean-kes.json changes.json
+python3 tests/integration/damaged_files.py mssql clean-table.json source.jsonl
+```
+
+输入上述对应格式的完好文件清单。脚本在临时目录为所选页面的两份副本注入不同位置的损坏（堆表页相邻，WAL 页分离），将损坏副本交给恢复命令。原件只读，测试结束清理临时文件。金仓所有 WAL 和数据页共享 16384 次组合尝试预算。SQL Server 必须同时给出 MDF 和 NDF 中属于该表的数据页，脚本要求每页都经过重建并通过整表 SQL 多重集比对。文件扩展名不能证明样本真实性。
+
+金仓另需 heap_pages 数组，每项提供 rnode、block、source、sha256。source 为从 0 号块开始的关系文件，sha256 为目标块原始摘要。可选 xid 限制事务。脚本另行破坏堆页头，用 WAL 恢复后逐字节比对完好页。changes.json 为独立核对的操作数组，每项含 qname、xid、op、where、values，缺失字段用 null。正常离线恢复可用同样的 heap_pages 直接指向已损坏文件，运行 pgrec.kes_segments。仅尝试所选已提交操作涉及的同关系主分支同块整页镜像及其与残存字节的组合。输出 recovered_hex 供另存，原页已完好时 repaired 为 false。没有匹配整页镜像、缺少可信摘要、缺段或只有增量日志时，无法据此证明页已恢复。

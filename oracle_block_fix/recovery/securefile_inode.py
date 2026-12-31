@@ -6,6 +6,7 @@ LOB Internals slides 39-40. No allocator bucket is used for logical order.
 import hashlib
 import re
 import struct
+import zlib
 from typing import NamedTuple
 
 from core.oracle import OracleBlock
@@ -19,7 +20,7 @@ class Extent(NamedTuple):
 
 
 def short_inode(inode):
-    """One uncompressed, contiguous run with a two-byte logical length."""
+    """One contiguous run with a two-byte stored length."""
     if (len(inode) != 12 or inode[:2] != b"\x21\0"
             or inode[4:7] != b"\x01\0\x01"):
         raise ValueError("unsupported SecureFile INODE layout")
@@ -118,11 +119,45 @@ def lobmap(text, lid):
     return [entries[i] for i in range(len(entries))]
 
 
-def read_runs(lid, runs, readers, expected=None):
+def _expand(parts, limit):
+    """Decode flagged zlib/gzip members, including those split across extents."""
+    output = bytearray()
+    codec = None
+    members = 0
+    for compressed, raw in parts:
+        if not compressed:
+            if codec is not None or len(output) + len(raw) > limit:
+                raise ValueError("interrupted or oversized SecureFile stream")
+            output.extend(raw)
+            continue
+        while raw:
+            if codec is None:
+                if members >= 4096:
+                    raise ValueError("too many SecureFile members")
+                codec = zlib.decompressobj(47)
+            try:
+                output.extend(codec.decompress(raw, limit - len(output) + 1))
+            except zlib.error as exc:
+                raise ValueError("invalid compressed SecureFile member") from exc
+            if len(output) > limit or codec.unconsumed_tail:
+                raise ValueError("SecureFile expansion limit")
+            if not codec.eof:
+                break
+            members += 1
+            raw = codec.unused_data
+            codec = None
+    if codec is not None:
+        raise ValueError("truncated SecureFile member")
+    return output, members
+
+
+def read_runs(lid, runs, readers, expected=None, *, logical_length=None):
     """Read only referenced blocks. Every block must corroborate its location."""
     if len(lid) != 10 or not any(lid) or not 1 <= len(runs) <= 4096:
         raise ValueError("invalid SecureFile identity or run count")
-    plan, seen, total = [], set(), 0
+    if logical_length is not None and (not expected or not 0 < logical_length <= 16 << 20):
+        raise ValueError("invalid logical length or missing whole digest")
+    plan, seen, total = [], {}, 0
     for extent in runs:
         offset, length, rdba, count = extent
         fid, first = divmod(rdba, 1 << 22)
@@ -137,14 +172,21 @@ def read_runs(lid, runs, readers, expected=None):
                 or len(plan)+count > 8192):
             raise ValueError("extent exceeds capture or length")
         for i in range(count):
-            if rdba+i in seen:
+            if rdba+i in seen and (not expected or seen[rdba+i] != (rdba,count,length)):
                 raise ValueError("overlapping physical extent")
-            seen.add(rdba+i)
+            seen[rdba+i] = (rdba,count,length)
             plan.append((io, rdba+i, min(capacity, length-i*capacity)))
         total += length
 
-    value, trace = bytearray(), []
+    parts, trace, cache = [], [], {}
+    stored = 0
     for io, addr, used in plan:
+        if addr in cache:
+            index = cache[addr]
+            parts.append(parts[index])
+            trace.append(dict(trace[index], offset=stored, reused_from=index))
+            stored += used
+            continue
         number = addr & 0x3fffff
         data = bytes(io.read_raw(number) or b"")
         if len(data) != io.block_size:
@@ -155,18 +197,26 @@ def read_runs(lid, runs, readers, expected=None):
                 or data[84:94] != lid or block.seq == 255 or not block.check_tailchk()
                 or not block.check_checksum()):
             raise ValueError("SecureFile block identity or integrity failure at %08x" % addr)
-        if (any(data[100:124]) or any(data[126:128])
+        if (data[100] not in (0,16) or (data[100] and not expected)
+                or any(data[101:124]) or any(data[126:128])
                 or struct.unpack_from(io.endian+"H", data, 124)[0] != used):
             raise ValueError("unsupported KDLICH flags or high water mark at %08x" % addr)
-        trace.append(dict(rdba=addr, offset=len(value), length=used,
+        cache[addr] = len(parts)
+        trace.append(dict(rdba=addr, offset=stored, length=used, storage_flag=data[100],
                           checksum_checked=bool(block.flg & 4),
                           block_sha256=hashlib.sha256(data).hexdigest()))
-        value.extend(data[128:128+used])
+        parts.append((data[100] == 16, data[128:128+used]))
+        stored += used
+    value, members = _expand(parts, logical_length or (16 << 20))
+    if logical_length is not None and len(value) != logical_length:
+        raise ValueError("SecureFile logical length mismatch")
     digest = hashlib.sha256(value).hexdigest()
     if expected is not None and digest != expected:
         raise ValueError("SecureFile whole digest mismatch")
     return dict(status="mapped_verified" if expected is not None else "inode_candidate",
-                length=len(value), sha256=digest, hex=value.hex(), ordered=True, trace=trace)
+                length=len(value), sha256=digest, hex=value.hex(), ordered=True, trace=trace,
+                stored_length=stored, compressed_members=members, unique_blocks=len(cache),
+                repeated_blocks=len(parts)-len(cache), trace_offsets="stored")
 
 
 def main():
@@ -179,7 +229,7 @@ def main():
     from core.blockio import BlockIO
     from core.constants import ObfIOError
     from disk_recovery.stream_export import export_stream
-    from recovery.outrow_lob import _securefile
+    from recovery.outrow_lob import LobResolver, _securefile
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("locator", type=bytes.fromhex)
@@ -187,7 +237,10 @@ def main():
     parser.add_argument("--file", action="append", nargs=2, metavar=("RFILE", "DBF"), required=True)
     parser.add_argument("--size", type=int, choices=(4096, 8192, 16384, 32768), default=8192)
     parser.add_argument("--order", choices=("little", "big"), default="little")
-    parser.add_argument("--lobmap", type=Path)
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("--lobmap", type=Path)
+    source.add_argument("--scan-inodes", nargs=2, type=int, metavar=("RFILE","LOGICAL_BYTES"),
+                        help="require a complete descriptor-backed bucket route and exact logical length")
     parser.add_argument("--sha256", required=True)
     args = parser.parse_args()
     try:
@@ -205,7 +258,7 @@ def main():
                 direct = None
             if direct and direct != runs:
                 raise ValueError("LOBMAP contradicts direct INODE")
-        else:
+        elif not args.scan_inodes:
             runs = packed_runs(inode)
         with ExitStack() as stack:
             files = {}
@@ -216,10 +269,26 @@ def main():
                 reader = BlockIO(path, args.size, "<" if args.order == "little" else ">", layout="oracle")
                 reader.fh = stack.enter_context(open(path, "rb"))
                 files[fid] = reader
-            report = read_runs(lid, runs, files.get, expected=args.sha256)
+            if args.scan_inodes:
+                fid,length = args.scan_inodes
+                if fid not in files:
+                    raise ValueError("scan datafile not supplied")
+                spec = {hashlib.sha256(args.locator).hexdigest():
+                        dict(sha256=args.sha256,length=length,mine_missing=True)}
+                scanner = LobResolver(files[fid],forensic=True,secure_maps=spec,
+                                      files={n:f for n,f in files.items() if n != fid})
+                scanner.expected_rfile = fid
+                report = scanner.fragments(args.locator)
+                if (report.get("ordering_source") != "bucket_inode_candidate"
+                        or report.get("sha256") != args.sha256 or report.get("length") != length):
+                    raise ValueError("missing verified bucket INODE route")
+            else:
+                report = read_runs(lid, runs, files.get, expected=args.sha256)
+                report["ordering_source"] = ("lobmap" if args.lobmap else
+                                             "short_inode" if len(runs)==1 else "packed_candidate")
         data = bytes.fromhex(report.pop("hex"))
         report.update(export_stream(args.output, BytesIO(data), len(data), args.sha256))
-        report.update(lob_id=lid.hex(), ordering_source="lobmap" if args.lobmap else ("short_inode" if len(runs)==1 else "packed_candidate"))
+        report["lob_id"] = lid.hex()
         print(json.dumps(report))
     except (ValueError, OSError, ObfIOError) as exc:
         parser.error(str(exc))

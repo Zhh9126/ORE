@@ -10,11 +10,13 @@ import os
 from pathlib import Path
 import re
 import sqlite3
+import struct
 import tempfile
 from contextlib import ExitStack, closing
 
 from core.torn_page import recover_page
-from mssql_heap import PAGE, layout, inspect_page, _read_page, _unique_manifest_keys
+from mssql_forward import decode_forwarded
+from mssql_heap import HEADER, _slot_offsets, u16, PAGE, layout, inspect_page, _read_page, _unique_manifest_keys
 
 
 def _page(sources, number, expected, fid, fields, budget):
@@ -33,9 +35,52 @@ def _page(sources, number, expected, fid, fields, budget):
     if hashlib.sha256(data).hexdigest() != expected:
         raise ValueError("page readback mismatch")
     page = inspect_page(data,number,fid,fields)
-    if page["incomplete"]:
+    parts = []
+    if page["warnings"]:
         raise ValueError(f"incomplete heap page {fid}:{number}")
-    return page["rows"],detail
+    if page["rejected"]:
+        offsets,end = _slot_offsets(data)
+        end = u16(data,30) or end
+        ordered = sorted(offsets)
+        if (len(set(ordered)) != len(ordered) or ordered[0] < HEADER or ordered[-1] >= end):
+            raise ValueError("invalid forwarding slot directory")
+        limits = dict(zip(ordered,ordered[1:]+[end]))
+        for item in page["rejected"]:
+            off = item["offset"]
+            raw = data[off:limits[off]]
+            if raw[0] == 4 and len(raw) >= 9:
+                parts.append((item["slot"],1,raw[:9]))
+            elif raw[:2] in (bytes([50,0]),bytes([114,0])):
+                parts.append((item["slot"],0,raw))
+            else:
+                raise ValueError(f"incomplete heap page {fid}:{number}")
+    return page["rows"],detail,parts
+
+
+def _join_forwarded(db,fields,encode):
+    # Stage only the verified slot spans. Both directions must agree, and
+    # every target must be consumed exactly once, regardless of file order.
+    count = 0
+    for fid,page,slot,stub in db.execute(
+            "SELECT file_id,page,slot,raw FROM parts WHERE stub=1"):
+        origin = (fid,page,slot)
+        dest_page,dest_fid,dest_slot = struct.unpack_from("<IHH",stub,1)
+        target = (dest_fid,dest_page,dest_slot)
+        match = db.execute("SELECT raw FROM parts WHERE file_id=? AND page=? AND slot=? AND stub=0",
+                           target).fetchone()
+        if match is None:
+            raise ValueError("missing forwarding target")
+        decoded = decode_forwarded(match[0],origin,fields)
+        if decoded["warnings"]:
+            raise ValueError("incomplete forwarded row")
+        db.execute("INSERT INTO forward_links VALUES(?,?,?,?,?,?,?)",(*origin,*target,stub.hex()))
+        db.execute("INSERT INTO recovered VALUES(?,?,?,?,?)",
+                   (*origin,encode(decoded["values"]),decoded["record_hex"]))
+        count += 1
+    if count != db.execute("SELECT count(*) FROM parts WHERE stub=0").fetchone()[0]:
+        raise ValueError("orphan forwarded row")
+    db.execute("DROP TABLE parts")
+    return count
 
 
 def recover(spec, reference, output):
@@ -59,6 +104,11 @@ def recover(spec, reference, output):
                     values_json TEXT NOT NULL,raw_hex TEXT NOT NULL,PRIMARY KEY(file_id,page,slot));
                 CREATE TABLE pages(file_id INTEGER,page INTEGER,sha256 TEXT NOT NULL,
                     repair_json TEXT,PRIMARY KEY(file_id,page));
+                CREATE TEMP TABLE parts(file_id INTEGER,page INTEGER,slot INTEGER,stub INTEGER,
+                    raw BLOB NOT NULL,PRIMARY KEY(file_id,page,slot));
+                CREATE TABLE forward_links(file_id INTEGER,page INTEGER,slot INTEGER,
+                    target_file INTEGER,target_page INTEGER,target_slot INTEGER,stub_hex TEXT NOT NULL,
+                    PRIMARY KEY(file_id,page,slot),UNIQUE(target_file,target_page,target_slot));
                 CREATE TABLE baseline(value TEXT PRIMARY KEY,n INTEGER NOT NULL);
             """)
             with open(reference,encoding="utf-8") as src:
@@ -83,8 +133,10 @@ def recover(spec, reference, output):
                                 or not re.fullmatch("[0-9a-f]{64}",digest)):
                             raise ValueError("invalid page number or SHA-256")
                         n = int(key)
-                        rows,detail = _page(sources,n,digest,fid,fields,budget)
+                        rows,detail,parts = _page(sources,n,digest,fid,fields,budget)
                         db.execute("INSERT INTO pages VALUES(?,?,?,?)",(fid,n,digest,json.dumps(detail)))
+                        db.executemany("INSERT INTO parts VALUES(?,?,?,?,?)",
+                                       ((fid,n,*part) for part in parts))
                         report["pages"] += 1
                         if detail:
                             if detail["method"] == "copy":
@@ -95,6 +147,8 @@ def recover(spec, reference, output):
                             db.execute("INSERT INTO recovered VALUES(?,?,?,?,?)",
                                        (fid,n,row["slot"],encode(row["values"]),row["raw"]))
                             report["rows"] += 1
+            report["forwarded"] = _join_forwarded(db,fields,encode)
+            report["rows"] += report["forwarded"]
             db.commit()
             for value, count in db.execute("SELECT values_json,count(*) FROM recovered GROUP BY values_json"):
                 if db.execute("DELETE FROM baseline WHERE value=? AND n=?",(value,count)).rowcount != 1:

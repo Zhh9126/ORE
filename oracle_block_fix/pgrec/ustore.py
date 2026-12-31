@@ -10,7 +10,7 @@ identifiers. Provide decimal values or 0x-prefixed hex. The target record needs
 tuple_hex and tuple_sha256 for its independently extracted full before-image.
 --undo-segment reads a packed binary segment using the TD head and blkprev.
 Pass --undo-target with the previous tuple digest and continuation header size.
-No delta replay or visibility inference.
+Supports digest-confirmed prefix/suffix delta candidates. No visibility inference.
 """
 import argparse
 import hashlib

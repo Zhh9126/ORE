@@ -59,3 +59,60 @@ class MultiFile(unittest.TestCase):
         with self.assertRaises(ValueError):
             recover(self.spec,self.ref,self.out)
         self.assertFalse(self.out.exists())
+
+    def pair(self,backlink=1):
+        from test_mssql_forward import image
+        stub = struct.pack("<BIHH",4,1,3,0)
+        target = (struct.pack("<BBHiHBHHH",50,0,8,77,2,0,2,20,32798)
+                  +b"abc"+bytes(2)+struct.pack("<IHH",1,backlink,0))
+        self.spec["layout"] = "i32,utf8"
+        for entry,row in zip(self.spec["files"],(stub,target)):
+            data = image(entry["file_id"],row)
+            entry["pages"]["1"] = hashlib.sha256(data).hexdigest()
+            left,right = bytearray(data),bytearray(data)
+            left[97:101] = b"lost"
+            right[101:104] = b"bad"
+            entry["source"].write_bytes(bytes(PAGE)+left)
+            entry["mirror"].write_bytes(bytes(PAGE)+right)
+        self.spec["files"].reverse()
+        self.baseline([[77,"abc"]])
+
+    def test_torn_pair_counted_once_in_origin(self):
+        self.pair()
+        result = recover(self.spec,self.ref,self.out)
+        self.assertEqual((result["rows"],result["forwarded"],result["repaired"]),(1,1,2))
+        db = sqlite3.connect(self.out)
+        self.addCleanup(db.close)
+        self.assertEqual(db.execute("SELECT file_id,target_file FROM forward_links").fetchall(),[(1,3)])
+        self.assertEqual(db.execute("SELECT file_id,values_json FROM recovered").fetchall(),
+                         [(1,'[77,"abc"]')])
+
+    def test_wrong_backlink(self):
+        self.pair(backlink=2)
+        with self.assertRaisesRegex(ValueError,"nonreciprocal"):
+            recover(self.spec,self.ref,self.out)
+        self.assertFalse(self.out.exists())
+
+    def test_missing_endpoints(self):
+        self.pair()
+        for f in self.spec["files"]:
+            with self.assertRaisesRegex(ValueError,"orphan|missing forwarding"):
+                recover(dict(self.spec,files=[f]),self.ref,self.out)
+            self.assertFalse(self.out.exists())
+
+    def test_offline_damage_drill(self):
+        from integration.damaged_files import run
+        for file in self.spec["files"]:
+            data = fixture()
+            fid = file["file_id"]
+            struct.pack_into("<H",data,36,fid)
+            for pos in (100,150):
+                struct.pack_into("<i",data,pos+4,fid)
+            file["source"].write_bytes(bytes(PAGE)+data)
+        manifest = self.out.parent/"input.json"
+        manifest.write_text(json.dumps(self.spec,default=str))
+        result = run("mssql",manifest,self.ref)
+        self.assertEqual(result["result"]["rows"],4)
+        self.assertEqual(result["result"]["repaired"],2)
+        for f in self.spec["files"]:
+            self.assertEqual(hashlib.sha256(f["source"].read_bytes()[PAGE:]).hexdigest(),f["pages"]["1"])
