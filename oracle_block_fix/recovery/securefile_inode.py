@@ -43,7 +43,26 @@ def packed_runs(raw):
 
 def bucket_runs(graph):
     """Expand only complete root paths with descriptor-backed terminal edges."""
-    descriptors = {(d["bucket"],d["offset"]):d for d in graph.get("inode_candidates",())}
+    descriptors = {}
+    candidates = graph.get("inode_candidates", ())
+    if not isinstance(candidates, (list, tuple)) or len(candidates) > 4096:
+        raise ValueError("invalid or excessive SecureFile INODE candidates")
+    for descriptor in candidates:
+        if not isinstance(descriptor, dict):
+            raise ValueError("invalid SecureFile INODE descriptor")
+        bucket, offset = descriptor.get("bucket"), descriptor.get("offset")
+        rdba, blocks, length = (descriptor.get("rdba"), descriptor.get("blocks"),
+                                descriptor.get("length"))
+        if (type(bucket) is not int or not 0 < bucket < 1 << 32
+                or type(offset) is not int or not 20 <= offset <= 8192-12
+                or type(rdba) is not int or not 0 < rdba < 1 << 32
+                or type(blocks) is not int or not 1 <= blocks <= 255
+                or type(length) is not int or not 0 < length <= 16 << 20):
+            raise ValueError("invalid SecureFile INODE descriptor bounds")
+        key = (bucket, offset)
+        if key in descriptors:
+            raise ValueError("duplicate or conflicting SecureFile INODE descriptor")
+        descriptors[key] = descriptor
     for route in graph.get("routes",()):
         if route.get("subtree"):
             continue
