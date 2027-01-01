@@ -134,8 +134,13 @@ def _payload(reader, ptr, expected, base, current):
     return raw, offset, mode, delta
 
 
-def from_segments(report, segments, *, slot, reloid, relfilenode, sha256, page_header, older=()):
-    from .ustore import recover_before_image
+def from_segments(report, segments, *, slot, reloid, relfilenode, sha256, page_header, older=(), td_page=None):
+    from .ustore import _td_links, recover_before_image
+    if td_page is not None:
+        if (len(td_page) != PAGE or hashlib.sha256(td_page).hexdigest() != report["page_sha256"]
+                or "td_offset" not in report or report["td_offset"] < 52
+                or report["td_offset"]+16*report["td_count"] > report["directory_offset"]):
+            raise ValueError("unverified transaction descriptor page")
     if not isinstance(older,(list,tuple)) or len(older)>63 or any(
             not isinstance(d,str) or not re.fullmatch("[0-9a-fA-F]{64}",d) for d in older):
         raise ValueError("invalid older UNDO digests")
@@ -154,8 +159,11 @@ def from_segments(report, segments, *, slot, reloid, relfilenode, sha256, page_h
             or hashlib.sha256(current).hexdigest() != row.get("tuple_sha256")):
         raise ValueError("inconsistent current tuple evidence")
     head = ptr
+    context = report
+    visited_xids = {xid}
+    traversed = 0
     path, seen, versions = [], set(), []
-    while ptr and len(path) < 4096:
+    while ptr and len(seen) < 4096:
         if ptr in seen or ptr == (1<<64)-1:
             raise ValueError("cyclic or invalid UNDO record pointer")
         seen.add(ptr)
@@ -167,7 +175,7 @@ def from_segments(report, segments, *, slot, reloid, relfilenode, sha256, page_h
         if pos == slot:
             digest = digests[len(versions)].lower()
             raw,offset,mode,delta = _payload(reader,ptr,digest,report["xid_base"],current)
-            prior = recover_before_image(report,raw,pointer=head,xid=xid,block=block,
+            prior = recover_before_image(context,raw,pointer=head,xid=xid,block=block,
                                          slot=slot,sha256=digest)
             prior.update(td_head_hex=path[0],undo_pointer_hex=path[-1],undo_path=path.copy(),
                          reloid=reloid,relfilenode=node)
@@ -177,13 +185,33 @@ def from_segments(report, segments, *, slot, reloid, relfilenode, sha256, page_h
                          payload_offset=offset,image_mode=mode)
             if delta is not None:
                 prior['delta'] = delta
+            if td_page is not None:
+                prior.update(source_td=row["td_id"],transaction_hops=traversed)
             versions.append(prior)
             if len(versions) == len(digests):
                 if older:
                     versions[0]["older_versions"] = versions[1:]
                 return versions[0]
-            if prior["short_xid"] + report["xid_base"] != xid:
-                raise ValueError("cannot follow blkprev across transaction boundary")
             current = raw
+            previous_xid = prior["short_xid"] + report["xid_base"]
+            if previous_xid != xid:
+                if td_page is None:
+                    raise ValueError("cannot follow blkprev across transaction boundary")
+                if previous_xid in visited_xids:
+                    raise ValueError("cyclic transaction descriptor history")
+                # Never carry the newer transaction's blkprev into the old one.
+                # Rebind only through the exact TD retained in the verified image.
+                row = dict(slot=slot,td_id=prior["td_id"],short_xid=prior["short_xid"])
+                _td_links(td_page,report["td_offset"],report["td_count"],[row],
+                          report["xid_base"],block)
+                if row.get("td_link") != "candidate":
+                    raise ValueError("missing or reused prior transaction descriptor")
+                xid = previous_xid
+                visited_xids.add(xid)
+                head = ptr = int(row["undo_candidate_hex"],16)
+                context = dict(report,rows=[row])
+                traversed += 1
+                path = []
+                continue
         ptr = prev
     raise ValueError("missing UNDO slot or chain limit exceeded")

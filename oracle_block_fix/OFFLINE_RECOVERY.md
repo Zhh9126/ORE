@@ -169,7 +169,7 @@ python3 tests/integration/damaged_files.py mssql clean-table.json source.jsonl
 
 沿用 `python3 -m pgrec.kes_segments kes.json --xid 42` 和 heap_pages。日志窗口必须能建立可信的已提交历史。普通 UPDATE 可跨块，HOT UPDATE 仅支持同块。沿用现有 WAL 解码器还原包含前后缀的更新后行体。新版本须保留前 18 字节和指向自身的 CTID。旧版本必须有可追溯的创建事务和旧行载荷，保留前 22 字节，验证 xmin、xmax、删除状态和下一版本地址。DELETE 使用自指地址，恢复删除前的行内容并保留已删除状态。
 
-结果中的 repair.method 为 wal_versions 时，repair.records 按尝试顺序记录每个生效的 LSN、来源事务、提交事务、创建事务、槽号和版本角色。可用 UPDATE_OLD、UPDATE_NEW 和 DELETE_OLD 区分。物理数据不写入逻辑操作列表。仅当整个页匹配独立可信的原页 SHA-256 时发布结果。任一请求页无法验证则整批报错。该方法无法修复丢失的页头或槽目录，也不执行数据库级事务重放。
+结果中的 repair.method 为 wal_versions 时，repair.records 按尝试顺序记录每个生效的 LSN、来源事务、提交事务、创建事务、槽号和版本角色。可用 UPDATE_OLD、UPDATE_NEW 和 DELETE_OLD 区分。物理数据不写入逻辑操作列表。仅当整个页匹配独立可信的原页 SHA-256 时发布结果。任一请求页无法验证则整批报错。行体回放本身无法修复丢失的页头，部分槽目录损坏可再尝试下述重建，也不执行数据库级事务重放。
 
 | 原生算法 | 真实文件恢复 | 实库一致性验收 |
 |---|---|---|
@@ -179,10 +179,10 @@ python3 tests/integration/damaged_files.py mssql clean-table.json source.jsonl
 
 | 模块 | 原生算法和当前限制 | 真实文件恢复 | 实库一致性 |
 |---|---|---|---|
-| Oracle | 两个直接 INODE 引用相同完整范围时，验证共享块。未解析去重字典 | 缺共享块 DBF 和定位器 | 缺两个独立 BLOB 导出 |
-| openGauss | 同事务、同块、同槽的连续差量回放，沿用候选布局 | 缺不同版本 UHeap 和 UNDO 文件 | 缺连续更新各版本行值 |
-| 金仓 | 在同一批插入记录中区分仍有效的行和已删除的旧行 | 缺真实关系文件和对应 WAL | 缺事务前后 SQL 结果 |
-| SQL Server | 无镜像时修复两端丢失的转发 RID 和页面标识 | 缺真实 MDF、NDF 及表分配页清单 | 缺同快照整表行值 |
+| Oracle | 直接 INODE 或完整多级桶路径与所有者引用一致时验证共享块。未解析去重字典 | 缺共享块 DBF 和定位器 | 缺两个独立 BLOB 导出 |
+| openGauss | 同块同槽连续差量回放，支持以残存 TD 追溯旧事务，沿用候选布局 | 缺不同版本 UHeap 和 UNDO 文件 | 缺连续更新各版本行值 |
+| 金仓 | 无整页镜像时恢复行体及部分槽目录 | 缺真实关系文件和对应 WAL | 缺事务前后 SQL 结果 |
+| SQL Server | 无镜像时修复两端多条转发 RID 和页面标识 | 缺真实 MDF、NDF 及表分配页清单 | 缺同快照整表行值 |
 
 以上均只完成构造文件回归，不计实库验收。保留原文件，只使用隔离输出。
 
@@ -193,14 +193,34 @@ python3 -m recovery.securefile_inode "$TARGET_LOCATOR" target.bin --file 2 a.dbf
   --sha256 "$TARGET_SHA256" --shared-lob "$OWNER_LOCATOR" "$OWNER_SHA256"
 ```
 
-每个共享块所有者提供一个 --shared-lob，最多 32 个。定位器为十六进制。两个定位器必须包含同一物理起点、块数和存储长度。先核验所有者整值，再复读目标引用的块，检查 LOBID 和块摘要，最后核验目标整值。所有者的逻辑与存储长度合计不超过 64 MiB。trace 保留 owner_lob_id 及共享块的 donor_sha256。仅凭内容相似不推断共享。此入口不与 --lobmap 或 --scan-inodes 混用。
+每个共享块所有者提供一个 --shared-lob，最多 32 个。定位器为十六进制。两个定位器必须包含同一物理起点、块数和存储长度。先核验所有者整值，再复读目标引用的块，检查 LOBID 和块摘要，最后核验目标整值。所有者的逻辑与存储长度合计不超过 64 MiB。trace 保留 owner_lob_id 及共享块的 donor_sha256。仅凭内容相似不推断共享。该入口不能与 --lobmap 混用。若目标为不透明定位器，另可结合 --scan-inodes 扫描下述共享桶路径。
 
 ### 连续历史元组
 
-在二进制段命令的 --undo-target 后增加一个或多个 --undo-older SHA256。依次给出从近到远的额外旧元组摘要，含首个历史版本共至多 64 个。每一步使用上一步核验过的元组作为差量基准，继续前要求短事务号仍指向相同事务。结果位于 before_image.older_versions，每项保留独立的 UNDO 路径。请求超过事务边界、路径循环或任一摘要不符时整次失败。
+在二进制段命令的 --undo-target 后增加一个或多个 --undo-older SHA256。依次给出从近到远的额外旧元组摘要，含首个历史版本共至多 64 个。每一步使用上一步核验过的元组作为差量基准，默认模式下，继续前要求短事务号仍指向相同事务。结果位于 before_image.older_versions，每项保留独立的 UNDO 路径。默认不跨事务。路径循环或任一摘要不符时整次失败。
 
 ### 金仓与 SQL Server
 
 金仓多行 INSERT 回放对照残留的槽、创建事务、删除事务、CTID 和较晚版本的修复记录，仅恢复仍有效的槽。已删除行由相应 DELETE 的旧版本路径处理。缺少必要事务时不得发布不完整页。
 
 SQL Server 沿用 mssql_table 接口。常规页面修复失败后，利用清单中转发行和目标行的物理槽作为候选，尝试复原页标识与单条转发指针。两端都丢失 RID 时仍需槽目录和记录类型可辨认。两类候选各限 65536 个，全表至多尝试 65536 次。每页独立摘要、双向引用和整表 SQL 多重集均需通过。
+
+### 多级桶共享块和跨事务回放
+
+Oracle 对目标直接描述符缺失的情况可合用以下参数。
+
+```sh
+python3 -m recovery.securefile_inode "$TARGET_LOCATOR" target.bin --file 2 a.dbf --file 3 b.dbf \
+  --scan-inodes 2 "$LOGICAL_LENGTH" --sha256 "$TARGET_SHA256" \
+  --shared-lob "$OWNER_LOCATOR" "$OWNER_SHA256"
+```
+
+扫描同一对象的多级路径，要求所有末端均有完整短描述符，同时出现目标及每个指定所有者的块，最多尝试八条候选路径。校验所有者直接定位器、对应范围和双方整值。在输出检查 inode_root、inode_edges、trace 中的 owner_lob_id。仅支持有独立证据的共享块，不推断去重字典格式。
+
+openGauss 使用 --undo-older 时可显式增加 --undo-follow-td 和 --sha256 PAGE_SHA256。要求采集时独立记录的当前页摘要。遇旧事务时，从已验证的旧元组取得 TD 号，核对同页描述符的完整事务号，从该描述符重新读取 UNDO 链。拒绝描述符复用、空指针、环、摘要错误和跨块跳转。每个版本保留 source_td、transaction_hops 和该事务的 undo_path。不可据此推断事务已提交。
+
+### 无镜像页面的多处损坏
+
+SQL Server 会先尝试唯一反向引用。两端同时缺失多条指针时，每页最多考虑 16384 种候选组合，不重复使用同一端点。还需能识别槽位置和记录类型。repair_json.method 为 multiple_rids 时，repairs 列出每条修复的槽号、原指针、偏移和目标。超出组合预算后可继续尝试原先的单条修复。
+
+金仓在直接行体恢复失败时，可利用已提交 WAL 的槽号、记录长度、创建和修改事务以及物理 CTID 重新定位行。页头、元组身份和受支持的 KES 页几何信息必须保留。同一槽存在多个符合条件的物理位置时停止推断。仅修复目录时 method 为 wal_directory，联合修复时原方法附加 directory 及 encoding。两种情况都必须通过原页摘要。未覆盖混合未知状态位、任意被覆盖的元组头或全部缺失的页。

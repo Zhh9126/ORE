@@ -333,11 +333,15 @@ def main(argv=None):
                         metavar=("FILE","PTR_HEX","XID","BLOCK","SLOT","SHA256"))
     undo.add_argument("--undo-segment", action="append", nargs=3,
                       metavar=("ZONE","FIRST_PAGE","FILE"))
+    parser.add_argument("--undo-follow-td",action="store_true",
+                        help="follow prior transaction descriptors with --sha256 and --undo-older")
     parser.add_argument("--undo-older",action="append",default=[],metavar="SHA256",
-                        help="additional prior tuple digest, newest to oldest, same transaction")
+                        help="additional prior tuple digest, newest to oldest, same transaction by default")
     parser.add_argument("--undo-target", nargs=4,
                         metavar=("RELOID","RELFILENODE","SHA256","PAGE_HEADER"))
     args = parser.parse_args(argv)
+    if args.undo_follow_td and not (args.sha256 and args.undo_older and args.td_offset is not None):
+        parser.error("--undo-follow-td requires --sha256, --td-offset and --undo-older")
     if args.undo_older and not args.undo_segment:
         parser.error("--undo-older requires --undo-segment")
     if bool(args.undo_segment) != bool(args.undo_target):
@@ -359,7 +363,8 @@ def main(argv=None):
                             for zone,first,path in args.undo_segment]
                 report["before_image"] = from_segments(
                     report, segments, slot=args.slot, reloid=int(oid), relfilenode=int(node),
-                    sha256=digest, page_header=int(header), older=args.undo_older)
+                    sha256=digest, page_header=int(header), older=args.undo_older,
+                    td_page=page if args.undo_follow_td else None)
         if args.undo_chain:
             path, oid, node = args.undo_chain
             with open(path,"rb") as stream:

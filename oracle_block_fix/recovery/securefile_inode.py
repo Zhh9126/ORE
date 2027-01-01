@@ -151,6 +151,53 @@ def _expand(parts, limit):
     return output, members
 
 
+def scan_shared(scanner,lid,readers,expected,length,donors):
+    """Only accept complete INODE paths covering both the local and donor LOBs."""
+    from recovery.securefile_routes import discover
+    if not 0 < length <= 16 << 20 or not 1 <= len(donors) <= 32:
+        raise ValueError("invalid shared scan limits")
+    wanted = {lid.hex(),*(owner.hex() for owner,_,_ in donors)}
+    if len(wanted) != len(donors)+1:
+        raise ValueError("duplicate shared owner")
+    catalog = scanner.discover_securefile_catalog()["candidates"]
+    sources = {scanner.expected_rfile:scanner,**scanner.peers}
+    parts,owners = [],{}
+    remaining = 32 << 20
+    for extent in catalog:
+        reader = sources[extent["mapped_file"]]
+        for entry in extent["matching_data_blocks"]:
+            if entry["lob_id"] not in wanted:
+                continue
+            raw = reader.io.read_raw(entry["block"])
+            if hashlib.sha256(raw).hexdigest() != entry["block_sha256"]:
+                raise ValueError("changed shared catalog block")
+            used, = struct.unpack_from(reader.io.endian+"H",raw,124)
+            remaining -= used
+            if remaining < 0 or len(parts)>=8192:
+                raise ValueError("shared scan budget exceeded")
+            owners[entry["rdba"]] = entry["lob_id"]
+            parts.append(dict(entry,stored_hex=raw[128:128+used].hex()))
+    graph = discover(catalog,sources,parts)
+    if graph["limited"] or graph["changed"]:
+        raise ValueError("incomplete or unstable shared graph")
+    attempts = 0
+    for route,runs in bucket_runs(graph):
+        if {owners[a] for a in route["leaves"]} != wanted:
+            continue
+        attempts += 1
+        if attempts > 8:
+            raise ValueError("shared path budget exceeded")
+        try:
+            result = read_shared(lid,runs,readers,expected,donors)
+        except ValueError:
+            continue
+        if result["length"] == length and {p["owner_lob_id"] for p in result["trace"]} == wanted:
+            result.update(ordering_source="shared_bucket_candidate",
+                          inode_root=route["root"],inode_edges=route["edges"])
+            return result
+    raise ValueError("no verified shared bucket path")
+
+
 def read_shared(lid, runs, readers, expected, donors):
     """Join exact physical runs from independent direct INODEs. Never infer
     sharing from a matching fragment digest or accept a different owner alone.
@@ -285,7 +332,7 @@ def main():
     source.add_argument("--lobmap", type=Path)
     source.add_argument("--scan-inodes", nargs=2, type=int, metavar=("RFILE","LOGICAL_BYTES"),
                         help="require a complete descriptor-backed bucket route and exact logical length")
-    source.add_argument("--shared-lob",action="append",nargs=2,metavar=("LOCATOR_HEX","BLOB_SHA256"),
+    parser.add_argument("--shared-lob",action="append",nargs=2,metavar=("LOCATOR_HEX","BLOB_SHA256"),
                         help="corroborate identical extents with another complete direct BLOB")
     parser.add_argument("--sha256", required=True)
     args = parser.parse_args()
@@ -315,8 +362,25 @@ def main():
                 reader = BlockIO(path, args.size, "<" if args.order == "little" else ">", layout="oracle")
                 reader.fh = stack.enter_context(open(path, "rb"))
                 files[fid] = reader
+            donors = []
+            if args.shared_lob:
+                if args.lobmap or len(args.shared_lob)>32:
+                    raise ValueError("expected at most 32 donors without LOBMAP")
+                for locator,digest in args.shared_lob:
+                    donor = _securefile(bytes.fromhex(locator))
+                    if not donor or donor.get("error") != "out_of_line_inode":
+                        raise ValueError("invalid donor locator")
+                    donors.append((bytes.fromhex(donor["lob_id"]),
+                                   packed_runs(bytes.fromhex(donor["inode_hex"])),digest))
             if args.scan_inodes:
                 fid,length = args.scan_inodes
+                if donors:
+                    try:
+                        packed_runs(inode)
+                    except ValueError:
+                        pass
+                    else:
+                        raise ValueError("use the existing direct INODE without --scan-inodes")
                 if fid not in files:
                     raise ValueError("scan datafile not supplied")
                 spec = {hashlib.sha256(args.locator).hexdigest():
@@ -324,18 +388,12 @@ def main():
                 scanner = LobResolver(files[fid],forensic=True,secure_maps=spec,
                                       files={n:f for n,f in files.items() if n != fid})
                 scanner.expected_rfile = fid
-                report = scanner.fragments(args.locator)
-                if (report.get("ordering_source") != "bucket_inode_candidate"
+                report = (scan_shared(scanner,lid,files.get,args.sha256,length,donors)
+                          if donors else scanner.fragments(args.locator))
+                if (report.get("ordering_source") not in ("bucket_inode_candidate","shared_bucket_candidate")
                         or report.get("sha256") != args.sha256 or report.get("length") != length):
                     raise ValueError("missing verified bucket INODE route")
             elif args.shared_lob:
-                donors = []
-                for locator,digest in args.shared_lob:
-                    donor = _securefile(bytes.fromhex(locator))
-                    if not donor or donor.get("error") != "out_of_line_inode":
-                        raise ValueError("invalid donor locator")
-                    donors.append((bytes.fromhex(donor["lob_id"]),
-                                   packed_runs(bytes.fromhex(donor["inode_hex"])),digest))
                 report = read_shared(lid,runs,files.get,args.sha256,donors)
                 report["ordering_source"] = "shared_inode_candidate"
             else:
