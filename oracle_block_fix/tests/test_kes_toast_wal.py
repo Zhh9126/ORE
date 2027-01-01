@@ -81,7 +81,7 @@ class ToastWAL(unittest.TestCase):
         rec = SimpleNamespace(lsn=100, xid=42, rmid=13, op=0)
         block = dict(rnode=(1663, 100, 905))
         payload = b"a" * (1 << 20)
-        row = dict(values=dict(value_id=71, seq=0, data="\\\\x" + payload.hex()))
+        row = dict(values=dict(value_id=71, seq=0, data="\\x" + payload.hex()))
         with patch("pgrec.redo.collect_ops", return_value=[row]):
             for _ in range(65):
                 self.assertTrue(wal.feed(rec, block))
