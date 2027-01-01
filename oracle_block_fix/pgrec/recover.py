@@ -195,7 +195,10 @@ class ToastStore:
                         segments[int(suffix)] = entry.path
         except OSError:
             pass  # the explicit base file may still be readable
-        for name in (segments[i] for i in sorted(segments)):
+        ordered_segments = sorted(segments)
+        self.segment_gaps = [number for number in range(ordered_segments[0],
+                              ordered_segments[-1]) if number not in segments]
+        for name in (segments[i] for i in ordered_segments):
             try:
                 stream = open(name, "rb")
             except OSError:
@@ -266,6 +269,11 @@ class ToastStore:
         if value_id in self.duplicates:
             raise T.DecodeError("duplicate TOAST chunk sequence")
         parts = self.chunks.get(value_id, {})
+        present_sequences = set(parts)
+        if wal_chunks:
+            present_sequences.update(wal_chunks)
+        highest = max(present_sequences, default=-1)
+        missing_sequences = sorted(set(range(highest + 1)) - present_sequences)
         if wal_chunks:
             parts = dict(parts)
             for seq, payload in wal_chunks.items():
@@ -275,7 +283,15 @@ class ToastStore:
                 parts[seq] = (None, 0, *signature)
         if (not parts or max(parts) != len(parts)-1
                 or sum(part[2] for part in parts.values()) != stored):
-            raise T.DecodeError("missing TOAST chunk sequence or length mismatch")
+            details = []
+            if missing_sequences:
+                details.append("missing chunk sequence(s): " +
+                               ",".join(map(str, missing_sequences[:64])))
+            if self.segment_gaps:
+                details.append("missing relation segment(s): " +
+                               ",".join(map(str, self.segment_gaps[:64])))
+            suffix = "; " + "; ".join(details) if details else ""
+            raise T.DecodeError("missing TOAST chunk sequence or length mismatch" + suffix)
         data = bytearray()
         for i in range(len(parts)):
             path, offset, length, digest = parts[i]
