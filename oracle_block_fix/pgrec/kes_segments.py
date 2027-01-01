@@ -45,7 +45,7 @@ class _Versions:
         self.rows = {}
         self.size = 0
 
-    def __call__(self,rec,op,cached,merged):
+    def __call__(self,rec,op,cached,merged,old=None):
         node = tuple(op["rnode"])
         target = (op.get("new_block",op["old_block"]),op.get("new_slot",op["old_slot"]))
         def save(block,slot,payload,kind,creator):
@@ -56,7 +56,13 @@ class _Versions:
                 raise WalError("heap history byte limit exceeded")
             key = (rec.lsn,rec.xid,node,block)
             self.rows.setdefault(key,[]).append((([slot],[payload]),kind,creator,target))
-        if cached and len(cached) >= 5:
+        # A predecessor can be recovered directly from the old-page FPI even
+        # when it predates the WAL row cache. Preserve that physical version;
+        # cached tuples remain the fallback when no old-page image is present.
+        if old is not None:
+            creator = old[4] if len(old) >= 5 else old[3]
+            save(op["old_block"],op["old_slot"],old[1],op["op"]+"_OLD",creator)
+        elif cached and len(cached) >= 5:
             save(op["old_block"],op["old_slot"],cached[1],op["op"]+"_OLD",cached[4])
         if merged:
             save(*target,merged,"UPDATE_NEW",None)
@@ -181,18 +187,30 @@ def _restore_directory(damaged,block,digest,changes,budget):
                 if prior and prior[:2] != (at,size):
                     raise WalError("ambiguous WAL tuple location")
                 found[slot] = (at,size,rec.lsn,rec.xid,root)
-    for encoding in ("length_first","offset_first_1","offset_first_0"):
+    def layouts():
+        for name in ("length_first","offset_first_1","offset_first_0"):
+            yield name, None
+        # A torn directory may lose a different flag on each line pointer.
+        # Retry small mixed layouts, including apparently intact status bits.
+        if 1 <= len(found) <= 8:
+            for mask in range(1 << len(found)):
+                yield "offset_first_mixed", {slot:(mask>>i)&1 for i,slot in enumerate(found)}
+
+    for encoding,flags in layouts():
+        if budget[0] <= 0:
+            raise WalError("directory reconstruction budget exhausted")
+        budget[0] -= 1
         candidate = bytearray(damaged)
         edits = []
         for slot,(at,size,lsn,xid,root) in found.items():
             pos = start+4*(slot-1)
             pair = ((size,at|0x8000) if encoding=="length_first" else
-                    (at|0x8000,size*2+int(encoding[-1])))
+                    (at|0x8000,size*2+(flags[slot] if flags is not None else int(encoding[-1]))))
             packed = struct.pack("<HH",*pair)
             if candidate[pos:pos+4] == packed:
                 continue
             # Preserve a surviving valid offset-first entry's status bit.
-            if encoding != "length_first" and struct.unpack_from("<HH",damaged,pos) == (
+            if flags is None and encoding != "length_first" and struct.unpack_from("<HH",damaged,pos) == (
                     at|0x8000,pair[1]^1):
                 continue
             edits.append(dict(slot=slot,offset=at,size=size,lsn=lsn,source_xid=xid,
@@ -383,6 +401,8 @@ def recover(segments, tables, *, xid=0, heap_pages=None, toast_pages=None):
     if not 1 <= len(segments) <= 128 or not tables or not 0 <= xid < 1 << 32:
         raise ValueError("missing relations or invalid segment count")
     budget, repairs, paths = [16384], [], []
+    segments = sorted(segments, key=lambda item: item["name"].upper())
+    previous = None
     with tempfile.TemporaryDirectory() as work:
         for item in segments:
             name = item["name"]
@@ -403,6 +423,12 @@ def recover(segments, tables, *, xid=0, heap_pages=None, toast_pages=None):
                         raise WalError("expected KES V9 profile without overwrite continuation")
                     if not index:
                         validate_segment_filename(name,tli,size,addr)
+                        if previous is not None:
+                            timeline, expected, length = previous
+                            if timeline != tli or length != size or expected != addr:
+                                raise WalError(f"discontinuous WAL segment {name}, expected "
+                                               f"timeline {timeline} at {expected:X}")
+                        previous = tli, addr + size, size
                         if Path(name).name != name:
                             raise ValueError("expected basename")
                         path = Path(work)/name
@@ -428,10 +454,25 @@ def recover(segments, tables, *, xid=0, heap_pages=None, toast_pages=None):
         if not ops:
             raise WalError("no matching committed changes")
         result = dict(operations=ops,repairs=repairs,stats=stats,transactions=outcome)
+        result["segment_order"] = [p.name for p in paths]
+        result["cross_segment_xids"] = sorted({op["xid"] for op in ops
+            if op["lsn"] // size != outcome["commit_lsns"][op["xid"]] // size})
         if toast_pages is not None:
             result.update(toast_pages=verified_toast,toast_operations=toast_ops)
         if heap_pages is not None:
             result["heap_pages"] = _heap_recovery(heap_pages,tables,reader.records,ops,budget,versions)
+        for group in ("heap_pages","toast_pages"):
+            if group not in result:
+                continue
+            counts = dict(unchanged=0, fpi=0, delta=0)
+            for page in result[group]:
+                if not page["repaired"]:
+                    counts["unchanged"] += 1
+                elif page["repair"]["method"].startswith("wal_"):
+                    counts["delta"] += 1
+                else:
+                    counts["fpi"] += 1
+            result[group+"_by_source"] = counts
         return result
 
 

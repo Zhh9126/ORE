@@ -37,6 +37,53 @@ class MultiFile(unittest.TestCase):
     def baseline(self, rows):
         self.ref.write_text("".join(json.dumps(v)+"\n" for v in rows),encoding="utf-8")
 
+    def iam_report(self):
+        return """PAGE HEADER:
+m_pageId = (1:125)
+m_type = 10
+m_objId = 42
+m_indexId = 0
+m_prevPage = (0:0)
+m_nextPage = (0:0)
+IAM: Header @0x100 Slot 0, Offset 96
+sequenceNumber = 0 status = 0x0 objectId = 0
+indexId = 0 page_count = 0 start_pg = (1:0)
+IAM: Single Page Allocations @0x130
+Slot 0 = (0:0)
+IAM: Extent Alloc Status Slot 1 @0x160
+(1:0) - (1:8) = ALLOCATED
+(1:8) - (1:16) = NOT ALLOCATED
+(3:0) - (3:8) = ALLOCATED
+"""
+
+    def test_iam_allocation_unit_gates_mdf_ndf_pages(self):
+        self.spec["iam_reports"] = [dict(allocation_unit_id=72057594000000001,
+            object_id=42,index_id=0,reports=[self.iam_report()])]
+        result = recover(self.spec,self.ref,self.out)
+        self.assertEqual(result["iam_verified_pages"],2)
+        self.assertEqual(result["iam_allocation_units"],1)
+
+    def test_iam_rejects_page_not_owned_by_table_allocation_unit(self):
+        self.spec["iam_reports"] = [dict(allocation_unit_id=72057594000000001,
+            object_id=42,index_id=0,reports=[self.iam_report()])]
+        self.spec["files"][1]["pages"] = {"9": self.spec["files"][1]["pages"]["1"]}
+        with self.assertRaisesRegex(ValueError,"IAM allocation ownership"):
+            recover(self.spec,self.ref,self.out)
+        self.assertFalse(self.out.exists())
+
+    def test_iam_rejects_duplicate_ownership_across_allocation_units(self):
+        report = self.iam_report()
+        second_index_report = report.replace("m_indexId = 0", "m_indexId = 1")
+        self.spec["iam_reports"] = [
+            dict(allocation_unit_id=72057594000000001, object_id=42,
+                 index_id=0, reports=[report]),
+            dict(allocation_unit_id=72057594000000002, object_id=42,
+                 index_id=1, reports=[second_index_report]),
+        ]
+        with self.assertRaisesRegex(ValueError, "conflicting IAM allocation ownership"):
+            recover(self.spec, self.ref, self.out)
+        self.assertFalse(self.out.exists())
+
     def test_both_files_torn(self):
         before = [f["source"].read_bytes() for f in self.spec["files"]]
         report = recover(self.spec,self.ref,self.out)
@@ -232,3 +279,115 @@ class MultiFile(unittest.TestCase):
         report = run("mssql",manifest,self.ref,as_received=True)["result"]
         self.assertEqual((report["verified_forwarded"],report["duplicate_rows"],
                           report["matched_rows"],report["verified_images"]),(4,2,4,2))
+
+class RawIAM(unittest.TestCase):
+    def test_both_iam_links_and_page_ids_lost(self):
+        self.install()
+        sources = {}
+        for file in self.spec["files"]:
+            path = file["source"]
+            raw = bytearray(path.read_bytes())
+            pos = 2*PAGE
+            file["iam_sha256"] = {"2":hashlib.sha256(raw[pos:pos+PAGE]).hexdigest()}
+            raw[pos+32:pos+38] = bytes(6)
+            off = pos + (16 if file["file_id"] == 1 else 8)
+            raw[off:off+6] = bytes(6)
+            path.write_bytes(raw)
+            sources[path] = raw
+        result = recover(self.spec,self.ref,self.out)
+        self.assertEqual(result["raw_iam_chain"],[(1,2),(3,2)])
+        self.assertEqual((result["rows"],len(result["iam_link_repairs"])),(4,2))
+        for path,raw in sources.items():
+            self.assertEqual(path.read_bytes(),raw)
+
+    setUp = MultiFile.setUp
+    baseline = MultiFile.baseline
+
+    def install(self, broken=False, overlap=False):
+        self.spec["raw_iam_unit"] = (256 << 48) | (68 << 16)
+        for file in self.spec["files"]:
+            fid = file["file_id"]
+            raw = bytearray(PAGE)
+            raw[:2] = b"\x01\x0a"
+            for off, value in [(6,256),(22,2),(30,8182),(8188,190),(8190,96)]:
+                struct.pack_into("<H",raw,off,value)
+            struct.pack_into("<I",raw,24,68)
+            struct.pack_into("<IH",raw,32,2,fid)
+            struct.pack_into("<IH",raw,136,0,fid)
+            if fid == 1:
+                struct.pack_into("<IH",raw,16,2,3)
+                struct.pack_into("<IHIH",raw,142,1,1,1,3)
+                if overlap:
+                    struct.pack_into("<IH",raw,154,9,1)
+            elif not broken:
+                struct.pack_into("<IH",raw,8,2,1)
+            raw[194] = 2
+            with file["source"].open("ab") as stream:
+                stream.write(raw + bytes(13*PAGE))
+
+    def test_discovery_and_recovery(self):
+        from mssql_iam import discover_iam, owner_for_page
+        self.install()
+        unit = self.spec["raw_iam_unit"]
+        mapping = discover_iam(self.spec["files"][::-1],unit)
+        self.assertEqual(owner_for_page(mapping,3,15),unit)
+        self.assertIsNone(owner_for_page(mapping,3,7))
+        result = recover(self.spec,self.ref,self.out)
+        self.assertEqual(result["raw_iam_chain"],[(1,2),(3,2)])
+        self.assertEqual((result["iam_verified_pages"],result["rows"]),(2,4))
+
+    def test_broken_link(self):
+        self.install(broken=True)
+        with self.assertRaisesRegex(ValueError,"root"):
+            recover(self.spec,self.ref,self.out)
+
+    def test_overlapping_extent(self):
+        self.install(overlap=True)
+        with self.assertRaisesRegex(ValueError,"overlapping"):
+            recover(self.spec,self.ref,self.out)
+
+    def damage_links(self, extra=False):
+        self.install()
+        file = self.spec["files"][0]
+        data = bytearray(file["source"].read_bytes())
+        pos = 2*PAGE
+        file["iam_sha256"] = {"2":hashlib.sha256(data[pos:pos+PAGE]).hexdigest()}
+        data[pos+16:pos+22] = b"broken"
+        if extra:
+            data[pos+200] ^= 1
+        file["source"].write_bytes(data)
+        return data
+
+    def test_repair_link_from_ndf_backlink(self):
+        original = self.damage_links()
+        result = recover(self.spec,self.ref,self.out)
+        self.assertEqual(result["iam_link_repairs"][0]["next"],(3,2))
+        self.assertEqual(result["rows"],4)
+        self.assertEqual(self.spec["files"][0]["source"].read_bytes(),original)
+
+    def test_digest_rejects_damage_outside_link(self):
+        self.damage_links(True)
+        with self.assertRaisesRegex(ValueError,"digest-confirmed"):
+            recover(self.spec,self.ref,self.out)
+        self.assertFalse(self.out.exists())
+
+    def test_slot_relative_layout(self):
+        self.install()
+        file = self.spec["files"][1]
+        data = bytearray(file["source"].read_bytes())
+        pos = 2*PAGE
+        data[pos+100:pos+8186] = data[pos+96:pos+8182]
+        struct.pack_into("<HH",data,pos+8188,194,100)
+        struct.pack_into("<H",data,pos+30,8186)
+        file["source"].write_bytes(data)
+        result = recover(self.spec,self.ref,self.out)
+        self.assertEqual(result["iam_slot_layouts"],[(96,190),(100,194)])
+
+    def test_received_mdf_ndf_with_torn_iam(self):
+        from integration.damaged_files import run
+        self.damage_links()
+        path = self.out.parent/"case.json"
+        path.write_text(json.dumps(self.spec,default=str))
+        result = run("mssql",path,self.ref,as_received=True)["result"]
+        self.assertEqual((result["matched_rows"],result["verified_images"]),(4,2))
+        self.assertEqual(result["iam_link_repairs"][0]["next"],[3,2])

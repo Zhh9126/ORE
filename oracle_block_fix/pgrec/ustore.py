@@ -357,6 +357,13 @@ def discover_offsets(page,block,slot,sha256,layout=None,packed=None):
 
 
 
+def _visibility_object(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("duplicate visibility evidence key")
+    return result
+
+
 def classify_history_visibility(version, *, xid_base, transactions,
                                 snapshot_csn, own_xid=None):
     """Classify one reconstructed UHeap version using independent CSN evidence.
@@ -509,7 +516,7 @@ def main(argv=None):
             if "before_image" not in report:
                 raise ValueError("--visibility-json requires a recovered UNDO before image")
             with open(args.visibility_json, encoding="utf-8") as stream:
-                evidence = json.load(stream)
+                evidence = json.load(stream, object_pairs_hook=_visibility_object)
             if not isinstance(evidence, dict) or set(evidence) - {"snapshot_csn","own_xid","transactions"}:
                 raise ValueError("invalid visibility evidence document")
             versions = [report["before_image"], *report["before_image"].get("older_versions", [])]

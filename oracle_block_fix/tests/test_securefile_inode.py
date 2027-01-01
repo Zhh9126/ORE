@@ -9,7 +9,7 @@ import unittest
 
 from core.oracle import OracleBlock
 from recovery.outrow_lob import LobResolver
-from recovery.securefile_inode import Extent, short_inode, lobmap, read_runs
+from recovery.securefile_inode import Extent, short_inode, lobmap, read_runs, bucket_runs
 
 # Numeric layout from the NoCOUG 2014 slide 39 locator. Payload is synthetic.
 LOC = bytes.fromhex("00540001010c00800001000000010000001a48a400124090000c21002acf010001018000eb02")
@@ -56,6 +56,22 @@ def listing(i, addr, offset, size):
 
 
 class Direct(unittest.TestCase):
+    def test_repeated_tail_across_different_runs(self):
+        src = Capture()
+        value = VALUE + VALUE[8060:]
+        runs = [Extent(0,len(VALUE),START,2), Extent(len(VALUE),len(VALUE)-8060,START+1,1)]
+        digest = hashlib.sha256(value).hexdigest()
+        result = read_runs(LID,runs,lambda _:src,digest)
+        self.assertEqual(bytes.fromhex(result["hex"]),value)
+        self.assertEqual(src.reads,[235,236])
+        self.assertEqual(result["trace"][-1]["reused_from"],1)
+        for expected in (None,"0"*64):
+            with self.assertRaises(ValueError):
+                read_runs(LID,runs,lambda _:src,expected)
+        runs[-1] = Extent(len(VALUE),10,START+1,1)
+        with self.assertRaisesRegex(ValueError,"overlapping"):
+            read_runs(LID,runs,lambda _:src,digest)
+
     def test_dump_geometry_and_direct_io(self):
         self.assertEqual(short_inode(LOC[26:]), [Extent(0, 10959, START, 2)])
         for order in ("<", ">"):
@@ -199,6 +215,58 @@ class Transformed(unittest.TestCase):
             with self.assertRaises(ValueError):
                 read_runs(LID,runs,lambda _:self.src,digest,logical_length=limit)
 
+class BucketDescriptorGuards(unittest.TestCase):
+    def test_duplicate_descriptor_key_is_rejected(self):
+        descriptor = dict(bucket=100,offset=32,rdba=200,blocks=1,length=3)
+        graph = dict(inode_candidates=[descriptor,dict(descriptor,rdba=201)],
+                     routes=[dict(root=100,edges=[(100,32,200)],leaves=[200])])
+        with self.assertRaisesRegex(ValueError,"duplicate or conflicting"):
+            list(bucket_runs(graph))
+
+    def test_descriptor_bounds_are_rejected(self):
+        for descriptor in (dict(bucket=0,offset=32,rdba=200,blocks=1,length=3),
+                           dict(bucket=100,offset=8190,rdba=200,blocks=1,length=3),
+                           dict(bucket=100,offset=32,rdba=200,blocks=0,length=3)):
+            graph = dict(inode_candidates=[descriptor],routes=[])
+            with self.assertRaisesRegex(ValueError,"descriptor"):
+                list(bucket_runs(graph))
+
+    def test_bucket_routes_reject_duplicate_edges_and_ambiguous_leaves(self):
+        descriptor = dict(bucket=100, offset=32, rdba=200, blocks=1, length=3)
+        edge = (100, 32, 200)
+        for route in (
+            dict(root=100, edges=[edge, edge], leaves=[200]),
+            dict(root=100, edges=[edge], leaves=[200, 200]),
+            dict(root=100, edges=[(100, 32, 0)], leaves=[0]),
+        ):
+            with self.assertRaises(ValueError):
+                list(bucket_runs(dict(inode_candidates=[descriptor], routes=[route])))
+
+    def test_bucket_routes_reject_unbounded_or_malformed_graphs(self):
+        for graph in (
+            dict(inode_candidates=[], routes=[None]),
+            dict(inode_candidates=[], routes=[dict(edges=[], leaves=[200])]),
+            dict(inode_candidates=[], routes=[dict(edges=[(100, 32)], leaves=[200])]),
+        ):
+            with self.assertRaises(ValueError):
+                list(bucket_runs(graph))
+
+    def test_bucket_routes_require_rooted_acyclic_connected_graphs(self):
+        descriptor = dict(bucket=100, offset=32, rdba=200, blocks=1, length=3)
+        routes = (
+            dict(root=100, object_id=7, edges=[(100, 32, 200), (200, 40, 100)],
+                 leaves=[100]),
+            dict(root=100, object_id=7, edges=[(100, 32, 200), (300, 40, 400)],
+                 leaves=[200, 400]),
+            dict(root=100, object_id=7,
+                 edges=[(100, 32, 200), (100, 40, 200)], leaves=[200, 200]),
+            dict(root=999, object_id=7, edges=[(100, 32, 200)], leaves=[200]),
+        )
+        for route in routes:
+            with self.subTest(route=route), self.assertRaises(ValueError):
+                list(bucket_runs(dict(inode_candidates=[descriptor], routes=[route])))
+
+
 class Shared(unittest.TestCase):
     def setUp(self):
         from recovery.securefile_inode import read_shared
@@ -227,6 +295,22 @@ class Shared(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"identical"):
             self.read([self.donor])
 
+    def test_split_leaf_boundaries_between_owners(self):
+        donor = b"A"*8060+b"xy"
+        self.src.blocks[236] = page(START+1,donor[:8060],lid=self.owner)
+        self.src.blocks[237] = page(START+2,donor[8060:],lid=self.owner)
+        self.src.num_blocks = lambda: 238
+        self.runs[1:] = [Extent(3,8060,START+1,1), Extent(8063,2,START+2,1)]
+        self.digest = hashlib.sha256(b"abc"+donor).hexdigest()
+        proof = (self.owner,[Extent(0,8062,START+1,2)],hashlib.sha256(donor).hexdigest())
+        result = self.read([proof])
+        self.assertEqual(bytes.fromhex(result["hex"]),b"abc"+donor)
+        self.assertEqual([part["owner_lob_id"] for part in result["trace"]],
+                         [LID.hex(),self.owner.hex(),self.owner.hex()])
+        self.digest = "0"*64
+        with self.assertRaises(ValueError):
+            self.read([proof])
+
     def test_changed_between_reads(self):
         def read(n):
             if n == 235:
@@ -250,3 +334,51 @@ class Shared(unittest.TestCase):
             result = subprocess.run(cmd,cwd=Path(__file__).resolve().parents[1],capture_output=True)
             self.assertEqual(result.returncode,0,result.stderr)
             self.assertEqual(out.read_bytes(),b"abcxyxy")
+
+class RebuildLeafOrder(unittest.TestCase):
+    def setUp(self):
+        a = dict(bucket=300,offset=9000,rdba=400,blocks=2,length=9000)
+        b = dict(bucket=200,offset=40,rdba=500,blocks=1,length=4)
+        self.route = dict(root=100,object_id=7,edges=[
+            (200,40,500),(100,60,200),(300,9000,401),(300,9000,400),
+            (100,20,101),(101,32,300)])
+        self.graph = dict(bucket_sizes={300:16384},routes=[self.route],
+                          inode_candidates=[a,b,dict(a)])
+
+    def test_unordered_siblings_and_missing_leaf_vector(self):
+        (route,runs), = bucket_runs(self.graph)
+        self.assertEqual(route["leaves"],[400,401,500])
+        self.assertEqual(runs,[Extent(0,9000,400,2),Extent(9000,4,500,1)])
+
+    def test_refuse_wrong_leaf_order_or_multiple_parents(self):
+        self.route["leaves"] = [500,400,401]
+        with self.assertRaisesRegex(ValueError,"order"):
+            list(bucket_runs(self.graph))
+        self.route["edges"].append((101,64,200))
+        with self.assertRaisesRegex(ValueError,"shared"):
+            list(bucket_runs(self.graph))
+
+    def test_reused_leaf_in_two_separate_slots(self):
+        self.route["edges"].append((200,56,500))
+        self.graph["inode_candidates"].append(dict(self.graph["inode_candidates"][1],offset=56))
+        (route,runs), = bucket_runs(self.graph)
+        self.assertEqual(route["leaves"], [400,401,500,500])
+        self.assertEqual(runs[-1],Extent(9004,4,500,1))
+
+
+class BucketIdentityValidation(unittest.TestCase):
+    def test_bucket_size_map_rejects_conflicting_numeric_key_forms(self):
+        descriptor = dict(bucket=100, offset=32, rdba=200, blocks=1, length=3)
+        route = dict(root=100, object_id=7, edges=[(100,32,200)], leaves=[200])
+        graph = dict(bucket_sizes={100:4096, "100":8192},
+                     inode_candidates=[descriptor], routes=[route])
+        with self.assertRaisesRegex(ValueError, "duplicate or out-of-range"):
+            list(bucket_runs(graph))
+
+    def test_bucket_size_map_rejects_noncanonical_identity_and_bool_size(self):
+        descriptor = dict(bucket=100, offset=32, rdba=200, blocks=1, length=3)
+        route = dict(root=100, object_id=7, edges=[(100,32,200)], leaves=[200])
+        for sizes in ({"0100":4096}, {True:4096}, {100:True}, {100:12345}):
+            with self.subTest(sizes=sizes), self.assertRaises(ValueError):
+                list(bucket_runs(dict(bucket_sizes=sizes,
+                    inode_candidates=[descriptor], routes=[route])))

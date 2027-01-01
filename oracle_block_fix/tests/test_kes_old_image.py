@@ -5,6 +5,7 @@ from pgrec.catalog import Column
 from pgrec.redo import TableSpec, collect_ops
 from pgrec.wal import WalRecord
 from pgrec.wal_transactions import collect_committed_ops
+from pgrec.kes_segments import _Versions
 
 NODE = (1663, 100, 500)
 TABLES = {NODE: TableSpec(NODE, "public.test", [Column("id", 23, 4, 1)])}
@@ -42,6 +43,29 @@ class OldImage(unittest.TestCase):
             op, = collect_ops([change(True, separate=separate)], TABLES, kes=True)
             self.assertEqual(op["where"], {"id": 88})
             self.assertEqual(op["values"], {"id": 89})
+
+    def test_fpi_only_predecessor_is_retained_for_heap_repair(self):
+        for separate,old_block in ((False,7),(True,6)):
+            sink = _Versions([dict(rnode=NODE,block=old_block),
+                              dict(rnode=NODE,block=7)])
+            ops = collect_ops([change(True,separate=separate)], TABLES,
+                              kes=True, kes_version_sink=sink)
+            self.assertEqual(ops[0]["where"], {"id":88})
+            saved = sink.rows[(100,42,NODE,old_block)]
+            old, = [item for item in saved if item[1] == "UPDATE_OLD"]
+            self.assertEqual(old[0][0], [1])
+            self.assertEqual(old[2], 11)
+            self.assertTrue(old[0][1][0])
+
+    def test_fpi_only_delete_predecessor_is_retained_for_heap_repair(self):
+        sink = _Versions([dict(rnode=NODE,block=7)])
+        ops = collect_ops([change(False)], TABLES, kes=True,
+                          kes_version_sink=sink)
+        self.assertEqual(ops[0]["op"], "DELETE")
+        old, = [item for item in sink.rows[(100,42,NODE,7)]
+                if item[1] == "DELETE_OLD"]
+        self.assertEqual(old[0][0], [1])
+        self.assertEqual(old[2], 11)
 
     def test_unrelated_or_locked(self):
         for args in (dict(xmax=41), dict(mask=0x800), dict(mask=0x80),

@@ -43,15 +43,127 @@ def packed_runs(raw):
 
 def bucket_runs(graph):
     """Expand only complete root paths with descriptor-backed terminal edges."""
-    descriptors = {(d["bucket"],d["offset"]):d for d in graph.get("inode_candidates",())}
-    for route in graph.get("routes",()):
+    raw_sizes = graph.get("bucket_sizes", {})
+    if not isinstance(raw_sizes, dict) or len(raw_sizes) > 4096:
+        raise ValueError("invalid SecureFile bucket-size map")
+    sizes = {}
+    for key, size in raw_sizes.items():
+        if type(key) is int:
+            node = key
+        elif isinstance(key, str) and key.isascii() and key.isdecimal() and (
+                key == "0" or not key.startswith("0")):
+            node = int(key)
+        else:
+            raise ValueError("invalid SecureFile bucket identity")
+        if not 0 < node < 1 << 32 or node in sizes:
+            raise ValueError("duplicate or out-of-range SecureFile bucket identity")
+        if type(size) is not int or size not in (4096,8192,16384,32768):
+            raise ValueError("invalid SecureFile bucket size")
+        sizes[node] = size
+
+    def limit(node, width):
+        return sizes.get(node,8192) - 4 - width
+
+    descriptors = {}
+    candidates = graph.get("inode_candidates", ())
+    if not isinstance(candidates, (list, tuple)) or len(candidates) > 4096:
+        raise ValueError("invalid or excessive SecureFile INODE candidates")
+    for descriptor in candidates:
+        if not isinstance(descriptor, dict):
+            raise ValueError("invalid SecureFile INODE descriptor")
+        bucket, offset = descriptor.get("bucket"), descriptor.get("offset")
+        rdba, blocks, length = (descriptor.get("rdba"), descriptor.get("blocks"),
+                                descriptor.get("length"))
+        origin = descriptor.get("vector_start")
+        width = 12 if origin is None else 5
+        if (type(bucket) is not int or not 0 < bucket < 1 << 32
+                or type(offset) is not int or not 20 <= offset <= limit(bucket,width)
+                or type(rdba) is not int or not 0 < rdba < 1 << 32
+                or type(blocks) is not int or not 1 <= blocks <= 255
+                or type(length) is not int or not 0 < length <= 16 << 20):
+            raise ValueError("invalid SecureFile INODE descriptor bounds")
+        if origin is not None and (type(origin) is not int or offset < origin+12
+                or (offset-origin-12)%5 or offset-origin > 1277):
+            raise ValueError("invalid SecureFile vector offset")
+        key = (bucket, offset)
+        if key in descriptors and descriptors[key] != descriptor:
+            raise ValueError("duplicate or conflicting SecureFile INODE descriptor")
+        descriptors[key] = descriptor
+    routes = graph.get("routes", ())
+    if not isinstance(routes, (list, tuple)) or len(routes) > 4096:
+        raise ValueError("invalid or excessive SecureFile bucket routes")
+    for route in routes:
+        if not isinstance(route, dict):
+            raise ValueError("invalid SecureFile bucket route")
         if route.get("subtree"):
             continue
-        parents = {node for node,_,_ in route["edges"]}
-        terminal = [(node,pos,target) for node,pos,target in route["edges"]
-                    if target not in parents]
-        if [t for _,_,t in terminal] != route["leaves"]:
-            continue
+        edges, leaves = route.get("edges"), route.get("leaves")
+        if not isinstance(edges, (list, tuple)) or not 1 <= len(edges) <= 65536:
+            raise ValueError("invalid SecureFile bucket route bounds")
+        if leaves is not None and (not isinstance(leaves,(list,tuple)) or
+                not 1 <= len(leaves) <= 4096 or any(type(v) is not int for v in leaves)):
+            raise ValueError("invalid SecureFile bucket leaves")
+        normalized = []
+        for edge in edges:
+            if (not isinstance(edge, (list, tuple)) or len(edge) != 3
+                    or any(type(value) is not int for value in edge)
+                    or not 0 < edge[0] < 1 << 32
+                    or not 20 <= edge[1] <= limit(edge[0],4)
+                    or not 0 < edge[2] < 1 << 32):
+                raise ValueError("invalid SecureFile bucket edge")
+            normalized.append(tuple(edge))
+        if len(set(normalized)) != len(normalized):
+            raise ValueError("duplicate SecureFile bucket edge")
+        root, object_id = route.get("root"), route.get("object_id")
+        if (type(root) is not int or not 0 < root < 1 << 32
+                or type(object_id) is not int or not 0 < object_id < 1 << 32):
+            raise ValueError("invalid SecureFile bucket root identity")
+        parents = {node for node,_,_ in normalized}
+        if root not in parents:
+            raise ValueError("SecureFile bucket route does not start at its root")
+        # Rebuild the leaf vector in physical slot order. A terminal block
+        # may be reused at distinct descriptor positions, an internal node
+        # must have a single parent. Do not trust input edge enumeration.
+        adjacency = {}
+        incoming = set()
+        for edge in normalized:
+            node, pos, target = edge
+            adjacency.setdefault(node, []).append(edge)
+            if target in parents:
+                if target in incoming or target == root or (node,pos) in descriptors:
+                    raise ValueError("cyclic or shared SecureFile internal node")
+                incoming.add(target)
+        ordered, terminal, visited = [], [], set()
+        stack = [(root, 0, root)]
+        while stack:
+            edge = stack.pop()
+            node, pos, target = edge
+            if pos:
+                ordered.append(edge)
+            if target not in parents:
+                terminal.append(edge)
+                continue
+            if target in visited:
+                raise ValueError("cyclic SecureFile bucket route")
+            visited.add(target)
+            children = sorted(adjacency[target], key=lambda child: child[1:])
+            end = 20
+            last = None
+            for _, offset, child in children:
+                if offset == last and (target,offset) in descriptors and child not in parents:
+                    continue  # contiguous multi-block run checked below
+                if offset < end:
+                    raise ValueError("overlapping SecureFile bucket slots")
+                last = offset
+                desc = descriptors.get((target,offset))
+                end = offset + (4 if not desc else 5 if "vector_start" in desc else 12)
+            stack.extend(reversed(children))
+        if visited != parents:
+            raise ValueError("disconnected SecureFile bucket route edges")
+        rebuilt = [t for _,_,t in terminal]
+        if not 1 <= len(rebuilt) <= 4096 or (leaves is not None and list(leaves) != rebuilt):
+            raise ValueError("inconsistent SecureFile leaf order")
+        route = dict(route, edges=ordered, leaves=rebuilt)
         runs, logical, i = [], 0, 0
         while i < len(terminal):
             node,pos,addr = terminal[i]
@@ -245,6 +357,7 @@ def scan_shared(scanner,lid,readers,expected,length,donors,*,owner_hashes=()):
             roots[owner.hex()] = branch
         verified.append((owner,extents,digest))
     attempts = 0
+    verified_result = None
     for route,runs in paths:
         parents = {edge[0] for edge in route["edges"]}
         if any(branch["object_id"] != route["object_id"] or
@@ -263,17 +376,34 @@ def scan_shared(scanner,lid,readers,expected,length,donors,*,owner_hashes=()):
             result.update(ordering_source="shared_bucket_candidate",
                           inode_root=route["root"],inode_edges=route["edges"],
                           owner_roots={k:v["root"] for k,v in roots.items()})
-            return result
+            if verified_result is not None:
+                raise ValueError("ambiguous shared bucket roots")
+            verified_result = result
+    if verified_result is not None:
+        return verified_result
     raise ValueError("no verified shared bucket path")
 
 
 def read_shared(lid, runs, readers, expected, donors):
-    """Join exact physical runs from independent direct INODEs. Never infer
+    """Join exact physical blocks from independent direct INODEs. Never infer
     sharing from a matching fragment digest or accept a different owner alone.
     """
     if not expected or not 1 <= len(donors) <= 32:
         raise ValueError("target digest and 1..32 donor locators required")
-    requested = {(r.rdba,r.blocks,r.length) for r in runs}
+    # A split leaf can describe the same complete physical blocks using
+    # different run boundaries. Match addresses AND occupied byte counts.
+    requested = set()
+    remaining = 8192
+    for run in runs:
+        remaining -= run.blocks
+        io = readers(run.rdba >> 22)
+        if remaining < 0 or run.blocks < 1 or io is None:
+            raise ValueError("invalid shared extent")
+        capacity = io.block_size - 132
+        if not (run.blocks-1)*capacity < run.length <= run.blocks*capacity:
+            raise ValueError("invalid shared extent length")
+        for i in range(run.blocks):
+            requested.add((run.rdba+i, min(capacity,run.length-i*capacity)))
     claims = {}
     seen = {lid}
     budget = 64 << 20
@@ -285,19 +415,16 @@ def read_shared(lid, runs, readers, expected, donors):
         budget -= report["length"] + report["stored_length"]
         if budget < 0:
             raise ValueError("shared LOB verification budget exceeded")
-        index = 0
         matched = False
-        for extent in extents:
-            key = extent.rdba,extent.blocks,extent.length
-            if key in requested:
-                matched = True
-                for part in report["trace"][index:index+extent.blocks]:
-                    addr = part["rdba"]
-                    evidence = (owner,part["block_sha256"],digest)
-                    if addr in claims and claims[addr] != evidence:
-                        raise ValueError("conflicting shared LOB claims")
-                    claims[addr] = evidence
-            index += extent.blocks
+        for part in report["trace"]:
+            addr = part["rdba"]
+            if (addr,part["length"]) not in requested:
+                continue
+            matched = True
+            evidence = (owner,part["block_sha256"],digest)
+            if addr in claims and claims[addr] != evidence:
+                raise ValueError("conflicting shared LOB claims")
+            claims[addr] = evidence
         if not matched:
             raise ValueError("donor has no identical physical extent")
     return read_runs(lid,runs,readers,expected,_claims=claims)
@@ -324,10 +451,13 @@ def read_runs(lid, runs, readers, expected=None, *, logical_length=None, _claims
                 or len(plan)+count > 8192):
             raise ValueError("extent exceeds capture or length")
         for i in range(count):
-            if rdba+i in seen and (not expected or seen[rdba+i] != (rdba,count,length)):
+            # Split index leaves may group the same physical bytes differently.
+            used = min(capacity, length-i*capacity)
+            signature = (used, io.block_size, io.endian)
+            if rdba+i in seen and (not expected or seen[rdba+i] != signature):
                 raise ValueError("overlapping physical extent")
-            seen[rdba+i] = (rdba,count,length)
-            plan.append((io, rdba+i, min(capacity, length-i*capacity)))
+            seen[rdba+i] = signature
+            plan.append((io, rdba+i, used))
         total += length
 
     parts, trace, cache = [], [], {}

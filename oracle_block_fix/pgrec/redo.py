@@ -251,7 +251,8 @@ def _kes_old_image(block, slot, xid, successor, spec, creator=None):
                              spec._wal.commits.get(owner, 2**64) >= spec._wal.lsn):
             return None
         loader._scope = (owner, spec._scope[1])
-    return _logged_old_tuple(tup.raw[18:], spec.columns, loader)
+    decoded = _logged_old_tuple(tup.raw[18:], spec.columns, loader)
+    return (*decoded, tup.xmin) if decoded is not None else None
 
 
 def _valid_tuple_ranges(page):
@@ -504,13 +505,22 @@ class _CommittedToast:
                 self.invalid.add(scope)
                 continue
             payload = bytes.fromhex(value["data"][2:])
-            self.used += len(payload)
-            if not payload or self.used > 64 << 20:
+            if not payload:
                 self.invalid.add(scope)
                 continue
             chunks = self.parts.setdefault((scope, value["value_id"]), {})
-            if chunks.setdefault(value["seq"], payload) != payload:
+            prior = chunks.get(value["seq"])
+            if prior is not None:
+                # Identical duplicate WAL records are idempotent and do not
+                # consume the unique-history memory budget.
+                if prior != payload:
+                    self.invalid.add(scope)
+                continue
+            if self.used + len(payload) > 64 << 20:
                 self.invalid.add(scope)
+                continue
+            chunks[value["seq"]] = payload
+            self.used += len(payload)
         return True
 
 
@@ -725,7 +735,7 @@ def collect_ops(records: List, tables: Dict[tuple, TableSpec],
                         elif cached and len(cached) > 3:
                             op["predecessor_lsn"] = cached[3]
                         if kes_version_sink and old and successor:
-                            kes_version_sink(rec,op,cached,merged)
+                            kes_version_sink(rec,op,cached,merged,old)
                     match_single = bool(old and old[2])
                     if match_single:
                         op["match_single"] = True
@@ -762,7 +772,7 @@ def collect_ops(records: List, tables: Dict[tuple, TableSpec],
                     elif cached and len(cached) > 3:
                         op["predecessor_lsn"] = cached[3]
                     if kes_version_sink and old:
-                        kes_version_sink(rec,op,cached,None)
+                        kes_version_sink(rec,op,cached,None,old)
                 if old and old[2]:
                     op["match_single"] = True
         else:

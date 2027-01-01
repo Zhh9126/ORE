@@ -18,6 +18,7 @@ from contextlib import ExitStack, closing
 from core.torn_page import recover_page
 from mssql_forward import decode_forwarded, _repair_pointer, _pointer_offset
 from mssql_heap import HEADER, _slot_offsets, u16, PAGE, layout, inspect_page, _read_page, _unique_manifest_keys
+from mssql_iam import map_iam_chain, owner_for_page, discover_iam
 
 
 def _rid_candidates(data):
@@ -214,6 +215,44 @@ def recover(spec, reference, output, *, keep_repaired_pages=False):
     budget = [65536]
     peers = _PeerSearch(files)
     ids = set()
+    iam_reports = spec.get("iam_reports")
+    if "raw_iam_unit" in spec:
+        if iam_reports is not None:
+            raise ValueError("choose raw IAM or DBCC reports")
+        iam_maps = [discover_iam(files, spec["raw_iam_unit"])]
+        report["raw_iam_chain"] = iam_maps[0]["iam_pages"]
+        report["iam_link_repairs"] = iam_maps[0]["repairs"]
+        report["iam_slot_layouts"] = iam_maps[0]["layouts"]
+    elif iam_reports is not None:
+        if not isinstance(iam_reports, list) or not 1 <= len(iam_reports) <= 128:
+            raise ValueError("invalid IAM allocation-unit report list")
+        iam_maps, unit_ids = [], set()
+        for item in iam_reports:
+            if not isinstance(item, dict):
+                raise ValueError("invalid IAM allocation-unit report")
+            unit = item.get("allocation_unit_id")
+            if type(unit) is not int or unit in unit_ids:
+                raise ValueError("duplicate or invalid IAM allocation-unit identity")
+            unit_ids.add(unit)
+            iam_maps.append(map_iam_chain(item.get("reports"),
+                allocation_unit_id=unit, object_id=item.get("object_id"),
+                index_id=item.get("index_id")))
+    if iam_reports is not None or "raw_iam_unit" in spec:
+        verified = 0
+        for file in files:
+            fid, pages = file.get("file_id"), file.get("pages")
+            if type(fid) is not int or not isinstance(pages, dict):
+                raise ValueError("invalid file map for IAM ownership")
+            for key in pages:
+                if not re.fullmatch("[1-9][0-9]{0,9}", key) or int(key) >= 0xffffffff:
+                    raise ValueError("invalid page number in IAM ownership manifest")
+                owners = {owner for mapping in iam_maps
+                          if (owner := owner_for_page(mapping, fid, int(key))) is not None}
+                if len(owners) != 1:
+                    raise ValueError("page has missing or conflicting IAM allocation ownership")
+                verified += 1
+        report["iam_verified_pages"] = verified
+        report["iam_allocation_units"] = len(iam_maps)
     def encode(values):
         if not isinstance(values,list) or len(values) != len(fields):
             raise ValueError("invalid SQL reference row")

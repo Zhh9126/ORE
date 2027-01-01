@@ -87,3 +87,9 @@ For each capability, record:
 - Final status and next action.
 
 A capability can be marked **Accepted** only against its declared support matrix and required real-environment evidence. Synthetic tests remain useful but never substitute for real acceptance.
+
+### Joint recovery regression coverage (synthetic only)
+
+- KES V9. The as-received runner accepts an independent JSON object in place of the legacy change list. Use `before` keyed by qualified table name with arrays of complete SQL rows, and `transactions` in commit order. Each item contains `xid`, `changes` in the legacy format, and `after` with all tracked tables. INSERT and DELETE use values, UPDATE uses where and values. Replay checks row multiplicity, committed parent mapping, operation order and every intermediate snapshot. The report lists verified_transactions. The caller supplies the independent snapshots. No real joint WAL/heap/TOAST capture was available.
+- SQL Server. See mssql-heap.md for slot-relative IAM decoding and digest-backed link reconstruction. A synthetic torn chain plus two damaged data pages passes the as-received readback. No production version is certified.
+- SecureFile. Experimental counted INODE hypothesis for 0x3d buckets uses a seven-byte prefix followed by N big-endian DBA/count pairs. The N>1 layout is inferred, with synthetic coverage only. Require every block to match the object and the sum of occupied lengths to match the declared total. Candidate ordering still requires independent full-content verification. Native variable-length UFS/CFS encoding and real DBF acceptance remain open.

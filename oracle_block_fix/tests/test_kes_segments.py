@@ -25,6 +25,30 @@ def pages(address):
 
 
 class Segments(unittest.TestCase):
+    def test_mixed_directory_bits_and_lost_bodies(self):
+        data,item = self.inserts(batch=True)
+        expected = bytearray(data)
+        expected[58] ^= 1
+        item["sha256"] = hashlib.sha256(expected).hexdigest()
+        before = self.tear_directory(item,data)
+        page, = recover(self.capture(),TABLES,heap_pages=[item])["heap_pages"]
+        self.assertEqual(bytes.fromhex(page["recovered_hex"]),expected)
+        self.assertEqual(item["source"].read_bytes(),before)
+
+    def test_mixed_directory_wrong_digest(self):
+        data,item = self.inserts(batch=True)
+        self.tear_directory(item,data)
+        with self.assertRaises(WalError):
+            recover(self.capture(),TABLES,heap_pages=[dict(item,sha256="0"*64)])
+
+    def test_flipped_directory_bit(self):
+        data,item = self.inserts()
+        torn = bytearray(data)
+        torn[62] ^= 1
+        item["source"].write_bytes(bytes(7*8192)+torn)
+        page, = recover(self.capture(),TABLES,heap_pages=[item])["heap_pages"]
+        self.assertEqual(bytes.fromhex(page["recovered_hex"]),data)
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -80,6 +104,15 @@ class Segments(unittest.TestCase):
         with self.assertRaisesRegex(WalError,"prev-link"):
             recover(self.capture(),TABLES)
 
+    def test_unsorted_segments_and_commit_provenance(self):
+        self.build()
+        pair = self.capture()
+        result = recover(pair[::-1], TABLES)
+        self.assertEqual(result["cross_segment_xids"], [42])
+        self.assertEqual(result["segment_order"], [item["name"] for item in pair])
+        with self.assertRaisesRegex(WalError, "discontinuous"):
+            recover(pair[:1] * 2, TABLES)
+
     def test_abort(self):
         self.build(abort=True)
         with self.assertRaisesRegex(WalError,"no matching"):
@@ -123,6 +156,7 @@ class Segments(unittest.TestCase):
         for lsn in (True,False):
             original,item = self.damaged_heap(lsn)
             result = recover(self.capture(True),TABLES,heap_pages=[item])
+            self.assertEqual(result["heap_pages_by_source"],dict(fpi=1,delta=0,unchanged=0))
             page, = result["heap_pages"]
             self.assertTrue(page["repaired"])
             self.assertEqual(page["repair"]["method"],"disjoint" if lsn else "copy")
@@ -195,6 +229,7 @@ class Segments(unittest.TestCase):
         data,item = self.inserts()
         result = recover(self.capture(),TABLES,heap_pages=[item])
         page, = result["heap_pages"]
+        self.assertEqual(result["heap_pages_by_source"],dict(fpi=0,delta=1,unchanged=0))
         self.assertEqual(page["repair"]["method"],"wal_insert")
         self.assertEqual(len(page["repair"]["records"]),2)
         self.assertEqual(bytes.fromhex(page["recovered_hex"]),data)
@@ -418,7 +453,7 @@ class Segments(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"SQL truth"):
             compare_changes(dict(operations=ops[::-1]),ref)
 
-    def external_history(self,wrong_xmax=False):
+    def external_history(self,wrong_xmax=False,duplicate_conflict=False,duplicate_identical=False):
         from pgrec.catalog import Column
         from pgrec.redo import TableSpec
         from test_kes_toast_wal import chunk
@@ -441,8 +476,15 @@ class Segments(unittest.TestCase):
             header = struct.pack("<IIQBBH",24+len(body),xid,prev,op,rm,0)
             return header+struct.pack("<I",crc32c(body,header))+body
         pos,prev = 40,0
-        for xid,op,block,payload in [(41,0,7,old[18:]),(41,None,0,b""),
-                                     (42,16,7,b""),(42,0,9,chunk(0,b"newval")[18:])]:
+        events = [(41,0,7,old[18:]),(41,None,0,b""),
+                  (42,16,7,b""),(42,0,9,chunk(0,b"newval")[18:])]
+        if duplicate_conflict:
+            # Same committed owner and value ID/sequence, conflicting bytes.
+            events.append((42,0,10,chunk(0,b"conflict")[18:]))
+        if duplicate_identical:
+            # Exact duplicate is idempotent and must not poison the version.
+            events.append((42,0,10,chunk(0,b"newval")[18:]))
+        for xid,op,block,payload in events:
             if op is None:
                 raw = emit(xid,1,0,bytes([255,8])+bytes(8),prev)
             else:
@@ -492,6 +534,18 @@ class Segments(unittest.TestCase):
         with self.assertRaises(WalError):
             recover(self.capture(),tables,xid=42,heap_pages=[target],toast_pages=req)
 
+    def test_conflicting_wal_toast_chunks_quarantine_version(self):
+        tables,req,target,_,_ = self.external_history(duplicate_conflict=True)
+        with self.assertRaises(WalError):
+            recover(self.capture(True),tables,xid=42,heap_pages=[target],toast_pages=req)
+
+    def test_identical_wal_toast_duplicate_is_idempotent(self):
+        tables,req,target,_,_ = self.external_history(duplicate_identical=True)
+        result = recover(self.capture(True),tables,xid=42,heap_pages=[target],toast_pages=req)
+        row, = result["operations"]
+        self.assertEqual(row["values"],{"v":"newval"})
+        self.assertEqual(next(p for p in result["toast_pages"] if p["block"] == 7)["repair"]["method"],"wal_versions")
+
     def test_received_toast_end_to_end(self):
         import json
         from integration.damaged_files import run
@@ -505,3 +559,38 @@ class Segments(unittest.TestCase):
         result = run("kes",spec,ref,as_received=True)["result"]
         self.assertEqual((result["damaged_pages"],result["wal_repairs"],result["toast_pages"],
                           result["toast_repaired"],result["matched_changes"]),(2,1,2,1,1))
+
+
+    def test_received_joint_per_commit_sql(self):
+        import json
+        from integration.damaged_files import run
+        _,req,target,_,_ = self.external_history()
+        spec,ref = self.path/"joint.json",self.path/"truth.json"
+        spec.write_text(json.dumps(dict(tables=[dict(name="public.docs",rnode=NODE,
+            columns=[["v",8014,-1]],toast_oid=700,toast_node=[0,100,905])],
+            segments=self.capture(True)[::-1],heap_pages=[target],toast_pages=req,xid=42),default=str))
+        old,new = {"v":"oldval"},{"v":"newval"}
+        row = dict(qname="public.docs",xid=42,op="UPDATE",where=old,values=new)
+        ref.write_text(json.dumps(dict(before={"public.docs":[old]},transactions=[
+            dict(xid=42,changes=[row],after={"public.docs":[new]})])))
+        audit, = run("kes",spec,ref,as_received=True)["result"]["verified_transactions"]
+        self.assertEqual((audit["xid"],audit["rows"]), (42,1))
+        self.assertGreater(audit["toast_changes"],0)
+
+
+class PerCommitTruth(unittest.TestCase):
+    def test_intermediate_snapshot_duplicate_and_subtransaction(self):
+        from integration.damaged_files import verify_transactions
+        a,b = {"id":1},{"id":2}
+        first = dict(qname="t",xid=41,op="UPDATE",where=a,values=b)
+        second = dict(qname="t",xid=42,op="DELETE",where=None,values=a)
+        result = dict(operations=[dict(first,source_xid=40,lsn=10),dict(second,source_xid=42,lsn=30)],
+                      transactions=dict(commit_owners={"40":41,"41":41,"42":42},
+                                        commit_lsns={"41":20,"42":40}))
+        tx = [dict(xid=41,changes=[first],after={"t":[b,a]}),
+              dict(xid=42,changes=[second],after={"t":[b]})]
+        truth = dict(before={"t":[a,a]},transactions=tx)
+        self.assertEqual([r["rows"] for r in verify_transactions(result,truth)[1]],[2,1])
+        tx[0]["after"] = {"t":[b]}
+        with self.assertRaisesRegex(ValueError,"snapshot mismatch"):
+            verify_transactions(result,truth)
