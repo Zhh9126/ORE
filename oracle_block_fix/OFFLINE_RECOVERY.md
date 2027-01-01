@@ -155,4 +155,12 @@ python3 tests/integration/damaged_files.py mssql clean-table.json source.jsonl
 
 输入上述对应格式的完好文件清单。脚本在临时目录为所选页面的两份副本注入不同位置的损坏（堆表页相邻，WAL 页分离），将损坏副本交给恢复命令。原件只读，测试结束清理临时文件。金仓所有 WAL 和数据页共享 16384 次组合尝试预算。SQL Server 必须同时给出 MDF 和 NDF 中属于该表的数据页，脚本要求每页都经过重建并通过整表 SQL 多重集比对。文件扩展名不能证明样本真实性。
 
-金仓另需 heap_pages 数组，每项提供 rnode、block、source、sha256。source 为从 0 号块开始的关系文件，sha256 为目标块原始摘要。可选 xid 限制事务。脚本另行破坏堆页头，用 WAL 恢复后逐字节比对完好页。changes.json 为独立核对的操作数组，每项含 qname、xid、op、where、values，缺失字段用 null。正常离线恢复可用同样的 heap_pages 直接指向已损坏文件，运行 pgrec.kes_segments。仅尝试所选已提交操作涉及的同关系主分支同块整页镜像及其与残存字节的组合。输出 recovered_hex 供另存，原页已完好时 repaired 为 false。没有匹配整页镜像、缺少可信摘要、缺段或只有增量日志时，无法据此证明页已恢复。
+金仓另需 heap_pages 数组，每项提供 rnode、block、source、sha256。source 为从 0 号块开始的关系文件，sha256 为目标块原始摘要。可选 xid 限制事务。脚本另行破坏堆页头，用 WAL 恢复后逐字节比对完好页。changes.json 为独立核对的操作数组，每项含 qname、xid、op、where、values，缺失字段用 null。正常离线恢复可用同样的 heap_pages 直接指向已损坏文件，运行 pgrec.kes_segments。优先使用所选已提交操作涉及的同关系主分支同块整页镜像，也可将镜像和残存字节组合。输出 recovered_hex 供另存，原页已完好时 repaired 为 false。缺少可信摘要或缺段时拒绝恢复。
+
+### 金仓无整页镜像的 INSERT 恢复
+
+同一入口可读取单行 INSERT 和 HEAP2 批量 INSERT 块数据。要求残存页头、槽目录、行首 18 字节完好。按 WAL 槽号定位并校验行长、xmin、xmax、CTID 和槽区间，只从元组偏移 18 开始覆盖。多条记录可修复不同槽。repair.method 为 wal_insert 时，repair.records 按从新到旧列出参与合成的 LSN、子事务、提交事务和槽号。仅整页 SHA-256 与损坏前基准一致时返回字节。不支持据此重建损毁的页头、槽目录或通用 UPDATE/DELETE 重放。
+
+| 原生算法 | 真实文件恢复 | 实库一致性验收 |
+|---|---|---|
+| 已实现上述受限 INSERT 路径。构造 WAL 覆盖两种槽编码、乱序批量和跨记录恢复 | 尚缺真实金仓关系文件和配套 WAL | 尚缺同版本 SQL 基准和恢复后比对，未计完成 |

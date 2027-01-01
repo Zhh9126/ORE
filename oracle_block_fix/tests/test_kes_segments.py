@@ -164,3 +164,74 @@ class Segments(unittest.TestCase):
         ref.write_text("[]")
         with self.assertRaisesRegex(ValueError,"SQL truth"):
             run("kes",spec,ref)
+
+    def inserts(self,batch=False,abort=False,swapped=False):
+        from test_kes_insert_images import insert
+        data = insert(swapped=swapped).blocks[0]["fpi"]
+        body1,body2 = data[8018:8028],data[8050:8060]
+        if batch:
+            payload = b"".join(struct.pack("<H",5)+v for v in (body2,body1))
+            ops = [(12,0x50,struct.pack("<4H",0,2,2,1),payload)]
+        else:
+            ops = [(13,0,struct.pack("<HB",slot,0),body)
+                   for slot,body in enumerate((body1,body2),1)]
+        pos,prev = 40,0
+        for rm,op,main,payload in ops:
+            body = struct.pack("<BBH4IBB",0,32,len(payload),*NODE,7,255,len(main))
+            raw = record(body+payload+main,rm,op,prev)
+            self.a[pos:pos+len(raw)] = raw
+            prev = (1<<20)+pos
+            pos = (pos+len(raw)+7)&~7
+        finish = record(bytes([255,8])+bytes(8),1,32 if abort else 0,prev)
+        self.a[pos:pos+len(finish)] = finish
+        src = self.path/"inserts"
+        damaged = bytearray(data)
+        damaged[8024:8028] = b"lost"
+        damaged[8050:8060] = bytes(10)
+        src.write_bytes(bytes(7*8192)+damaged)
+        return data,dict(rnode=NODE,block=7,source=src,sha256=hashlib.sha256(data).hexdigest())
+
+    def test_no_fpi_two_records(self):
+        data,item = self.inserts()
+        result = recover(self.capture(),TABLES,heap_pages=[item])
+        page, = result["heap_pages"]
+        self.assertEqual(page["repair"]["method"],"wal_insert")
+        self.assertEqual(len(page["repair"]["records"]),2)
+        self.assertEqual(bytes.fromhex(page["recovered_hex"]),data)
+        self.assertEqual(item["source"].read_bytes()[-168:-164],b"lost")
+
+    def test_no_fpi_batch(self):
+        data,item = self.inserts(batch=True,swapped=True)
+        result = recover(self.capture(),TABLES,heap_pages=[item])
+        page, = result["heap_pages"]
+        self.assertEqual(page["repair"]["records"][0]["slots"],[2,1])
+        self.assertEqual(bytes.fromhex(page["recovered_hex"]),data)
+
+    def test_no_fpi_wrong_identity_or_digest(self):
+        data,item = self.inserts()
+        src = item["source"]
+        segments = self.capture()
+        with self.assertRaises(WalError):
+            recover(segments,TABLES,heap_pages=[dict(item,sha256="0"*64)])
+        for offset in (8000,8004,8016,56):
+            # Even a matching digest for the altered identity must not
+            # authorize a WAL payload belonging to a different record.
+            other = bytearray(data)
+            other[offset] ^= 1
+            expected = hashlib.sha256(other).hexdigest()
+            other[8024:8028] = b"lost"
+            src.write_bytes(bytes(7*8192)+other)
+            with self.assertRaises(WalError):
+                recover(segments,TABLES,heap_pages=[dict(item,sha256=expected)])
+
+    def test_no_fpi_abort(self):
+        _,item = self.inserts(abort=True)
+        with self.assertRaisesRegex(WalError,"no matching"):
+            recover(self.capture(),TABLES,heap_pages=[item])
+
+    def test_no_fpi_intact_page_not_counted(self):
+        data,item = self.inserts()
+        item["source"].write_bytes(bytes(7*8192)+data)
+        page, = recover(self.capture(),TABLES,heap_pages=[item])["heap_pages"]
+        self.assertFalse(page["repaired"])
+        self.assertIsNone(page["wal_lsn"])
