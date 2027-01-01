@@ -55,8 +55,8 @@ def parse_iam_page(text, *, allocation_unit_id, object_id, index_id):
     start_text = one(r"start_pg\s*=\s*(\(\s*\d+\s*:\s*\d+\s*\))",
                      "range start")
     start_file, start_page = _address(start_text, "IAM range start")
-    if start_page % EXTENT_PAGES:
-        raise ValueError("IAM range start is not extent aligned")
+    if start_file == 0 or start_page % EXTENT_PAGES:
+        raise ValueError("IAM range start is null or not extent aligned")
     if seq > 65535:
         raise ValueError("IAM sequence exceeds bound")
 
@@ -94,8 +94,10 @@ def parse_iam_page(text, *, allocation_unit_id, object_id, index_id):
             raise ValueError("invalid IAM extent range")
         if p1 % EXTENT_PAGES or p2 % EXTENT_PAGES or (p2-p1) % EXTENT_PAGES:
             raise ValueError("IAM extent range is not extent aligned")
-        if p2 > IAM_INTERVAL_PAGES:
-            raise ValueError("IAM extent range exceeds one 4-GiB interval")
+        if (p2 > IAM_INTERVAL_PAGES or
+                (f1 == start_file and
+                 (p1 < start_page or p2 > start_page + IAM_INTERVAL_PAGES))):
+            raise ValueError("IAM extent range exceeds its mapped interval")
         ranges.append((f1, p1, p2, state.upper() == "ALLOCATED"))
     if not ranges or len(ranges) > 65536:
         raise ValueError("missing or excessive IAM extent ranges")
@@ -156,6 +158,8 @@ def map_iam_chain(reports, *, allocation_unit_id, object_id, index_id):
                             object_id=object_id, index_id=index_id)
              for item in reports]
     pages.sort(key=lambda item: item["sequence"])
+    if len({item["page"] for item in pages}) != len(pages):
+        raise ValueError("duplicate IAM page in chain")
     if [item["sequence"] for item in pages] != list(range(len(pages))):
         raise ValueError("incomplete or duplicate IAM chain sequence")
     for index, item in enumerate(pages):
