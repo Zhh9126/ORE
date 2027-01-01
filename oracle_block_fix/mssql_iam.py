@@ -16,6 +16,8 @@ def _address(value, label):
     if not match:
         raise ValueError("invalid " + label + " address")
     file_id, page_id = map(int, match.groups())
+    if (file_id, page_id) == (0, 0):
+        return 0, 0
     if not 1 <= file_id <= 32767 or not 0 <= page_id < 0xffffffff:
         raise ValueError("out-of-range " + label + " address")
     return file_id, page_id
@@ -42,8 +44,10 @@ def parse_iam_page(text, *, allocation_unit_id, object_id, index_id):
     if page_type != 10:
         raise ValueError("page is not IAM type 10")
     seq = int(one(r"sequenceNumber\s*=\s*(\d+)", "sequence"))
-    status = int(one(r"status\s*=\s*(?:0x([0-9a-f]+)|(\d+))", "status")
-                 [0] or one(r"status\s*=\s*(\d+)", "status decimal"))
+    status_values = re.findall(r"status\s*=\s*(0x[0-9a-f]+|\d+)", text, re.I)
+    if len(status_values) != 1:
+        raise ValueError("missing or ambiguous IAM status")
+    status = int(status_values[0], 0)
     start_text = one(r"start_pg\s*=\s*(\(\s*\d+\s*:\s*\d+\s*\))",
                      "range start")
     start_file, start_page = _address(start_text, "IAM range start")
@@ -86,8 +90,8 @@ def parse_iam_page(text, *, allocation_unit_id, object_id, index_id):
             raise ValueError("invalid IAM extent range")
         if p1 % EXTENT_PAGES or p2 % EXTENT_PAGES or (p2-p1) % EXTENT_PAGES:
             raise ValueError("IAM extent range is not extent aligned")
-        if f1 != start_file or p1 < start_page or p2 > start_page + IAM_INTERVAL_PAGES:
-            raise ValueError("IAM extent range outside mapped interval")
+        if p2 > IAM_INTERVAL_PAGES:
+            raise ValueError("IAM extent range exceeds one 4-GiB interval")
         ranges.append((f1, p1, p2, state.upper() == "ALLOCATED"))
     if not ranges or len(ranges) > 65536:
         raise ValueError("missing or excessive IAM extent ranges")
@@ -133,21 +137,21 @@ def map_iam_chain(reports, *, allocation_unit_id, object_id, index_id):
         expected_next = pages[index+1]["page"] if index+1 < len(pages) else (0, 0)
         if item["previous"] != expected_prev or item["next"] != expected_next:
             raise ValueError("non-reciprocal or incomplete IAM chain")
-    owners = {}
+    extent_owners, single_owners = {}, {}
     for item in pages:
         for entry in item["allocated_extents"]:
             key = (entry["file"], entry["start"])
-            if key in owners:
+            if key in extent_owners or key in single_owners:
                 raise ValueError("duplicate extent ownership in IAM chain")
-            owners[key] = item["allocation_unit_id"]
+            extent_owners[key] = item["allocation_unit_id"]
         for entry in item["allocated_pages"]:
             key = (entry["file"], entry["page"])
-            if key in owners:
+            if key in single_owners or key in extent_owners:
                 raise ValueError("duplicate page ownership in IAM chain")
-            owners[key] = item["allocation_unit_id"]
+            single_owners[key] = item["allocation_unit_id"]
     return dict(allocation_unit_id=allocation_unit_id, object_id=object_id,
                 index_id=index_id, iam_pages=[p["page"] for p in pages],
                 extents=[dict(file=f, start=p, pages=8, allocation_unit_id=au)
-                         for (f, p), au in sorted(owners.items()) if p % 8 == 0],
+                         for (f, p), au in sorted(extent_owners.items())],
                 single_pages=[dict(file=f, page=p, allocation_unit_id=au)
-                              for (f, p), au in sorted(owners.items()) if p % 8 != 0])
+                              for (f, p), au in sorted(single_owners.items())])
