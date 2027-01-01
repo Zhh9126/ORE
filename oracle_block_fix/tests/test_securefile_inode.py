@@ -279,6 +279,22 @@ class Shared(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"identical"):
             self.read([self.donor])
 
+    def test_split_leaf_boundaries_between_owners(self):
+        donor = b"A"*8060+b"xy"
+        self.src.blocks[236] = page(START+1,donor[:8060],lid=self.owner)
+        self.src.blocks[237] = page(START+2,donor[8060:],lid=self.owner)
+        self.src.num_blocks = lambda: 238
+        self.runs[1:] = [Extent(3,8060,START+1,1), Extent(8063,2,START+2,1)]
+        self.digest = hashlib.sha256(b"abc"+donor).hexdigest()
+        proof = (self.owner,[Extent(0,8062,START+1,2)],hashlib.sha256(donor).hexdigest())
+        result = self.read([proof])
+        self.assertEqual(bytes.fromhex(result["hex"]),b"abc"+donor)
+        self.assertEqual([part["owner_lob_id"] for part in result["trace"]],
+                         [LID.hex(),self.owner.hex(),self.owner.hex()])
+        self.digest = "0"*64
+        with self.assertRaises(ValueError):
+            self.read([proof])
+
     def test_changed_between_reads(self):
         def read(n):
             if n == 235:
@@ -302,3 +318,33 @@ class Shared(unittest.TestCase):
             result = subprocess.run(cmd,cwd=Path(__file__).resolve().parents[1],capture_output=True)
             self.assertEqual(result.returncode,0,result.stderr)
             self.assertEqual(out.read_bytes(),b"abcxyxy")
+
+class RebuildLeafOrder(unittest.TestCase):
+    def setUp(self):
+        a = dict(bucket=300,offset=9000,rdba=400,blocks=2,length=9000)
+        b = dict(bucket=200,offset=40,rdba=500,blocks=1,length=4)
+        self.route = dict(root=100,object_id=7,edges=[
+            (200,40,500),(100,60,200),(300,9000,401),(300,9000,400),
+            (100,20,101),(101,32,300)])
+        self.graph = dict(bucket_sizes={300:16384},routes=[self.route],
+                          inode_candidates=[a,b,dict(a)])
+
+    def test_unordered_siblings_and_missing_leaf_vector(self):
+        (route,runs), = bucket_runs(self.graph)
+        self.assertEqual(route["leaves"],[400,401,500])
+        self.assertEqual(runs,[Extent(0,9000,400,2),Extent(9000,4,500,1)])
+
+    def test_refuse_wrong_leaf_order_or_multiple_parents(self):
+        self.route["leaves"] = [500,400,401]
+        with self.assertRaisesRegex(ValueError,"order"):
+            list(bucket_runs(self.graph))
+        self.route["edges"].append((101,64,200))
+        with self.assertRaisesRegex(ValueError,"shared"):
+            list(bucket_runs(self.graph))
+
+    def test_reused_leaf_in_two_separate_slots(self):
+        self.route["edges"].append((200,56,500))
+        self.graph["inode_candidates"].append(dict(self.graph["inode_candidates"][1],offset=56))
+        (route,runs), = bucket_runs(self.graph)
+        self.assertEqual(route["leaves"], [400,401,500,500])
+        self.assertEqual(runs[-1],Extent(9004,4,500,1))
