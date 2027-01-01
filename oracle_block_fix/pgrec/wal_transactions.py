@@ -182,7 +182,7 @@ def transaction_outcomes(records: Iterable[Any], *, end_lsn: int = 0) -> Dict[st
 
 def collect_committed_ops(records: Iterable[Any], tables: Dict[tuple, Any],
                           *, kes: bool = False, start_lsn: int = 0,
-                          end_lsn: int = 0, xid: int = 0
+                          end_lsn: int = 0, xid: int = 0, kes_version_sink=None
                           ) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
     """Decode rows in WAL order, then export each transaction in commit order."""
     from pgrec.redo import RM_HEAP_ID, RM_HEAP2_ID, collect_ops
@@ -202,7 +202,7 @@ def collect_committed_ops(records: Iterable[Any], tables: Dict[tuple, Any],
     # versions for a later, otherwise valid transaction.
     history_commits = {root: lsn for root, lsn in commits.items() if root not in after_commit}
     ops = collect_ops(eligible, tables, kes=kes, end_lsn=end_lsn, committed_owners=owners,
-                      commit_lsns=history_commits)
+                      commit_lsns=history_commits, kes_version_sink=kes_version_sink)
     selected_root = owners.get(xid) if xid else None
     before_range = {owners[op["xid"]] for op in ops if op["lsn"] < start_lsn}
     selected = []

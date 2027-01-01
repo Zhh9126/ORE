@@ -11,10 +11,10 @@ import struct
 import tempfile
 
 from core.torn_page import recover_page, SIZE
-from .pages import Page, PageError, LP_NORMAL
+from .pages import Page, PageError, LP_NORMAL, HeapTuple, HEAP_XMIN_INVALID
 from .wal import WalReader, WalError, validate_segment_filename
 from .wal_transactions import collect_committed_ops
-from .redo import (incomplete_redo_xids, _insert_payloads, _multi_insert_slots,
+from .redo import (incomplete_redo_xids, _valid_tuple_ranges, _insert_payloads, _multi_insert_slots,
                    _multi_insert_payloads)
 from .wal import RM_HEAP_ID_KES, RM_HEAP2_ID_KES
 
@@ -35,22 +35,49 @@ def _logged_insert(record,ref):
                 return slots,payloads
 
 
-def _restore_inserts(damaged,block,digest,changes,budget):
+class _Versions:
+    """Retain physical bytes separately from the JSON operation stream."""
+
+    def __init__(self, requests):
+        if not isinstance(requests,list) or not 1 <= len(requests) <= 1024:
+            raise ValueError("invalid heap page count")
+        self.wanted = {(tuple(r["rnode"]),r["block"]) for r in requests}
+        self.rows = {}
+        self.size = 0
+
+    def __call__(self,rec,op,cached,merged):
+        node = tuple(op["rnode"])
+        target = (op.get("new_block",op["old_block"]),op.get("new_slot",op["old_slot"]))
+        def save(block,slot,payload,kind,creator):
+            if (node,block) not in self.wanted:
+                return
+            self.size += len(payload)
+            if self.size > 64 << 20:
+                raise WalError("heap history byte limit exceeded")
+            key = (rec.lsn,rec.xid,node,block)
+            self.rows.setdefault(key,[]).append((([slot],[payload]),kind,creator,target))
+        if cached and len(cached) >= 5:
+            save(op["old_block"],op["old_slot"],cached[1],op["op"]+"_OLD",cached[4])
+        if merged:
+            save(*target,merged,"UPDATE_NEW",None)
+
+
+def _restore_versions(damaged,block,digest,changes,budget):
     # The directory and tuple identity must survive. Preserve xmin, xmax,
     # cid and CTID; only bytes actually present in WAL may replace heap bytes.
     if len(damaged) != SIZE:
-        raise WalError("missing heap page for WAL inserts")
+        raise WalError("missing heap page for WAL versions")
     try:
         parsed = Page(damaged)
     except PageError as exc:
-        raise WalError("invalid heap directory for WAL inserts") from exc
-    if not parsed.shift or parsed.slot_issues:
+        raise WalError("invalid heap directory for WAL versions") from exc
+    if not parsed.shift or parsed.slot_issues or not _valid_tuple_ranges(parsed):
         raise WalError("ambiguous KES slot layout")
     if hashlib.sha256(damaged).hexdigest() == digest:
         return damaged,dict(method="copy",copy=0),None,None,None
     buf = bytearray(damaged)
     used,trace = set(),[]
-    for rec,root,(slots,payloads) in reversed(changes):
+    for rec,root,(slots,payloads),kind,creator,target in reversed(changes):
         if budget[0] <= 0:
             raise WalError("heap delta reconstruction budget exhausted")
         budget[0] -= 1
@@ -64,19 +91,33 @@ def _restore_inserts(damaged,block,digest,changes,budget):
             if (flag != LP_NORMAL or pos < parsed.upper or pos+size > parsed.special
                     or size < 23 or size != len(payload)+18 or not 23 <= payload[4] <= size):
                 break
-            candidate[pos+18:pos+size] = payload
+            if creator is None:
+                candidate[pos+18:pos+size] = payload
+            else:
+                # The modifying transaction changes hint/lock bits. Keep both
+                # current infomasks, and never resurrect the predecessor.
+                tup = HeapTuple(buf[pos:pos+size])
+                if (creator < 3 or not tup.deleted or tup.xmin != creator or tup.xmax != rec.xid
+                        or tup.infomask & HEAP_XMIN_INVALID
+                        or (tup.ctid_block,tup.ctid_off) != target):
+                    break
+                candidate[pos+22:pos+size] = payload[4:]
         else:
-            if _insert_payloads(dict(fpi=bytes(candidate),blkno=block),slots,rec.xid,True) != payloads:
+            identity = rec.xid if creator is None else creator
+            if creator is None and _insert_payloads(
+                    dict(fpi=bytes(candidate),blkno=block),slots,identity,True) != payloads:
                 continue
             if candidate == buf:
                 continue
             buf = candidate
             used.update(slots)
-            trace.append(dict(lsn=rec.lsn,source_xid=rec.xid,xid=root,slots=list(slots)))
+            trace.append(dict(lsn=rec.lsn,source_xid=rec.xid,xid=root,
+                              slots=list(slots),kind=kind,creator=identity))
             if hashlib.sha256(buf).hexdigest() == digest:
-                detail = dict(method="wal_insert",records=trace)
+                method = "wal_insert" if all(t["kind"] == "INSERT" for t in trace) else "wal_versions"
+                detail = dict(method=method,records=trace)
                 return bytes(buf),detail,rec.lsn,rec.xid,root
-    raise WalError("no matching heap reconstruction from WAL inserts")
+    raise WalError("no matching heap reconstruction from WAL versions")
 
 
 def _restore_heap_page(damaged,block,digest,candidates,changes,budget):
@@ -88,7 +129,7 @@ def _restore_heap_page(damaged,block,digest,candidates,changes,budget):
             return page,detail,lsn,tx,root
     if changes:
         try:
-            return _restore_inserts(damaged,block,digest,changes,budget)
+            return _restore_versions(damaged,block,digest,changes,budget)
         except WalError:
             if not candidates:
                 raise
@@ -102,7 +143,7 @@ def _restore_heap_page(damaged,block,digest,candidates,changes,budget):
     raise WalError("no matching heap reconstruction")
 
 
-def _heap_recovery(requests,tables,records,ops,budget):
+def _heap_recovery(requests,tables,records,ops,budget,versions):
     """Only use main-fork images associated with selected committed row changes."""
     if not isinstance(requests,list) or not 1 <= len(requests) <= 1024:
         raise ValueError("invalid heap page count")
@@ -114,7 +155,7 @@ def _heap_recovery(requests,tables,records,ops,budget):
                 or (node,block) in targets):
             raise ValueError("invalid or duplicate heap address")
         targets[node,block] = []
-    inserts = {key:[] for key in targets}
+    changes_by_page = {key:[] for key in targets}
     selected = {(op["lsn"],op["source_xid"],tuple(op["rnode"])):op["xid"] for op in ops}
     for record in records:
         for ref in record.blocks:
@@ -127,7 +168,10 @@ def _heap_recovery(requests,tables,records,ops,budget):
             elif key in targets and root and ref["fork"] == 0 and "fpi" not in ref:
                 logged = _logged_insert(record,ref)
                 if logged:
-                    inserts[key].append((record,root,logged))
+                    changes_by_page[key].append((record,root,logged,"INSERT",None,None))
+                if ref["id"] in (0,1):
+                    for version in versions.rows.pop((record.lsn,record.xid,node,key[1]),()):
+                        changes_by_page[key].append((record,root,*version))
 
     pages = []
     for item in requests:
@@ -137,7 +181,7 @@ def _heap_recovery(requests,tables,records,ops,budget):
             src.seek(block*SIZE)
             damaged = src.read(SIZE)
         candidates = targets[node,block]
-        changes = inserts[node,block]
+        changes = changes_by_page[node,block]
         page,detail,lsn,tx,root = _restore_heap_page(
             damaged,block,digest,candidates,changes,budget)
         try:
@@ -193,7 +237,9 @@ def recover(segments, tables, *, xid=0, heap_pages=None):
         reader = WalReader(str(paths[0]))
         stats = reader._parse_pages(reader._pages(paths,True,True),verify_records=True,
                                     kes_crc_profile=True)
-        ops,outcome = collect_committed_ops(reader.records,tables,kes=True,xid=xid)
+        versions = _Versions(heap_pages) if heap_pages is not None else None
+        ops,outcome = collect_committed_ops(reader.records,tables,kes=True,xid=xid,
+                                            kes_version_sink=versions)
         if (outcome["malformed_xact_lsns"] or outcome["conflicting_xids"]
                 or incomplete_redo_xids(ops)):
             raise WalError("incomplete or conflicting transaction history")
@@ -201,7 +247,7 @@ def recover(segments, tables, *, xid=0, heap_pages=None):
             raise WalError("no matching committed changes")
         result = dict(operations=ops,repairs=repairs,stats=stats,transactions=outcome)
         if heap_pages is not None:
-            result["heap_pages"] = _heap_recovery(heap_pages,tables,reader.records,ops,budget)
+            result["heap_pages"] = _heap_recovery(heap_pages,tables,reader.records,ops,budget,versions)
         return result
 
 

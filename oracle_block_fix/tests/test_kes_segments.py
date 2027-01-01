@@ -235,3 +235,97 @@ class Segments(unittest.TestCase):
         page, = recover(self.capture(),TABLES,heap_pages=[item])["heap_pages"]
         self.assertFalse(page["repaired"])
         self.assertIsNone(page["wal_lsn"])
+
+    def history(self,op=0x20,abort=False,cross=False,wrong_link=False):
+        data = bytearray(change(op!=0x10).blocks[0]["fpi"])
+        target = 8 if cross else 7
+        struct.pack_into("<H",data,8014,9 if wrong_link else target)
+        main = struct.pack("<IHBB",42,1,0,0 if op==0x10 else 0x40)
+        if op != 0x10:
+            main += struct.pack("<IH",0,2)
+        pos,prev = 40,0
+        def emit(xid,rm,code,body):
+            nonlocal pos,prev
+            header = struct.pack("<IIQBBH",24+len(body),xid,prev,code,rm,0)
+            raw = header+struct.pack("<I",crc32c(body,header))+body
+            self.a[pos:pos+len(raw)] = raw
+            prev = (1<<20)+pos
+            pos = (pos+len(raw)+7)&~7
+        def heap(xid,code,block,main,payload):
+            head = struct.pack("<BBH4I",0,32 if payload else 0,len(payload),*NODE,block)
+            if cross and code:
+                head += struct.pack("<BBHI",1,128,0,7)
+            emit(xid,13,code,head+bytes([255,len(main)])+payload+main)
+        finish = bytes([255,8])+bytes(8)
+        heap(11,0,7,struct.pack("<HB",1,0),data[8018:8028])
+        emit(11,1,0,finish)
+        # The final three bytes of the successor are borrowed from the predecessor.
+        heap(42,op,target,main,b"" if op==0x10 else struct.pack("<H",3)+data[8050:8057])
+        emit(42,1,32 if abort else 0,finish)
+        expected = {7:bytes(data)}
+        if cross:
+            struct.pack_into("<H",data,8046,8)
+            expected[8] = bytes(data)
+        path = self.path/"versions"
+        requests = []
+        with path.open("wb") as stream:
+            for block,raw in expected.items():
+                damaged = bytearray(raw)
+                if block==7:
+                    damaged[8022:8028] = b"broken"
+                if op != 0x10 and block==target:
+                    damaged[8050:8060] = bytes(10)
+                stream.seek(block*8192)
+                stream.write(damaged)
+                requests.append(dict(rnode=NODE,block=block,source=path,
+                                     sha256=hashlib.sha256(raw).hexdigest()))
+        return expected,requests
+
+    def test_update_and_hot_old_and_new(self):
+        for op in (0x20,0x40):
+            expected,requests = self.history(op)
+            result = recover(self.capture(),TABLES,heap_pages=requests,xid=42)
+            page, = result["heap_pages"]
+            self.assertEqual(bytes.fromhex(page["recovered_hex"]),expected[7])
+            self.assertEqual({r["kind"] for r in page["repair"]["records"]},
+                             {"UPDATE_OLD","UPDATE_NEW"})
+            self.assertEqual(result["operations"][0]["where"],{"id":88})
+            self.assertEqual(result["operations"][0]["values"],{"id":89})
+
+    def test_delete_does_not_resurrect(self):
+        expected,requests = self.history(0x10)
+        result = recover(self.capture(),TABLES,heap_pages=requests,xid=42)
+        page, = result["heap_pages"]
+        self.assertEqual(bytes.fromhex(page["recovered_hex"]),expected[7])
+        evidence, = page["repair"]["records"]
+        self.assertEqual((evidence["kind"],evidence["creator"]),("DELETE_OLD",11))
+        self.assertEqual(result["operations"][0]["op"],"DELETE")
+
+    def test_cross_page_update(self):
+        expected,requests = self.history(cross=True)
+        result = recover(self.capture(),TABLES,heap_pages=requests,xid=42)
+        self.assertEqual({p["block"]:bytes.fromhex(p["recovered_hex"])
+                          for p in result["heap_pages"]},expected)
+
+    def test_reject_wrong_successor_or_abort(self):
+        for opts in (dict(wrong_link=True),dict(abort=True)):
+            _,requests = self.history(**opts)
+            with self.assertRaises(WalError):
+                recover(self.capture(),TABLES,heap_pages=requests,xid=42)
+
+    def test_delete_requires_creator_modifier_and_nonlocking_xmax(self):
+        expected,requests = self.history(0x10)
+        item, = requests
+        for pos,fmt,val in [(8000,"I",12),(8004,"I",41),(8020,"H",0x80)]:
+            raw = bytearray(expected[7])
+            struct.pack_into("<"+fmt,raw,pos,val)
+            digest = hashlib.sha256(raw).hexdigest()
+            raw[8024:8028] = b"lost"
+            item["source"].write_bytes(bytes(7*8192)+raw)
+            with self.assertRaises(WalError):
+                recover(self.capture(),TABLES,heap_pages=[dict(item,sha256=digest)],xid=42)
+
+    def test_unselected_transaction_cannot_repair_history(self):
+        _,requests = self.history()
+        with self.assertRaises(WalError):
+            recover(self.capture(),TABLES,heap_pages=requests,xid=11)
