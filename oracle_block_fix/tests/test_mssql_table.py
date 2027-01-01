@@ -41,6 +41,8 @@ class MultiFile(unittest.TestCase):
         return """PAGE HEADER:
 m_pageId = (1:125)
 m_type = 10
+m_objId = 42
+m_indexId = 0
 m_prevPage = (0:0)
 m_nextPage = (0:0)
 IAM: Header @0x100 Slot 0, Offset 96
