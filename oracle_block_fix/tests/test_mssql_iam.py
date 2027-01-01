@@ -1,6 +1,6 @@
 import unittest
 
-from mssql_iam import parse_iam_page, map_iam_chain
+from mssql_iam import parse_iam_page, map_iam_chain, owner_for_page
 
 
 def report(page, sequence, prev, nxt, ranges, singles=""):
@@ -44,6 +44,9 @@ class IAMMapTests(unittest.TestCase):
         self.assertEqual(mapped["iam_pages"], [(1, 125), (1, 126)])
         self.assertEqual([(x["file"], x["start"]) for x in mapped["extents"]],
                          [(1, 0), (1, 8)])
+        self.assertEqual(owner_for_page(mapped, 1, 7), 99)
+        self.assertEqual(owner_for_page(mapped, 1, 15), 99)
+        self.assertIsNone(owner_for_page(mapped, 1, 16))
 
     def test_rejects_open_ended_or_unaligned_ranges(self):
         for line in ("(1:0) - = ALLOCATED", "(1:1) - (1:8) = ALLOCATED",
