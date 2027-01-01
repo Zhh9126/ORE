@@ -374,7 +374,7 @@ def classify_history_visibility(version, *, xid_base, transactions,
         raise ValueError("invalid Ustore visibility evidence")
     short = version.get("short_xid")
     modifier = version.get("undo_xid")
-    if (type(short) is not int or not 0 <= short < 1 << 32
+    if (type(short) is not int or not 3 <= short < 1 << 32
             or type(modifier) is not int or not 0 <= modifier < 1 << 64):
         raise ValueError("version lacks creator or replacing transaction identity")
     creator = xid_base + short
