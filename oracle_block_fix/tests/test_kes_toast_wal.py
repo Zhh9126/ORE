@@ -70,3 +70,22 @@ class ToastWAL(unittest.TestCase):
 
     def test_abort(self):
         self.assertEqual(self.recover(abort=True), [])
+
+    def test_identical_duplicate_wal_chunks_do_not_consume_unique_budget(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from pgrec.redo import _CommittedToast
+        spec = TableSpec(NODE, "public.docs", [Column("v", 8014, -1, 1)],
+                         toast_oid=700, toast_node=(1663, 100, 905))
+        wal = _CommittedToast({NODE: spec}, {42: 42}, {42: 1000})
+        rec = SimpleNamespace(lsn=100, xid=42, rmid=13, op=0)
+        block = dict(rnode=(1663, 100, 905))
+        payload = b"a" * (1 << 20)
+        row = dict(values=dict(value_id=71, seq=0, data="\\\\x" + payload.hex()))
+        with patch("pgrec.redo.collect_ops", return_value=[row]):
+            for _ in range(65):
+                self.assertTrue(wal.feed(rec, block))
+        scope = (42, (0, 100, 905))
+        self.assertEqual(wal.used, len(payload))
+        self.assertNotIn(scope, wal.invalid)
+        self.assertEqual(wal.parts[(scope, 71)][0], payload)
