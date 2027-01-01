@@ -1,0 +1,283 @@
+"""SQL Server DBCC reports and fixed-layout, uncompressed raw IAM candidates."""
+import struct
+import re
+
+PAGE = 8192
+EXTENT_PAGES = 8
+IAM_INTERVAL_PAGES = 4 * 1024 * 1024 * 1024 // PAGE
+
+
+def _address(value, label):
+    match = re.fullmatch(r"\s*\((\d{1,5}):(\d{1,10})\)\s*", value)
+    if not match:
+        raise ValueError("invalid " + label + " address")
+    file_id, page_id = map(int, match.groups())
+    if (file_id, page_id) == (0, 0):
+        return 0, 0
+    if not 1 <= file_id <= 32767 or not 0 <= page_id < 0xffffffff:
+        raise ValueError("out-of-range " + label + " address")
+    return file_id, page_id
+
+
+def parse_iam_page(text, *, allocation_unit_id, object_id, index_id):
+    """Parse one DBCC PAGE(...,3) IAM report into page ownership evidence."""
+    if not isinstance(text, str) or not 1 <= len(text) <= 2 << 20:
+        raise ValueError("invalid IAM report size")
+    for name, value in (("allocation unit", allocation_unit_id),
+                        ("object", object_id), ("index", index_id)):
+        if type(value) is not int or not 0 <= value < 1 << (63 if name == "allocation unit" else 32):
+            raise ValueError("invalid " + name + " identity")
+
+    def one(pattern, label, flags=re.I):
+        matches = re.findall(pattern, text, flags)
+        if len(matches) != 1:
+            raise ValueError("missing or ambiguous IAM " + label)
+        return matches[0]
+
+    page = _address(one(r"m_pageId\s*=\s*(\(\s*\d+\s*:\s*\d+\s*\))",
+                        "page identity"), "IAM page")
+    page_type = int(one(r"m_type\s*=\s*(\d+)", "page type"))
+    if page_type != 10:
+        raise ValueError("page is not IAM type 10")
+    page_object = int(one(r"m_objId\s*=\s*(\d+)", "page object id"))
+    page_index = int(one(r"m_indexId\s*=\s*(\d+)", "page index id"))
+    if (page_object, page_index) != (object_id, index_id):
+        raise ValueError("IAM page object or index identity mismatch")
+    seq = int(one(r"sequenceNumber\s*=\s*(\d+)", "sequence"))
+    status_values = re.findall(r"status\s*=\s*(0x[0-9a-f]+|\d+)", text, re.I)
+    if len(status_values) != 1:
+        raise ValueError("missing or ambiguous IAM status")
+    status = int(status_values[0], 0)
+    start_text = one(r"start_pg\s*=\s*(\(\s*\d+\s*:\s*\d+\s*\))",
+                     "range start")
+    start_file, start_page = _address(start_text, "IAM range start")
+    if start_file == 0 or start_page % EXTENT_PAGES:
+        raise ValueError("IAM range start is null or not extent aligned")
+    if seq > 65535:
+        raise ValueError("IAM sequence exceeds bound")
+
+    prev_match = re.findall(r"m_prevPage\s*=\s*(\(\s*\d+\s*:\s*\d+\s*\))", text, re.I)
+    next_match = re.findall(r"m_nextPage\s*=\s*(\(\s*\d+\s*:\s*\d+\s*\))", text, re.I)
+    if len(prev_match) != 1 or len(next_match) != 1:
+        raise ValueError("missing or ambiguous IAM chain links")
+    prev = _address(prev_match[0], "IAM previous")
+    nxt = _address(next_match[0], "IAM next")
+
+    singles_section = re.search(
+        r"IAM:\s*Single Page Allocations.*?(?=IAM:\s*Extent Alloc Status|$)",
+        text, re.I | re.S)
+    if not singles_section:
+        raise ValueError("missing IAM single-page allocation section")
+    singles = {}
+    for slot, addr in re.findall(
+            r"Slot\s+(\d+)\s*=\s*(\(\s*\d+\s*:\s*\d+\s*\))",
+            singles_section.group(0), re.I):
+        slot = int(slot)
+        address = _address(addr, "single-page allocation")
+        if slot in singles or slot >= 8:
+            raise ValueError("duplicate or out-of-range IAM single-page slot")
+        if address != (0, 0):
+            if address in singles.values():
+                raise ValueError("duplicate IAM single-page allocation")
+            singles[slot] = address
+
+    ranges = []
+    pattern = (r"\(\s*(\d+)\s*:\s*(\d+)\s*\)\s*-\s*"
+               r"\(\s*(\d+)\s*:\s*(\d+)\s*\)\s*=\s*(ALLOCATED|NOT ALLOCATED)")
+    for f1, p1, f2, p2, state in re.findall(pattern, text, re.I):
+        f1, p1, f2, p2 = int(f1), int(p1), int(f2), int(p2)
+        if not (1 <= f1 <= 32767 and f1 == f2 and 0 <= p1 < p2 < 0xffffffff):
+            raise ValueError("invalid IAM extent range")
+        if p1 % EXTENT_PAGES or p2 % EXTENT_PAGES or (p2-p1) % EXTENT_PAGES:
+            raise ValueError("IAM extent range is not extent aligned")
+        if (p2 > IAM_INTERVAL_PAGES or
+                (f1 == start_file and
+                 (p1 < start_page or p2 > start_page + IAM_INTERVAL_PAGES))):
+            raise ValueError("IAM extent range exceeds its mapped interval")
+        ranges.append((f1, p1, p2, state.upper() == "ALLOCATED"))
+    if not ranges or len(ranges) > 65536:
+        raise ValueError("missing or excessive IAM extent ranges")
+    ranges.sort()
+    for left, right in zip(ranges, ranges[1:]):
+        if left[0] == right[0] and left[2] > right[1]:
+            raise ValueError("overlapping IAM extent ranges")
+
+    allocated_extents = [
+        (file_id, page_id)
+        for file_id, first, end, used in ranges if used
+        for page_id in range(first, end, EXTENT_PAGES)
+    ]
+    allocated_pages = list(singles.values())
+    if len(set(allocated_extents)) != len(allocated_extents):
+        raise ValueError("duplicate IAM extent allocation")
+    if len(set(allocated_pages)) != len(allocated_pages):
+        raise ValueError("duplicate IAM single-page allocation")
+    occupied_pages = {(file_id, page_id + offset)
+                      for file_id, page_id in allocated_extents
+                      for offset in range(EXTENT_PAGES)}
+    if occupied_pages.intersection(allocated_pages):
+        raise ValueError("IAM single-page and extent allocation overlap")
+    return dict(page=page, page_type=page_type, sequence=seq, status=status,
+                start=(start_file, start_page), previous=prev, next=nxt,
+                allocation_unit_id=allocation_unit_id, object_id=object_id,
+                index_id=index_id, single_pages=[dict(slot=k, file=v[0], page=v[1])
+                    for k, v in sorted(singles.items())],
+                extents=[dict(file=f, start=s, end=e, allocated=a)
+                         for f, s, e, a in ranges],
+                allocated_extents=[dict(file=f, start=p, pages=EXTENT_PAGES)
+                                   for f, p in allocated_extents],
+                allocated_pages=[dict(file=f, page=p, source="iam_single")
+                                 for f, p in sorted(allocated_pages)])
+
+def owner_for_page(mapping, file_id, page_id):
+    """Return the IAM allocation-unit owner for one file/page, or None."""
+    if (type(file_id) is not int or not 1 <= file_id <= 32767
+            or type(page_id) is not int or not 0 <= page_id < 0xffffffff):
+        raise ValueError("invalid candidate page address")
+    if "intervals" in mapping:
+        if (file_id,page_id) in mapping["singles"] or _extent_owned(mapping,file_id,page_id):
+            return mapping["allocation_unit_id"]
+        return None
+    matches = []
+    for extent in mapping.get("extents", ()):
+        if extent["file"] == file_id and extent["start"] <= page_id < extent["start"] + 8:
+            matches.append(extent["allocation_unit_id"])
+    for single in mapping.get("single_pages", ()):
+        if single["file"] == file_id and single["page"] == page_id:
+            matches.append(single["allocation_unit_id"])
+    if len(set(matches)) > 1:
+        raise ValueError("conflicting IAM page ownership")
+    return matches[0] if matches else None
+
+
+def map_iam_chain(reports, *, allocation_unit_id, object_id, index_id):
+    """Validate an ordered IAM chain and return its non-conflicting page map."""
+    if not isinstance(reports, list) or not 1 <= len(reports) <= 128:
+        raise ValueError("expected 1..128 IAM chain reports")
+    pages = [parse_iam_page(item, allocation_unit_id=allocation_unit_id,
+                            object_id=object_id, index_id=index_id)
+             for item in reports]
+    pages.sort(key=lambda item: item["sequence"])
+    if len({item["page"] for item in pages}) != len(pages):
+        raise ValueError("duplicate IAM page in chain")
+    if [item["sequence"] for item in pages] != list(range(len(pages))):
+        raise ValueError("incomplete or duplicate IAM chain sequence")
+    for index, item in enumerate(pages):
+        expected_prev = pages[index-1]["page"] if index else (0, 0)
+        expected_next = pages[index+1]["page"] if index+1 < len(pages) else (0, 0)
+        if item["previous"] != expected_prev or item["next"] != expected_next:
+            raise ValueError("non-reciprocal or incomplete IAM chain")
+    extent_owners, single_owners, occupied = {}, {}, {}
+    for item in pages:
+        owner = item["allocation_unit_id"]
+        for entry in item["allocated_extents"]:
+            key = (entry["file"], entry["start"])
+            if key in extent_owners or key in single_owners:
+                raise ValueError("duplicate extent ownership in IAM chain")
+            span = {(entry["file"], entry["start"] + offset)
+                    for offset in range(EXTENT_PAGES)}
+            if any(page in occupied for page in span):
+                raise ValueError("overlapping IAM extent ownership in chain")
+            extent_owners[key] = owner
+            for page in span:
+                occupied[page] = owner
+        for entry in item["allocated_pages"]:
+            key = (entry["file"], entry["page"])
+            if key in single_owners or key in occupied:
+                raise ValueError("duplicate or overlapping page ownership in IAM chain")
+            single_owners[key] = owner
+            occupied[key] = owner
+    return dict(allocation_unit_id=allocation_unit_id, object_id=object_id,
+                index_id=index_id, iam_pages=[p["page"] for p in pages],
+                extents=[dict(file=f, start=p, pages=8, allocation_unit_id=au)
+                         for (f, p), au in sorted(extent_owners.items())],
+                single_pages=[dict(file=f, page=p, allocation_unit_id=au)
+                              for (f, p), au in sorted(single_owners.items())])
+
+
+def _unit(raw):
+    return (struct.unpack_from("<H", raw, 6)[0] << 48 |
+            struct.unpack_from("<I", raw, 24)[0] << 16)
+
+
+def parse_raw_iam(raw, address):
+    """Decode only the fixed two-record IAM profile. Keep bitmap compressed."""
+    if len(raw) != PAGE or raw[:2] != b"\x01\x0a":
+        raise ValueError("invalid raw IAM page")
+    def ptr(offset):
+        page, fid = struct.unpack_from("<IH", raw, offset)
+        if fid > 32767 or (not fid and page) or page == 0xffffffff:
+            raise ValueError("invalid IAM pointer")
+        return fid, page
+
+    if (ptr(32) != address or struct.unpack_from("<H", raw, 22)[0] != 2
+            or struct.unpack_from("<HH", raw, PAGE-4) != (190, 96)
+            or struct.unpack_from("<H", raw, 30)[0] != 8182):
+        raise ValueError("unsupported IAM slots or physical address")
+    fid, start = ptr(136)
+    if not fid or start % 511232:
+        raise ValueError("invalid IAM interval")
+    singles = [ptr(142+6*i) for i in range(8) if ptr(142+6*i) != (0,0)]
+    if len(set(singles)) != len(singles):
+        raise ValueError("duplicate IAM single page")
+    return dict(page=address, previous=ptr(8), next=ptr(16), unit=_unit(raw),
+                singles=singles, interval=(fid,start), bitmap=raw[194:8182])
+
+
+def discover_iam(files, unit):
+    """Scan for one requested allocation unit, following reciprocal physical links."""
+    if type(unit) is not int or not 0 < unit < 1 << 63 or unit & 65535:
+        raise ValueError("invalid raw IAM allocation unit")
+    found, sizes = {}, {}
+    for file in files:
+        fid = file["file_id"]
+        if type(fid) is not int or not 1 <= fid <= 32767 or fid in sizes:
+            raise ValueError("invalid IAM file identity")
+        with open(file["source"], "rb") as stream:
+            number = 0
+            while raw := stream.read(PAGE):
+                if len(raw) != PAGE:
+                    raise ValueError("truncated IAM scan source")
+                if raw[:2] == b"\x01\x0a" and _unit(raw) == unit:
+                    if len(found) >= 4096:
+                        raise ValueError("excessive IAM chain")
+                    found[fid,number] = parse_raw_iam(raw, (fid,number))
+                number += 1
+            sizes[fid] = number
+    roots = [key for key,item in found.items() if item["previous"] == (0,0)]
+    if len(roots) != 1:
+        raise ValueError("missing or ambiguous IAM root")
+    current, previous = roots[0], (0,0)
+    order, maps, singles = [], {}, set()
+    while current != (0,0):
+        item = found.pop(current, None)
+        if not item or item["previous"] != previous:
+            raise ValueError("broken or cyclic raw IAM chain")
+        interval = fid, start = item["interval"]
+        bitmap = item["bitmap"]
+        available = min(511232, sizes.get(fid,0)-start)
+        if (interval in maps or available <= 0 or
+                int.from_bytes(bitmap,"little").bit_length() > available // 8):
+            raise ValueError("overlapping or out-of-file IAM interval")
+        maps[interval] = bitmap
+        if order and item["singles"]:
+            raise ValueError("non-root IAM single pages")
+        singles.update(item["singles"])
+        order.append(current)
+        previous, current = current, item["next"]
+    if found:
+        raise ValueError("disconnected raw IAM chain")
+    mapping = dict(allocation_unit_id=unit, iam_pages=order, intervals=maps, singles=singles)
+    for fid, page in singles:
+        if not 0 < page < sizes.get(fid,0) or _extent_owned(mapping,fid,page):
+            raise ValueError("invalid or overlapping IAM single page")
+    if any(owner_for_page(mapping,*addr) is not None for addr in order):
+        raise ValueError("IAM page overlaps data allocation")
+    return mapping
+
+
+def _extent_owned(mapping, fid, page):
+    relative = page % 511232
+    bitmap = mapping["intervals"].get((fid,page-relative))
+    bit = relative // 8
+    return bitmap is not None and bitmap[bit//8] & (1 << (bit%8))
