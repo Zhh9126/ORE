@@ -89,7 +89,38 @@ def bucket_runs(graph):
         if (any(type(value) is not int or not 0 < value < 1 << 32 for value in leaves)
                 or len(set(leaves)) != len(leaves)):
             raise ValueError("invalid or duplicate SecureFile bucket leaves")
+        root, object_id = route.get("root"), route.get("object_id")
+        if (type(root) is not int or not 0 < root < 1 << 32
+                or type(object_id) is not int or not 0 < object_id < 1 << 32):
+            raise ValueError("invalid SecureFile bucket root identity")
         parents = {node for node,_,_ in normalized}
+        if root not in parents:
+            raise ValueError("SecureFile bucket route does not start at its root")
+        adjacency = {}
+        for node, _, target in normalized:
+            adjacency.setdefault(node, []).append(target)
+        reachable, active, complete = set(), set(), set()
+        stack = [(root, False)]
+        while stack:
+            node, leaving = stack.pop()
+            if leaving:
+                active.discard(node)
+                complete.add(node)
+                continue
+            if node in active:
+                raise ValueError("cyclic SecureFile bucket route")
+            if node in complete:
+                continue
+            active.add(node)
+            reachable.add(node)
+            stack.append((node, True))
+            for target in reversed(adjacency.get(node, ())):
+                if target in active:
+                    raise ValueError("cyclic SecureFile bucket route")
+                if target in parents and target not in complete:
+                    stack.append((target, False))
+        if reachable != parents:
+            raise ValueError("disconnected SecureFile bucket route edges")
         terminal = [(node,pos,target) for node,pos,target in normalized
                     if target not in parents]
         if [t for _,_,t in terminal] != route["leaves"]:
