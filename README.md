@@ -62,6 +62,14 @@ CLI、Web 和 MCP 的覆盖范围有差异。下表中带 `-m` 的入口是独�
 
 死元组也可能来自 UPDATE，Ghost 记录可能已被后台清理。物理标志不能单独证明用户提交了 DELETE。主键变更会表现为一条缺失和一条新增，同键删除后重插也无法仅凭两次快照识别。
 
+### MySQL Web 隔离重建
+
+在实例管理中登记源端 Binlog 目录和不同地址的隔离副本。副本必须处于目标事务刚提交后的状态且无并发写入或 DDL，需人工核实快照时点与实例身份。服务端安装 PyMySQL，副本填写默认库，账号需有 SELECT 和 CREATE TEMPORARY TABLES 权限。使用静态单文件 Binlog，留空表名预览，选择 GTID 和副本，点击“重建并导出”。
+
+仅支持 CRC32、显式 BEGIN、完整 ROW 镜像和 FULL 列元数据。当前限 InnoDB、有符号整数主键、有符号整数及 utf8mb4 VARCHAR 列，不支持自增等 EXTRA 属性。请预留临时表、日志副本和整表导出空间。输出目录包含 manifest.json 和按列顺序排列的 JSONL 数组，每张表记录行数和 SHA-256。行数包含未修改行。仅操作会话临时表，永久表保持原样。
+
+接口变更见 `/api/online/mysql/apply`。请传入 id、target_id、log、gtid 和预览返回的 binlog_sha256。旧 sql_file、limit 请求会报错。表过滤仅用于生成 SQL。导出校验不代表实库回导验收通过。
+
 ### Windows 和 Linux 用法
 
 命令均在 `oracle_block_fix` 目录运行。Linux 使用 `python3`，Windows PowerShell 可用 `py -3`。带空格的路径请加引号。以下示例假设删除前有 100 行、删除后有 98 行，请使用独立核对的实际行数和未占用的输出路径。

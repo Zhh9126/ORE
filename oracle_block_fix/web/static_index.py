@@ -1443,30 +1443,43 @@ function wizFlashSel(){
   wizFlash();
 }
 async function wizFlash(){
-  const log=document.getElementById('wz_log').value;
+  const source=wizInst, log=document.getElementById('wz_log').value;
   if(!log){toast('请选择 binlog 文件','err');return;}
-  const box=document.getElementById('wiz_out');
+  const box=document.getElementById('wiz_out'),table=document.getElementById('wz_table').value;
+  const request=source.preview={};
   box.innerHTML='<span class="hint">解析中…</span>';
-  const res=await api('/api/online/mysql/flash',{id:wizInst.id,log,table:document.getElementById('wz_table').value});
-  if(!res.ok){box.innerHTML='<span class="err">'+esc(res.message.replace(/^Error: /,''))+'</span>';return;}
-  const st=res.data.stats;
-  wizInst.sql_file=res.data.out;
-  let h='<div class="hint">反向 SQL 共 '+res.data.total+' 条（最新在前）→ '+esc(res.data.out)+'</div>';
-  h+='<div class="row" style="margin-top:6px"><label style="color:var(--mute)">应用条数：</label>'+
-     '<input id="wz_apply_n" type="number" value="1" style="width:80px">'+
-     '<button class="primary" onclick="wizApply()">应用到数据库（写操作）</button></div>';
-  h+='<pre style="margin-top:10px;max-height:240px">'+esc((res.data.sql||[]).join('\n'))+'</pre>';
-  box.innerHTML=h;
-  toast('闪回 SQL 已生成：DEL '+st.delete+' / INS '+st.insert+' / UPD '+st.update);
-}
-async function wizApply(){
-  const n=document.getElementById('wz_apply_n').value||'1';
-  confirmBox('确认应用反向 SQL','将执行 '+n+' 条恢复语句写入 '+esc(wizInst.id)+' 对应的数据库。这是写操作，请确认。','确认执行',async()=>{
-    const res=await api('/api/online/mysql/apply',{id:wizInst.id,sql_file:wizInst.sql_file,limit:n});
-    if(!res.ok){toast('应用失败：'+res.message,'err');return;}
-    if(res.data.applied>0)toast('已恢复 '+res.data.applied+' 条数据 ✓');
-    else toast('应用失败：'+(res.data.error||''),'err');
-  });
+  const res=await api('/api/online/mysql/flash',{id:source.id,log,table});
+  if(source!==wizInst||source.preview!==request)return;
+  if(!res.ok){box.textContent=res.message;return;}
+  const data=res.data;
+  box.innerHTML='<div class="hint">反向 SQL 共 '+data.total+' 条（预览前 50 行）→ '+esc(data.out)+'</div>'+
+    '<pre style="max-height:240px">'+esc(data.sql.join('\n'))+'</pre>';
+  const info=document.createElement('div');
+  box.appendChild(info);
+  if(!data.gtids.length){info.textContent=table?'清空表名重新预览，才能按完整事务重建。':'未找到可选 GTID。';return;}
+  const list=await api('/api/instances',{});
+  if(source!==wizInst||source.preview!==request)return;
+  const targets=list.ok?list.data.instances.filter(r=>r.engine==='mysql'&&r.id!==source.id&&r.service):[];
+  if(!targets.length){info.textContent='请先登记带默认库的 MySQL 隔离副本。';return;}
+  info.innerHTML='<p>仅使用所选事务刚提交后的静态副本。临时表撤销后导出涉及的整表，不写回原表。需要 PyMySQL。</p>'+
+    '<div class="row">GTID<select></select>隔离副本<select></select><button class="primary">重建并导出</button></div><pre></pre>';
+  const [txn,target]=info.querySelectorAll('select'), button=info.querySelector('button');
+  txn.add(new Option('选择事务',''));
+  target.add(new Option('选择副本',''));
+  for(const id of data.gtids)txn.add(new Option(id,id));
+  for(const t of targets)target.add(new Option(t.name+' '+t.host+':'+t.port+'/'+t.service,t.id));
+  button.onclick=()=>{
+    const gtid=txn.value,target_id=target.value;
+    if(!gtid||!target_id){toast('请选择事务和隔离副本','err');return;}
+    confirmBox('确认隔离重建',log+' / '+gtid+' → '+target.selectedOptions[0].text,'导出整表',async()=>{
+      if(source!==wizInst||source.preview!==request||button.disabled)return;
+      button.disabled=true;
+      try{
+        const r=await api('/api/online/mysql/apply',{id:source.id,log,gtid,target_id,binlog_sha256:data.binlog_sha256});
+        info.querySelector('pre').textContent=r.ok?gtid+' 已导出 '+Object.keys(r.data.tables).length+' 张表，共 '+r.data.rows+' 行 → '+r.data.out:r.message;
+      }finally{button.disabled=false;}
+    });
+  };
 }
 async function wizListIbds(){
   const db=document.getElementById('wz_db').value;
