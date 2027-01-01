@@ -326,3 +326,49 @@ class RawIAM(unittest.TestCase):
         self.install(overlap=True)
         with self.assertRaisesRegex(ValueError,"overlapping"):
             recover(self.spec,self.ref,self.out)
+
+    def damage_links(self, extra=False):
+        self.install()
+        file = self.spec["files"][0]
+        data = bytearray(file["source"].read_bytes())
+        pos = 2*PAGE
+        file["iam_sha256"] = {"2":hashlib.sha256(data[pos:pos+PAGE]).hexdigest()}
+        data[pos+16:pos+22] = b"broken"
+        if extra:
+            data[pos+200] ^= 1
+        file["source"].write_bytes(data)
+        return data
+
+    def test_repair_link_from_ndf_backlink(self):
+        original = self.damage_links()
+        result = recover(self.spec,self.ref,self.out)
+        self.assertEqual(result["iam_link_repairs"][0]["next"],(3,2))
+        self.assertEqual(result["rows"],4)
+        self.assertEqual(self.spec["files"][0]["source"].read_bytes(),original)
+
+    def test_digest_rejects_damage_outside_link(self):
+        self.damage_links(True)
+        with self.assertRaisesRegex(ValueError,"digest-confirmed"):
+            recover(self.spec,self.ref,self.out)
+        self.assertFalse(self.out.exists())
+
+    def test_slot_relative_layout(self):
+        self.install()
+        file = self.spec["files"][1]
+        data = bytearray(file["source"].read_bytes())
+        pos = 2*PAGE
+        data[pos+100:pos+8186] = data[pos+96:pos+8182]
+        struct.pack_into("<HH",data,pos+8188,194,100)
+        struct.pack_into("<H",data,pos+30,8186)
+        file["source"].write_bytes(data)
+        result = recover(self.spec,self.ref,self.out)
+        self.assertEqual(result["iam_slot_layouts"],[(96,190),(100,194)])
+
+    def test_received_mdf_ndf_with_torn_iam(self):
+        from integration.damaged_files import run
+        self.damage_links()
+        path = self.out.parent/"case.json"
+        path.write_text(json.dumps(self.spec,default=str))
+        result = run("mssql",path,self.ref,as_received=True)["result"]
+        self.assertEqual((result["matched_rows"],result["verified_images"]),(4,2))
+        self.assertEqual(result["iam_link_repairs"][0]["next"],[3,2])

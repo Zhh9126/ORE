@@ -221,6 +221,8 @@ def recover(spec, reference, output, *, keep_repaired_pages=False):
             raise ValueError("choose raw IAM or DBCC reports")
         iam_maps = [discover_iam(files, spec["raw_iam_unit"])]
         report["raw_iam_chain"] = iam_maps[0]["iam_pages"]
+        report["iam_link_repairs"] = iam_maps[0]["repairs"]
+        report["iam_slot_layouts"] = iam_maps[0]["layouts"]
     elif iam_reports is not None:
         if not isinstance(iam_reports, list) or not 1 <= len(iam_reports) <= 128:
             raise ValueError("invalid IAM allocation-unit report list")

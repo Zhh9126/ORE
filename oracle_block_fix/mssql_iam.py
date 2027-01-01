@@ -1,4 +1,5 @@
 """SQL Server DBCC reports and fixed-layout, uncompressed raw IAM candidates."""
+import hashlib
 import struct
 import re
 
@@ -210,29 +211,69 @@ def parse_raw_iam(raw, address):
             raise ValueError("invalid IAM pointer")
         return fid, page
 
+    # Slot numbers identify records, physical offsets need not be canonical.
+    bitmap, header = struct.unpack_from("<HH",raw,PAGE-4)
+    end = struct.unpack_from("<H",raw,30)[0]
     if (ptr(32) != address or struct.unpack_from("<H", raw, 22)[0] != 2
-            or struct.unpack_from("<HH", raw, PAGE-4) != (190, 96)
-            or struct.unpack_from("<H", raw, 30)[0] != 8182):
+            or min(header,bitmap) < 96 or end > PAGE-4
+            or max(header+94,bitmap+7992) != end
+            or not (header+94 <= bitmap or bitmap+7992 <= header)):
         raise ValueError("unsupported IAM slots or physical address")
-    fid, start = ptr(136)
+    fid, start = ptr(header+40)
     if not fid or start % 511232:
         raise ValueError("invalid IAM interval")
-    singles = [ptr(142+6*i) for i in range(8) if ptr(142+6*i) != (0,0)]
+    singles = [ptr(header+46+6*i) for i in range(8) if ptr(header+46+6*i) != (0,0)]
     if len(set(singles)) != len(singles):
         raise ValueError("duplicate IAM single page")
     return dict(page=address, previous=ptr(8), next=ptr(16), unit=_unit(raw),
-                singles=singles, interval=(fid,start), bitmap=raw[194:8182])
+                singles=singles, interval=(fid,start), slots=(header,bitmap),
+                bitmap=raw[bitmap+4:bitmap+7992])
+
+
+def _repair_links(found, expected):
+    """Recover torn page pointers only if a pre-damage page hash proves every byte."""
+    repairs = []
+    incoming, outgoing = {}, {}
+    for key, item in found.items():
+        incoming.setdefault(item["next"], []).append(key)
+        outgoing.setdefault(item["previous"], []).append(key)
+    for address, (raw, sha) in expected.items():
+        item = found[address]
+        prevs = {(0,0), item["previous"], *incoming.get(address,())}
+        nexts = {(0,0), item["next"], *outgoing.get(address,())}
+        if len(prevs)*len(nexts) > 64:
+            raise ValueError("excessive IAM link candidates")
+        buf = bytearray(raw)
+        matches = []
+        for pf, pn in prevs:
+            for nf, nn in nexts:
+                struct.pack_into("<IH",buf,8,pn,pf)
+                struct.pack_into("<IH",buf,16,nn,nf)
+                if hashlib.sha256(buf).hexdigest() == sha:
+                    matches.append(parse_raw_iam(bytes(buf),address))
+        if len(matches) != 1:
+            raise ValueError("no unique digest-confirmed IAM link repair")
+        found[address] = matches[0]
+        repairs.append(dict(page=address, previous=matches[0]["previous"],
+                            next=matches[0]["next"],sha256=sha))
+    return repairs
 
 
 def discover_iam(files, unit):
     """Scan for one requested allocation unit, following reciprocal physical links."""
     if type(unit) is not int or not 0 < unit < 1 << 63 or unit & 65535:
         raise ValueError("invalid raw IAM allocation unit")
-    found, sizes = {}, {}
+    found, sizes, damaged = {}, {}, {}
     for file in files:
         fid = file["file_id"]
         if type(fid) is not int or not 1 <= fid <= 32767 or fid in sizes:
             raise ValueError("invalid IAM file identity")
+        hashes = file.get("iam_sha256", {})
+        if (not isinstance(hashes,dict) or len(hashes)>4096 or any(
+                not re.fullmatch(r"[1-9][0-9]{0,9}",k) or not isinstance(v,str)
+                or not re.fullmatch("[a-f0-9]{64}",v) for k,v in hashes.items())):
+            raise ValueError("invalid IAM page digest map")
+        pending = {int(k):v for k,v in hashes.items()}
         with open(file["source"], "rb") as stream:
             number = 0
             while raw := stream.read(PAGE):
@@ -241,9 +282,24 @@ def discover_iam(files, unit):
                 if raw[:2] == b"\x01\x0a" and _unit(raw) == unit:
                     if len(found) >= 4096:
                         raise ValueError("excessive IAM chain")
+                    sha = pending.pop(number,None)
+                    if sha and hashlib.sha256(raw).hexdigest() != sha:
+                        damaged[fid,number] = raw,sha
+                        # Keep each legal pointer as a hypothesis. Never use
+                        # damaged pages in the final chain before hash proof.
+                        buf = bytearray(raw)
+                        for offset in (8,16):
+                            page, peer = struct.unpack_from("<IH",raw,offset)
+                            if peer > 32767 or (not peer and page) or page == 0xffffffff:
+                                buf[offset:offset+6] = bytes(6)
+                        raw = bytes(buf)
                     found[fid,number] = parse_raw_iam(raw, (fid,number))
                 number += 1
+            if pending:
+                raise ValueError("missing expected IAM page or wrong unit")
             sizes[fid] = number
+    repairs = _repair_links(found,damaged)
+    layouts = sorted({item["slots"] for item in found.values()})
     roots = [key for key,item in found.items() if item["previous"] == (0,0)]
     if len(roots) != 1:
         raise ValueError("missing or ambiguous IAM root")
@@ -267,7 +323,7 @@ def discover_iam(files, unit):
         previous, current = current, item["next"]
     if found:
         raise ValueError("disconnected raw IAM chain")
-    mapping = dict(allocation_unit_id=unit, iam_pages=order, intervals=maps, singles=singles)
+    mapping = dict(allocation_unit_id=unit, iam_pages=order, repairs=repairs, layouts=layouts, intervals=maps, singles=singles)
     for fid, page in singles:
         if not 0 < page < sizes.get(fid,0) or _extent_owned(mapping,fid,page):
             raise ValueError("invalid or overlapping IAM single page")

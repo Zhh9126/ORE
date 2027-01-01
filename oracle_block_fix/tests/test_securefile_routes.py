@@ -453,3 +453,37 @@ class InodeTree(unittest.TestCase):
             automatic([digest])
         with self.assertRaisesRegex(ValueError,"ambiguous"):
             read()
+
+
+class CountedBucket(unittest.TestCase):
+    def build(self, length=9, last=13, proof=True):
+        a,b = Capture(2,b"first"), Capture(3,b"last")
+        a.bucket(4,addr(3,5))
+        for reader in (a,b):
+            block = OracleBlock(bytes(reader.blocks[13]),8192,"<",layout="oracle")
+            block.fix_tailchk()
+            block.fix_checksum()
+            reader.blocks[13] = block.data
+        raw = b.block(5,0x3d)
+        vector = struct.pack(">BBHBBBIBIB",33,0,length,1,0,2,addr(2,13),1,addr(3,last),1)
+        raw[93:93+len(vector)] = vector
+        block = OracleBlock(bytes(raw),8192,"<",layout="oracle")
+        block.fix_tailchk()
+        block.fix_checksum()
+        b.blocks[5] = block.data
+        maps = {hashlib.sha256(LOC).hexdigest():dict(
+            length=9,sha256=hashlib.sha256(b"firstlast").hexdigest(),mine_missing=True)}
+        return LobResolver(a,files={3:b},secure_maps=maps if proof else {},forensic=True)
+
+    def test_variable_vector_across_files(self):
+        result = self.build().fragments(LOC)
+        self.assertEqual(result.get("ordering_source"),"bucket_inode_candidate")
+        self.assertEqual(result["inode_edges"][-2:],[(addr(3,5),93,addr(2,13)),
+                                                     (addr(3,5),105,addr(3,13))])
+        self.assertEqual(bytes.fromhex(result["hex"]),b"firstlast")
+
+    def test_vector_is_atomic(self):
+        for source in (self.build(8,proof=False),self.build(last=14,proof=False)):
+            evidence = source.fragments(LOC)["bucket_word_evidence"]
+            self.assertFalse(evidence["inode_candidates"])
+            self.assertFalse(evidence.get("counted_vectors"))

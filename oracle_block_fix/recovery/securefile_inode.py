@@ -60,12 +60,17 @@ def bucket_runs(graph):
         bucket, offset = descriptor.get("bucket"), descriptor.get("offset")
         rdba, blocks, length = (descriptor.get("rdba"), descriptor.get("blocks"),
                                 descriptor.get("length"))
+        origin = descriptor.get("vector_start")
+        width = 12 if origin is None else 5
         if (type(bucket) is not int or not 0 < bucket < 1 << 32
-                or type(offset) is not int or not 20 <= offset <= limit(bucket,12)
+                or type(offset) is not int or not 20 <= offset <= limit(bucket,width)
                 or type(rdba) is not int or not 0 < rdba < 1 << 32
                 or type(blocks) is not int or not 1 <= blocks <= 255
                 or type(length) is not int or not 0 < length <= 16 << 20):
             raise ValueError("invalid SecureFile INODE descriptor bounds")
+        if origin is not None and (type(origin) is not int or offset < origin+12
+                or (offset-origin-12)%5 or offset-origin > 1277):
+            raise ValueError("invalid SecureFile vector offset")
         key = (bucket, offset)
         if key in descriptors and descriptors[key] != descriptor:
             raise ValueError("duplicate or conflicting SecureFile INODE descriptor")
@@ -136,7 +141,8 @@ def bucket_runs(graph):
                 if offset < end:
                     raise ValueError("overlapping SecureFile bucket slots")
                 last = offset
-                end = offset + (12 if (target,offset) in descriptors else 4)
+                desc = descriptors.get((target,offset))
+                end = offset + (4 if not desc else 5 if "vector_start" in desc else 12)
             stack.extend(reversed(children))
         if visited != parents:
             raise ValueError("disconnected SecureFile bucket route edges")

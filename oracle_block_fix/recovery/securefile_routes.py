@@ -8,7 +8,6 @@ import struct
 import zlib
 from collections import Counter
 from core.constants import ObfIOError
-from recovery.securefile_inode import short_inode
 
 
 def discover(extents, readers, pieces):
@@ -52,38 +51,60 @@ def discover(extents, readers, pieces):
         endian = getattr(reader.io, "endian", ">")
         if endian not in ("<", ">"):
             continue
-        # Packed short INODE addresses are big endian even in LE files.
-        # Only consider complete, same-object runs with exact payload lengths.
-        # Their presence inside a bucket is a hypothesis, never proof of order.
+        # Experimental counted vector: 7-byte prefix followed by N (DBA,
+        # block count) pairs. N=1 is the existing short INODE. Keep every
+        # vector atomic, including when one referenced file is unavailable.
         pos = 20
         packed = set()
         while True:
-            pos = raw.find(b"\x21\0", pos, len(raw)-4)
-            if pos < 0 or pos + 12 > len(raw)-4:
+            start = raw.find(b"\x21\0", pos, len(raw)-4)
+            if start < 0 or start + 7 > len(raw)-4:
                 break
-            start = pos
-            pos += 1
-            if raw[start+4:start+7] != b"\x01\0\x01":
+            pos = start + 1
+            if raw[start+4:start+6] != b"\x01\0":
                 continue
-            extent, = short_inode(raw[start:start+12])
-            first, count = extent.rdba, extent.blocks
-            if not count or not extent.length or (first & 0x3fffff)+count > 1 << 22:
+            total = int.from_bytes(raw[start+2:start+4],"big")
+            entries = raw[start+6]
+            if not entries or not total:
                 continue
-            budget -= count
-            if budget < 0:
-                result["limited"] = True
-                return result
-            run = range(first, first+count)
-            if any(n not in data or claims[n] != 1 or owners[n] != owners[addr] for n in run):
+            end = start + 7 + 5*entries
+            packed.update(range(start-3,min(end,len(raw)-4)))
+            pos = end
+            if end > len(raw)-4:
+                break
+            vector = []
+            stored = 0
+            for i in range(entries):
+                field = start+7+5*i
+                first, count = struct.unpack_from(">IB",raw,field)
+                if not count or (first & 0x3fffff)+count > 1 << 22:
+                    break
+                budget -= count
+                if budget < 0:
+                    result["limited"] = True
+                    return result
+                run = range(first, first+count)
+                if any(n not in data or claims[n] != 1 or owners[n] != owners[addr] for n in run):
+                    break
+                length = sum(len(data[n]["stored_hex"])//2 for n in run)
+                if not length or stored+length > total:
+                    break
+                stored += length
+                vector.append(dict(bucket=addr,offset=field if i else start,
+                                   rdba=first,blocks=count,length=length))
+            if len(vector) != entries or stored != total:
                 continue
-            if sum(len(data[n]["stored_hex"])//2 for n in run) != extent.length:
-                continue
-            descriptors.append(dict(bucket=addr, offset=start, rdba=first,
-                                    blocks=count, length=extent.length))
-            packed_widths[addr, start] = 12
-            packed.update(range(start-3, start+12))
-            links.setdefault(addr, []).extend((start, n) for n in run)
-            pos = start + 12
+            if entries > 1:
+                result.setdefault("counted_vectors",[]).append(
+                    dict(bucket=addr,offset=start,size=end-start,entries=entries,length=total))
+            for i, descriptor in enumerate(vector):
+                offset = descriptor["offset"]
+                if i:
+                    descriptor["vector_start"] = start
+                descriptors.append(descriptor)
+                packed_widths[addr,offset] = 5 if i else 12
+                first = descriptor["rdba"]
+                links.setdefault(addr,[]).extend((offset, first+j) for j in range(descriptor["blocks"]))
         for off in range(20, len(raw)-7, 4):
             if off in packed:
                 continue
