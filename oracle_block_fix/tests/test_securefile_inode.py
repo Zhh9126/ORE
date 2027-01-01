@@ -235,6 +235,21 @@ class BucketDescriptorGuards(unittest.TestCase):
             with self.assertRaises(ValueError):
                 list(bucket_runs(graph))
 
+    def test_bucket_routes_require_rooted_acyclic_connected_graphs(self):
+        descriptor = dict(bucket=100, offset=32, rdba=200, blocks=1, length=3)
+        routes = (
+            dict(root=100, object_id=7, edges=[(100, 32, 200), (200, 40, 100)],
+                 leaves=[100]),
+            dict(root=100, object_id=7, edges=[(100, 32, 200), (300, 40, 400)],
+                 leaves=[200, 400]),
+            dict(root=100, object_id=7,
+                 edges=[(100, 32, 200), (100, 40, 200)], leaves=[200, 200]),
+            dict(root=999, object_id=7, edges=[(100, 32, 200)], leaves=[200]),
+        )
+        for route in routes:
+            with self.subTest(route=route), self.assertRaises(ValueError):
+                list(bucket_runs(dict(inode_candidates=[descriptor], routes=[route])))
+
 
 class Shared(unittest.TestCase):
     def setUp(self):
