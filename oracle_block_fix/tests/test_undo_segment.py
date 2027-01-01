@@ -235,3 +235,28 @@ class Segment(unittest.TestCase):
         self.assertEqual(rc,0)
         prior, = json.loads(output.getvalue())["before_image"]["older_versions"]
         self.assertEqual(prior["physical_values"],{"id":33})
+
+    def test_capture_header_selection(self):
+        for header in (24,32,48):
+            self.write(delta=self.prior[4:11]+struct.pack("<BH",2,3)+b"*")
+            path = self.root/"b"
+            page = bytearray(path.read_bytes())
+            page[header:header+64] = page[24:88]
+            page[:header] = bytes(header)
+            path.write_bytes(page)
+            row = self.read(page_header=[24,32,48])
+            self.assertEqual(row["page_header"],header)
+            self.assertEqual(row["physical_values"],{"id":42})
+        with self.assertRaisesRegex(ValueError,"no verified"):
+            self.read(page_header=[24,32])
+
+    def test_header_ambiguity_and_invalid_candidates(self):
+        path = self.root/"b"
+        page = bytearray(path.read_bytes())
+        page[72:120] = page[24:72]
+        path.write_bytes(page)
+        with self.assertRaisesRegex(ValueError,"ambiguous"):
+            self.read(page_header=[24,72])
+        for headers in ([24,24],[24,513],list(range(17))):
+            with self.assertRaisesRegex(ValueError,"invalid continuation"):
+                self.read(page_header=headers)

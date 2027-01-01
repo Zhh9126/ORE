@@ -191,3 +191,21 @@ class MultiFile(unittest.TestCase):
         with self.assertRaises(ValueError):
             recover(self.spec,self.ref,self.out)
         self.assertFalse(self.out.exists())
+
+    def test_supplied_damage_no_injection(self):
+        from integration.damaged_files import run
+        manifest = self.out.parent/"received.json"
+        manifest.write_text(json.dumps(self.spec,default=str))
+        before = [f["source"].read_bytes() for f in self.spec["files"]]
+        result = run("mssql",manifest,self.ref,as_received=True)
+        self.assertEqual(result["damage"],"as_received")
+        self.assertEqual(result["result"]["matched_rows"],4)
+        self.assertEqual(result["result"]["damaged_pages"],2)
+        self.assertEqual(before,[f["source"].read_bytes() for f in self.spec["files"]])
+        for entry in self.spec["files"]:
+            src = entry["source"]
+            data = bytearray(src.read_bytes())
+            data[PAGE+102:PAGE+108] = entry["mirror"].read_bytes()[PAGE+102:PAGE+108]
+            src.write_bytes(data)
+        with self.assertRaisesRegex(ValueError,"no damaged"):
+            run("mssql",manifest,self.ref,as_received=True)

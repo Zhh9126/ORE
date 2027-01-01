@@ -408,3 +408,34 @@ class InodeTree(unittest.TestCase):
             self.assertEqual(info["ordering_source"],"shared_bucket_candidate")
             self.assertEqual(info["trace"][1]["owner_lob_id"],owner.hex())
             self.assertEqual(out.read_bytes(),b"firstlast")
+
+    def test_independent_donor_index(self):
+        from recovery.securefile_inode import scan_shared
+        owner = b"otherowner"
+        def install(n,raw):
+            block = OracleBlock(bytes(raw),8192,"<",layout="oracle")
+            block.fix_tailchk()
+            block.fix_checksum()
+            self.b.blocks[n] = block.data
+        data = bytearray(self.b.blocks[13])
+        data[84:94] = owner
+        install(13,data)
+        def add_root(n):
+            raw = self.b.block(n,0x3d)
+            raw[81:93] = self.runs[1]
+            install(n,raw)
+        def read():
+            scanner = self.make(forensic=True)
+            scanner.expected_rfile = 2
+            return scan_shared(scanner,LID,{2:self.a,3:self.b}.get,
+                               hashlib.sha256(b"firstlast").hexdigest(),9,
+                               [(owner,None,hashlib.sha256(b"last").hexdigest())])
+        with self.assertRaisesRegex(ValueError,"owner index"):
+            read()
+        add_root(8)
+        result = read()
+        self.assertEqual(result["owner_roots"],{owner.hex():addr(3,8)})
+        self.assertEqual(bytes.fromhex(result["hex"]),b"firstlast")
+        add_root(9)
+        with self.assertRaisesRegex(ValueError,"ambiguous"):
+            read()

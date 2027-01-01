@@ -356,6 +356,7 @@ def main(argv=None):
             from contextlib import ExitStack
             from .undo_segment import from_segments
             oid,node,digest,header = args.undo_target
+            header = [int(n) for n in header.split(",")] if "," in header else int(header)
             if len(args.undo_segment) > 128:
                 raise ValueError("too many UNDO segments")
             with ExitStack() as stack:
@@ -363,7 +364,7 @@ def main(argv=None):
                             for zone,first,path in args.undo_segment]
                 report["before_image"] = from_segments(
                     report, segments, slot=args.slot, reloid=int(oid), relfilenode=int(node),
-                    sha256=digest, page_header=int(header), older=args.undo_older,
+                    sha256=digest, page_header=header, older=args.undo_older,
                     td_page=page if args.undo_follow_td else None)
         if args.undo_chain:
             path, oid, node = args.undo_chain

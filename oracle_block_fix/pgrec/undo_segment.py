@@ -136,6 +136,27 @@ def _payload(reader, ptr, expected, base, current):
 
 def from_segments(report, segments, *, slot, reloid, relfilenode, sha256, page_header, older=(), td_page=None):
     from .ustore import _td_links, recover_before_image
+    if isinstance(page_header,(list,tuple)):
+        # Pick a capture-specific continuation layout only when the entire
+        # requested history verifies under exactly one supplied profile.
+        if (not 2 <= len(page_header) <= 16 or
+                any(type(h) is not int or not 0 <= h <= 512 for h in page_header)
+                or len(set(page_header)) != len(page_header)):
+            raise ValueError("invalid continuation header candidates")
+        match = None
+        for h in page_header:
+            try:
+                candidate = from_segments(report,segments,slot=slot,reloid=reloid,
+                    relfilenode=relfilenode,sha256=sha256,page_header=h,older=older,td_page=td_page)
+            except ValueError:
+                continue
+            if match is not None:
+                raise ValueError("ambiguous UNDO continuation header")
+            match = candidate
+        if match is None:
+            raise ValueError("no verified UNDO continuation header")
+        match["tested_page_headers"] = list(page_header)
+        return match
     if td_page is not None:
         if (len(td_page) != PAGE or hashlib.sha256(td_page).hexdigest() != report["page_sha256"]
                 or "td_offset" not in report or report["td_offset"] < 52
@@ -179,7 +200,7 @@ def from_segments(report, segments, *, slot, reloid, relfilenode, sha256, page_h
                                          slot=slot,sha256=digest)
             prior.update(td_head_hex=path[0],undo_pointer_hex=path[-1],undo_path=path.copy(),
                          reloid=reloid,relfilenode=node)
-            prior.update(source="undo_segment_candidate", zone=ptr>>44,
+            prior.update(source="undo_segment_candidate", zone=ptr>>44,page_header=page_header,
                          undo_page=(ptr>>13)&0x7fffffff, undo_offset=ptr&8191,
                          command_id=cid,utype=kind,uinfo=flags,
                          payload_offset=offset,image_mode=mode)
