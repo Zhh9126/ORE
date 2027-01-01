@@ -25,7 +25,11 @@ Suggested checks for each round
 
 Unknown status must remain **unverified** until source and evidence are inspected. Do not silently promote it to accepted.
 
-## Active database scope after PR 314
+## Current scope after PR 353
+
+See the [delivery plan](recovery_delivery_plan.md) for the seven engines, client platforms and acceptance cases. The [offline evidence](../oracle_block_fix/OFFLINE_RECOVERY.md) supersedes the pending status below for the MySQL 5.7.29 two-INT 900-row compressed-table test and the PostgreSQL 16.2 two-table timeline 1 to 2 test only. Other versions, real damaged-file coverage and the four remaining P0 scenarios require separate evidence. R01 produces a reviewed JSONL snapshot and does not restore a vendor database.
+
+## Historical database scope after PR 314
 
 These five deliverables overlap the historical rows below. Do not add the two counts. The original 19 entries included 11 partial or gap-review entries and eight awaiting validation. They are a dated baseline, not an exhaustive inventory.
 

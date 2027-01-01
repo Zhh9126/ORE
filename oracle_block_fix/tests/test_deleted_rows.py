@@ -139,3 +139,36 @@ class DeletedRows(unittest.TestCase):
         result = dr.recover(self.args(after=None, dsn='current', table='main.t', after_count=1), connect)
         self.assertEqual(result['unchanged'], 1)
         self.assertEqual(result['candidates'], 1)
+
+    def test_reviewed_subset_preserves_post_event_changes(self):
+        self.old.write_bytes(self.old.read_bytes() + b'{"id":4,"v":"legitimate delete"}\n')
+        review = self.root / 'review.jsonl'
+        review.write_bytes(b'{"v":3.14159265358979323846,"id":2}\n')
+        expected = self.new.read_bytes() + self.old.read_bytes().splitlines(True)[1]
+        for engine in dr.ENGINES:
+            with self.subTest(engine=engine):
+                a = self.args(engine=engine, before_count=3, restore_reviewed=str(review))
+                result = dr.recover(a)
+                self.assertEqual(self.out.read_bytes(), expected)
+                self.assertEqual([result[k] for k in ('restored', 'excluded', 'snapshot_rows')], [1, 1, 3])
+                self.assertFalse(result['applied'])
+                self.assertEqual(result['sha256'], hashlib.sha256(expected).hexdigest())
+                self.out.unlink()
+
+    def test_review_rejects_conflict_tampering_duplicates_and_empty(self):
+        review = self.root / 'review.jsonl'
+        ok = self.old.read_bytes().splitlines(True)[1]
+        for bad in [b'', ok + ok, ok + b'{"id":1,"v":null}', b'{"id":9,"v":null}',
+                    b'{"id":2,"v":3.14159265358979323847}', b'{"id":2}', b'{"id":"2","v":3}']:
+            with self.subTest(bad=bad):
+                review.write_bytes(bad)
+                with self.assertRaises(ValueError):
+                    dr.recover(self.args(restore_reviewed=str(review)))
+                self.assertFalse(self.out.exists())
+
+    def test_review_after_complete_deletion_with_composite_key(self):
+        self.old.write_bytes(b'{"id":1,"v":"a"}\n{"id":1,"v":"b"}\n')
+        self.new.write_bytes(b'')
+        result = dr.recover(self.args(after_count=0, pk='id,v', restore_reviewed=str(self.old)))
+        self.assertEqual(result['restored'], 2)
+        self.assertEqual(self.out.read_bytes(), self.old.read_bytes())

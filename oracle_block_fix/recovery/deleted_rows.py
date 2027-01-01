@@ -19,6 +19,8 @@ ENGINES = ('oracle', 'mysql', 'postgresql', 'kingbase', 'opengauss', 'mssql', 'd
 def register(parser):
     parser.add_argument('engine', choices=ENGINES)
     parser.add_argument('output', help='new candidate JSONL path')
+    parser.add_argument('--restore-reviewed', metavar='ROWS.jsonl',
+                        help='rebuild a new post-event JSONL snapshot with only approved full before-images')
     parser.add_argument('--pk', required=True, help='stable integer/text key columns, comma separated')
     parser.add_argument('--before-count', type=int, required=True)
     parser.add_argument('--after-count', type=int, required=True)
@@ -99,6 +101,49 @@ def _records(source, connect):
         raise ValueError('ODBC read failed; check driver, permissions, snapshot and types') from None
 
 
+def _key_values(row, keys):
+    values = [row.get(k) for k in keys]
+    # Oracle NUMBER primary keys frequently arrive as integral Decimal.
+    for j, v in enumerate(values):
+        if isinstance(v, dict) and set(v) == {'$decimal'}:
+            try:
+                num = Decimal(v['$decimal']) if isinstance(v['$decimal'], str) else None
+            except InvalidOperation:
+                num = None
+            if (num is not None and num.is_finite() and num.adjusted() < 128
+                    and num == num.to_integral_value()):
+                values[j] = int(num)
+    return values
+
+
+def _review(db, path, keys, columns, kinds):
+    from mysqlrec.verify import _canonical, _canonical_object, _load_row
+
+    db.execute('CREATE TABLE approved (k TEXT PRIMARY KEY)')
+    number = 0
+    with open(path, encoding='utf-8-sig') as f:
+        for number, line in enumerate(f, 1):
+            row = _load_row(line, 'review', number)
+            values = _key_values(row, keys)
+            if set(row) != columns or tuple(map(type, values)) != kinds:
+                raise ValueError('review schema or key mismatch at row %d' % number)
+            key = _canonical(values)
+            record = db.execute('SELECT a.digest FROM prior a LEFT JOIN present b '
+                                'USING(k) WHERE a.k=? AND b.k IS NULL', (key,)).fetchone()
+            if record is None:
+                raise ValueError('review key missing from prior or still present at row %d' % number)
+            row.update(zip(keys, values))
+            if hashlib.sha256(_canonical_object(row).encode()).digest() != record[0]:
+                raise ValueError('review before-image mismatch at row %d' % number)
+            try:
+                db.execute('INSERT INTO approved VALUES (?)', (key,))
+            except sqlite3.IntegrityError:
+                raise ValueError('duplicate review key at row %d' % number) from None
+    if not number:
+        raise ValueError('empty review file')
+    return number
+
+
 def recover(args, connect=_connect):
     from mysqlrec.verify import _canonical, _canonical_object, _load_row
     keys = tuple(k.strip() for k in args.pk.split(','))
@@ -127,11 +172,12 @@ def recover(args, connect=_connect):
         raise ValueError('output already exists')
     columns = kinds = None
     counts = {}
+    rebuild = args.restore_reviewed is not None
     with tempfile.TemporaryDirectory(dir=str(target.parent)) as tmp:
         staged = Path(tmp) / 'rows'
         with closing(sqlite3.connect(str(Path(tmp) / 'index'))) as db:
             db.execute('CREATE TABLE prior (k TEXT PRIMARY KEY, digest BLOB, body TEXT)')
-            db.execute('CREATE TABLE present (k TEXT PRIMARY KEY, digest BLOB)')
+            db.execute('CREATE TABLE present (k TEXT PRIMARY KEY, digest BLOB, body TEXT)')
             for i, label in enumerate(('before', 'after')):
                 count = 0
                 with closing(_records(sources[i], connect)) as records:
@@ -141,17 +187,7 @@ def recover(args, connect=_connect):
                             columns = set(row)
                         if set(row) != columns:
                             raise ValueError('inconsistent columns at %s row %d' % (label, count))
-                        values = [row.get(k) for k in keys]
-                        # Oracle NUMBER primary keys frequently arrive as integral Decimal.
-                        for j, v in enumerate(values):
-                            if isinstance(v, dict) and set(v) == {'$decimal'}:
-                                try:
-                                    num = Decimal(v['$decimal']) if isinstance(v['$decimal'], str) else None
-                                except InvalidOperation:
-                                    num = None
-                                if (num is not None and num.is_finite() and num.adjusted() < 128
-                                        and num == num.to_integral_value()):
-                                    values[j] = int(num)
+                        values = _key_values(row, keys)
                         types = tuple(map(type, values))
                         if kinds is None:
                             kinds = types
@@ -162,7 +198,7 @@ def recover(args, connect=_connect):
                         pair = (_canonical(values), hashlib.sha256(_canonical_object(row).encode()).digest())
                         try:
                             if i:
-                                db.execute('INSERT INTO present VALUES (?,?)', pair)
+                                db.execute('INSERT INTO present VALUES (?,?,?)', pair + (line if rebuild else None,))
                             else:
                                 db.execute('INSERT INTO prior VALUES (?,?,?)', pair + (line,))
                         except sqlite3.IntegrityError:
@@ -174,27 +210,41 @@ def recover(args, connect=_connect):
                 'SELECT count(*),count(CASE WHEN a.digest<>b.digest THEN 1 END) '
                 'FROM prior a JOIN present b USING(k)').fetchone()
             h = hashlib.sha256()
-            candidates = 0
+            candidates = counts['before'] - matches
+            if rebuild:
+                restored = _review(db, args.restore_reviewed, keys, columns, kinds)
+                queries = ['SELECT body FROM present ORDER BY rowid',
+                           'SELECT a.body FROM prior a JOIN approved USING(k) ORDER BY a.rowid']
+                expected = counts['after'] + restored
+            else:
+                restored = 0
+                queries = ['SELECT a.body FROM prior a LEFT JOIN present b '
+                           'USING(k) WHERE b.k IS NULL ORDER BY a.rowid']
+                expected = candidates
+            written = 0
             with staged.open('wb') as out:
-                for body, in db.execute('SELECT a.body FROM prior a LEFT JOIN present b '
-                                        'USING(k) WHERE b.k IS NULL ORDER BY a.rowid'):
-                    raw = (body + '\n').encode('utf-8')
-                    out.write(raw)
-                    h.update(raw)
-                    candidates += 1
+                for sql in queries:
+                    for body, in db.execute(sql):
+                        raw = (body + '\n').encode('utf-8')
+                        out.write(raw)
+                        h.update(raw)
+                        written += 1
                 out.flush()
                 os.fsync(out.fileno())
         verify = hashlib.sha256()
         with staged.open('rb') as exported:
             for block in iter(lambda: exported.read(1024 * 1024), b''):
                 verify.update(block)
-        if verify.digest() != h.digest() or candidates + matches != counts['before']:
+        if verify.digest() != h.digest() or written != expected:
             raise ValueError('candidate readback failed')
         # On Windows rename refuses an existing destination. POSIX rename overwrites.
         if os.name == "nt":
             os.rename(staged, target)
         else:
             os.link(staged, target)
+    if rebuild:
+        counts.update(restored=restored, excluded=candidates - restored,
+                      snapshot_rows=written, mode='reviewed_snapshot')
     return dict(counts, engine=args.engine, candidates=candidates, changed=changed,
                 added=counts['after'] - matches, unchanged=matches - changed,
                 sha256=h.hexdigest(), output=str(target), applied=False)

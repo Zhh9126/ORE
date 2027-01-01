@@ -90,9 +90,19 @@ python3 oracle_block_fix.py recover-deleted mssql sql.jsonl --pk id --dsn MSSQL_
 - 表名使用两段简单标识符，大小写按库中定义填写。SQL Server 时间为 UTC。两次查询各自读取整表，不自动创建一致性快照。
 - 主键支持整数、文本及组合键，按精确值比较。ODBC 二进制和定点数分别用 `$binary_base64` 和 `$decimal` 对象保存，日期时间用 ISO 文本。先确认驱动的类型转换及时间精度。
 - 空键、重复键、字段集合不一致、行数不符或输出已存在时停止。输出目录要能容纳临时 SQLite 索引和恢复文件，Linux 输出文件系统需支持硬链接。
-- 输出 JSONL 只含先前存在、事后缺失的行。终端显示候选数、同键变更数、新增数、未变化数及文件 SHA-256。命令不会回写数据库。先在隔离库核对事务、外键和业务语义。
+- 默认输出 JSONL 只含先前存在、事后缺失的行。终端显示候选数、同键变更数、新增数、未变化数及文件 SHA-256。命令不会回写数据库。先在隔离库核对事务、外键和业务语义。
 
 **验证范围**：Linux 已跑通七种引擎参数的离线 CLI。在线查询路径使用 SQLite 只读连接测试。七库真实 ODBC 驱动、历史查询和 Windows 实机恢复仍待分版本验收。后文 Bash 实库脚本适用于 Linux。
+
+### 按核准的旧行重建新副本
+
+默认导出候选后，结合事务日志或业务审计确认哪些行确属误删。将核准行的完整原始对象单独保存为 `approved.jsonl`，不要只填主键。保持前后快照不变，另选一个新输出文件。
+
+```bash
+python3 oracle_block_fix.py recover-deleted postgresql rebuilt.jsonl --pk id --before before.jsonl --after after.jsonl --before-count 100 --after-count 98 --restore-reviewed approved.jsonl
+```
+
+新文件先写入事后表的所有行，再追加核准的旧行。若两个缺失键中只核准一个，且没有新增键，输出应为 99 行。核准文件为空、重复、旧值不一致或键已存在时不发布。输出报告中 `restored` 为补回行数，`excluded` 为未补回的候选数，`snapshot_rows` 为新副本总行数。此模式需要额外临时空间保存事后表。核准文件不能证明事务归属，仍须检查数据来源。结果是 JSONL 文件，`applied=false` 表示未写入数据库。
 
 ## 数据库恢复
 
@@ -170,6 +180,8 @@ python3 tests/integration/damaged_files.py mssql table.json source.jsonl --as-re
 ```
 
 ## 参考资料
+
+- [逐项开发计划和真实恢复验收标准](docs/recovery_delivery_plan.md)
 
 - [命令注册与参数](oracle_block_fix/cli/commands.py) · [Web API](oracle_block_fix/web/api.py) · [MCP 工具定义](oracle_block_fix/mcp/spec.py)
 - [镜像恢复流程](oracle_block_fix/disk_recovery/workflow.py) · [集成测试](oracle_block_fix/tests/integration/)
