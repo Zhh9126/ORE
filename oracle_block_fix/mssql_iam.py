@@ -1,9 +1,5 @@
-"""Conservative SQL Server IAM allocation mapping from DBCC PAGE level-3 evidence.
-
-This parser does not pretend to decode undocumented IAM bytes. It consumes the
-engine's decoded IAM report, binds it to an explicit allocation-unit identity,
-and emits only closed, extent-aligned allocation ranges.
-"""
+"""SQL Server DBCC reports and fixed-layout, uncompressed raw IAM candidates."""
+import struct
 import re
 
 PAGE = 8192
@@ -29,7 +25,7 @@ def parse_iam_page(text, *, allocation_unit_id, object_id, index_id):
         raise ValueError("invalid IAM report size")
     for name, value in (("allocation unit", allocation_unit_id),
                         ("object", object_id), ("index", index_id)):
-        if type(value) is not int or not 0 <= value < 1 << 32:
+        if type(value) is not int or not 0 <= value < 1 << (63 if name == "allocation unit" else 32):
             raise ValueError("invalid " + name + " identity")
 
     def one(pattern, label, flags=re.I):
@@ -138,6 +134,10 @@ def owner_for_page(mapping, file_id, page_id):
     if (type(file_id) is not int or not 1 <= file_id <= 32767
             or type(page_id) is not int or not 0 <= page_id < 0xffffffff):
         raise ValueError("invalid candidate page address")
+    if "intervals" in mapping:
+        if (file_id,page_id) in mapping["singles"] or _extent_owned(mapping,file_id,page_id):
+            return mapping["allocation_unit_id"]
+        return None
     matches = []
     for extent in mapping.get("extents", ()):
         if extent["file"] == file_id and extent["start"] <= page_id < extent["start"] + 8:
@@ -193,3 +193,91 @@ def map_iam_chain(reports, *, allocation_unit_id, object_id, index_id):
                          for (f, p), au in sorted(extent_owners.items())],
                 single_pages=[dict(file=f, page=p, allocation_unit_id=au)
                               for (f, p), au in sorted(single_owners.items())])
+
+
+def _unit(raw):
+    return (struct.unpack_from("<H", raw, 6)[0] << 48 |
+            struct.unpack_from("<I", raw, 24)[0] << 16)
+
+
+def parse_raw_iam(raw, address):
+    """Decode only the fixed two-record IAM profile. Keep bitmap compressed."""
+    if len(raw) != PAGE or raw[:2] != b"\x01\x0a":
+        raise ValueError("invalid raw IAM page")
+    def ptr(offset):
+        page, fid = struct.unpack_from("<IH", raw, offset)
+        if fid > 32767 or (not fid and page) or page == 0xffffffff:
+            raise ValueError("invalid IAM pointer")
+        return fid, page
+
+    if (ptr(32) != address or struct.unpack_from("<H", raw, 22)[0] != 2
+            or struct.unpack_from("<HH", raw, PAGE-4) != (190, 96)
+            or struct.unpack_from("<H", raw, 30)[0] != 8182):
+        raise ValueError("unsupported IAM slots or physical address")
+    fid, start = ptr(136)
+    if not fid or start % 511232:
+        raise ValueError("invalid IAM interval")
+    singles = [ptr(142+6*i) for i in range(8) if ptr(142+6*i) != (0,0)]
+    if len(set(singles)) != len(singles):
+        raise ValueError("duplicate IAM single page")
+    return dict(page=address, previous=ptr(8), next=ptr(16), unit=_unit(raw),
+                singles=singles, interval=(fid,start), bitmap=raw[194:8182])
+
+
+def discover_iam(files, unit):
+    """Scan for one requested allocation unit, following reciprocal physical links."""
+    if type(unit) is not int or not 0 < unit < 1 << 63 or unit & 65535:
+        raise ValueError("invalid raw IAM allocation unit")
+    found, sizes = {}, {}
+    for file in files:
+        fid = file["file_id"]
+        if type(fid) is not int or not 1 <= fid <= 32767 or fid in sizes:
+            raise ValueError("invalid IAM file identity")
+        with open(file["source"], "rb") as stream:
+            number = 0
+            while raw := stream.read(PAGE):
+                if len(raw) != PAGE:
+                    raise ValueError("truncated IAM scan source")
+                if raw[:2] == b"\x01\x0a" and _unit(raw) == unit:
+                    if len(found) >= 4096:
+                        raise ValueError("excessive IAM chain")
+                    found[fid,number] = parse_raw_iam(raw, (fid,number))
+                number += 1
+            sizes[fid] = number
+    roots = [key for key,item in found.items() if item["previous"] == (0,0)]
+    if len(roots) != 1:
+        raise ValueError("missing or ambiguous IAM root")
+    current, previous = roots[0], (0,0)
+    order, maps, singles = [], {}, set()
+    while current != (0,0):
+        item = found.pop(current, None)
+        if not item or item["previous"] != previous:
+            raise ValueError("broken or cyclic raw IAM chain")
+        interval = fid, start = item["interval"]
+        bitmap = item["bitmap"]
+        available = min(511232, sizes.get(fid,0)-start)
+        if (interval in maps or available <= 0 or
+                int.from_bytes(bitmap,"little").bit_length() > available // 8):
+            raise ValueError("overlapping or out-of-file IAM interval")
+        maps[interval] = bitmap
+        if order and item["singles"]:
+            raise ValueError("non-root IAM single pages")
+        singles.update(item["singles"])
+        order.append(current)
+        previous, current = current, item["next"]
+    if found:
+        raise ValueError("disconnected raw IAM chain")
+    mapping = dict(allocation_unit_id=unit, iam_pages=order, intervals=maps, singles=singles)
+    for fid, page in singles:
+        if not 0 < page < sizes.get(fid,0) or _extent_owned(mapping,fid,page):
+            raise ValueError("invalid or overlapping IAM single page")
+    if any(owner_for_page(mapping,*addr) is not None for addr in order):
+        raise ValueError("IAM page overlaps data allocation")
+    return mapping
+
+
+def _extent_owned(mapping, fid, page):
+    relative = page % 511232
+    bitmap = mapping["intervals"].get((fid,page-relative))
+    bit = relative // 8
+    return bitmap is not None and bitmap[bit//8] & (1 << (bit%8))

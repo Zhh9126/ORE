@@ -55,12 +55,12 @@ class IAMMapTests(unittest.TestCase):
                      "(1:0) - (2:8) = ALLOCATED"):
             with self.assertRaises(ValueError):
                 parse_iam_page(report(125, 0, (0, 0), (0, 0), line),
-                               allocation_unit_id=1, object_id=2, index_id=0)
+                               allocation_unit_id=1, object_id=42, index_id=0)
 
     def test_rejects_chain_gap_or_bad_link(self):
         first = report(125, 0, (0, 0), (1, 127), "(1:0) - (1:8) = ALLOCATED")
         with self.assertRaisesRegex(ValueError, "chain"):
-            map_iam_chain([first], allocation_unit_id=1, object_id=2, index_id=0)
+            map_iam_chain([first], allocation_unit_id=1, object_id=42, index_id=0)
 
     def test_chain_rejects_single_page_inside_another_iam_extent(self):
         first = report(125, 0, (0, 0), (1, 126),

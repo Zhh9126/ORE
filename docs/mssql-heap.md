@@ -25,3 +25,13 @@ The parser checks IAM page type 10, page-header object/index identity, sequence 
 
 This is a **DBCC-decoded evidence path**, not a raw IAM binary decoder. It does not yet discover IAM roots from MDF/NDF system catalogs, read IAM chains directly from damaged files, or validate IAM page checksums. Do not treat a successful map as real MDF/NDF recovery acceptance. Without `iam_reports`, the existing explicit page manifest behavior is unchanged.
 
+
+### 实验性原始 IAM 扫描
+
+在多文件恢复清单顶层指定整数 raw_iam_unit（目标 allocation_unit_id），与 iam_reports 互斥。
+按 files 中的 file_id 和 source 实际偏移扫描，自动寻找唯一链头并检查双向链接。
+仅尝试 8192 字节、类型 10、槽偏移 96/190、数据末端 8182 的固定布局，
+假定 start_pg 位于 136，混合页数组位于 142，位图位于 194。仅有构造页测试，
+尚未以实库验证偏移和不同版本的编码。未验证 IAM 校验和，位图只作为候选归属过滤。
+保留 pages 逐页摘要和独立 JSONL 行基准，不能从位图直接推断所有页面都有有效行。
+输出 raw_iam_chain 按链接顺序列出文件号和页号。损坏链、重复区间和文件越界均拒绝。

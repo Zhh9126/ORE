@@ -18,7 +18,7 @@ from contextlib import ExitStack, closing
 from core.torn_page import recover_page
 from mssql_forward import decode_forwarded, _repair_pointer, _pointer_offset
 from mssql_heap import HEADER, _slot_offsets, u16, PAGE, layout, inspect_page, _read_page, _unique_manifest_keys
-from mssql_iam import map_iam_chain, owner_for_page
+from mssql_iam import map_iam_chain, owner_for_page, discover_iam
 
 
 def _rid_candidates(data):
@@ -216,7 +216,12 @@ def recover(spec, reference, output, *, keep_repaired_pages=False):
     peers = _PeerSearch(files)
     ids = set()
     iam_reports = spec.get("iam_reports")
-    if iam_reports is not None:
+    if "raw_iam_unit" in spec:
+        if iam_reports is not None:
+            raise ValueError("choose raw IAM or DBCC reports")
+        iam_maps = [discover_iam(files, spec["raw_iam_unit"])]
+        report["raw_iam_chain"] = iam_maps[0]["iam_pages"]
+    elif iam_reports is not None:
         if not isinstance(iam_reports, list) or not 1 <= len(iam_reports) <= 128:
             raise ValueError("invalid IAM allocation-unit report list")
         iam_maps, unit_ids = [], set()
@@ -230,6 +235,7 @@ def recover(spec, reference, output, *, keep_repaired_pages=False):
             iam_maps.append(map_iam_chain(item.get("reports"),
                 allocation_unit_id=unit, object_id=item.get("object_id"),
                 index_id=item.get("index_id")))
+    if iam_reports is not None or "raw_iam_unit" in spec:
         verified = 0
         for file in files:
             fid, pages = file.get("file_id"), file.get("pages")

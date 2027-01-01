@@ -279,3 +279,50 @@ IAM: Extent Alloc Status Slot 1 @0x160
         report = run("mssql",manifest,self.ref,as_received=True)["result"]
         self.assertEqual((report["verified_forwarded"],report["duplicate_rows"],
                           report["matched_rows"],report["verified_images"]),(4,2,4,2))
+
+class RawIAM(unittest.TestCase):
+    setUp = MultiFile.setUp
+    baseline = MultiFile.baseline
+
+    def install(self, broken=False, overlap=False):
+        self.spec["raw_iam_unit"] = (256 << 48) | (68 << 16)
+        for file in self.spec["files"]:
+            fid = file["file_id"]
+            raw = bytearray(PAGE)
+            raw[:2] = b"\x01\x0a"
+            for off, value in [(6,256),(22,2),(30,8182),(8188,190),(8190,96)]:
+                struct.pack_into("<H",raw,off,value)
+            struct.pack_into("<I",raw,24,68)
+            struct.pack_into("<IH",raw,32,2,fid)
+            struct.pack_into("<IH",raw,136,0,fid)
+            if fid == 1:
+                struct.pack_into("<IH",raw,16,2,3)
+                struct.pack_into("<IHIH",raw,142,1,1,1,3)
+                if overlap:
+                    struct.pack_into("<IH",raw,154,9,1)
+            elif not broken:
+                struct.pack_into("<IH",raw,8,2,1)
+            raw[194] = 2
+            with file["source"].open("ab") as stream:
+                stream.write(raw + bytes(13*PAGE))
+
+    def test_discovery_and_recovery(self):
+        from mssql_iam import discover_iam, owner_for_page
+        self.install()
+        unit = self.spec["raw_iam_unit"]
+        mapping = discover_iam(self.spec["files"][::-1],unit)
+        self.assertEqual(owner_for_page(mapping,3,15),unit)
+        self.assertIsNone(owner_for_page(mapping,3,7))
+        result = recover(self.spec,self.ref,self.out)
+        self.assertEqual(result["raw_iam_chain"],[(1,2),(3,2)])
+        self.assertEqual((result["iam_verified_pages"],result["rows"]),(2,4))
+
+    def test_broken_link(self):
+        self.install(broken=True)
+        with self.assertRaisesRegex(ValueError,"root"):
+            recover(self.spec,self.ref,self.out)
+
+    def test_overlapping_extent(self):
+        self.install(overlap=True)
+        with self.assertRaisesRegex(ValueError,"overlapping"):
+            recover(self.spec,self.ref,self.out)
