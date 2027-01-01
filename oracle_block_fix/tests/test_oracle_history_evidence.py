@@ -14,9 +14,11 @@ class OracleHistoryEvidenceTests(unittest.TestCase):
                 if token in script:
                     raise RuntimeError("ORA-00942: table or view does not exist")
             return ""
-        return mock.patch("recovery.ora_online._sqlplus_cmd",
-                          return_value=(["sqlplus"], "connect test/test@//db")),
-               mock.patch("recovery.ora_online._run_sqlplus", side_effect=run)
+        return (
+            mock.patch("recovery.ora_online._sqlplus_cmd",
+                       return_value=(["sqlplus"], "connect test/test@//db")),
+            mock.patch("recovery.ora_online._run_sqlplus", side_effect=run),
+        )
 
     def test_probe_parses_undo_flashback_redo_archive_and_recyclebin(self):
         mapping = {

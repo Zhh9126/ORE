@@ -1379,7 +1379,8 @@ class ApiHandler:
     def handle_online_mysql_flash(self, form) -> Dict[str, Any]:
         """Generate flashback SQL for a managed instance's binlog."""
         from mysqlrec.binlog import BinlogReader
-        from mysqlrec.flashback import stats, undo_sql
+        from mysqlrec.flashback import stats
+        from mysqlrec.binlog_transactions import build_committed_undo
         inst = self._instance(form)
         base = self._one(form, "binlogdir") or inst.get("binlogdir") \
             or inst.get("datadir") or ""
@@ -1393,23 +1394,37 @@ class ApiHandler:
                               charset=self._one(form, "charset", "") or "utf-8")
         reader.open()
         try:
-            events = [ev for ev in reader.events() if ev.is_row_event()]
+            # Keep transaction markers and decoder errors, as in myflash.
+            events = list(reader.events())
+            if reader.framing_error:
+                raise C.ObfError("Binlog 事件不完整，未生成闪回 SQL")
         finally:
             reader.close()
-        st = stats(events, table)
-        stmts = undo_sql(events, table=table, schema=schema)
+        report = build_committed_undo(events, table=table, schema=schema)
+        if not report["executable_transactions"]:
+            raise C.ObfError("没有可安全回放的已提交事务，请检查表范围、列元数据和完整行镜像")
+        st = stats(events, table, schema)
+        stmts = report["sql"]
+        dml_count = sum(line.startswith(("INSERT ", "DELETE ", "UPDATE ")) for line in stmts)
         from core.recovery_store import new_run_dir, write_text
         run = new_run_dir("mysql", schema or "db", table or "all",
                           "flashback_" + log)
         out = write_text(os.path.join(run, "flashback.sql"),
                          "\n".join(stmts) + "\n")
         with open(os.path.join(run, "report.txt"), "w", encoding="utf-8") as fh:
-            fh.write("binlog: %s\ntable: %s\ninsert: %d\nupdate: %d\n"
-                     "delete: %d\ntotal statements: %d\n"
+            fh.write("binlog: %s\ntable: %s\nobserved row events (including rejected):\ninsert: %d\nupdate: %d\n"
+                     "delete: %d\nexecutable DML: %d\n"
                      % (log, table or "*", st["insert"], st["update"],
-                        st["delete"], len(stmts)))
-        return {"stats": st, "out": out, "run_dir": run, "sql": stmts[:50],
-                "total": len(stmts)}
+                        st["delete"], dml_count))
+            fh.write("transaction summary: %s\n" % report["summary"])
+            for item in report["rejected_transactions"]:
+                fh.write("excluded: %s\n" % item["reason"])
+        return {"summary": report["summary"],
+                "rejected_transactions": report["rejected_transactions"],
+                "stream_warnings": report["stream_warnings"],
+                "isolated_target_required": True,
+                "stats": st, "out": out, "run_dir": run, "sql": stmts[:50],
+                "total": dml_count}
 
     def handle_online_mysql_apply(self, form) -> Dict[str, Any]:
         """Apply generated flashback SQL through the mysql client (danger)."""

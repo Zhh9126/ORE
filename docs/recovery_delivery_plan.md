@@ -2,6 +2,27 @@
 
 基线为 2027-01-01 的 `master` 提交 `ad09dcf`（#353）。本计划按 34 个可独立验收的工作项组织，包含已实现部分的补测和扩展，不能用工作项数量推算产品完成率。以[离线复验记录](../oracle_block_fix/OFFLINE_RECOVERY.md)和[验收台账](recovery_acceptance_ledger.md)为证据来源。
 
+## 误删恢复复核与去重（2027-01-01）
+
+**34 个编号是验收范围，不能当作 34 项待开发。** 复核基线为 [#1 之前的 master](https://github.com/Zhh9126/ORE/tree/61c5a9bd57ba4c6cc8317dfaa7bca8853a68cd56/oracle_block_fix) 和 [#354 后的 master](https://github.com/Zhh9126/ORE/tree/280ebc46fbc6eb48afc8ba0e5ce6f5e1aee9ed47/oracle_block_fix)。按 2026-12-17 至 2027-01-01 的合并记录定位实现，再核对现行源码、参数、测试和[历史实测报告](recovery_report.md)。旧报告数字只适用于记载的样本，不能据此推断当前所有版本都已回归或现场已部署。
+
+| 引擎 | 沿用已有实现，不重新开发 | 历史证据和本轮之后的实际缺口 |
+|---|---|---|
+| Oracle | 早已有 [Flashback](../oracle_block_fix/recovery/ora_online.py)、DBF 含已删行卸载及在线、离线 E2E 测试。#164 增加历史窗口探测 | 19c CDB 离线 10/10 已删行。O01–O03 只补原生 SecureFile 布局、跨 LOBID 去重、压缩及旧行与 LOB 关联验证 |
+| MySQL | 早已有 myflash、离线 IBD 删除记录恢复。#163、#165、#221、#256 的事务校验和 #292、#293 的 [GTID 隔离撤销](../oracle_block_fix/mysqlrec/gtid_stage.py) 均复用 | 8.0.46 关闭 Binlog 的离线样本 10/10 已删行。M01–M03 只补跨文件事务与 DDL 边界、复杂压缩和外置字段实测、完整事务回导。在线 Web 生成已改用既有校验，旧 apply 仍按行选取 SQL，不能视为事务级回导 |
+| PostgreSQL | 早已有死元组提取、pgwal。#233 补旧元组，#297 已有 [WAL 临时表重放](../oracle_block_fix/pgrec/wal_row_replay.py)，#307、#340 有实例 PITR | 16.9 冷堆已删 10/10。P01–P03 只补未覆盖的历史 TOAST、版本矩阵、分区和事后变更保护。临时表重放不等于持久回导 |
+| 金仓 | 早已有 kbrecover、kbwal，#235、#321、#335、#345、#350 已覆盖部分物理槽、跨页版本、历史 TOAST 和增量 WAL | V9R3C011 已删 10/10、UPDATE 旧值 20/20。K01–K03 先复用 [现有恢复器](../oracle_block_fix/pgrec/kes_segments.py) 跑真实损坏主表、外置关系与 WAL 联合验收，按失败样本补算法 |
+| 达梦 | 早已有离线删除标记和 DBF 扫描，#113、#188、#270 已有定向筛选及归属检查 | 历史 MAIN.DBF 扫描识别 77 条带删除标记的行，未证明全部正确恢复。D01–D03 补字典归属歧义、事务结局和长字段回导 |
+| openGauss | [Astore --dead](../oracle_block_fix/pgrec/astore.py) 已能提取保留的死槽。#322、#342、#343 有 Ustore 事务槽、UNDO 与差量回放 | G01–G03 复用现有解析器，补真实版本布局、可见性和多版本前后值验证。死槽也可能来自更新 |
+| SQL Server | #119 已有 [Ghost 记录提取](../oracle_block_fix/mssql_heap.py)，#350 有转发行和重复行比对。#353 已接时态表 AS OF 查询 | S01–S03 补分配归属、真实受损 MDF/NDF 多文件整表、时态表实机及非时态表历史来源。Ghost 可能已清理 |
+
+### 任务领取规则
+
+1. **已有路径先复跑**。#353 的七库快照差集和 #354 的 R01 核准副本列入回归。R02–R05 复用现有比较、事务筛选和临时表模块，只补来源绑定、隔离导入、冲突控制、回读验证。快照缺失行不能单独证明 DELETE。
+2. **先定位入口差异**。X01–X02 是验证矩阵。X03 先核对 [CLI](../oracle_block_fix/cli/commands.py) 和 [Web](../oracle_block_fix/web/api.py) 具体处理函数。既有 Oracle、MySQL、PG、金仓、达梦入口保留。统一 recover-any 在线原生分派目前仅 Oracle 和 MySQL。X04 复用 #248 的 MySQL 独立入口与打包流程。
+3. **文件系统只补差异**。F01–F04 复用 #16、#18、#20–#23、#294 的 BMAP、NTFS、分区发现和导出流程，优先验证真实镜像。仅在底层缺文件时进入这条路径。
+4. **接续前写出反例**。能复现功能问题才修现有模块。已有实现缺实机的标为待验收，未取得材料时转到其他可复现的缺口，不新建同功能解析器。后文工作清单是目标和验收用例，以上表划定新增范围。
+
 ## 先判断现场可以恢复到哪一步
 
 | 现场条件 | 选用路径 | 最多可交付的结果 |
