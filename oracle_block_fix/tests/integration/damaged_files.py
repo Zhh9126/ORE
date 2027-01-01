@@ -8,6 +8,7 @@ import hashlib
 import json
 from pathlib import Path
 import sqlite3
+import struct
 import subprocess
 import sys
 import tempfile
@@ -193,31 +194,56 @@ def received(root,engine,spec,reference):
                 matched += n
             if db.execute("SELECT 1 FROM counts LIMIT 1").fetchone() or matched!=result["rows"]:
                 raise ValueError("incomplete reopened output")
-        return dict(result,damaged_pages=damaged,verified_images=images,matched_rows=matched)
+            distinct = db.execute("SELECT count(DISTINCT values_json) FROM recovered").fetchone()[0]
+            linked = 0
+            for row in db.execute("""SELECT f.file_id,f.page,f.slot,f.target_file,f.target_page,
+                    f.target_slot,f.stub_hex,r.raw_hex FROM forward_links f
+                    JOIN recovered r USING(file_id,page,slot)
+                    JOIN pages p ON p.file_id=f.target_file AND p.page=f.target_page"""):
+                fid,n,slot,tf,tp,ts,stub_hex,raw_hex = row
+                raw = bytes.fromhex(raw_hex)
+                if not raw or raw[0] not in (0x32,0x72):
+                    raise ValueError("invalid forwarded row")
+                end = len(raw)-(14 if raw[0]&0x40 else 0)
+                if (bytes.fromhex(stub_hex) != struct.pack("<BIHH",4,tp,tf,ts)
+                        or end<10 or raw[end-8:end]!=struct.pack("<IHH",n,fid,slot)):
+                    raise ValueError("forwarding RID mismatch on readback")
+                linked += 1
+            if linked != result["forwarded"]:
+                raise ValueError("unmatched forwarding provenance")
+        return dict(result,damaged_pages=damaged,verified_images=images,matched_rows=matched,
+                    duplicate_rows=matched-distinct,verified_forwarded=linked)
 
-    for item in spec["segments"]+spec["heap_pages"]+spec["tables"]:
+    toast = spec.get("toast_pages",[])
+    for item in spec["segments"]+spec["heap_pages"]+spec["tables"]+toast:
         for k in ("source","mirror","toast_path"):
             if item.get(k):
                 item[k] = str(Path(item[k]).resolve())
     expected = {}
-    for item in spec["heap_pages"]:
+    for item in spec["heap_pages"]+toast:
         block = item["block"]
         if type(block) is not int or not 0 <= block < 0xffffffff:
             raise ValueError("invalid heap address")
         with open(item["source"],"rb") as src:
             src.seek(block*SIZE)
             source = digest(src.read(SIZE))
-        expected[tuple(item["rnode"]),block] = source,item["sha256"]
+        node = tuple(item["rnode"])
+        if node[0]==0:
+            node = (1663,*node[1:])
+        if (node,block) in expected:
+            raise ValueError("duplicate physical page")
+        expected[node,block] = source,item["sha256"]
     damaged = sum(src != sha for src,sha in expected.values())
     if not damaged:
         raise ValueError("no damaged KES heap pages")
     result = invoke(root,"pgrec.kes_segments",spec,"--xid",str(spec.get("xid",0)))
     changes = compare_changes(result,reference)
     accepted = {(op["lsn"],op["source_xid"],op["xid"],tuple(op["rnode"]))
-                for op in result["operations"]}
-    for page in result["heap_pages"]:
+                for op in result["operations"]+result.get("toast_operations",[])}
+    for page in result["heap_pages"]+result.get("toast_pages",[]):
         node = tuple(page["rnode"])
-        source,sha = expected.pop((node,page["block"]))
+        address = node if node[0] else (1663,*node[1:])
+        source,sha = expected.pop((address,page["block"]))
         raw = bytes.fromhex(page["recovered_hex"])
         if (len(raw)!=SIZE or digest(raw)!=sha or page["sha256"]!=sha
                 or page["source_sha256"]!=source or page["repaired"]!=(sha!=source)):
@@ -231,7 +257,11 @@ def received(root,engine,spec,reference):
                 raise ValueError("unmatched repair transaction")
     if expected:
         raise ValueError("missing KES heap pages")
-    return dict(damaged_pages=damaged,heap_pages=len(result["heap_pages"]),
+    extra = {}
+    if toast:
+        extra.update(toast_pages=len(result["toast_pages"]),
+                     toast_repaired=sum(p["repaired"] for p in result["toast_pages"]))
+    return dict(**extra,damaged_pages=damaged,heap_pages=len(result["heap_pages"]),
                 wal_repairs=len(result["repairs"]),matched_changes=len(changes))
 
 
