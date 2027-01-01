@@ -31,7 +31,7 @@ class Segments(unittest.TestCase):
         old_payload = b"old-row-body"
         op = dict(rnode=NODE,op="UPDATE",old_block=7,old_slot=2,
                   new_block=8,new_slot=3)
-        sink(record=type("Record",(),{"lsn":99,"xid":42})(),op=op,cached=None,
+        sink(rec=type("Record",(),{"lsn":99,"xid":42})(),op=op,cached=None,
              merged=b"new-row-body",old=({"id":1},old_payload,True,11))
         rows = sink.rows[(99,42,NODE,7)]
         self.assertEqual(len(rows),1)
