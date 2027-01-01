@@ -418,7 +418,7 @@ class Segments(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"SQL truth"):
             compare_changes(dict(operations=ops[::-1]),ref)
 
-    def external_history(self,wrong_xmax=False):
+    def external_history(self,wrong_xmax=False,duplicate_conflict=False):
         from pgrec.catalog import Column
         from pgrec.redo import TableSpec
         from test_kes_toast_wal import chunk
@@ -441,8 +441,12 @@ class Segments(unittest.TestCase):
             header = struct.pack("<IIQBBH",24+len(body),xid,prev,op,rm,0)
             return header+struct.pack("<I",crc32c(body,header))+body
         pos,prev = 40,0
-        for xid,op,block,payload in [(41,0,7,old[18:]),(41,None,0,b""),
-                                     (42,16,7,b""),(42,0,9,chunk(0,b"newval")[18:])]:
+        events = [(41,0,7,old[18:]),(41,None,0,b""),
+                  (42,16,7,b""),(42,0,9,chunk(0,b"newval")[18:])]
+        if duplicate_conflict:
+            # Same committed owner and value ID/sequence, conflicting bytes.
+            events.append((42,0,10,chunk(0,b"conflict")[18:]))
+        for xid,op,block,payload in events:
             if op is None:
                 raw = emit(xid,1,0,bytes([255,8])+bytes(8),prev)
             else:
@@ -491,6 +495,11 @@ class Segments(unittest.TestCase):
         tables,req,target,_,_ = self.external_history(wrong_xmax=True)
         with self.assertRaises(WalError):
             recover(self.capture(),tables,xid=42,heap_pages=[target],toast_pages=req)
+
+    def test_conflicting_wal_toast_chunks_quarantine_version(self):
+        tables,req,target,_,_ = self.external_history(duplicate_conflict=True)
+        with self.assertRaises(WalError):
+            recover(self.capture(True),tables,xid=42,heap_pages=[target],toast_pages=req)
 
     def test_received_toast_end_to_end(self):
         import json
