@@ -260,3 +260,38 @@ class Segment(unittest.TestCase):
         for headers in ([24,24],[24,513],list(range(17))):
             with self.assertRaisesRegex(ValueError,"invalid continuation"):
                 self.read(page_header=headers)
+
+    def test_discover_moved_td_and_directory(self):
+        from pgrec.ustore import discover_offsets
+        for start in (64,96,112,128):
+            raw = bytearray((self.root/"heap").read_bytes())
+            entries = raw[96:168]
+            raw[96:168] = bytes(72)
+            raw[start:start+72] = entries
+            struct.pack_into("<H",raw,12,start+72)
+            report = discover_offsets(raw,0,2,hashlib.sha256(raw).hexdigest(),"id:int4:0")
+            self.assertEqual((report["td_offset"],report["directory_offset"]),(start,start+64))
+            self.report = report
+            self.assertEqual(self.read()["physical_values"],{"id":42})
+
+    def test_discovery_requires_verified_page_and_td(self):
+        from pgrec.ustore import discover_offsets
+        page = bytearray((self.root/"heap").read_bytes())
+        with self.assertRaises(ValueError):
+            discover_offsets(page,0,2,"0"*64)
+        page[96] ^= 1
+        with self.assertRaises(ValueError):
+            discover_offsets(page,0,2,hashlib.sha256(page).hexdigest())
+
+    def test_discover_cli_and_continuation(self):
+        path = self.root/"heap"
+        with redirect_stdout(io.StringIO()) as output:
+            rc = main([str(path),"--discover-offsets","--slot","2","--layout","id:int4:0",
+                       "--sha256",hashlib.sha256(path.read_bytes()).hexdigest(),
+                       "--undo-segment","7","18",str(self.root/"a"),
+                       "--undo-segment","7","19",str(self.root/"b"),
+                       "--undo-target","34","55",self.opts["sha256"],"24,32,48"])
+        self.assertEqual(rc,0)
+        report = json.loads(output.getvalue())
+        self.assertEqual(report["before_image"]["page_header"],24)
+        self.assertEqual(report["before_image"]["physical_values"],{"id":42})

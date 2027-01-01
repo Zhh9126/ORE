@@ -312,10 +312,57 @@ def recover_from_chain(report, records, *, slot, reloid, relfilenode):
     raise ValueError("UNDO chain contains no matching slot")
 
 
+def discover_offsets(page,block,slot,sha256,layout=None,packed=None):
+    """Find an adjacent TD array / RowPtr directory without naming a build."""
+    if (not sha256 or len(page)!=BLOCK or hashlib.sha256(page).hexdigest()!=sha256.lower()
+            or type(slot) is not int or slot<=0):
+        raise ValueError("verified page and positive slot required for discovery")
+    lower,upper,special,version,_,count = struct.unpack_from("<6H",page,12)
+    if not (2<=count<=128 and lower<=upper<=special<=BLOCK and lower%4==0):
+        raise ValueError("invalid UHeap boundaries")
+    base, = struct.unpack_from("<Q",page,32)
+    found = None
+    trials = 0
+    for directory in range(52+16*count,lower-4*slot+1,4):
+        word, = struct.unpack_from("<I",page,directory+4*(slot-1))
+        pos,size = word & 32767,word>>17
+        if (word>>15)&3 != 1 or size<HEADER.size or not upper<=pos<=special-size:
+            continue
+        short,td = struct.unpack_from("<IB",page,pos)
+        if short<3 or not 1<=td<=count:
+            continue
+        start = directory-16*count
+        xid,ptr = struct.unpack_from("<QQ",page,start+16*(td-1))
+        if xid!=short+base or ptr in (0,(1<<64)-1):
+            continue
+        trials += 1
+        if trials>32:
+            raise ValueError("UHeap layout candidate limit exceeded")
+        try:
+            report = extract(page,directory,block,slot,sha256,layout,packed,td_offset=start)
+        except ValueError:
+            continue
+        if report["rejected"] or len(report["rows"])!=1:
+            continue
+        row = report["rows"][0]
+        if row.get("td_link")!="candidate" or "decode_error" in row:
+            continue
+        if found is not None:
+            raise ValueError("ambiguous UHeap directory and TD array")
+        found = report
+    if found is None:
+        raise ValueError("no matching adjacent UHeap directory and TD array")
+    found["offset_source"] = "adjacent_td_candidate"
+    return found
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("relation")
-    parser.add_argument("--directory-offset", required=True, type=int)
+    offsets = parser.add_mutually_exclusive_group(required=True)
+    offsets.add_argument("--directory-offset",type=int)
+    offsets.add_argument("--discover-offsets",action="store_true",
+                         help="infer adjacent TD array and row directory with --slot and --sha256")
     parser.add_argument("--td-offset", type=int, help="Verified byte offset of first <uint64 xid, uint64 undo> descriptor")
     parser.add_argument("--page", type=int, default=0)
     parser.add_argument("--slot", type=int)
@@ -340,7 +387,10 @@ def main(argv=None):
     parser.add_argument("--undo-target", nargs=4,
                         metavar=("RELOID","RELFILENODE","SHA256","PAGE_HEADER"))
     args = parser.parse_args(argv)
-    if args.undo_follow_td and not (args.sha256 and args.undo_older and args.td_offset is not None):
+    if args.discover_offsets and args.td_offset is not None:
+        parser.error("discovery cannot override a supplied TD offset")
+    if args.undo_follow_td and not (args.sha256 and args.undo_older and
+                                    (args.discover_offsets or args.td_offset is not None)):
         parser.error("--undo-follow-td requires --sha256, --td-offset and --undo-older")
     if args.undo_older and not args.undo_segment:
         parser.error("--undo-older requires --undo-segment")
@@ -350,8 +400,11 @@ def main(argv=None):
         with open(args.relation, "rb") as source:
             source.seek(args.page * BLOCK)
             page = source.read(BLOCK)
-        report = extract(page, args.directory_offset, args.page, args.slot, args.sha256, args.layout, args.packed,
-                         td_offset=args.td_offset)
+        if args.discover_offsets:
+            report = discover_offsets(page,args.page,args.slot,args.sha256,args.layout,args.packed)
+        else:
+            report = extract(page,args.directory_offset,args.page,args.slot,args.sha256,
+                             args.layout,args.packed,td_offset=args.td_offset)
         if args.undo_segment:
             from contextlib import ExitStack
             from .undo_segment import from_segments

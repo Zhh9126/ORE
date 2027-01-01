@@ -176,7 +176,7 @@ def _page(sources, number, expected, fid, fields, budget, peers):
                 parts.append((item["slot"],0,raw))
             else:
                 raise ValueError(f"incomplete heap page {fid}:{number}")
-    return page["rows"],detail,parts
+    return page["rows"],detail,parts,data
 
 
 def _join_forwarded(db,fields,encode):
@@ -205,7 +205,7 @@ def _join_forwarded(db,fields,encode):
     return count
 
 
-def recover(spec, reference, output):
+def recover(spec, reference, output, *, keep_repaired_pages=False):
     fields = layout(spec["layout"])
     files = spec["files"]
     if not fields or not isinstance(files,list) or not 1 <= len(files) <= 32767:
@@ -234,6 +234,9 @@ def recover(spec, reference, output):
                     PRIMARY KEY(file_id,page,slot),UNIQUE(target_file,target_page,target_slot));
                 CREATE TABLE baseline(value TEXT PRIMARY KEY,n INTEGER NOT NULL);
             """)
+            if keep_repaired_pages:
+                db.execute("""CREATE TABLE repaired_pages(file_id INTEGER,page INTEGER,
+                    image BLOB NOT NULL CHECK(length(image)=8192),PRIMARY KEY(file_id,page))""")
             with open(reference,encoding="utf-8") as src:
                 for line in src:
                     value = encode(json.loads(line,object_pairs_hook=_unique_manifest_keys))
@@ -256,11 +259,13 @@ def recover(spec, reference, output):
                                 or not re.fullmatch("[0-9a-f]{64}",digest)):
                             raise ValueError("invalid page number or SHA-256")
                         n = int(key)
-                        rows,detail,parts = _page(sources,n,digest,fid,fields,budget,peers)
+                        rows,detail,parts,data = _page(sources,n,digest,fid,fields,budget,peers)
                         db.execute("INSERT INTO pages VALUES(?,?,?,?)",(fid,n,digest,json.dumps(detail)))
                         db.executemany("INSERT INTO parts VALUES(?,?,?,?,?)",
                                        ((fid,n,*part) for part in parts))
                         report["pages"] += 1
+                        if detail and keep_repaired_pages:
+                            db.execute("INSERT INTO repaired_pages VALUES(?,?,?)",(fid,n,data))
                         if detail:
                             if detail["method"] == "copy":
                                 report["mirror_pages"] += 1
@@ -293,10 +298,12 @@ if __name__ == "__main__":
     parser.add_argument("manifest",type=Path)
     parser.add_argument("reference")
     parser.add_argument("output")
+    parser.add_argument("--keep-repaired-pages",action="store_true",
+                        help="include raw repaired pages, potentially containing deleted data, in SQLite")
     args = parser.parse_args()
     try:
         spec = json.loads(args.manifest.read_text(encoding="utf-8"),
                           object_pairs_hook=_unique_manifest_keys)
-        print(json.dumps(recover(spec,args.reference,args.output)))
+        print(json.dumps(recover(spec,args.reference,args.output,keep_repaired_pages=args.keep_repaired_pages)))
     except (ValueError,KeyError,OSError,TypeError,sqlite3.Error) as exc:
         parser.error(str(exc))

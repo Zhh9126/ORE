@@ -436,6 +436,20 @@ class InodeTree(unittest.TestCase):
         result = read()
         self.assertEqual(result["owner_roots"],{owner.hex():addr(3,8)})
         self.assertEqual(bytes.fromhex(result["hex"]),b"firstlast")
+        def automatic(digests):
+            scanner = self.make(forensic=True)
+            scanner.expected_rfile = 2
+            return scan_shared(scanner,LID,{2:self.a,3:self.b}.get,
+                               hashlib.sha256(b"firstlast").hexdigest(),9,[],owner_hashes=digests)
+        digest = hashlib.sha256(b"last").hexdigest()
+        auto = automatic([digest])
+        self.assertEqual(auto["owner_roots"],result["owner_roots"])
+        self.assertEqual(auto["hex"],result["hex"])
+        for invalid in (["0"*64],[digest,digest]):
+            with self.assertRaises(ValueError):
+                automatic(invalid)
         add_root(9)
+        with self.assertRaisesRegex(ValueError,"ambiguous"):
+            automatic([digest])
         with self.assertRaisesRegex(ValueError,"ambiguous"):
             read()

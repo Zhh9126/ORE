@@ -406,3 +406,14 @@ class Segments(unittest.TestCase):
         ref.write_text("[]")
         with self.assertRaisesRegex(ValueError,"SQL truth"):
             run("kes",spec,ref,as_received=True)
+
+    def test_reject_reordered_modifications(self):
+        from integration.damaged_files import compare_changes
+        import json
+        ops = [dict(qname="t",xid=42,op="UPDATE",where={"id":n},values={"id":n+1})
+               for n in (1,2)]
+        ref = self.path/"truth.json"
+        ref.write_text(json.dumps(ops))
+        self.assertEqual(compare_changes(dict(operations=ops),ref),ops)
+        with self.assertRaisesRegex(ValueError,"SQL truth"):
+            compare_changes(dict(operations=ops[::-1]),ref)
