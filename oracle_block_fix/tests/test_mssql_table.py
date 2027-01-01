@@ -51,6 +51,7 @@ Slot 0 = (0:0)
 IAM: Extent Alloc Status Slot 1 @0x160
 (1:0) - (1:8) = ALLOCATED
 (1:8) - (1:16) = NOT ALLOCATED
+(3:0) - (3:8) = ALLOCATED
 """
 
     def test_iam_allocation_unit_gates_mdf_ndf_pages(self):
