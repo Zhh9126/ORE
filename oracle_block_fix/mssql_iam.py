@@ -43,6 +43,10 @@ def parse_iam_page(text, *, allocation_unit_id, object_id, index_id):
     page_type = int(one(r"m_type\s*=\s*(\d+)", "page type"))
     if page_type != 10:
         raise ValueError("page is not IAM type 10")
+    page_object = int(one(r"m_objId\s*=\s*(\d+)", "page object id"))
+    page_index = int(one(r"m_indexId\s*=\s*(\d+)", "page index id"))
+    if (page_object, page_index) != (object_id, index_id):
+        raise ValueError("IAM page object or index identity mismatch")
     seq = int(one(r"sequenceNumber\s*=\s*(\d+)", "sequence"))
     status_values = re.findall(r"status\s*=\s*(0x[0-9a-f]+|\d+)", text, re.I)
     if len(status_values) != 1:
