@@ -13,6 +13,23 @@ from pgrec.undo_segment import from_segments
 
 
 class Segment(unittest.TestCase):
+    def test_torn_length_across_segments(self):
+        for old in (False,True):
+            self.write(old=old)
+            path = self.root/"b"
+            raw = bytearray(path.read_bytes())
+            pos = 24+36-18+(8 if old else 0)
+            raw[pos+1] ^= 128
+            path.write_bytes(raw)
+            row = self.read()
+            self.assertEqual(row["physical_values"],{"id":42})
+            self.assertEqual(row["length_repair"]["corrected"],11 if old else 15)
+            self.assertEqual(path.read_bytes(),raw)
+            raw[pos] ^= 1
+            path.write_bytes(raw)
+            with self.assertRaises(ValueError):
+                self.read()
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

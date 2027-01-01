@@ -56,6 +56,22 @@ def listing(i, addr, offset, size):
 
 
 class Direct(unittest.TestCase):
+    def test_repeated_tail_across_different_runs(self):
+        src = Capture()
+        value = VALUE + VALUE[8060:]
+        runs = [Extent(0,len(VALUE),START,2), Extent(len(VALUE),len(VALUE)-8060,START+1,1)]
+        digest = hashlib.sha256(value).hexdigest()
+        result = read_runs(LID,runs,lambda _:src,digest)
+        self.assertEqual(bytes.fromhex(result["hex"]),value)
+        self.assertEqual(src.reads,[235,236])
+        self.assertEqual(result["trace"][-1]["reused_from"],1)
+        for expected in (None,"0"*64):
+            with self.assertRaises(ValueError):
+                read_runs(LID,runs,lambda _:src,expected)
+        runs[-1] = Extent(len(VALUE),10,START+1,1)
+        with self.assertRaisesRegex(ValueError,"overlapping"):
+            read_runs(LID,runs,lambda _:src,digest)
+
     def test_dump_geometry_and_direct_io(self):
         self.assertEqual(short_inode(LOC[26:]), [Extent(0, 10959, START, 2)])
         for order in ("<", ">"):

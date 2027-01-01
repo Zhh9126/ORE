@@ -281,6 +281,25 @@ IAM: Extent Alloc Status Slot 1 @0x160
                           report["matched_rows"],report["verified_images"]),(4,2,4,2))
 
 class RawIAM(unittest.TestCase):
+    def test_both_iam_links_and_page_ids_lost(self):
+        self.install()
+        sources = {}
+        for file in self.spec["files"]:
+            path = file["source"]
+            raw = bytearray(path.read_bytes())
+            pos = 2*PAGE
+            file["iam_sha256"] = {"2":hashlib.sha256(raw[pos:pos+PAGE]).hexdigest()}
+            raw[pos+32:pos+38] = bytes(6)
+            off = pos + (16 if file["file_id"] == 1 else 8)
+            raw[off:off+6] = bytes(6)
+            path.write_bytes(raw)
+            sources[path] = raw
+        result = recover(self.spec,self.ref,self.out)
+        self.assertEqual(result["raw_iam_chain"],[(1,2),(3,2)])
+        self.assertEqual((result["rows"],len(result["iam_link_repairs"])),(4,2))
+        for path,raw in sources.items():
+            self.assertEqual(path.read_bytes(),raw)
+
     setUp = MultiFile.setUp
     baseline = MultiFile.baseline
 
