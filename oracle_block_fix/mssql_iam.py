@@ -167,18 +167,26 @@ def map_iam_chain(reports, *, allocation_unit_id, object_id, index_id):
         expected_next = pages[index+1]["page"] if index+1 < len(pages) else (0, 0)
         if item["previous"] != expected_prev or item["next"] != expected_next:
             raise ValueError("non-reciprocal or incomplete IAM chain")
-    extent_owners, single_owners = {}, {}
+    extent_owners, single_owners, occupied = {}, {}, {}
     for item in pages:
+        owner = item["allocation_unit_id"]
         for entry in item["allocated_extents"]:
             key = (entry["file"], entry["start"])
             if key in extent_owners or key in single_owners:
                 raise ValueError("duplicate extent ownership in IAM chain")
-            extent_owners[key] = item["allocation_unit_id"]
+            span = {(entry["file"], entry["start"] + offset)
+                    for offset in range(EXTENT_PAGES)}
+            if any(page in occupied for page in span):
+                raise ValueError("overlapping IAM extent ownership in chain")
+            extent_owners[key] = owner
+            for page in span:
+                occupied[page] = owner
         for entry in item["allocated_pages"]:
             key = (entry["file"], entry["page"])
-            if key in single_owners or key in extent_owners:
-                raise ValueError("duplicate page ownership in IAM chain")
-            single_owners[key] = item["allocation_unit_id"]
+            if key in single_owners or key in occupied:
+                raise ValueError("duplicate or overlapping page ownership in IAM chain")
+            single_owners[key] = owner
+            occupied[key] = owner
     return dict(allocation_unit_id=allocation_unit_id, object_id=object_id,
                 index_id=index_id, iam_pages=[p["page"] for p in pages],
                 extents=[dict(file=f, start=p, pages=8, allocation_unit_id=au)
