@@ -64,3 +64,14 @@ class Stream(unittest.TestCase):
 
     def test_gap(self):
         self.assertEqual(incomplete_redo_xids(self.decode([piece(1,b"abcdef")])),{42})
+
+    def test_missing_toast_segment_is_reported_with_chunk_gap(self):
+        from pgrec.recover import ToastStore
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/"905"
+            path.write_bytes(_kes_page([(chunk(0,b"abc"),False)]))
+            Path(str(path)+".2").write_bytes(_kes_page([(chunk(2,b"ghi"),False)]))
+            store = ToastStore(str(path), 700)
+            self.assertEqual(store.segment_gaps, [1])
+            with self.assertRaisesRegex(Exception, "missing chunk sequence"):
+                store.fetch(13, 9, 71, 700)
