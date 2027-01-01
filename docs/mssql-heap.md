@@ -16,3 +16,12 @@
     python -m unittest discover -s tests -p test_mssql_heap.py
 
 变长列布局参考 [Paul Randal 的记录示例](https://www.sqlskills.com/blogs/paul/search-engine-qa-27-how-does-the-storage-engine-find-variable-length-columns/)。
+
+## IAM allocation ownership (DBCC evidence mode)
+
+The optional `iam_reports` manifest lets the multi-file recovery path verify that every requested MDF/NDF data page is allocated to exactly one declared allocation unit. Supply one entry per allocation unit with its `allocation_unit_id`, `object_id`, `index_id`, and ordered `reports` array containing decoded `DBCC PAGE(database, file, page, 3)` text for each IAM page in the chain.
+
+The parser checks IAM page type 10, page-header object/index identity, sequence and reciprocal chain links, the eight mixed-extent single-page slots, closed extent ranges, extent alignment, and duplicate ownership. `m_nextPage` / `m_prevPage` must terminate at `(0:0)` and sequence numbers must be contiguous. Open-ended allocation ranges are rejected because the file extent boundary is not independently known.
+
+This is a **DBCC-decoded evidence path**, not a raw IAM binary decoder. It does not yet discover IAM roots from MDF/NDF system catalogs, read IAM chains directly from damaged files, or validate IAM page checksums. Do not treat a successful map as real MDF/NDF recovery acceptance. Without `iam_reports`, the existing explicit page manifest behavior is unchanged.
+
