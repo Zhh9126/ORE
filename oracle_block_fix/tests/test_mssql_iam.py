@@ -7,6 +7,8 @@ def report(page, sequence, prev, nxt, ranges, singles=""):
     return f"""PAGE HEADER:
 m_pageId = (1:{page})
 m_type = 10
+m_objId = 42
+m_indexId = 0
 m_prevPage = ({prev[0]}:{prev[1]})
 m_nextPage = ({nxt[0]}:{nxt[1]})
 IAM: Header @0x100 Slot 0, Offset 96
