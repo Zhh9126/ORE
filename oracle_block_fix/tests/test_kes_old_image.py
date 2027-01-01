@@ -57,6 +57,16 @@ class OldImage(unittest.TestCase):
             self.assertEqual(old[2], 11)
             self.assertTrue(old[0][1][0])
 
+    def test_fpi_only_delete_predecessor_is_retained_for_heap_repair(self):
+        sink = _Versions([dict(rnode=NODE,block=7)])
+        ops = collect_ops([change(False)], TABLES, kes=True,
+                          kes_version_sink=sink)
+        self.assertEqual(ops[0]["op"], "DELETE")
+        old, = [item for item in sink.rows[(100,42,NODE,7)]
+                if item[1] == "DELETE_OLD"]
+        self.assertEqual(old[0][0], [1])
+        self.assertEqual(old[2], 11)
+
     def test_unrelated_or_locked(self):
         for args in (dict(xmax=41), dict(mask=0x800), dict(mask=0x80),
                      dict(mask=0x1000), dict(next_slot=2)):
