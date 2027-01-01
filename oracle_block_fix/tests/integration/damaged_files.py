@@ -129,6 +129,71 @@ def kes(root,spec,reference):
     return dict(wal_pages=count,heap_pages=len(result["heap_pages"]),changes=len(changes))
 
 
+def verify_transactions(result, truth):
+    """Replay complete row images against independent per-commit SQL snapshots."""
+    from collections import Counter
+    def encode(row):
+        if not isinstance(row,dict) or not row:
+            raise ValueError("expected complete SQL row")
+        return json.dumps(row, sort_keys=True, allow_nan=False)
+
+    def snapshot(tables):
+        if not isinstance(tables,dict) or not tables or any(
+                not isinstance(rows,list) for rows in tables.values()):
+            raise ValueError("invalid SQL snapshot")
+        return {name: Counter(map(encode, rows)) for name,rows in tables.items()}
+
+    state = snapshot(truth["before"])
+    meta = result["transactions"]
+    owners = {int(k):v for k,v in meta["commit_owners"].items()}
+    commits = {int(k):v for k,v in meta["commit_lsns"].items()}
+    changes, audit = [], []
+    previous = -1
+    operations = result["operations"]
+    toast = Counter()
+    for op in result.get("toast_operations", []):
+        xid = op["xid"]
+        if owners.get(op["source_xid"]) != xid or not 0 <= op["lsn"] < commits.get(xid,-1):
+            raise ValueError("uncommitted TOAST evidence")
+        toast[xid] += 1
+    for tx in truth["transactions"]:
+        xid = tx["xid"]
+        if (type(xid) is not int or commits.get(xid,-1) <= previous
+                or not isinstance(tx["changes"], list) or not tx["changes"]):
+            raise ValueError("invalid SQL commit order")
+        previous = commits[xid]
+        last = -1
+        for row in tx["changes"]:
+            if len(changes) >= len(operations):
+                raise ValueError("missing WAL change")
+            op = operations[len(changes)]
+            actual = {k:op.get(k) for k in ("qname","xid","op","where","values")}
+            if (op["xid"] != xid or owners.get(op["source_xid"]) != xid
+                    or not last <= op["lsn"] < previous or encode(actual) != encode(row)):
+                raise ValueError(f"transaction {xid} differs from SQL truth")
+            last = op["lsn"]
+            table = state.get(op["qname"])
+            if table is None or op["op"] not in ("INSERT","UPDATE","DELETE"):
+                raise ValueError("unknown table or incomplete change")
+            if op["op"] != "INSERT":
+                old = encode(op["where"] if op["op"] == "UPDATE" else op["values"])
+                if not table[old]:
+                    raise ValueError(f"missing preimage for transaction {xid}")
+                table[old] -= 1
+                if not table[old]:
+                    del table[old]
+            if op["op"] != "DELETE":
+                table[encode(op["values"])] += 1
+            changes.append(actual)
+        if snapshot(tx["after"]) != state:
+            raise ValueError(f"SQL snapshot mismatch after transaction {xid}")
+        audit.append(dict(xid=xid,commit_lsn=previous,changes=len(tx["changes"]),
+                          toast_changes=toast[xid],rows=sum(sum(t.values()) for t in state.values())))
+    if not audit or len(changes) != len(operations):
+        raise ValueError("incomplete SQL transaction coverage")
+    return changes, audit
+
+
 def compare_changes(result,reference):
     expected = json.loads(reference.read_text(encoding="utf-8"),object_pairs_hook=unique)
     changes = [{k:op.get(k) for k in ("qname","xid","op","where","values")}
@@ -237,7 +302,12 @@ def received(root,engine,spec,reference):
     if not damaged:
         raise ValueError("no damaged KES heap pages")
     result = invoke(root,"pgrec.kes_segments",spec,"--xid",str(spec.get("xid",0)))
-    changes = compare_changes(result,reference)
+    truth = json.loads(reference.read_text(encoding="utf-8"),object_pairs_hook=unique)
+    extra = {}
+    if isinstance(truth,dict):
+        changes, extra["verified_transactions"] = verify_transactions(result,truth)
+    else:
+        changes = compare_changes(result,reference)
     accepted = {(op["lsn"],op["source_xid"],op["xid"],tuple(op["rnode"]))
                 for op in result["operations"]+result.get("toast_operations",[])}
     for page in result["heap_pages"]+result.get("toast_pages",[]):
@@ -257,7 +327,6 @@ def received(root,engine,spec,reference):
                 raise ValueError("unmatched repair transaction")
     if expected:
         raise ValueError("missing KES heap pages")
-    extra = {}
     if toast:
         extra.update(toast_pages=len(result["toast_pages"]),
                      toast_repaired=sum(p["repaired"] for p in result["toast_pages"]))

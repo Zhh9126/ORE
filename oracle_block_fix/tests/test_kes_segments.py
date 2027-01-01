@@ -533,3 +533,38 @@ class Segments(unittest.TestCase):
         result = run("kes",spec,ref,as_received=True)["result"]
         self.assertEqual((result["damaged_pages"],result["wal_repairs"],result["toast_pages"],
                           result["toast_repaired"],result["matched_changes"]),(2,1,2,1,1))
+
+
+    def test_received_joint_per_commit_sql(self):
+        import json
+        from integration.damaged_files import run
+        _,req,target,_,_ = self.external_history()
+        spec,ref = self.path/"joint.json",self.path/"truth.json"
+        spec.write_text(json.dumps(dict(tables=[dict(name="public.docs",rnode=NODE,
+            columns=[["v",8014,-1]],toast_oid=700,toast_node=[0,100,905])],
+            segments=self.capture(True)[::-1],heap_pages=[target],toast_pages=req,xid=42),default=str))
+        old,new = {"v":"oldval"},{"v":"newval"}
+        row = dict(qname="public.docs",xid=42,op="UPDATE",where=old,values=new)
+        ref.write_text(json.dumps(dict(before={"public.docs":[old]},transactions=[
+            dict(xid=42,changes=[row],after={"public.docs":[new]})])))
+        audit, = run("kes",spec,ref,as_received=True)["result"]["verified_transactions"]
+        self.assertEqual((audit["xid"],audit["rows"]), (42,1))
+        self.assertGreater(audit["toast_changes"],0)
+
+
+class PerCommitTruth(unittest.TestCase):
+    def test_intermediate_snapshot_duplicate_and_subtransaction(self):
+        from integration.damaged_files import verify_transactions
+        a,b = {"id":1},{"id":2}
+        first = dict(qname="t",xid=41,op="UPDATE",where=a,values=b)
+        second = dict(qname="t",xid=42,op="DELETE",where=None,values=a)
+        result = dict(operations=[dict(first,source_xid=40,lsn=10),dict(second,source_xid=42,lsn=30)],
+                      transactions=dict(commit_owners={"40":41,"41":41,"42":42},
+                                        commit_lsns={"41":20,"42":40}))
+        tx = [dict(xid=41,changes=[first],after={"t":[b,a]}),
+              dict(xid=42,changes=[second],after={"t":[b]})]
+        truth = dict(before={"t":[a,a]},transactions=tx)
+        self.assertEqual([r["rows"] for r in verify_transactions(result,truth)[1]],[2,1])
+        tx[0]["after"] = {"t":[b]}
+        with self.assertRaisesRegex(ValueError,"snapshot mismatch"):
+            verify_transactions(result,truth)
