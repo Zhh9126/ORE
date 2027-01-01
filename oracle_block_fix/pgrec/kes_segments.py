@@ -45,7 +45,7 @@ class _Versions:
         self.rows = {}
         self.size = 0
 
-    def __call__(self,rec,op,cached,merged):
+    def __call__(self,rec,op,cached,merged,old=None):
         node = tuple(op["rnode"])
         target = (op.get("new_block",op["old_block"]),op.get("new_slot",op["old_slot"]))
         def save(block,slot,payload,kind,creator):
@@ -56,7 +56,13 @@ class _Versions:
                 raise WalError("heap history byte limit exceeded")
             key = (rec.lsn,rec.xid,node,block)
             self.rows.setdefault(key,[]).append((([slot],[payload]),kind,creator,target))
-        if cached and len(cached) >= 5:
+        # A predecessor can be recovered directly from the old-page FPI even
+        # when it predates the WAL row cache. Preserve that physical version;
+        # cached tuples remain the fallback when no old-page image is present.
+        if old is not None:
+            creator = old[4] if len(old) >= 5 else old[3]
+            save(op["old_block"],op["old_slot"],old[1],op["op"]+"_OLD",creator)
+        elif cached and len(cached) >= 5:
             save(op["old_block"],op["old_slot"],cached[1],op["op"]+"_OLD",cached[4])
         if merged:
             save(*target,merged,"UPDATE_NEW",None)
