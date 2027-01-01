@@ -80,6 +80,15 @@ class Segments(unittest.TestCase):
         with self.assertRaisesRegex(WalError,"prev-link"):
             recover(self.capture(),TABLES)
 
+    def test_unsorted_segments_and_commit_provenance(self):
+        self.build()
+        pair = self.capture()
+        result = recover(pair[::-1], TABLES)
+        self.assertEqual(result["cross_segment_xids"], [42])
+        self.assertEqual(result["segment_order"], [item["name"] for item in pair])
+        with self.assertRaisesRegex(WalError, "discontinuous"):
+            recover(pair[:1] * 2, TABLES)
+
     def test_abort(self):
         self.build(abort=True)
         with self.assertRaisesRegex(WalError,"no matching"):
@@ -509,7 +518,7 @@ class Segments(unittest.TestCase):
         result = recover(self.capture(True),tables,xid=42,heap_pages=[target],toast_pages=req)
         row, = result["operations"]
         self.assertEqual(row["values"],{"v":"newval"})
-        self.assertEqual(result["toast_pages"][0]["repair"]["method"],"wal_versions")
+        self.assertEqual(next(p for p in result["toast_pages"] if p["block"] == 7)["repair"]["method"],"wal_versions")
 
     def test_received_toast_end_to_end(self):
         import json

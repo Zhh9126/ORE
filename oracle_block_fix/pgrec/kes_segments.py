@@ -383,6 +383,8 @@ def recover(segments, tables, *, xid=0, heap_pages=None, toast_pages=None):
     if not 1 <= len(segments) <= 128 or not tables or not 0 <= xid < 1 << 32:
         raise ValueError("missing relations or invalid segment count")
     budget, repairs, paths = [16384], [], []
+    segments = sorted(segments, key=lambda item: item["name"].upper())
+    previous = None
     with tempfile.TemporaryDirectory() as work:
         for item in segments:
             name = item["name"]
@@ -403,6 +405,12 @@ def recover(segments, tables, *, xid=0, heap_pages=None, toast_pages=None):
                         raise WalError("expected KES V9 profile without overwrite continuation")
                     if not index:
                         validate_segment_filename(name,tli,size,addr)
+                        if previous is not None:
+                            timeline, expected, length = previous
+                            if timeline != tli or length != size or expected != addr:
+                                raise WalError(f"discontinuous WAL segment {name}, expected "
+                                               f"timeline {timeline} at {expected:X}")
+                        previous = tli, addr + size, size
                         if Path(name).name != name:
                             raise ValueError("expected basename")
                         path = Path(work)/name
@@ -428,6 +436,9 @@ def recover(segments, tables, *, xid=0, heap_pages=None, toast_pages=None):
         if not ops:
             raise WalError("no matching committed changes")
         result = dict(operations=ops,repairs=repairs,stats=stats,transactions=outcome)
+        result["segment_order"] = [p.name for p in paths]
+        result["cross_segment_xids"] = sorted({op["xid"] for op in ops
+            if op["lsn"] // size != outcome["commit_lsns"][op["xid"]] // size})
         if toast_pages is not None:
             result.update(toast_pages=verified_toast,toast_operations=toast_ops)
         if heap_pages is not None:

@@ -170,6 +170,18 @@ class RowDecoder:
             return "\\x" + payload.hex()
 
 
+def _missing_indices(indices):
+    """Report the first 64 holes even for sparse/corrupted 32-bit IDs."""
+    result = []
+    start = 0
+    for current in sorted(indices):
+        result.extend(range(start, min(current, start + 64 - len(result))))
+        if len(result) == 64:
+            break
+        start = current + 1
+    return result
+
+
 class ToastStore:
     """Read a known TOAST relation from the same snapshot as the heap."""
     MAX_VALUE = 16 << 20
@@ -179,6 +191,7 @@ class ToastStore:
         self.relation_id = relation_id
         self.chunks = {}
         self.duplicates = set()
+        self.segment_gaps = []
         if path and relation_id:
             self._load(os.fspath(path))
 
@@ -196,8 +209,7 @@ class ToastStore:
         except OSError:
             pass  # the explicit base file may still be readable
         ordered_segments = sorted(segments)
-        self.segment_gaps = [number for number in range(ordered_segments[0],
-                              ordered_segments[-1]) if number not in segments]
+        self.segment_gaps = _missing_indices(segments)
         for name in (segments[i] for i in ordered_segments):
             try:
                 stream = open(name, "rb")
@@ -263,8 +275,14 @@ class ToastStore:
             # a different creator, or from a different deleting transaction.
             xmin, xmax = version
             dead, live = (value_id,xmin,xmax), (value_id,xmin,0)
-            if dead in self.chunks and live in self.chunks:
-                raise T.DecodeError("ambiguous historical TOAST versions")
+            if dead != live and dead in self.chunks and live in self.chunks:
+                # Agreeing snapshots of the same creator corroborate a version.
+                # Never splice different lifetimes or prefer an arbitrary copy.
+                def signatures(key):
+                    return {seq: part[2:] for seq, part in self.chunks[key].items()}
+                if (live in self.duplicates or dead in self.duplicates
+                        or signatures(dead) != signatures(live)):
+                    raise T.DecodeError("ambiguous historical TOAST versions")
             value_id = dead if dead in self.chunks else live
         if value_id in self.duplicates:
             raise T.DecodeError("duplicate TOAST chunk sequence")
@@ -272,8 +290,7 @@ class ToastStore:
         present_sequences = set(parts)
         if wal_chunks:
             present_sequences.update(wal_chunks)
-        highest = max(present_sequences, default=-1)
-        missing_sequences = sorted(set(range(highest + 1)) - present_sequences)
+        missing_sequences = _missing_indices(present_sequences)
         if wal_chunks:
             parts = dict(parts)
             for seq, payload in wal_chunks.items():
