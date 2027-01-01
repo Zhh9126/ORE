@@ -10,13 +10,22 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# mysqladmin ping can return success when mysqld is alive but rejects
+# authentication. Wait for an authenticated SQL round-trip instead.
+ready=0
 for attempt in $(seq 1 90); do
-  if docker exec ore-mysql mysqladmin ping -uroot -pore-ci-root --silent >/dev/null 2>&1; then
+  if docker exec ore-mysql mysql --connect-timeout=2 -uroot -pore-ci-root \
+      -Nse "SELECT 1" >/dev/null 2>&1; then
+    ready=1
     break
   fi
   sleep 2
 done
-docker exec ore-mysql mysqladmin ping -uroot -pore-ci-root
+if [ "$ready" -ne 1 ]; then
+  docker logs ore-mysql
+  echo "MySQL did not become ready for authenticated SQL" >&2
+  exit 1
+fi
 
 docker exec ore-mysql mysql -uroot -pore-ci-root -e "
 CREATE DATABASE ore;
