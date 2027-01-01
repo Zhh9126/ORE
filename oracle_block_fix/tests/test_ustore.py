@@ -34,6 +34,10 @@ class UHeapTests(unittest.TestCase):
                             "12":dict(status="aborted")}
         self.assertEqual(classify_history_visibility(version,xid_base=100,
             transactions=modifier_aborted,snapshot_csn=20)["visibility"],"visible")
+        modifier_prepared = {"109":dict(status="committed",csn=10),
+                             "12":dict(status="prepared")}
+        self.assertEqual(classify_history_visibility(version,xid_base=100,
+            transactions=modifier_prepared,snapshot_csn=20)["visibility"],"visible")
         self.assertEqual(classify_history_visibility(version,xid_base=100,
             transactions={"109":dict(status="committed",csn=10)},snapshot_csn=20)["visibility"],
             "unknown")
