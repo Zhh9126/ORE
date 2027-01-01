@@ -71,6 +71,18 @@ IAM: Extent Alloc Status Slot 1 @0x160
             recover(self.spec,self.ref,self.out)
         self.assertFalse(self.out.exists())
 
+    def test_iam_rejects_duplicate_ownership_across_allocation_units(self):
+        report = self.iam_report()
+        self.spec["iam_reports"] = [
+            dict(allocation_unit_id=72057594000000001, object_id=42,
+                 index_id=0, reports=[report]),
+            dict(allocation_unit_id=72057594000000002, object_id=42,
+                 index_id=1, reports=[report]),
+        ]
+        with self.assertRaisesRegex(ValueError, "conflicting IAM allocation ownership"):
+            recover(self.spec, self.ref, self.out)
+        self.assertFalse(self.out.exists())
+
     def test_both_files_torn(self):
         before = [f["source"].read_bytes() for f in self.spec["files"]]
         report = recover(self.spec,self.ref,self.out)
