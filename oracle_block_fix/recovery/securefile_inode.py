@@ -99,6 +99,8 @@ def bucket_runs(graph):
         adjacency = {}
         for node, _, target in normalized:
             adjacency.setdefault(node, []).append(target)
+        if any(len(targets) != len(set(targets)) for targets in adjacency.values()):
+            raise ValueError("ambiguous repeated SecureFile bucket child")
         reachable, active, complete = set(), set(), set()
         stack = [(root, False)]
         while stack:
