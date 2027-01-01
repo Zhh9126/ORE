@@ -11,10 +11,95 @@ import struct
 import tempfile
 
 from core.torn_page import recover_page, SIZE
-from .pages import Page, PageError
+from .pages import Page, PageError, LP_NORMAL
 from .wal import WalReader, WalError, validate_segment_filename
 from .wal_transactions import collect_committed_ops
-from .redo import incomplete_redo_xids
+from .redo import (incomplete_redo_xids, _insert_payloads, _multi_insert_slots,
+                   _multi_insert_payloads)
+from .wal import RM_HEAP_ID_KES, RM_HEAP2_ID_KES
+
+
+def _logged_insert(record,ref):
+    data = ref.get("data")
+    if ref["id"] != 0 or not data or ref.get("fpi") or not ref.get("has_data"):
+        return
+    if record.rmid == RM_HEAP_ID_KES and record.op & 0x70 == 0:
+        if len(record.main_data) == 3:
+            slot, = struct.unpack_from("<H",record.main_data)
+            return [slot],[data]
+    elif record.rmid == RM_HEAP2_ID_KES and record.op & 0x70 == 0x50:
+        slots = _multi_insert_slots(record.main_data,record.op & 0x80)
+        if slots:
+            payloads = _multi_insert_payloads(data,len(slots))
+            if payloads:
+                return slots,payloads
+
+
+def _restore_inserts(damaged,block,digest,changes,budget):
+    # The directory and tuple identity must survive. Preserve xmin, xmax,
+    # cid and CTID; only bytes actually present in WAL may replace heap bytes.
+    if len(damaged) != SIZE:
+        raise WalError("missing heap page for WAL inserts")
+    try:
+        parsed = Page(damaged)
+    except PageError as exc:
+        raise WalError("invalid heap directory for WAL inserts") from exc
+    if not parsed.shift or parsed.slot_issues:
+        raise WalError("ambiguous KES slot layout")
+    if hashlib.sha256(damaged).hexdigest() == digest:
+        return damaged,dict(method="copy",copy=0),None,None,None
+    buf = bytearray(damaged)
+    used,trace = set(),[]
+    for rec,root,(slots,payloads) in reversed(changes):
+        if budget[0] <= 0:
+            raise WalError("heap delta reconstruction budget exhausted")
+        budget[0] -= 1
+        if used.intersection(slots):
+            continue
+        candidate = bytearray(buf)
+        for slot,payload in zip(slots,payloads):
+            if not 1 <= slot <= len(parsed.items):
+                break
+            pos,size,flag = parsed.items[slot-1]
+            if (flag != LP_NORMAL or pos < parsed.upper or pos+size > parsed.special
+                    or size < 23 or size != len(payload)+18 or not 23 <= payload[4] <= size):
+                break
+            candidate[pos+18:pos+size] = payload
+        else:
+            if _insert_payloads(dict(fpi=bytes(candidate),blkno=block),slots,rec.xid,True) != payloads:
+                continue
+            if candidate == buf:
+                continue
+            buf = candidate
+            used.update(slots)
+            trace.append(dict(lsn=rec.lsn,source_xid=rec.xid,xid=root,slots=list(slots)))
+            if hashlib.sha256(buf).hexdigest() == digest:
+                detail = dict(method="wal_insert",records=trace)
+                return bytes(buf),detail,rec.lsn,rec.xid,root
+    raise WalError("no matching heap reconstruction from WAL inserts")
+
+
+def _restore_heap_page(damaged,block,digest,candidates,changes,budget):
+    if not candidates and not changes:
+        raise WalError("missing matching committed heap image")
+    for lsn,tx,root,image in reversed(candidates):
+        if hashlib.sha256(image).hexdigest() == digest:
+            page,detail = recover_page(damaged,image,digest,budget=budget)
+            return page,detail,lsn,tx,root
+    if changes:
+        try:
+            return _restore_inserts(damaged,block,digest,changes,budget)
+        except WalError:
+            if not candidates:
+                raise
+    for lsn,tx,root,image in reversed(candidates):
+        try:
+            page,detail = recover_page(damaged,image,digest,budget=budget)
+            return page,detail,lsn,tx,root
+        except ValueError:
+            if not budget[0]:
+                raise
+    raise WalError("no matching heap reconstruction")
 
 
 def _heap_recovery(requests,tables,records,ops,budget):
@@ -29,6 +114,7 @@ def _heap_recovery(requests,tables,records,ops,budget):
                 or (node,block) in targets):
             raise ValueError("invalid or duplicate heap address")
         targets[node,block] = []
+    inserts = {key:[] for key in targets}
     selected = {(op["lsn"],op["source_xid"],tuple(op["rnode"])):op["xid"] for op in ops}
     for record in records:
         for ref in record.blocks:
@@ -38,6 +124,10 @@ def _heap_recovery(requests,tables,records,ops,budget):
             image = ref.get("fpi")
             if (key in targets and root and ref["fork"] == 0 and image and len(image) == SIZE):
                 targets[key].append((record.lsn,record.xid,root,image))
+            elif key in targets and root and ref["fork"] == 0 and "fpi" not in ref:
+                logged = _logged_insert(record,ref)
+                if logged:
+                    inserts[key].append((record,root,logged))
 
     pages = []
     for item in requests:
@@ -47,24 +137,9 @@ def _heap_recovery(requests,tables,records,ops,budget):
             src.seek(block*SIZE)
             damaged = src.read(SIZE)
         candidates = targets[node,block]
-        if not candidates:
-            raise WalError("missing matching committed heap image")
-        # Try exact images before spending trials on page tears, free space
-        # or differences in page LSN/checksum between WAL and disk.
-        for lsn,tx,root,image in reversed(candidates):
-            if hashlib.sha256(image).hexdigest() == digest:
-                page,detail = recover_page(damaged,image,digest,budget=budget)
-                break
-        else:
-            for lsn,tx,root,image in reversed(candidates):
-                try:
-                    page,detail = recover_page(damaged,image,digest,budget=budget)
-                    break
-                except ValueError:
-                    if not budget[0]:
-                        raise
-            else:
-                raise WalError("no matching heap reconstruction")
+        changes = inserts[node,block]
+        page,detail,lsn,tx,root = _restore_heap_page(
+            damaged,block,digest,candidates,changes,budget)
         try:
             parsed = Page(page)
         except PageError as exc:
