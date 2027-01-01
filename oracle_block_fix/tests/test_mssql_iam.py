@@ -62,6 +62,16 @@ class IAMMapTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "chain"):
             map_iam_chain([first], allocation_unit_id=1, object_id=2, index_id=0)
 
+    def test_chain_rejects_single_page_inside_another_iam_extent(self):
+        first = report(125, 0, (0, 0), (1, 126),
+                       "(1:0) - (1:8) = ALLOCATED")
+        second = report(126, 1, (1, 125), (0, 0),
+                        "(1:8) - (1:16) = NOT ALLOCATED",
+                        "Slot 0 = (1:3)")
+        with self.assertRaisesRegex(ValueError, "overlapping"):
+            map_iam_chain([first, second], allocation_unit_id=99,
+                          object_id=42, index_id=0)
+
 
 if __name__ == "__main__":
     unittest.main()
