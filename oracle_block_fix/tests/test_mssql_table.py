@@ -37,6 +37,37 @@ class MultiFile(unittest.TestCase):
     def baseline(self, rows):
         self.ref.write_text("".join(json.dumps(v)+"\n" for v in rows),encoding="utf-8")
 
+    def iam_report(self):
+        return """PAGE HEADER:
+m_pageId = (1:125)
+m_type = 10
+m_prevPage = (0:0)
+m_nextPage = (0:0)
+IAM: Header @0x100 Slot 0, Offset 96
+sequenceNumber = 0 status = 0x0 objectId = 0
+indexId = 0 page_count = 0 start_pg = (1:0)
+IAM: Single Page Allocations @0x130
+Slot 0 = (0:0)
+IAM: Extent Alloc Status Slot 1 @0x160
+(1:0) - (1:8) = ALLOCATED
+(1:8) - (1:16) = NOT ALLOCATED
+"""
+
+    def test_iam_allocation_unit_gates_mdf_ndf_pages(self):
+        self.spec["iam_reports"] = [dict(allocation_unit_id=72057594000000001,
+            object_id=42,index_id=0,reports=[self.iam_report()])]
+        result = recover(self.spec,self.ref,self.out)
+        self.assertEqual(result["iam_verified_pages"],2)
+        self.assertEqual(result["iam_allocation_units"],1)
+
+    def test_iam_rejects_page_not_owned_by_table_allocation_unit(self):
+        self.spec["iam_reports"] = [dict(allocation_unit_id=72057594000000001,
+            object_id=42,index_id=0,reports=[self.iam_report()])]
+        self.spec["files"][1]["pages"] = {"9": self.spec["files"][1]["pages"]["1"]}
+        with self.assertRaisesRegex(ValueError,"IAM allocation ownership"):
+            recover(self.spec,self.ref,self.out)
+        self.assertFalse(self.out.exists())
+
     def test_both_files_torn(self):
         before = [f["source"].read_bytes() for f in self.spec["files"]]
         report = recover(self.spec,self.ref,self.out)
