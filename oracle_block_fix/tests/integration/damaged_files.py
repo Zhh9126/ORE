@@ -133,7 +133,7 @@ def compare_changes(result,reference):
     changes = [{k:op.get(k) for k in ("qname","xid","op","where","values")}
                for op in result["operations"]]
     def canonical(rows):
-        return sorted(json.dumps(row,sort_keys=True,allow_nan=False) for row in rows)
+        return [json.dumps(row,sort_keys=True,allow_nan=False) for row in rows]
     if not isinstance(expected,list) or not changes or canonical(expected) != canonical(changes):
         raise ValueError("transaction changes differ from SQL truth")
     return changes
@@ -162,8 +162,16 @@ def received(root,engine,spec,reference):
         if not damaged:
             raise ValueError("no damaged SQL Server pages")
         out = root/"recovered.sqlite"
-        result = invoke(root,"mssql_table",spec,str(reference.resolve()),str(out))
+        result = invoke(root,"mssql_table",spec,str(reference.resolve()),str(out),"--keep-repaired-pages")
         with closing(sqlite3.connect(out)) as db:
+            images = 0
+            for fid,n,image in db.execute("SELECT file_id,page,image FROM repaired_pages"):
+                sha,bad = expected[fid,n]
+                if not bad or len(image)!=SIZE or digest(image)!=sha:
+                    raise ValueError("reconstructed SQL Server bytes differ from trusted page")
+                images += 1
+            if images!=damaged:
+                raise ValueError("incomplete repaired page images")
             for fid,n,sha,repair in db.execute("SELECT file_id,page,sha256,repair_json FROM pages"):
                 original,bad = expected.pop((fid,n))
                 if sha != original or bool(json.loads(repair)) != bad:
@@ -185,7 +193,7 @@ def received(root,engine,spec,reference):
                 matched += n
             if db.execute("SELECT 1 FROM counts LIMIT 1").fetchone() or matched!=result["rows"]:
                 raise ValueError("incomplete reopened output")
-        return dict(result,damaged_pages=damaged,matched_rows=matched)
+        return dict(result,damaged_pages=damaged,verified_images=images,matched_rows=matched)
 
     for item in spec["segments"]+spec["heap_pages"]+spec["tables"]:
         for k in ("source","mirror","toast_path"):

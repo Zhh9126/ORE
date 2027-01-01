@@ -151,22 +151,30 @@ def _expand(parts, limit):
     return output, members
 
 
-def scan_shared(scanner,lid,readers,expected,length,donors):
+def scan_shared(scanner,lid,readers,expected,length,donors,*,owner_hashes=()):
     """Only accept complete INODE paths covering both the local and donor LOBs."""
     from recovery.securefile_routes import discover
-    if not 0 < length <= 16 << 20 or not 1 <= len(donors) <= 32:
+    if owner_hashes and (donors or len(set(owner_hashes)) != len(owner_hashes)
+                         or any(not re.fullmatch("[0-9a-f]{64}",h) for h in owner_hashes)):
+        raise ValueError("expected distinct owner digests without donor locators")
+    if not 0 < length <= 16 << 20 or not 1 <= len(donors)+len(owner_hashes) <= 32:
         raise ValueError("invalid shared scan limits")
     wanted = {lid.hex(),*(owner.hex() for owner,_,_ in donors)}
     if len(wanted) != len(donors)+1:
         raise ValueError("duplicate shared owner")
     catalog = scanner.discover_securefile_catalog()["candidates"]
+    if owner_hashes:
+        objects = {e["object_id"] for e in catalog if lid.hex() in e["lob_ids"]}
+        if len(objects)!=1:
+            raise ValueError("missing or ambiguous recipient object")
+        catalog = [e for e in catalog if e["object_id"] in objects]
     sources = {scanner.expected_rfile:scanner,**scanner.peers}
     parts,owners = [],{}
     remaining = 32 << 20
     for extent in catalog:
         reader = sources[extent["mapped_file"]]
         for entry in extent["matching_data_blocks"]:
-            if entry["lob_id"] not in wanted:
+            if not owner_hashes and entry["lob_id"] not in wanted:
                 continue
             raw = reader.io.read_raw(entry["block"])
             if hashlib.sha256(raw).hexdigest() != entry["block_sha256"]:
@@ -183,6 +191,38 @@ def scan_shared(scanner,lid,readers,expected,length,donors):
     paths = list(bucket_runs(graph))
     verified,roots = [],{}
     trials = 0
+    if owner_hashes:
+        # Infer owners only from separate single-owner trees that reference
+        # potential recipient leaves. Record every match to reject collisions.
+        lookup = {h:[] for h in owner_hashes}
+        shared = {a for tree,_ in paths if any(owners[b]==lid.hex() for b in tree["leaves"])
+                  for a in tree["leaves"] if owners[a]!=lid.hex()}
+        for tree,vector in paths:
+            ids = {owners[a] for a in tree["leaves"]}
+            if len(ids)!=1 or not shared.intersection(tree["leaves"]):
+                continue
+            trials += 1
+            if trials>32:
+                raise ValueError("owner lookup budget exceeded")
+            owner = bytes.fromhex(next(iter(ids)))
+            # Flagged members require a trusted digest before decoding.
+            for digest in lookup:
+                if trials*len(lookup)>128:
+                    raise ValueError("owner verification budget exceeded")
+                try:
+                    read_runs(owner,vector,readers,digest)
+                except ValueError:
+                    continue
+                lookup[digest].append((owner,tree,vector))
+        for digest,matches in lookup.items():
+            if len(matches)!=1:
+                raise ValueError("missing or ambiguous owner digest")
+            owner,tree,vector = matches[0]
+            if owner.hex() in wanted:
+                raise ValueError("conflicting owner trees")
+            wanted.add(owner.hex())
+            roots[owner.hex()] = tree
+            verified.append((owner,vector,digest))
     for owner,extents,digest in donors:
         if extents is None:
             # An opaque donor requires its own complete independent root.
@@ -361,10 +401,14 @@ def main():
     source.add_argument("--lobmap", type=Path)
     source.add_argument("--scan-inodes", nargs=2, type=int, metavar=("RFILE","LOGICAL_BYTES"),
                         help="require a complete descriptor-backed bucket route and exact logical length")
+    parser.add_argument("--owner-sha256",action="append",default=[],
+                        help="discover independent shared owners without locators during bucket scan")
     parser.add_argument("--shared-lob",action="append",nargs=2,metavar=("LOCATOR_HEX","BLOB_SHA256"),
                         help="corroborate identical extents with another complete direct BLOB")
     parser.add_argument("--sha256", required=True)
     args = parser.parse_args()
+    if args.owner_sha256 and (not args.scan_inodes or args.shared_lob):
+        parser.error("--owner-sha256 requires --scan-inodes without --shared-lob")
     try:
         info = _securefile(args.locator)
         if not info or info.get("error") != "out_of_line_inode":
@@ -404,7 +448,7 @@ def main():
                     donors.append((bytes.fromhex(donor["lob_id"]),vector,digest))
             if args.scan_inodes:
                 fid,length = args.scan_inodes
-                if donors:
+                if donors or args.owner_sha256:
                     try:
                         packed_runs(inode)
                     except ValueError:
@@ -418,8 +462,9 @@ def main():
                 scanner = LobResolver(files[fid],forensic=True,secure_maps=spec,
                                       files={n:f for n,f in files.items() if n != fid})
                 scanner.expected_rfile = fid
-                report = (scan_shared(scanner,lid,files.get,args.sha256,length,donors)
-                          if donors else scanner.fragments(args.locator))
+                report = (scan_shared(scanner,lid,files.get,args.sha256,length,donors,
+                                      owner_hashes=args.owner_sha256)
+                          if donors or args.owner_sha256 else scanner.fragments(args.locator))
                 if (report.get("ordering_source") not in ("bucket_inode_candidate","shared_bucket_candidate")
                         or report.get("sha256") != args.sha256 or report.get("length") != length):
                     raise ValueError("missing verified bucket INODE route")

@@ -234,12 +234,12 @@ python3 tests/integration/damaged_files.py mssql table.json source.jsonl --as-re
 
 该模式直接读取清单指定的离线文件，不再创建第二次损坏。至少一个主数据页的实读摘要须与独立可信的原页摘要不符。仅 WAL 损坏或所有数据页完好时不能算作数据页损坏验收。输入格式沿用前文的两套清单。该命令只输出比对统计，临时验证产物会清理。需要保留恢复结果时使用正常的 pgrec.kes_segments 或 mssql_table 命令。来源与版本由采集方独立记录，as_received 仅说明脚本未再注入损坏。
 
-- 金仓检查每个请求页的源摘要、恢复后字节、目标摘要及修复状态。将修复记录和目录修复所用的 LSN、来源事务、提交事务及关系号与已接受操作核对。matched_changes 统计与独立操作列表按内容及次数匹配的条数，不证明事务顺序或未选表的数据一致性。
+- 金仓检查每个请求页的源摘要、恢复后字节、目标摘要及修复状态。将修复记录和目录修复所用的 LSN、来源事务、提交事务及关系号与已接受操作核对。matched_changes 按清单顺序核对全部操作。changes.json 需按提交先后、同一事务内按日志先后排列。与旧版无序比对不同，顺序不一致会失败。不能据此外推未选表的一致性。
 - SQL Server 要求同时提供 MDF 与 NDF。核对页清单、修复页数量，并重新打开 SQLite 逐行核对 SQL 导出，保留重复次数。matched_rows 是匹配行数。只有源端导出和页清单覆盖同一快照的整表时才可作为整表核对结果。
 
 ### Oracle 独立所有者索引
 
---scan-inodes 配合 --shared-lob 时，若所有者定位器的描述符为空，可在同一对象中寻找独立的完整所有者桶树。其所有叶块须属于该所有者，并通过所有者整值摘要。命中多个完整根、与目标树共享索引节点、仅存在目标子树或摘要冲突均拒绝。结果的 owner_roots 保存发现的根地址。仍需已知所有者 LOBID 和独立摘要，不提供任意去重字典解析。
+--scan-inodes 配合 --shared-lob 时，若所有者定位器的描述符为空，可在同一对象中寻找独立的完整所有者桶树。其所有叶块须属于该所有者，并通过所有者整值摘要。命中多个完整根、与目标树共享索引节点、仅存在目标子树或摘要冲突均拒绝。结果的 owner_roots 保存发现的根地址。此模式需要已知所有者 LOBID 和独立摘要。缺少定位器时可使用下述摘要反查，仍不提供任意去重字典解析。
 
 ### openGauss 续页头候选
 
@@ -251,3 +251,30 @@ python3 tests/integration/damaged_files.py mssql table.json source.jsonl --as-re
 | openGauss | 三种续页头构造样本和歧义拒绝 | 待取得分版本 UHeap 及 UNDO | 待核对更新前后 SQL 值 |
 | 金仓 | 直接读取预先损坏的构造关系文件和 WAL | 缺真实文件 | 缺独立事务清单 |
 | SQL Server | 直接读取预先损坏的构造 MDF/NDF，拒绝完好样本 | 缺真实文件 | 缺同快照全表导出 |
+
+## 离线物理布局发现和回读
+
+### Oracle 按整值摘要反查共享所有者
+
+```sh
+python3 -m recovery.securefile_inode "$TARGET_LOCATOR" target.bin --file 2 a.dbf --file 3 b.dbf \
+  --scan-inodes 2 "$LOGICAL_LENGTH" --sha256 "$TARGET_SHA256" --owner-sha256 "$OWNER_SHA256"
+```
+
+缺少所有者定位器时，每个所有者提供一个独立的完整 BLOB SHA-256，不能同时使用 --shared-lob。目标对象必须唯一，且需保留目标自己的数据块。扫描同对象的候选树，筛选与目标共享物理叶块的单所有者独立树。每个摘要只能命中一棵完整树，找到的 LOBID 和根地址见 owner_roots。拒绝重复摘要和多个根。此方法依赖短描述符和已知摘要，不能解读任意厂商去重字典。
+
+### openGauss 自动发现连续 TD 数组和行目录
+
+```sh
+python3 -m pgrec.ustore heap --page 0 --slot 2 --sha256 "$PAGE_SHA256" --discover-offsets \
+  --layout id:int4:0 --undo-segment 7 18 segment-a --undo-segment 7 19 segment-b \
+  --undo-target 34 55 "$OLD_TUPLE_SHA256" 24,32,48
+```
+
+上述数值仅为示例。当前页必须有独立摘要。利用目标槽、元组边界、短事务号、TD 编号和非空 UNDO 指针寻找唯一布局。仅适用 TD 数组紧邻行目录的候选格式。存在间隔时使用原有显式偏移参数。verify_ustore.py 可设 discover_offsets 为 true，前后两页都须能独立定位。输出包含两个目录位置、更新后的 TD 偏移和续页头长度，不据此推断产品版本。
+
+### SQL Server 回读重建字节
+
+mssql_table 增加 --keep-repaired-pages，在 SQLite 的 repaired_pages 表中按 file_id、page 保存经过修复或由镜像替换的完整页面。原始页可能含已删除记录及未用空间，默认不保留。damaged_files.py mssql --as-received 仅在临时库启用，重开后逐页重新计算摘要并检查数量，verified_images 为实际验证页数。
+
+本次仅有构造文件回归。四项真实文件恢复和实库一致性均待验证，需要原始脱敏采集、数据库版本、损坏前可信摘要及同快照 SQL 导出。金仓还需要对应 WAL，openGauss 需要相应 UNDO 段，Oracle 需要源端 BLOB 和定位器，SQL Server 需要完整分配页清单。

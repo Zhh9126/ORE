@@ -209,3 +209,17 @@ class MultiFile(unittest.TestCase):
             src.write_bytes(data)
         with self.assertRaisesRegex(ValueError,"no damaged"):
             run("mssql",manifest,self.ref,as_received=True)
+
+    def test_repaired_page_readback_opt_in(self):
+        recover(self.spec,self.ref,self.out,keep_repaired_pages=True)
+        db = sqlite3.connect(self.out)
+        self.addCleanup(db.close)
+        images = dict(db.execute("SELECT file_id,image FROM repaired_pages"))
+        self.assertEqual(set(images),{1,3})
+        for f in self.spec["files"]:
+            self.assertEqual(hashlib.sha256(images[f["file_id"]]).hexdigest(),f["pages"]["1"])
+        other = self.out.parent/"no-pages.db"
+        recover(self.spec,self.ref,other)
+        conn = sqlite3.connect(other)
+        self.addCleanup(conn.close)
+        self.assertFalse(conn.execute("SELECT 1 FROM sqlite_master WHERE name='repaired_pages'").fetchone())
