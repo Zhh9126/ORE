@@ -388,7 +388,7 @@ def classify_history_visibility(version, *, xid_base, transactions,
         if not isinstance(item, dict):
             return None
         status = item.get("status")
-        if status in ("aborted", "in_progress"):
+        if status in ("aborted", "in_progress", "prepared"):
             return False
         if status != "committed":
             raise ValueError("unknown transaction status value")
