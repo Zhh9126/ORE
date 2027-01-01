@@ -70,6 +70,39 @@ class Segment(unittest.TestCase):
         with (self.root/"a").open("rb") as a,(self.root/"b").open("rb") as b:
             return from_segments(self.report,[(7,18,a),(7,19,b)],**{**self.opts,**kw})
 
+    def test_cli_rejects_duplicate_csn_evidence(self):
+        from contextlib import redirect_stderr
+        image = self.root/"before.image"
+        image.write_bytes(self.prior)
+        evidence = self.root/"csn.json"
+        for raw in ('{"snapshot_csn":10,"snapshot_csn":20,"transactions":{}}',
+                    '{"snapshot_csn":20,"transactions":{"9009":{},"9009":{}}}',
+                    '{"snapshot_csn":20,"transactions":{"9009":{"status":"aborted","status":"prepared"}}}'):
+            evidence.write_text(raw)
+            with redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit):
+                main([str(self.root/"heap"),"--directory-offset","160","--td-offset","96",
+                      "--slot","2","--layout","id:int4:0","--undo-image",str(image),
+                      f"{self.head:x}","9011","0","2",self.opts["sha256"],
+                      "--visibility-json",str(evidence)])
+            self.assertIn("duplicate visibility evidence key",err.getvalue())
+
+    def test_cli_csn_visibility_evidence(self):
+        image = self.root/"before.image"
+        image.write_bytes(self.prior)
+        evidence = self.root/"csn.json"
+        evidence.write_text(json.dumps(dict(snapshot_csn=20,transactions={
+            "9009":dict(status="committed",csn=10),
+            "9011":dict(status="committed",csn=30)})))
+        with redirect_stdout(io.StringIO()) as output:
+            rc = main([str(self.root/"heap"),"--directory-offset","160","--td-offset","96",
+                       "--slot","2","--layout","id:int4:0","--undo-image",str(image),
+                       f"{self.head:x}","9011","0","2",self.opts["sha256"],
+                       "--visibility-json",str(evidence)])
+        self.assertEqual(rc,0)
+        result = json.loads(output.getvalue())["before_image"]["visibility_evidence"]
+        self.assertEqual((result["visibility"],result["creator_xid"],
+                          result["replacing_xid"]),("visible",9009,9011))
+
     def test_split_header_and_skipped_slot(self):
         row = self.read()
         self.assertEqual(row["physical_values"],{"id":42})

@@ -356,6 +356,83 @@ def discover_offsets(page,block,slot,sha256,layout=None,packed=None):
     return found
 
 
+
+def _visibility_object(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("duplicate visibility evidence key")
+    return result
+
+
+def classify_history_visibility(version, *, xid_base, transactions,
+                                snapshot_csn, own_xid=None):
+    """Classify one reconstructed UHeap version using independent CSN evidence.
+
+    short_xid identifies the version creator and undo_xid the transaction that
+    replaced it. Outcomes/CSNs must come from an independently captured,
+    build-matched transaction-status source. Missing status is UNKNOWN.
+    """
+    if (not isinstance(version, dict) or type(xid_base) is not int
+            or not 0 <= xid_base < 1 << 64
+            or type(snapshot_csn) is not int or not 0 <= snapshot_csn < 1 << 64
+            or (own_xid is not None and
+                (type(own_xid) is not int or not 0 <= own_xid < 1 << 64))
+            or not isinstance(transactions, dict) or len(transactions) > 65536):
+        raise ValueError("invalid Ustore visibility evidence")
+    short = version.get("short_xid")
+    modifier = version.get("undo_xid")
+    if (type(short) is not int or not 3 <= short < 1 << 32
+            or type(modifier) is not int or not 0 <= modifier < 1 << 64):
+        raise ValueError("version lacks creator or replacing transaction identity")
+    # Normalize transaction identities before lookup. JSON objects can
+    # contain both "123" and 123 when constructed by Python callers; choosing
+    # one silently would make visibility depend on key representation.
+    normalized = {}
+    for key, item in transactions.items():
+        if type(key) is int:
+            xid = key
+        elif isinstance(key, str) and key.isascii() and key.isdecimal() and (
+                key == "0" or not key.startswith("0")):
+            xid = int(key)
+        else:
+            raise ValueError("invalid transaction identity in visibility evidence")
+        if not 0 <= xid < 1 << 64 or xid in normalized:
+            raise ValueError("duplicate or out-of-range transaction identity")
+        if not isinstance(item, dict):
+            raise ValueError("invalid transaction status evidence")
+        normalized[xid] = item
+
+    creator = xid_base + short
+    if creator >= 1 << 64:
+        raise ValueError("creator XID overflow")
+
+    def committed_before(xid):
+        if xid == own_xid:
+            return True
+        item = normalized.get(xid)
+        if not isinstance(item, dict):
+            return None
+        status = item.get("status")
+        if status in ("aborted", "in_progress", "prepared"):
+            return False
+        if status != "committed":
+            raise ValueError("unknown transaction status value")
+        csn = item.get("csn")
+        if type(csn) is not int or not 0 <= csn < 1 << 64:
+            raise ValueError("committed transaction lacks a valid CSN")
+        return csn <= snapshot_csn
+
+    creator_visible = committed_before(creator)
+    replaced_before_snapshot = committed_before(modifier)
+    if creator_visible is None or replaced_before_snapshot is None:
+        verdict = "unknown"
+    else:
+        verdict = "visible" if creator_visible and not replaced_before_snapshot else "invisible"
+    return dict(visibility=verdict, creator_xid=creator, replacing_xid=modifier,
+                snapshot_csn=snapshot_csn, creator_committed_before_snapshot=creator_visible,
+                replacement_committed_before_snapshot=replaced_before_snapshot)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("relation")
@@ -386,6 +463,8 @@ def main(argv=None):
                         help="additional prior tuple digest, newest to oldest, same transaction by default")
     parser.add_argument("--undo-target", nargs=4,
                         metavar=("RELOID","RELFILENODE","SHA256","PAGE_HEADER"))
+    parser.add_argument("--visibility-json",
+                        help="independent transaction status/CSN evidence JSON for recovered UNDO history")
     args = parser.parse_args(argv)
     if args.discover_offsets and args.td_offset is not None:
         parser.error("discovery cannot override a supplied TD offset")
@@ -433,6 +512,19 @@ def main(argv=None):
                 report["before_image"] = recover_before_image(
                     report, image.read(BLOCK+1), pointer=int(pointer,16), xid=int(xid),
                     block=int(block), slot=int(slot), sha256=digest)
+        if args.visibility_json:
+            if "before_image" not in report:
+                raise ValueError("--visibility-json requires a recovered UNDO before image")
+            with open(args.visibility_json, encoding="utf-8") as stream:
+                evidence = json.load(stream, object_pairs_hook=_visibility_object)
+            if not isinstance(evidence, dict) or set(evidence) - {"snapshot_csn","own_xid","transactions"}:
+                raise ValueError("invalid visibility evidence document")
+            versions = [report["before_image"], *report["before_image"].get("older_versions", [])]
+            for version in versions:
+                version["visibility_evidence"] = classify_history_visibility(
+                    version, xid_base=report["xid_base"],
+                    transactions=evidence.get("transactions"),
+                    snapshot_csn=evidence.get("snapshot_csn"), own_xid=evidence.get("own_xid"))
     except (ValueError, OSError, OverflowError) as exc:
         parser.error(str(exc))
     print(json.dumps(report))

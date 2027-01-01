@@ -11,6 +11,51 @@ from pgrec.ustore import extract, main
 
 
 class UHeapTests(unittest.TestCase):
+    def test_history_visibility_uses_creator_and_replacer_csn(self):
+        from pgrec.ustore import classify_history_visibility
+        version = dict(short_xid=9, undo_xid=12)
+        statuses = {"109":dict(status="committed",csn=10),
+                    "12":dict(status="committed",csn=30)}
+        before = classify_history_visibility(version,xid_base=100,
+                                              transactions=statuses,snapshot_csn=20)
+        self.assertEqual(before["visibility"],"visible")
+        after = classify_history_visibility(version,xid_base=100,
+                                             transactions=statuses,snapshot_csn=40)
+        self.assertEqual(after["visibility"],"invisible")
+
+    def test_history_visibility_aborts_unknown_and_own_transaction(self):
+        from pgrec.ustore import classify_history_visibility
+        version = dict(short_xid=9, undo_xid=12)
+        creator_aborted = {"109":dict(status="aborted"),
+                           "12":dict(status="committed",csn=30)}
+        self.assertEqual(classify_history_visibility(version,xid_base=100,
+            transactions=creator_aborted,snapshot_csn=20)["visibility"],"invisible")
+        modifier_aborted = {"109":dict(status="committed",csn=10),
+                            "12":dict(status="aborted")}
+        self.assertEqual(classify_history_visibility(version,xid_base=100,
+            transactions=modifier_aborted,snapshot_csn=20)["visibility"],"visible")
+        modifier_prepared = {"109":dict(status="committed",csn=10),
+                             "12":dict(status="prepared")}
+        self.assertEqual(classify_history_visibility(version,xid_base=100,
+            transactions=modifier_prepared,snapshot_csn=20)["visibility"],"visible")
+        self.assertEqual(classify_history_visibility(version,xid_base=100,
+            transactions={"109":dict(status="committed",csn=10)},snapshot_csn=20)["visibility"],
+            "unknown")
+        self.assertEqual(classify_history_visibility(version,xid_base=100,
+            transactions={"109":dict(status="committed",csn=10)},snapshot_csn=20,
+            own_xid=12)["visibility"],"invisible")
+
+    def test_history_visibility_rejects_invalid_status_evidence(self):
+        from pgrec.ustore import classify_history_visibility
+        version = dict(short_xid=9, undo_xid=12)
+        for evidence in ({"109":dict(status="committed")},
+                         {"109":dict(status="mystery")},
+                         {"109":dict(status="committed",csn=-1)}):
+            with self.assertRaises(ValueError):
+                classify_history_visibility(version,xid_base=100,
+                    transactions={**evidence,"12":dict(status="aborted")},snapshot_csn=20)
+
+
     def setUp(self):
         self.page = bytearray(8192)
         struct.pack_into("<6H", self.page, 12, 168, 8152, 8192, 0x2007, 0, 4)
@@ -254,3 +299,25 @@ class UHeapTests(unittest.TestCase):
         for rows in ([head],[head,tail,tail],[dict(head,uoffset=2),tail]):
             with self.assertRaises(ValueError):
                 read(*rows)
+
+
+class VisibilityEvidenceIdentityTests(unittest.TestCase):
+    def test_rejects_duplicate_numeric_identity_with_different_key_types(self):
+        from pgrec.ustore import classify_history_visibility
+        version = dict(short_xid=9, undo_xid=12)
+        transactions = {
+            "109": dict(status="committed", csn=10),
+            12: dict(status="committed", csn=30),
+            "12": dict(status="aborted"),
+        }
+        with self.assertRaisesRegex(ValueError, "duplicate or out-of-range"):
+            classify_history_visibility(version, xid_base=100,
+                transactions=transactions, snapshot_csn=20)
+
+    def test_rejects_noncanonical_or_out_of_range_transaction_keys(self):
+        from pgrec.ustore import classify_history_visibility
+        version = dict(short_xid=9, undo_xid=12)
+        for key in ("012", "-12", "１２", str(1 << 64), True):
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, "transaction identity"):
+                classify_history_visibility(version, xid_base=100,
+                    transactions={key: dict(status="aborted")}, snapshot_csn=20)
