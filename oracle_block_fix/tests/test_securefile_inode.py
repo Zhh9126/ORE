@@ -9,7 +9,7 @@ import unittest
 
 from core.oracle import OracleBlock
 from recovery.outrow_lob import LobResolver
-from recovery.securefile_inode import Extent, short_inode, lobmap, read_runs
+from recovery.securefile_inode import Extent, short_inode, lobmap, read_runs, bucket_runs
 
 # Numeric layout from the NoCOUG 2014 slide 39 locator. Payload is synthetic.
 LOC = bytes.fromhex("00540001010c00800001000000010000001a48a400124090000c21002acf010001018000eb02")
@@ -198,6 +198,23 @@ class Transformed(unittest.TestCase):
                                   (self.runs,None,None)]:
             with self.assertRaises(ValueError):
                 read_runs(LID,runs,lambda _:self.src,digest,logical_length=limit)
+
+class BucketDescriptorGuards(unittest.TestCase):
+    def test_duplicate_descriptor_key_is_rejected(self):
+        descriptor = dict(bucket=100,offset=32,rdba=200,blocks=1,length=3)
+        graph = dict(inode_candidates=[descriptor,dict(descriptor,rdba=201)],
+                     routes=[dict(root=100,edges=[(100,32,200)],leaves=[200])])
+        with self.assertRaisesRegex(ValueError,"duplicate or conflicting"):
+            list(bucket_runs(graph))
+
+    def test_descriptor_bounds_are_rejected(self):
+        for descriptor in (dict(bucket=0,offset=32,rdba=200,blocks=1,length=3),
+                           dict(bucket=100,offset=8190,rdba=200,blocks=1,length=3),
+                           dict(bucket=100,offset=32,rdba=200,blocks=0,length=3)):
+            graph = dict(inode_candidates=[descriptor],routes=[])
+            with self.assertRaisesRegex(ValueError,"descriptor"):
+                list(bucket_runs(graph))
+
 
 class Shared(unittest.TestCase):
     def setUp(self):
