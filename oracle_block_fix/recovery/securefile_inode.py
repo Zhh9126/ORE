@@ -437,10 +437,13 @@ def read_runs(lid, runs, readers, expected=None, *, logical_length=None, _claims
                 or len(plan)+count > 8192):
             raise ValueError("extent exceeds capture or length")
         for i in range(count):
-            if rdba+i in seen and (not expected or seen[rdba+i] != (rdba,count,length)):
+            # Split index leaves may group the same physical bytes differently.
+            used = min(capacity, length-i*capacity)
+            signature = (used, io.block_size, io.endian)
+            if rdba+i in seen and (not expected or seen[rdba+i] != signature):
                 raise ValueError("overlapping physical extent")
-            seen[rdba+i] = (rdba,count,length)
-            plan.append((io, rdba+i, min(capacity, length-i*capacity)))
+            seen[rdba+i] = signature
+            plan.append((io, rdba+i, used))
         total += length
 
     parts, trace, cache = [], [], {}

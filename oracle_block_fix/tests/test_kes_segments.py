@@ -25,6 +25,30 @@ def pages(address):
 
 
 class Segments(unittest.TestCase):
+    def test_mixed_directory_bits_and_lost_bodies(self):
+        data,item = self.inserts(batch=True)
+        expected = bytearray(data)
+        expected[58] ^= 1
+        item["sha256"] = hashlib.sha256(expected).hexdigest()
+        before = self.tear_directory(item,data)
+        page, = recover(self.capture(),TABLES,heap_pages=[item])["heap_pages"]
+        self.assertEqual(bytes.fromhex(page["recovered_hex"]),expected)
+        self.assertEqual(item["source"].read_bytes(),before)
+
+    def test_mixed_directory_wrong_digest(self):
+        data,item = self.inserts(batch=True)
+        self.tear_directory(item,data)
+        with self.assertRaises(WalError):
+            recover(self.capture(),TABLES,heap_pages=[dict(item,sha256="0"*64)])
+
+    def test_flipped_directory_bit(self):
+        data,item = self.inserts()
+        torn = bytearray(data)
+        torn[62] ^= 1
+        item["source"].write_bytes(bytes(7*8192)+torn)
+        page, = recover(self.capture(),TABLES,heap_pages=[item])["heap_pages"]
+        self.assertEqual(bytes.fromhex(page["recovered_hex"]),data)
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -132,6 +156,7 @@ class Segments(unittest.TestCase):
         for lsn in (True,False):
             original,item = self.damaged_heap(lsn)
             result = recover(self.capture(True),TABLES,heap_pages=[item])
+            self.assertEqual(result["heap_pages_by_source"],dict(fpi=1,delta=0,unchanged=0))
             page, = result["heap_pages"]
             self.assertTrue(page["repaired"])
             self.assertEqual(page["repair"]["method"],"disjoint" if lsn else "copy")
@@ -204,6 +229,7 @@ class Segments(unittest.TestCase):
         data,item = self.inserts()
         result = recover(self.capture(),TABLES,heap_pages=[item])
         page, = result["heap_pages"]
+        self.assertEqual(result["heap_pages_by_source"],dict(fpi=0,delta=1,unchanged=0))
         self.assertEqual(page["repair"]["method"],"wal_insert")
         self.assertEqual(len(page["repair"]["records"]),2)
         self.assertEqual(bytes.fromhex(page["recovered_hex"]),data)

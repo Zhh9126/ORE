@@ -187,18 +187,30 @@ def _restore_directory(damaged,block,digest,changes,budget):
                 if prior and prior[:2] != (at,size):
                     raise WalError("ambiguous WAL tuple location")
                 found[slot] = (at,size,rec.lsn,rec.xid,root)
-    for encoding in ("length_first","offset_first_1","offset_first_0"):
+    def layouts():
+        for name in ("length_first","offset_first_1","offset_first_0"):
+            yield name, None
+        # A torn directory may lose a different flag on each line pointer.
+        # Retry small mixed layouts, including apparently intact status bits.
+        if 1 <= len(found) <= 8:
+            for mask in range(1 << len(found)):
+                yield "offset_first_mixed", {slot:(mask>>i)&1 for i,slot in enumerate(found)}
+
+    for encoding,flags in layouts():
+        if budget[0] <= 0:
+            raise WalError("directory reconstruction budget exhausted")
+        budget[0] -= 1
         candidate = bytearray(damaged)
         edits = []
         for slot,(at,size,lsn,xid,root) in found.items():
             pos = start+4*(slot-1)
             pair = ((size,at|0x8000) if encoding=="length_first" else
-                    (at|0x8000,size*2+int(encoding[-1])))
+                    (at|0x8000,size*2+(flags[slot] if flags is not None else int(encoding[-1]))))
             packed = struct.pack("<HH",*pair)
             if candidate[pos:pos+4] == packed:
                 continue
             # Preserve a surviving valid offset-first entry's status bit.
-            if encoding != "length_first" and struct.unpack_from("<HH",damaged,pos) == (
+            if flags is None and encoding != "length_first" and struct.unpack_from("<HH",damaged,pos) == (
                     at|0x8000,pair[1]^1):
                 continue
             edits.append(dict(slot=slot,offset=at,size=size,lsn=lsn,source_xid=xid,
@@ -449,6 +461,18 @@ def recover(segments, tables, *, xid=0, heap_pages=None, toast_pages=None):
             result.update(toast_pages=verified_toast,toast_operations=toast_ops)
         if heap_pages is not None:
             result["heap_pages"] = _heap_recovery(heap_pages,tables,reader.records,ops,budget,versions)
+        for group in ("heap_pages","toast_pages"):
+            if group not in result:
+                continue
+            counts = dict(unchanged=0, fpi=0, delta=0)
+            for page in result[group]:
+                if not page["repaired"]:
+                    counts["unchanged"] += 1
+                elif page["repair"]["method"].startswith("wal_"):
+                    counts["delta"] += 1
+                else:
+                    counts["fpi"] += 1
+            result[group+"_by_source"] = counts
         return result
 
 

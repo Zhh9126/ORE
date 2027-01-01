@@ -98,7 +98,7 @@ def _deltas(data, short, current):
                saved_bytes=len(data)-pos,explicit_hoff=bool(skip)))
 
 
-def _payload(reader, ptr, expected, base, current):
+def _payload(reader, ptr, expected, base, current, *, repair=False):
     # Try optional prevurp (8), uint16 payload length, optional oldxactid
     # (8), partition and tablespace (4 each). Unknown field combinations
     # are candidates only. Never accept a parse on header plausibility alone.
@@ -109,29 +109,39 @@ def _payload(reader, ptr, expected, base, current):
             size = struct.unpack_from("<H", reader.read(ptr,start+2),start)[0]
         except ValueError:
             continue
-        if not 7 <= size <= PAGE:
-            continue
-        for extra in (0, 4, 8, 12, 16):
-            offset = start + 2 + extra
-            try:
-                record = reader.read(ptr,offset+size)
-            except ValueError:
+        original = size
+        # Only retry after all intact layouts failed. Never alter record
+        # links, transaction identity or payload bytes to obtain a match.
+        masks = (1 << bit for bit in range(16)) if repair else (0,)
+        for mask in masks:
+            size = original ^ mask
+            correction = dict(original=original, corrected=size, offset=start) if mask else None
+            if not 7 <= size <= PAGE:
                 continue
-            data = record[offset:]
-            options = [("full", data, None)]
-            if extra >= 8 and size <= PAGE-4:
-                old, = struct.unpack_from("<Q",record,start+2)
-                if 3 <= old-base < 1 << 32:
-                    short = struct.pack("<I",old-base)
-                    options.append(("old_xid",short+data,None))
-                    options.extend(_deltas(data,short,current))
-            for mode, raw, delta in options:
-                if hashlib.sha256(raw).hexdigest() == expected:
-                    matches[offset,mode,prev,bool(delta and delta["explicit_hoff"])] = raw,delta
+            for extra in (0, 4, 8, 12, 16):
+                offset = start + 2 + extra
+                try:
+                    record = reader.read(ptr,offset+size)
+                except ValueError:
+                    continue
+                data = record[offset:]
+                options = [("full", data, None)]
+                if extra >= 8 and size <= PAGE-4:
+                    old, = struct.unpack_from("<Q",record,start+2)
+                    if 3 <= old-base < 1 << 32:
+                        short = struct.pack("<I",old-base)
+                        options.append(("old_xid",short+data,None))
+                        options.extend(_deltas(data,short,current))
+                for mode, raw, delta in options:
+                    if hashlib.sha256(raw).hexdigest() == expected:
+                        key = offset,mode,prev,size,bool(delta and delta["explicit_hoff"])
+                        matches[key] = raw,delta,correction
+    if not matches and not repair:
+        return _payload(reader,ptr,expected,base,current,repair=True)
     if len(matches) != 1:
         raise ValueError("missing, conflicting or unverified UNDO image")
-    ((offset,mode,_,_),(raw,delta)), = matches.items()
-    return raw, offset, mode, delta
+    ((offset,mode,_,_,_),(raw,delta,correction)), = matches.items()
+    return raw, offset, mode, delta, correction
 
 
 def from_segments(report, segments, *, slot, reloid, relfilenode, sha256, page_header, older=(), td_page=None):
@@ -195,7 +205,7 @@ def from_segments(report, segments, *, slot, reloid, relfilenode, sha256, page_h
         path.append(f"{ptr:016x}")
         if pos == slot:
             digest = digests[len(versions)].lower()
-            raw,offset,mode,delta = _payload(reader,ptr,digest,report["xid_base"],current)
+            raw,offset,mode,delta,correction = _payload(reader,ptr,digest,report["xid_base"],current)
             prior = recover_before_image(context,raw,pointer=head,xid=xid,block=block,
                                          slot=slot,sha256=digest)
             prior.update(td_head_hex=path[0],undo_pointer_hex=path[-1],undo_path=path.copy(),
@@ -204,6 +214,8 @@ def from_segments(report, segments, *, slot, reloid, relfilenode, sha256, page_h
                          undo_page=(ptr>>13)&0x7fffffff, undo_offset=ptr&8191,
                          command_id=cid,utype=kind,uinfo=flags,
                          payload_offset=offset,image_mode=mode)
+            if correction is not None:
+                prior["length_repair"] = correction
             if delta is not None:
                 prior['delta'] = delta
             if td_page is not None:

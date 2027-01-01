@@ -237,6 +237,7 @@ def _repair_links(found, expected):
     for key, item in found.items():
         incoming.setdefault(item["next"], []).append(key)
         outgoing.setdefault(item["previous"], []).append(key)
+    fallback_budget = 16384
     for address, (raw, sha) in expected.items():
         item = found[address]
         prevs = {(0,0), item["previous"], *incoming.get(address,())}
@@ -245,12 +246,26 @@ def _repair_links(found, expected):
             raise ValueError("excessive IAM link candidates")
         buf = bytearray(raw)
         matches = []
-        for pf, pn in prevs:
-            for nf, nn in nexts:
-                struct.pack_into("<IH",buf,8,pn,pf)
-                struct.pack_into("<IH",buf,16,nn,nf)
-                if hashlib.sha256(buf).hexdigest() == sha:
-                    matches.append(parse_raw_iam(bytes(buf),address))
+        # Try surviving backlinks first. If both ends were torn, only
+        # other independently hash-bound damaged pages can be missing peers.
+        for fallback in (False, True):
+            if fallback:
+                peers = set(expected) - {address}
+                if not peers:
+                    break
+                prevs.update(peers)
+                nexts.update(peers)
+                fallback_budget -= len(prevs)*len(nexts)
+                if fallback_budget < 0:
+                    raise ValueError("IAM link reconstruction budget exhausted")
+            for pf, pn in prevs:
+                for nf, nn in nexts:
+                    struct.pack_into("<IH",buf,8,pn,pf)
+                    struct.pack_into("<IH",buf,16,nn,nf)
+                    if hashlib.sha256(buf).hexdigest() == sha:
+                        matches.append(parse_raw_iam(bytes(buf),address))
+            if matches:
+                break
         if len(matches) != 1:
             raise ValueError("no unique digest-confirmed IAM link repair")
         found[address] = matches[0]
@@ -284,6 +299,11 @@ def discover_iam(files, unit):
                         raise ValueError("excessive IAM chain")
                     sha = pending.pop(number,None)
                     if sha and hashlib.sha256(raw).hexdigest() != sha:
+                        # Physical coordinates are hypotheses until the
+                        # pre-damage digest confirms the entire IAM page.
+                        identity = bytearray(raw)
+                        struct.pack_into("<IH",identity,32,number,fid)
+                        raw = bytes(identity)
                         damaged[fid,number] = raw,sha
                         # Keep each legal pointer as a hypothesis. Never use
                         # damaged pages in the final chain before hash proof.
