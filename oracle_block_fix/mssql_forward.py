@@ -82,8 +82,8 @@ def _count_and_slot(data, slot, digest):
     return None
 
 
-def _repair_pointer(data, slot, peer, digest, stub):
-    """Repair only the eight RID bytes identified by an intact row directory."""
+def _pointer_offset(data, slot, stub):
+    """Locate the eight RID bytes identified by an intact row directory."""
     try:
         offsets, bound = _slot_offsets(data)
     except ValueError:
@@ -114,6 +114,13 @@ def _repair_pointer(data, slot, peer, digest, stub):
         start = pos + (final & 0x7fff) - 8
         if not final & 0x8000 or not last+4 <= start <= bound-8:
             return None
+    return start
+
+
+def _repair_pointer(data, slot, peer, digest, stub):
+    start = _pointer_offset(data,slot,stub)
+    if start is None:
+        return None
     pointer = struct.pack("<IHH", peer[1], peer[0], peer[2])
     fixed = data[:start]+pointer+data[start+8:]
     if hashlib.sha256(fixed).hexdigest() == digest:

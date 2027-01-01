@@ -348,3 +348,43 @@ class Segments(unittest.TestCase):
         for xid in (11,42):
             with self.assertRaises(WalError):
                 recover(self.capture(),TABLES,heap_pages=requests,xid=xid)
+
+    def tear_directory(self,item,raw,only=False):
+        src = item["source"]
+        torn = bytearray(raw if only else src.read_bytes()[7*8192:])
+        torn[56:64] = bytes(8)
+        src.write_bytes(bytes(7*8192)+torn)
+        return src.read_bytes()
+
+    def test_directory_and_bodies_both_layouts(self):
+        for swapped in (True,False):
+            data,item = self.inserts(batch=True,swapped=swapped)
+            before = self.tear_directory(item,data)
+            page, = recover(self.capture(),TABLES,heap_pages=[item])["heap_pages"]
+            self.assertEqual(bytes.fromhex(page["recovered_hex"]),data)
+            self.assertTrue(page["repaired"])
+            self.assertEqual(len(page["repair"]["directory"]),2)
+            self.assertEqual(item["source"].read_bytes(),before)
+
+    def test_directory_only(self):
+        data,item = self.inserts()
+        self.tear_directory(item,data,only=True)
+        page, = recover(self.capture(),TABLES,heap_pages=[item])["heap_pages"]
+        self.assertEqual(page["repair"]["method"],"wal_directory")
+        self.assertTrue(page["repaired"])
+        self.assertEqual(bytes.fromhex(page["recovered_hex"]),data)
+
+    def test_directory_update_predecessor_and_successor(self):
+        expected,items = self.history()
+        self.tear_directory(items[0],expected[7])
+        page, = recover(self.capture(),TABLES,heap_pages=items,xid=42)["heap_pages"]
+        self.assertEqual(bytes.fromhex(page["recovered_hex"]),expected[7])
+        self.assertEqual({p["slot"] for p in page["repair"]["directory"]},{1,2})
+
+    def test_directory_ambiguous_ctid(self):
+        data,item = self.inserts()
+        before = bytearray(self.tear_directory(item,data))
+        before[-128:-110] = data[8000:8018]
+        item["source"].write_bytes(before)
+        with self.assertRaisesRegex(WalError,"ambiguous"):
+            recover(self.capture(),TABLES,heap_pages=[item])

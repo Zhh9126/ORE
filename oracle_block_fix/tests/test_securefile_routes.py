@@ -371,3 +371,40 @@ class InodeTree(unittest.TestCase):
             self.assertEqual(report["ordering_source"],"bucket_inode_candidate")
             self.assertTrue(report["integrity_verified"])
             self.assertEqual(out.read_bytes(),b"firstlast")
+
+    def test_cross_owner_tree_cli(self):
+        import json,subprocess,sys,tempfile
+        from pathlib import Path
+        owner = b"otherowner"
+        raw = bytearray(self.b.blocks[13])
+        raw[84:94] = owner
+        block = OracleBlock(bytes(raw),8192,"<",layout="oracle")
+        block.fix_tailchk()
+        block.fix_checksum()
+        self.b.blocks[13] = block.data
+        loc = LOC[:10]+owner+struct.pack(">HBBH",18,64,144,12)+self.runs[1]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            out = root/"shared.bin"
+            cmd = [sys.executable,"-m","recovery.securefile_inode",LOC.hex(),str(out),
+                   "--scan-inodes","2","9","--sha256",hashlib.sha256(b"firstlast").hexdigest()]
+            for reader in (self.a,self.b):
+                path = root/f"{reader.fid}.dbf"
+                path.write_bytes(b"".join(reader.blocks))
+                cmd.extend(["--file",str(reader.fid),str(path)])
+            cmd.extend(["--shared-lob",loc.hex(),"0"*64])
+            def run():
+                return subprocess.run(cmd,capture_output=True,cwd=Path(__file__).resolve().parents[1])
+            self.assertNotEqual(run().returncode,0)
+            self.assertFalse(out.exists())
+            cmd[-1] = hashlib.sha256(b"last").hexdigest()
+            cmd[3] = (LOC[:20]+struct.pack(">HBBH",18,64,144,12)+self.runs[0]).hex()
+            self.assertIn(b"existing direct INODE",run().stderr)
+            self.assertFalse(out.exists())
+            cmd[3] = LOC.hex()
+            result = run()
+            self.assertEqual(result.returncode,0,result.stderr)
+            info = json.loads(result.stdout)
+            self.assertEqual(info["ordering_source"],"shared_bucket_candidate")
+            self.assertEqual(info["trace"][1]["owner_lob_id"],owner.hex())
+            self.assertEqual(out.read_bytes(),b"firstlast")

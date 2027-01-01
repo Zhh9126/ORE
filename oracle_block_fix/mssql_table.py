@@ -5,6 +5,7 @@ page hashes for one table at one offline snapshot. Never infer transaction state
 """
 import argparse
 import hashlib
+from itertools import product
 import json
 import os
 from pathlib import Path
@@ -15,7 +16,7 @@ import tempfile
 from contextlib import ExitStack, closing
 
 from core.torn_page import recover_page
-from mssql_forward import decode_forwarded, _repair_pointer
+from mssql_forward import decode_forwarded, _repair_pointer, _pointer_offset
 from mssql_heap import HEADER, _slot_offsets, u16, PAGE, layout, inspect_page, _read_page, _unique_manifest_keys
 
 
@@ -44,6 +45,7 @@ class _PeerSearch:
 
     def _scan(self):
         hints = {True:set(),False:set()}
+        self.reverse = {}
         for file in self.files:
             fid = file["file_id"]
             if type(fid) is not int or not 1 <= fid <= 32767:
@@ -57,20 +59,72 @@ class _PeerSearch:
                             raise ValueError("invalid forwarding page")
                         n = int(key)
                         stream.seek(n*PAGE)
-                        for slot,stub in _rid_candidates(stream.read(PAGE)):
+                        data = stream.read(PAGE)
+                        for slot,stub in _rid_candidates(data):
                             hints[stub].add((fid,n,slot))
                             if len(hints[stub]) > 65536:
                                 raise ValueError("forwarding candidate limit exceeded")
-        self.index = {k:sorted(v) for k,v in hints.items()}
+                            start = _pointer_offset(data,slot,stub)
+                            if start is not None:
+                                pn,pf,ps = struct.unpack_from("<IHH",data,start)
+                                self.reverse.setdefault((pf,pn,ps,not stub),set()).add((fid,n,slot))
+        self.index = hints
+
+    def _multi(self,data,number,fid,digest,slots):
+        # Unambiguous reverse references first. When both directions are
+        # lost, enumerate only small sets of physically possible endpoints.
+        fixes = []
+        count = 1
+        for slot,stub in slots:
+            pos = _pointer_offset(data,slot,stub)
+            if pos is None:
+                continue
+            pn,pf,ps = struct.unpack_from("<IHH",data,pos)
+            current = (pf,pn,ps)
+            reverse = self.reverse.get((fid,number,slot,stub))
+            if reverse and len(reverse)==1:
+                candidates = reverse
+            elif current not in self.index[not stub]:
+                candidates = self.index[not stub]
+            else:
+                continue
+            if not candidates or current in candidates:
+                continue
+            count *= len(candidates)
+            if count > min(16384,self.trials):
+                return
+            fixes.append((slot,pos,sorted(candidates)))
+        if len(fixes)<2:
+            return
+        for peers in product(*(f[2] for f in fixes)):
+            self.trials -= 1
+            if len(set(peers)) != len(peers):
+                continue
+            buf = bytearray(data)
+            for (_,pos,_),(pf,pn,ps) in zip(fixes,peers):
+                struct.pack_into("<IHH",buf,pos,pn,pf,ps)
+            if hashlib.sha256(buf).hexdigest() == digest:
+                return bytes(buf),dict(method="multiple_rids",repairs=[
+                    dict(slot=slot,offset=pos,peer=peer,original_pointer=data[pos:pos+8].hex())
+                    for (slot,pos,_),peer in zip(fixes,peers)])
 
     def repair(self,copies,number,fid,digest):
         for index,data in enumerate(copies):
-            for slot,stub in _rid_candidates(data):
-                if self.index is None:
-                    self._scan()
-                identity = struct.pack("<IH",number,fid)
-                candidate = data[:32]+identity+data[38:]
-                for peer in self.index[not stub]:
+            slots = list(_rid_candidates(data))
+            if not slots:
+                continue
+            if self.index is None:
+                self._scan()
+            identity = struct.pack("<IH",number,fid)
+            candidate = data[:32]+identity+data[38:]
+            if len(slots)>1:
+                result = self._multi(candidate,number,fid,digest,slots)
+                if result:
+                    fixed,detail = result
+                    detail.update(copy=index,identity_repaired=data[32:38]!=identity)
+                    return fixed,detail
+            for slot,stub in slots:
+                for peer in sorted(self.index[not stub]):
                     if self.trials <= 0:
                         raise ValueError("forwarding reconstruction budget exhausted")
                     self.trials -= 1

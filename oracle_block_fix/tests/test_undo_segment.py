@@ -182,3 +182,56 @@ class Segment(unittest.TestCase):
         self.assertEqual(rc,0)
         old, = json.loads(output.getvalue())["before_image"]["older_versions"]
         self.assertEqual(old["physical_values"],{"id":298})
+
+    def prior_td(self,xid=9009,link=None):
+        raw = bytearray(self.prior)
+        raw[4] = 2
+        self.prior = bytes(raw)
+        self.write()
+        self.opts["sha256"] = hashlib.sha256(raw).hexdigest()
+        page = bytearray((self.root/"heap").read_bytes())
+        ptr = (7<<44)+19*8192+320
+        struct.pack_into("<QQ",page,112,xid,ptr if link is None else link)
+        self.report = extract(page,160,slot=2,td_offset=96,layout="id:int4:0")
+        (self.root/"heap").write_bytes(page)
+        old = struct.pack("<IBBHHBi",7,3,0,0,1,11,33)
+        delta = old[4:11]+struct.pack("<BH",2,3)+b"!"
+        header = struct.pack("<QIII2BQIH",9009,1,34,55,2,1,0,0,2)
+        with (self.root/"b").open("r+b") as stream:
+            stream.seek(320)
+            stream.write(header+struct.pack("<HQ",len(delta),9007)+delta)
+        return dict(td_page=page,older=[hashlib.sha256(old).hexdigest()])
+
+    def test_cross_transaction_td(self):
+        opts = self.prior_td()
+        result = self.read(**opts)
+        old, = result["older_versions"]
+        self.assertEqual((old["undo_xid"],old["source_td"],old["transaction_hops"]),(9009,2,1))
+        self.assertEqual(old["physical_values"],{"id":33})
+        self.assertEqual(len(old["undo_path"]),1)
+        self.assertEqual(result["physical_values"],{"id":42})
+        self.assertEqual(old["visibility"],"unknown")
+        with self.assertRaisesRegex(ValueError,"boundary"):
+            self.read(older=opts["older"])
+
+    def test_reused_td_and_cycle(self):
+        for kw in (dict(xid=9008),dict(link=0),dict(link=self.head)):
+            with self.assertRaises(ValueError):
+                self.read(**self.prior_td(**kw))
+        opts = self.prior_td()
+        opts["td_page"][0] ^= 1
+        with self.assertRaisesRegex(ValueError,"unverified"):
+            self.read(**opts)
+
+    def test_follow_td_cli(self):
+        opts = self.prior_td()
+        with redirect_stdout(io.StringIO()) as output:
+            rc = main([str(self.root/"heap"),"--directory-offset","160","--td-offset","96",
+                       "--slot","2","--layout","id:int4:0","--undo-segment","7","18",
+                       str(self.root/"a"),"--undo-segment","7","19",str(self.root/"b"),
+                       "--undo-target","34","55",self.opts["sha256"],"24",
+                       "--undo-older",opts["older"][0],"--undo-follow-td",
+                       "--sha256",hashlib.sha256(opts["td_page"]).hexdigest()])
+        self.assertEqual(rc,0)
+        prior, = json.loads(output.getvalue())["before_image"]["older_versions"]
+        self.assertEqual(prior["physical_values"],{"id":33})

@@ -11,7 +11,7 @@ import struct
 import tempfile
 
 from core.torn_page import recover_page, SIZE
-from .pages import Page, PageError, LP_NORMAL, HeapTuple, HEAP_XMIN_INVALID
+from .pages import PAGE_HEADER_SZ, Page, PageError, LP_NORMAL, HeapTuple, HEAP_XMIN_INVALID
 from .wal import WalReader, WalError, validate_segment_filename
 from .wal_transactions import collect_committed_ops
 from .redo import (incomplete_redo_xids, _valid_tuple_ranges, _insert_payloads, _multi_insert_slots,
@@ -137,6 +137,82 @@ def _restore_versions(damaged,block,digest,changes,budget):
     raise WalError("no matching heap reconstruction from WAL versions")
 
 
+def _restore_directory(damaged,block,digest,changes,budget):
+    """Locate surviving tuple identities before retrying WAL body recovery."""
+    if len(damaged) != SIZE:
+        raise WalError("missing heap page")
+    try:
+        page = Page(damaged)
+    except PageError as exc:
+        raise WalError("missing heap geometry") from exc
+    if not page.shift or not page.items:
+        raise WalError("no KES directory")
+    start = (PAGE_HEADER_SZ+page.shift+3)&~3
+    found = {}
+    for rec,root,(slots,payloads),kind,creator,target in reversed(changes):
+        for slot,payload in zip(slots,payloads):
+            if not 1 <= slot <= len(page.items) or len(payload)<5:
+                continue
+            if budget[0] <= 0:
+                raise WalError("directory search budget exhausted")
+            budget[0] -= 1
+            size = 18+len(payload)
+            if not 23 <= payload[4] <= size:
+                continue
+            ref,offset = (block,slot) if creator is None else target
+            ctid = struct.pack("<HHH",ref>>16,ref&65535,offset)
+            pos = page.upper+12
+            while True:
+                hit = damaged.find(ctid,pos,page.special)
+                if hit < 0:
+                    break
+                pos = hit+1
+                at = hit-12
+                if at%4 or at+size>page.special:
+                    continue
+                tup = HeapTuple(damaged[at:at+size])
+                if creator is None:
+                    if tup.xmin != rec.xid or tup.xmax:
+                        continue
+                elif tup.xmin != creator or tup.xmax != rec.xid or not tup.deleted:
+                    continue
+                # Do not guess between plausible copies of the same version.
+                prior = found.get(slot)
+                if prior and prior[:2] != (at,size):
+                    raise WalError("ambiguous WAL tuple location")
+                found[slot] = (at,size,rec.lsn,rec.xid,root)
+    for encoding in ("length_first","offset_first_1","offset_first_0"):
+        candidate = bytearray(damaged)
+        edits = []
+        for slot,(at,size,lsn,xid,root) in found.items():
+            pos = start+4*(slot-1)
+            pair = ((size,at|0x8000) if encoding=="length_first" else
+                    (at|0x8000,size*2+int(encoding[-1])))
+            packed = struct.pack("<HH",*pair)
+            if candidate[pos:pos+4] == packed:
+                continue
+            # Preserve a surviving valid offset-first entry's status bit.
+            if encoding != "length_first" and struct.unpack_from("<HH",damaged,pos) == (
+                    at|0x8000,pair[1]^1):
+                continue
+            edits.append(dict(slot=slot,offset=at,size=size,lsn=lsn,source_xid=xid,
+                              xid=root,previous=damaged[pos:pos+4].hex()))
+            candidate[pos:pos+4] = packed
+        if not edits:
+            continue
+        try:
+            raw,detail,lsn,tx,root = _restore_versions(bytes(candidate),block,digest,changes,budget)
+        except WalError:
+            continue
+        if detail.get("copy")==0:
+            first = edits[0]
+            lsn,tx,root = first["lsn"],first["source_xid"],first["xid"]
+            detail = dict(method="wal_directory")
+        detail.update(directory=edits,encoding=encoding)
+        return raw,detail,lsn,tx,root
+    raise WalError("no matching WAL directory reconstruction")
+
+
 def _restore_heap_page(damaged,block,digest,candidates,changes,budget):
     if not candidates and not changes:
         raise WalError("missing matching committed heap image")
@@ -148,8 +224,11 @@ def _restore_heap_page(damaged,block,digest,candidates,changes,budget):
         try:
             return _restore_versions(damaged,block,digest,changes,budget)
         except WalError:
-            if not candidates:
-                raise
+            try:
+                return _restore_directory(damaged,block,digest,changes,budget)
+            except WalError:
+                if not candidates:
+                    raise
     for lsn,tx,root,image in reversed(candidates):
         try:
             page,detail = recover_page(damaged,image,digest,budget=budget)

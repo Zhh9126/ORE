@@ -144,3 +144,50 @@ class MultiFile(unittest.TestCase):
         with self.assertRaises(ValueError):
             recover(self.spec,self.ref,self.out)
         self.assertFalse(self.out.exists())
+
+    def many_pairs(self,count,both):
+        from test_mssql_forward import image
+        self.spec["layout"] = "i32,utf8"
+        for entry in self.spec["files"]:
+            fid = entry["file_id"]
+            entry.pop("mirror")
+            data = image(fid,b"")
+            struct.pack_into("<H",data,22,count)
+            offsets = []
+            for i in range(count):
+                peer = count-1-i
+                stub = struct.pack("<BIHH",4,1,3,peer)
+                target = (struct.pack("<BBHiHBHHH",50,0,8,peer,2,0,2,20,32798)
+                          +b"abc"+bytes(2)+struct.pack("<IHH",1,1,peer))
+                pos = 96+i*32
+                record = stub if fid==1 else target
+                data[pos:pos+len(record)] = record
+                struct.pack_into("<H",data,PAGE-2*i-2,pos)
+                offsets.append(pos+(1 if fid==1 else 22))
+            struct.pack_into("<H",data,30,96+count*32)
+            entry["pages"]["1"] = hashlib.sha256(data).hexdigest()
+            if both or fid==1:
+                for pos in offsets:
+                    data[pos:pos+8] = bytes(8)
+            entry["source"].write_bytes(bytes(PAGE)+data)
+        self.baseline([[i,"abc"] for i in range(count)])
+
+    def test_multiple_missing_rids_on_both_pages(self):
+        self.many_pairs(4,True)
+        report = recover(self.spec,self.ref,self.out)
+        self.assertEqual((report["rows"],report["forwarded"],report["repaired"]),(4,4,2))
+        db = sqlite3.connect(self.out)
+        self.addCleanup(db.close)
+        for raw, in db.execute("SELECT repair_json FROM pages"):
+            self.assertEqual(len(json.loads(raw)["repairs"]),4)
+
+    def test_multiple_reverse_references(self):
+        self.many_pairs(24,False)
+        report = recover(self.spec,self.ref,self.out)
+        self.assertEqual((report["forwarded"],report["repaired"]),(24,1))
+
+    def test_multiple_missing_budget(self):
+        self.many_pairs(7,True)
+        with self.assertRaises(ValueError):
+            recover(self.spec,self.ref,self.out)
+        self.assertFalse(self.out.exists())
