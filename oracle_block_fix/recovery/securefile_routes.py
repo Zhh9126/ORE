@@ -34,6 +34,7 @@ def discover(extents, readers, pieces):
                 result["limited"] = True
                 return result
     links, children = {}, set()
+    sizes = result["bucket_sizes"] = {}
     descriptors = result["inode_candidates"] = []
     packed_widths = {}
     budget = 4096
@@ -47,6 +48,7 @@ def discover(extents, readers, pieces):
         if hashlib.sha256(raw).hexdigest() != bucket["block_sha256"]:
             result["changed"].append(addr)
             continue
+        sizes[addr] = len(raw)
         endian = getattr(reader.io, "endian", ">")
         if endian not in ("<", ">"):
             continue
