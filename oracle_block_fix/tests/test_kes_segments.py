@@ -26,7 +26,7 @@ def pages(address):
 
 class Segments(unittest.TestCase):
     def test_fpi_only_predecessor_is_retained_for_offline_page_repair(self):
-        request = [dict(rnode=NODE,block=7)]
+        request = [dict(rnode=NODE,block=7),dict(rnode=NODE,block=8)]
         sink = _Versions(request)
         old_payload = b"old-row-body"
         op = dict(rnode=NODE,op="UPDATE",old_block=7,old_slot=2,
