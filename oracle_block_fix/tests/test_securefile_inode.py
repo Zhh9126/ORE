@@ -215,6 +215,26 @@ class BucketDescriptorGuards(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,"descriptor"):
                 list(bucket_runs(graph))
 
+    def test_bucket_routes_reject_duplicate_edges_and_ambiguous_leaves(self):
+        descriptor = dict(bucket=100, offset=32, rdba=200, blocks=1, length=3)
+        edge = (100, 32, 200)
+        for route in (
+            dict(root=100, edges=[edge, edge], leaves=[200]),
+            dict(root=100, edges=[edge], leaves=[200, 200]),
+            dict(root=100, edges=[(100, 32, 0)], leaves=[0]),
+        ):
+            with self.assertRaises(ValueError):
+                list(bucket_runs(dict(inode_candidates=[descriptor], routes=[route])))
+
+    def test_bucket_routes_reject_unbounded_or_malformed_graphs(self):
+        for graph in (
+            dict(inode_candidates=[], routes=[None]),
+            dict(inode_candidates=[], routes=[dict(edges=[], leaves=[200])]),
+            dict(inode_candidates=[], routes=[dict(edges=[(100, 32)], leaves=[200])]),
+        ):
+            with self.assertRaises(ValueError):
+                list(bucket_runs(graph))
+
 
 class Shared(unittest.TestCase):
     def setUp(self):
