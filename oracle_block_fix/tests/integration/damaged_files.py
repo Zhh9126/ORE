@@ -1,4 +1,4 @@
-"""Inject independent tears into private page copies, then run the public CLIs.
+"""Verify supplied damaged captures or inject independent tears into private copies.
 
 Inputs are clean offline captures plus independent SQL truth. No connection to
 a database. The caller, not this program, establishes capture provenance.
@@ -124,6 +124,11 @@ def kes(root,spec,reference):
             raise ValueError("restored heap bytes or WAL provenance mismatch")
     if originals:
         raise ValueError("missing restored heap page")
+    changes = compare_changes(result,reference)
+    return dict(wal_pages=count,heap_pages=len(result["heap_pages"]),changes=len(changes))
+
+
+def compare_changes(result,reference):
     expected = json.loads(reference.read_text(encoding="utf-8"),object_pairs_hook=unique)
     changes = [{k:op.get(k) for k in ("qname","xid","op","where","values")}
                for op in result["operations"]]
@@ -131,12 +136,103 @@ def kes(root,spec,reference):
         return sorted(json.dumps(row,sort_keys=True,allow_nan=False) for row in rows)
     if not isinstance(expected,list) or not changes or canonical(expected) != canonical(changes):
         raise ValueError("transaction changes differ from SQL truth")
-    return dict(wal_pages=count,heap_pages=len(result["heap_pages"]),changes=len(changes))
+    return changes
 
 
-def run(engine,manifest,reference):
+def received(root,engine,spec,reference):
+    # Never inject damage or pass a clean reference page to the recovery process.
+    # Keep input paths absolute because the child runs from the package root.
+    if engine=="mssql":
+        files = spec["files"]
+        if not {".mdf",".ndf"} <= {Path(f["source"]).suffix.lower() for f in files}:
+            raise ValueError("both MDF and NDF captures required")
+        expected = {}
+        for file in files:
+            for k in ("source","mirror"):
+                if file.get(k):
+                    file[k] = str(Path(file[k]).resolve())
+            with open(file["source"],"rb") as src:
+                for number,sha in file["pages"].items():
+                    n = int(number)
+                    if not 0 < n < 0xffffffff:
+                        raise ValueError("invalid heap address")
+                    src.seek(n*SIZE)
+                    expected[file["file_id"],n] = (sha,digest(src.read(SIZE)) != sha)
+        damaged = sum(bad for sha,bad in expected.values())
+        if not damaged:
+            raise ValueError("no damaged SQL Server pages")
+        out = root/"recovered.sqlite"
+        result = invoke(root,"mssql_table",spec,str(reference.resolve()),str(out))
+        with closing(sqlite3.connect(out)) as db:
+            for fid,n,sha,repair in db.execute("SELECT file_id,page,sha256,repair_json FROM pages"):
+                original,bad = expected.pop((fid,n))
+                if sha != original or bool(json.loads(repair)) != bad:
+                    raise ValueError("page identity or repair mismatch")
+            if expected or result["repaired"]+result["mirror_pages"] != damaged:
+                raise ValueError("missing SQL Server page evidence")
+            # Independently compare the reopened artifact, preserving duplicate rows.
+            db.execute("CREATE TEMP TABLE counts(value TEXT PRIMARY KEY,n INTEGER)")
+            with reference.open(encoding="utf-8") as stream:
+                for line in stream:
+                    value = json.dumps(json.loads(line,object_pairs_hook=unique),ensure_ascii=False,
+                                       separators=(",",":"),sort_keys=True,allow_nan=False)
+                    db.execute("INSERT INTO counts VALUES(?,1) ON CONFLICT(value) DO UPDATE SET n=n+1",
+                               (value,))
+            matched = 0
+            for value,n in db.execute("SELECT values_json,count(*) FROM recovered GROUP BY values_json"):
+                if db.execute("DELETE FROM counts WHERE value=? AND n=?",(value,n)).rowcount != 1:
+                    raise ValueError("reopened output differs from SQL export")
+                matched += n
+            if db.execute("SELECT 1 FROM counts LIMIT 1").fetchone() or matched!=result["rows"]:
+                raise ValueError("incomplete reopened output")
+        return dict(result,damaged_pages=damaged,matched_rows=matched)
+
+    for item in spec["segments"]+spec["heap_pages"]+spec["tables"]:
+        for k in ("source","mirror","toast_path"):
+            if item.get(k):
+                item[k] = str(Path(item[k]).resolve())
+    expected = {}
+    for item in spec["heap_pages"]:
+        block = item["block"]
+        if type(block) is not int or not 0 <= block < 0xffffffff:
+            raise ValueError("invalid heap address")
+        with open(item["source"],"rb") as src:
+            src.seek(block*SIZE)
+            source = digest(src.read(SIZE))
+        expected[tuple(item["rnode"]),block] = source,item["sha256"]
+    damaged = sum(src != sha for src,sha in expected.values())
+    if not damaged:
+        raise ValueError("no damaged KES heap pages")
+    result = invoke(root,"pgrec.kes_segments",spec,"--xid",str(spec.get("xid",0)))
+    changes = compare_changes(result,reference)
+    accepted = {(op["lsn"],op["source_xid"],op["xid"],tuple(op["rnode"]))
+                for op in result["operations"]}
+    for page in result["heap_pages"]:
+        node = tuple(page["rnode"])
+        source,sha = expected.pop((node,page["block"]))
+        raw = bytes.fromhex(page["recovered_hex"])
+        if (len(raw)!=SIZE or digest(raw)!=sha or page["sha256"]!=sha
+                or page["source_sha256"]!=source or page["repaired"]!=(sha!=source)):
+            raise ValueError("heap readback mismatch")
+        if page["repaired"]:
+            detail = page["repair"]
+            proof = [(page["wal_lsn"],page["source_xid"],page["xid"],node)]
+            for row in detail.get("records",[])+detail.get("directory",[]):
+                proof.append((row["lsn"],row["source_xid"],row["xid"],node))
+            if not set(proof) <= accepted:
+                raise ValueError("unmatched repair transaction")
+    if expected:
+        raise ValueError("missing KES heap pages")
+    return dict(damaged_pages=damaged,heap_pages=len(result["heap_pages"]),
+                wal_repairs=len(result["repairs"]),matched_changes=len(changes))
+
+
+def run(engine,manifest,reference,*,as_received=False):
     spec = json.loads(manifest.read_text(encoding="utf-8"),object_pairs_hook=unique)
     with tempfile.TemporaryDirectory() as directory:
+        if as_received:
+            return dict(engine=engine,damage="as_received",
+                        result=received(Path(directory),engine,spec,reference))
         result = {"kes":kes,"mssql":mssql}[engine](Path(directory),spec,reference)
     return dict(engine=engine,damage="injected",result=result)
 
@@ -146,8 +242,9 @@ if __name__ == "__main__":
     parser.add_argument("engine",choices=["mssql","kes"])
     parser.add_argument("manifest",type=Path)
     parser.add_argument("reference",type=Path)
+    parser.add_argument("--as-received",action="store_true")
     args = parser.parse_args()
     try:
-        print(json.dumps(run(args.engine,args.manifest,args.reference)))
+        print(json.dumps(run(args.engine,args.manifest,args.reference,as_received=args.as_received)))
     except subprocess.CalledProcessError as exc:
         parser.error(exc.stderr)

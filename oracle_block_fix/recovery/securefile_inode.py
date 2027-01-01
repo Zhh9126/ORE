@@ -180,20 +180,49 @@ def scan_shared(scanner,lid,readers,expected,length,donors):
     graph = discover(catalog,sources,parts)
     if graph["limited"] or graph["changed"]:
         raise ValueError("incomplete or unstable shared graph")
+    paths = list(bucket_runs(graph))
+    verified,roots = [],{}
+    trials = 0
+    for owner,extents,digest in donors:
+        if extents is None:
+            # An opaque donor requires its own complete independent root.
+            # A subtree of the recipient would be circular evidence.
+            matches = []
+            for branch,vector in paths:
+                if {owners[a] for a in branch["leaves"]} != {owner.hex()}:
+                    continue
+                trials += 1
+                if trials > 32:
+                    raise ValueError("owner index search budget exceeded")
+                try:
+                    read_runs(owner,vector,readers,digest)
+                except ValueError:
+                    continue
+                matches.append((branch,vector))
+            if len(matches) != 1:
+                raise ValueError("missing or ambiguous owner index")
+            branch,extents = matches[0]
+            roots[owner.hex()] = branch
+        verified.append((owner,extents,digest))
     attempts = 0
-    for route,runs in bucket_runs(graph):
+    for route,runs in paths:
+        parents = {edge[0] for edge in route["edges"]}
+        if any(branch["object_id"] != route["object_id"] or
+               any(edge[0] in parents for edge in branch["edges"]) for branch in roots.values()):
+            continue
         if {owners[a] for a in route["leaves"]} != wanted:
             continue
         attempts += 1
         if attempts > 8:
             raise ValueError("shared path budget exceeded")
         try:
-            result = read_shared(lid,runs,readers,expected,donors)
+            result = read_shared(lid,runs,readers,expected,verified)
         except ValueError:
             continue
         if result["length"] == length and {p["owner_lob_id"] for p in result["trace"]} == wanted:
             result.update(ordering_source="shared_bucket_candidate",
-                          inode_root=route["root"],inode_edges=route["edges"])
+                          inode_root=route["root"],inode_edges=route["edges"],
+                          owner_roots={k:v["root"] for k,v in roots.items()})
             return result
     raise ValueError("no verified shared bucket path")
 
@@ -370,8 +399,9 @@ def main():
                     donor = _securefile(bytes.fromhex(locator))
                     if not donor or donor.get("error") != "out_of_line_inode":
                         raise ValueError("invalid donor locator")
-                    donors.append((bytes.fromhex(donor["lob_id"]),
-                                   packed_runs(bytes.fromhex(donor["inode_hex"])),digest))
+                    descriptor = bytes.fromhex(donor["inode_hex"])
+                    vector = None if not descriptor and args.scan_inodes else packed_runs(descriptor)
+                    donors.append((bytes.fromhex(donor["lob_id"]),vector,digest))
             if args.scan_inodes:
                 fid,length = args.scan_inodes
                 if donors:

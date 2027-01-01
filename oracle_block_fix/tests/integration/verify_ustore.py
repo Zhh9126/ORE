@@ -43,7 +43,7 @@ def check(case):
             or result["physical_values"] != case["sql_before"]
             or new["physical_values"] != case["sql_after"]):
         raise ValueError("in-place delta, row bytes or independent SQL values do not agree")
-    return dict(build=case["build"],page_version=after["page_version"],utype=result["utype"],
+    return dict(build=case["build"],page_header=result["page_header"],page_version=after["page_version"],utype=result["utype"],
                 uinfo=result["uinfo"],old_sha256=old["tuple_sha256"],new_sha256=new["tuple_sha256"],
                 delta=result["delta"],undo_path=result["undo_path"])
 

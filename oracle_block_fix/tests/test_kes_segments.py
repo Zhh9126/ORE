@@ -388,3 +388,21 @@ class Segments(unittest.TestCase):
         item["source"].write_bytes(before)
         with self.assertRaisesRegex(WalError,"ambiguous"):
             recover(self.capture(),TABLES,heap_pages=[item])
+
+    def test_received_damage_directory_and_wal(self):
+        import json
+        from integration.damaged_files import run
+        expected,items = self.history()
+        before = self.tear_directory(items[0],expected[7])
+        spec,ref = self.path/"received.json",self.path/"ref.json"
+        spec.write_text(json.dumps(dict(tables=[dict(name="public.test",rnode=NODE,
+            columns=[["id",23,4]])],segments=self.capture(True),heap_pages=items,xid=42),default=str))
+        ref.write_text(json.dumps([dict(qname="public.test",xid=42,op="UPDATE",
+                                        where={"id":88},values={"id":89})]))
+        result = run("kes",spec,ref,as_received=True)
+        self.assertEqual(result["result"],dict(damaged_pages=1,heap_pages=1,
+                                               wal_repairs=1,matched_changes=1))
+        self.assertEqual(items[0]["source"].read_bytes(),before)
+        ref.write_text("[]")
+        with self.assertRaisesRegex(ValueError,"SQL truth"):
+            run("kes",spec,ref,as_received=True)
