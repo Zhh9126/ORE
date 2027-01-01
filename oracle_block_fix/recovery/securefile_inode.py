@@ -43,12 +43,26 @@ def packed_runs(raw):
 
 def bucket_runs(graph):
     """Expand only complete root paths with descriptor-backed terminal edges."""
-    def limit(node, width):
-        sizes = graph.get("bucket_sizes", {})
-        size = sizes.get(node, sizes.get(str(node),8192))
-        if size not in (4096,8192,16384,32768):
+    raw_sizes = graph.get("bucket_sizes", {})
+    if not isinstance(raw_sizes, dict) or len(raw_sizes) > 4096:
+        raise ValueError("invalid SecureFile bucket-size map")
+    sizes = {}
+    for key, size in raw_sizes.items():
+        if type(key) is int:
+            node = key
+        elif isinstance(key, str) and key.isascii() and key.isdecimal() and (
+                key == "0" or not key.startswith("0")):
+            node = int(key)
+        else:
+            raise ValueError("invalid SecureFile bucket identity")
+        if not 0 < node < 1 << 32 or node in sizes:
+            raise ValueError("duplicate or out-of-range SecureFile bucket identity")
+        if type(size) is not int or size not in (4096,8192,16384,32768):
             raise ValueError("invalid SecureFile bucket size")
-        return size - 4 - width
+        sizes[node] = size
+
+    def limit(node, width):
+        return sizes.get(node,8192) - 4 - width
 
     descriptors = {}
     candidates = graph.get("inode_candidates", ())
