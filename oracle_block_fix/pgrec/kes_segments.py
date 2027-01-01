@@ -256,6 +256,8 @@ def _heap_recovery(requests,tables,records,ops,budget,versions):
     for record in records:
         for ref in record.blocks:
             node = tuple(ref["rnode"])
+            if node not in tables and node[0] in (0,1663):
+                node = (1663 if node[0]==0 else 0,*node[1:])
             key = (node,ref["blkno"])
             root = selected.get((record.lsn,record.xid,node))
             image = ref.get("fpi")
@@ -296,7 +298,88 @@ def _heap_recovery(requests,tables,records,ops,budget,versions):
     return pages
 
 
-def recover(segments, tables, *, xid=0, heap_pages=None):
+def _prepare_toast(requests,tables,records,xid,budget,work):
+    """Restore selected TOAST blocks before decoding any external main-row fields."""
+    from .catalog import Column
+    from .redo import TableSpec
+
+    def canonical(node):
+        if len(node)!=3 or any(type(n) is not int or not 0 <= n < 1<<32 for n in node):
+            raise ValueError("invalid TOAST relation")
+        return (1663 if node[0]==0 else node[0],node[1],node[2])
+
+    if not isinstance(requests,list) or not 1 <= len(requests) <= 1024:
+        raise ValueError("invalid TOAST page count")
+    owners = {}
+    main_nodes = {canonical(node) for node in tables}
+    for node,spec in tables.items():
+        if spec.toast_node and spec.toast_oid:
+            key = canonical(spec.toast_node)
+            if key in owners or key in main_nodes or key[1]!=node[1]:
+                raise ValueError("ambiguous TOAST relation binding")
+            owners[key] = node
+    normalized,physical,seen = [],{},set()
+    for item in requests:
+        key = canonical(item["rnode"])
+        block = item["block"]
+        if (key not in owners or type(block) is not int or not 0 <= block < 0xffffffff
+                or (key,block) in seen):
+            raise ValueError("unbound or duplicate TOAST page")
+        seen.add((key,block))
+        if tables[owners[key]].toast_path:
+            raise ValueError("cannot mix TOAST snapshot and selected pages")
+        normalized.append(dict(item,rnode=key))
+        physical[key] = TableSpec(key,"toast",[Column("value_id",26,4,1),
+                Column("seq",23,4,2),Column("data",17,-1,3)])
+    versions = _Versions(normalized)
+    ops,outcome = collect_committed_ops(records,physical,kes=True,xid=xid,
+                                         kes_version_sink=versions)
+    if (outcome["malformed_xact_lsns"] or outcome["conflicting_xids"]
+            or incomplete_redo_xids(ops)):
+        raise WalError("unverified TOAST transaction history")
+    # A historical chunk may predate the WAL interval. Accept it unchanged
+    # only with independent page evidence, never via an unrelated record.
+    pages,missing = [],[]
+    for item in normalized:
+        with open(item["source"],"rb") as src:
+            src.seek(item["block"]*SIZE)
+            data = src.read(SIZE)
+        if len(data)!=SIZE or hashlib.sha256(data).hexdigest()!=item["sha256"]:
+            missing.append(item)
+            continue
+        pages.append(dict(rnode=item["rnode"],block=item["block"],sha256=item["sha256"],
+                          source_sha256=item["sha256"],repaired=False,repair=dict(method="copy",copy=0),
+                          recovered_hex=data.hex(),wal_lsn=None,source_xid=None,xid=None))
+    if missing:
+        pages.extend(_heap_recovery(missing,physical,records,ops,budget,versions))
+    bound = dict(tables)
+    for i,key in enumerate(physical):
+        owner = owners[key]
+        spec = tables[owner]
+        # Compact private stream for ToastStore, not a mountable relation.
+        path = Path(work)/("verified-toast-%d"%i)
+        with path.open("xb") as out:
+            for page in pages:
+                if page["rnode"] != key:
+                    continue
+                raw = bytes.fromhex(page["recovered_hex"])
+                try:
+                    parsed = Page(raw)
+                except PageError as exc:
+                    raise WalError("invalid TOAST page") from exc
+                if (not parsed.shift or parsed.slot_issues or not _valid_tuple_ranges(parsed)
+                        or hashlib.sha256(raw).hexdigest()!=page["sha256"]):
+                    raise WalError("invalid TOAST page geometry or digest")
+                page["toast_oid"] = spec.toast_oid
+                out.write(raw)
+        bound[owner] = TableSpec(owner,spec.qname,spec.columns,spec.dbname,toast_path=str(path),
+                                 toast_oid=spec.toast_oid,toast_node=spec.toast_node)
+    evidence = [dict(lsn=o["lsn"],source_xid=o["source_xid"],xid=o["xid"],
+                     rnode=o["rnode"],op=o["op"]) for o in ops]
+    return bound,pages,evidence
+
+
+def recover(segments, tables, *, xid=0, heap_pages=None, toast_pages=None):
     if not 1 <= len(segments) <= 128 or not tables or not 0 <= xid < 1 << 32:
         raise ValueError("missing relations or invalid segment count")
     budget, repairs, paths = [16384], [], []
@@ -333,6 +416,9 @@ def recover(segments, tables, *, xid=0, heap_pages=None):
         reader = WalReader(str(paths[0]))
         stats = reader._parse_pages(reader._pages(paths,True,True),verify_records=True,
                                     kes_crc_profile=True)
+        if toast_pages is not None:
+            tables,verified_toast,toast_ops = _prepare_toast(
+                toast_pages,tables,reader.records,xid,budget,work)
         versions = _Versions(heap_pages) if heap_pages is not None else None
         ops,outcome = collect_committed_ops(reader.records,tables,kes=True,xid=xid,
                                             kes_version_sink=versions)
@@ -342,6 +428,8 @@ def recover(segments, tables, *, xid=0, heap_pages=None):
         if not ops:
             raise WalError("no matching committed changes")
         result = dict(operations=ops,repairs=repairs,stats=stats,transactions=outcome)
+        if toast_pages is not None:
+            result.update(toast_pages=verified_toast,toast_operations=toast_ops)
         if heap_pages is not None:
             result["heap_pages"] = _heap_recovery(heap_pages,tables,reader.records,ops,budget,versions)
         return result
@@ -379,7 +467,8 @@ def main(argv=None):
                 columns.append(Column(*col,i))
             tables[node] = TableSpec(node,t["name"],columns,toast_path=t.get("toast_path"),
                                      toast_oid=t.get("toast_oid",0),toast_node=tuple(t.get("toast_node",())))
-        result = recover(spec["segments"],tables,xid=args.xid,heap_pages=spec.get("heap_pages"))
+        result = recover(spec["segments"],tables,xid=args.xid,heap_pages=spec.get("heap_pages"),
+                         toast_pages=spec.get("toast_pages"))
         print(json.dumps(result,ensure_ascii=False,allow_nan=False))
     except (ValueError,TypeError,OSError,KeyError,WalError,struct.error,IndexError) as exc:
         parser.error(str(exc))

@@ -417,3 +417,91 @@ class Segments(unittest.TestCase):
         self.assertEqual(compare_changes(dict(operations=ops),ref),ops)
         with self.assertRaisesRegex(ValueError,"SQL truth"):
             compare_changes(dict(operations=ops[::-1]),ref)
+
+    def external_history(self,wrong_xmax=False):
+        from pgrec.catalog import Column
+        from pgrec.redo import TableSpec
+        from test_kes_toast_wal import chunk
+        from test_kes_pages import _kes_page
+        toast = (1663,100,905)
+        tables = {NODE:TableSpec(NODE,"public.docs",[Column("v",8014,-1,1)],
+                                 toast_oid=700,toast_node=(0,100,905))}
+        def piece(seq,payload,block):
+            row = bytearray(chunk(seq,payload))
+            struct.pack_into("<II",row,0,41,43 if wrong_xmax and seq else 42)
+            struct.pack_into("<HHH",row,12,0,block,1)
+            return row
+        def version(xmin,xmax):
+            return (struct.pack("<IIIHHHHHBx",xmin,xmax,0,0,7,2,1,6,24)
+                    +struct.pack("<BBIIII",1,18,10,6,71,700))
+        old = piece(0,b"old",7)
+        images = [_kes_page([(old,False)]),_kes_page([(piece(1,b"val",8),False)])]
+        heap = _kes_page([(version(41,42),False),(version(42,0),False)])
+        def emit(xid,rm,op,body,prev):
+            header = struct.pack("<IIQBBH",24+len(body),xid,prev,op,rm,0)
+            return header+struct.pack("<I",crc32c(body,header))+body
+        pos,prev = 40,0
+        for xid,op,block,payload in [(41,0,7,old[18:]),(41,None,0,b""),
+                                     (42,16,7,b""),(42,0,9,chunk(0,b"newval")[18:])]:
+            if op is None:
+                raw = emit(xid,1,0,bytes([255,8])+bytes(8),prev)
+            else:
+                main = struct.pack("<IHBB",42,1,0,0) if op else bytes([1,0,0])
+                header = struct.pack("<BBH4IBB",0,32 if payload else 0,len(payload),
+                                     *toast,block,255,len(main))
+                raw = emit(xid,13,op,header+payload+main,prev)
+            self.a[pos:pos+len(raw)] = raw
+            prev = len(self.a)+pos
+            pos = (pos+len(raw)+7)&~7
+        self.build()
+        main = change(True).main_data
+        body = struct.pack("<BBHHHB4IBB",0,16,0,8192,0,4,*NODE,7,255,len(main))
+        raw = emit(42,13,32,body+heap+main,prev)
+        self.a[-8168:] = raw[:8168]
+        self.b[40:40+len(raw)-8168] = raw[8168:]
+        def request(node,n,data):
+            return dict(source=self.path/str(node[2]),block=n,rnode=node,
+                        sha256=hashlib.sha256(data).hexdigest())
+        req = [request(toast,7,images[0]),request(toast,8,images[1])]
+        req[0]["source"].write_bytes(bytes(7*8192)+images[0][:-3]+b"bad"+images[1])
+        target = request(NODE,7,heap)
+        target["source"].write_bytes(bytes(7*8192)+heap[:-3]+b"bad")
+        return tables,req,target,images,heap
+
+    def test_joint_toast_heap_wal(self):
+        tables,req,target,images,heap = self.external_history()
+        sources = [r["source"].read_bytes() for r in (target,req[0])]
+        result = recover(self.capture(True),tables,xid=42,heap_pages=[target],toast_pages=req)
+        row, = result["operations"]
+        self.assertEqual((row["where"],row["values"]),({"v":"oldval"},{"v":"newval"}))
+        self.assertEqual(bytes.fromhex(result["heap_pages"][0]["recovered_hex"]),heap)
+        actual = {p["block"]:p for p in result["toast_pages"]}
+        self.assertEqual(bytes.fromhex(actual[7]["recovered_hex"]),images[0])
+        self.assertEqual(actual[7]["repair"]["method"],"wal_versions")
+        self.assertFalse(actual[8]["repaired"])
+        self.assertIsNone(tables[NODE].toast_path)
+        self.assertEqual(sources,[r["source"].read_bytes() for r in (target,req[0])])
+
+    def test_joint_toast_identity_and_integrity(self):
+        tables,req,target,_,_ = self.external_history()
+        for requests in ([req[0]],[dict(req[0],sha256="0"*64),req[1]],
+                         [dict(req[0],rnode=(1663,100,906))],req+[req[0]]):
+            with self.assertRaises((ValueError,WalError)):
+                recover(self.capture(),tables,xid=42,heap_pages=[target],toast_pages=requests)
+        tables,req,target,_,_ = self.external_history(wrong_xmax=True)
+        with self.assertRaises(WalError):
+            recover(self.capture(),tables,xid=42,heap_pages=[target],toast_pages=req)
+
+    def test_received_toast_end_to_end(self):
+        import json
+        from integration.damaged_files import run
+        _,req,target,_,_ = self.external_history()
+        spec,ref = self.path/"input.json",self.path/"sql.json"
+        spec.write_text(json.dumps(dict(tables=[dict(name="public.docs",rnode=NODE,
+            columns=[["v",8014,-1]],toast_oid=700,toast_node=[0,100,905])],
+            segments=self.capture(True),heap_pages=[target],toast_pages=req,xid=42),default=str))
+        ref.write_text(json.dumps([dict(qname="public.docs",xid=42,op="UPDATE",
+                                        where={"v":"oldval"},values={"v":"newval"})]))
+        result = run("kes",spec,ref,as_received=True)["result"]
+        self.assertEqual((result["damaged_pages"],result["wal_repairs"],result["toast_pages"],
+                          result["toast_repaired"],result["matched_changes"]),(2,1,2,1,1))

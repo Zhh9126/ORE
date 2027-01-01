@@ -278,3 +278,34 @@ python3 -m pgrec.ustore heap --page 0 --slot 2 --sha256 "$PAGE_SHA256" --discove
 mssql_table 增加 --keep-repaired-pages，在 SQLite 的 repaired_pages 表中按 file_id、page 保存经过修复或由镜像替换的完整页面。原始页可能含已删除记录及未用空间，默认不保留。damaged_files.py mssql --as-received 仅在临时库启用，重开后逐页重新计算摘要并检查数量，verified_images 为实际验证页数。
 
 本次仅有构造文件回归。四项真实文件恢复和实库一致性均待验证，需要原始脱敏采集、数据库版本、损坏前可信摘要及同快照 SQL 导出。金仓还需要对应 WAL，openGauss 需要相应 UNDO 段，Oracle 需要源端 BLOB 和定位器，SQL Server 需要完整分配页清单。
+
+## 金仓主表与 TOAST 联合恢复
+
+当外置字段关系文件也受损时，在 kes.json 顶层增加 toast_pages。每项包含 rnode、block、source、sha256，与 heap_pages 的寻址和独立摘要规则相同。tables 中给出对应主表的 toast_node 和 toast_oid，同一关系不同时指定 toast_path。默认表空间号 0 和 1663 按同一位置识别。下列片段只展示新增字段。
+
+```json
+{
+  "toast_pages": [
+    {"rnode":[1663,100,905],"block":7,"source":"905","sha256":"替换为原始第7页摘要"},
+    {"rnode":[1663,100,905],"block":8,"source":"905","sha256":"替换为原始第8页摘要"}
+  ]
+}
+```
+
+```sh
+python3 -m pgrec.kes_segments kes.json --xid 42
+python3 tests/integration/damaged_files.py kes kes.json changes.json --as-received
+```
+
+第二条命令的事务过滤值由清单中的 xid 指定。最多选择 1024 个 TOAST 页。损坏页须能从所选已提交操作的 WAL 修复，可使用整页镜像或受支持的增量记录。窗口之前的完好页仅在原始摘要匹配时纳入。请列全恢复所需的历史和当前切片所在页。清单未列出的页面不会作为备用数据源。
+
+工具先验证 TOAST 页摘要、目录、物理关系和事务，再将已验证页写入隔离临时文件用于切片读取。随后解码主表，按创建和删除事务区分同一外置编号的不同版本。临时文件只供解码器读取，不能直接挂载。toast_pages 输出页内容和修复证据，toast_operations 保留所选切片操作的事务标识，主表 operations 不混入切片操作。验收结果中的 damaged_pages 包含两类数据页，toast_repaired 只统计外置字段关系修复页数。
+
+## SQL Server 转发行与重复行复验
+
+使用 mssql 模式的 --as-received 重新打开恢复结果，核对来源 RID、原始转发指针、目标页及目标记录隐藏的反向 RID。verified_forwarded 表示通过回读的转发行数，duplicate_rows 为总行数减去不同值的行数，重复行均保留。独立导出按多重集比较，不能用 DISTINCT 去重后再导出。
+
+| 模块 | 本次构造文件测试 | 真实文件恢复 | 实库比对 |
+|---|---|---|---|
+| 金仓 | 跨段 WAL、损坏主表、损坏 TOAST 页、完好历史切片联合恢复，旧值 oldval 和新值 newval 使用相同外置编号 | 待取得真实关系文件与日志 | 待取得源端操作序列 |
+| SQL Server | MDF、NDF 各 1 页同时损坏，4 条转发行包含 2 条重复值，逐条验证双向指针 | 待取得真实多文件副本 | 待取得同快照全表导出 |
