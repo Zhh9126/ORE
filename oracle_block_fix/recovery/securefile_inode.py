@@ -63,11 +63,34 @@ def bucket_runs(graph):
         if key in descriptors:
             raise ValueError("duplicate or conflicting SecureFile INODE descriptor")
         descriptors[key] = descriptor
-    for route in graph.get("routes",()):
+    routes = graph.get("routes", ())
+    if not isinstance(routes, (list, tuple)) or len(routes) > 4096:
+        raise ValueError("invalid or excessive SecureFile bucket routes")
+    for route in routes:
+        if not isinstance(route, dict):
+            raise ValueError("invalid SecureFile bucket route")
         if route.get("subtree"):
             continue
-        parents = {node for node,_,_ in route["edges"]}
-        terminal = [(node,pos,target) for node,pos,target in route["edges"]
+        edges, leaves = route.get("edges"), route.get("leaves")
+        if (not isinstance(edges, (list, tuple)) or not 1 <= len(edges) <= 65536
+                or not isinstance(leaves, (list, tuple)) or not 1 <= len(leaves) <= 4096):
+            raise ValueError("invalid SecureFile bucket route bounds")
+        normalized = []
+        for edge in edges:
+            if (not isinstance(edge, (list, tuple)) or len(edge) != 3
+                    or any(type(value) is not int for value in edge)
+                    or not 0 < edge[0] < 1 << 32
+                    or not 20 <= edge[1] <= 8192-12
+                    or not 0 < edge[2] < 1 << 32):
+                raise ValueError("invalid SecureFile bucket edge")
+            normalized.append(tuple(edge))
+        if len(set(normalized)) != len(normalized):
+            raise ValueError("duplicate SecureFile bucket edge")
+        if (any(type(value) is not int or not 0 < value < 1 << 32 for value in leaves)
+                or len(set(leaves)) != len(leaves)):
+            raise ValueError("invalid or duplicate SecureFile bucket leaves")
+        parents = {node for node,_,_ in normalized}
+        terminal = [(node,pos,target) for node,pos,target in normalized
                     if target not in parents]
         if [t for _,_,t in terminal] != route["leaves"]:
             continue
