@@ -377,6 +377,24 @@ def classify_history_visibility(version, *, xid_base, transactions,
     if (type(short) is not int or not 3 <= short < 1 << 32
             or type(modifier) is not int or not 0 <= modifier < 1 << 64):
         raise ValueError("version lacks creator or replacing transaction identity")
+    # Normalize transaction identities before lookup. JSON objects can
+    # contain both "123" and 123 when constructed by Python callers; choosing
+    # one silently would make visibility depend on key representation.
+    normalized = {}
+    for key, item in transactions.items():
+        if type(key) is int:
+            xid = key
+        elif isinstance(key, str) and key.isascii() and key.isdecimal() and (
+                key == "0" or not key.startswith("0")):
+            xid = int(key)
+        else:
+            raise ValueError("invalid transaction identity in visibility evidence")
+        if not 0 <= xid < 1 << 64 or xid in normalized:
+            raise ValueError("duplicate or out-of-range transaction identity")
+        if not isinstance(item, dict):
+            raise ValueError("invalid transaction status evidence")
+        normalized[xid] = item
+
     creator = xid_base + short
     if creator >= 1 << 64:
         raise ValueError("creator XID overflow")
@@ -384,7 +402,7 @@ def classify_history_visibility(version, *, xid_base, transactions,
     def committed_before(xid):
         if xid == own_xid:
             return True
-        item = transactions.get(str(xid), transactions.get(xid))
+        item = normalized.get(xid)
         if not isinstance(item, dict):
             return None
         status = item.get("status")
