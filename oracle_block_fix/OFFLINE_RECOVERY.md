@@ -164,3 +164,13 @@ python3 tests/integration/damaged_files.py mssql clean-table.json source.jsonl
 | 原生算法 | 真实文件恢复 | 实库一致性验收 |
 |---|---|---|
 | 已实现上述受限 INSERT 路径。构造 WAL 覆盖两种槽编码、乱序批量和跨记录恢复 | 尚缺真实金仓关系文件和配套 WAL | 尚缺同版本 SQL 基准和恢复后比对，未计完成 |
+
+### 金仓无整页镜像的 UPDATE 和 DELETE 行体修复
+
+沿用 `python3 -m pgrec.kes_segments kes.json --xid 42` 和 heap_pages。日志窗口必须能建立可信的已提交历史。普通 UPDATE 可跨块，HOT UPDATE 仅支持同块。沿用现有 WAL 解码器还原包含前后缀的更新后行体。新版本须保留前 18 字节和指向自身的 CTID。旧版本必须有可追溯的创建事务和旧行载荷，保留前 22 字节，验证 xmin、xmax、删除状态和下一版本地址。DELETE 使用自指地址，恢复删除前的行内容并保留已删除状态。
+
+结果中的 repair.method 为 wal_versions 时，repair.records 按尝试顺序记录每个生效的 LSN、来源事务、提交事务、创建事务、槽号和版本角色。可用 UPDATE_OLD、UPDATE_NEW 和 DELETE_OLD 区分。物理数据不写入逻辑操作列表。仅当整个页匹配独立可信的原页 SHA-256 时发布结果。任一请求页无法验证则整批报错。该方法无法修复丢失的页头或槽目录，也不执行数据库级事务重放。
+
+| 原生算法 | 真实文件恢复 | 实库一致性验收 |
+|---|---|---|
+| 已实现受限行体修复。构造二进制 WAL 验证同页更新、跨页更新、HOT 更新、删除、回滚及错误身份拒绝 | 未取得真实金仓关系文件及对应 WAL | 未取得同版本 SQL 对照，未计入完成 |

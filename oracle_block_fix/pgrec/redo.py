@@ -254,6 +254,18 @@ def _kes_old_image(block, slot, xid, successor, spec, creator=None):
     return _logged_old_tuple(tup.raw[18:], spec.columns, loader)
 
 
+def _valid_tuple_ranges(page):
+    from pgrec.pages import LP_NORMAL
+    end = page.upper
+    for start, length, flag in sorted(page.items):
+        if flag != LP_NORMAL:
+            continue
+        if start < end or length < 23 or start + length > page.special:
+            return False
+        end = start + length
+    return True
+
+
 def _insert_payloads(block, slots, xid, kes):
     """Decode a post-insert security page once, in WAL offset order."""
     from pgrec.pages import (BLOCKSZ, HEAP_XMIN_INVALID,
@@ -267,13 +279,8 @@ def _insert_payloads(block, slots, xid, kes):
         return None
     if bool(page.shift) != kes or page.slot_issues:
         return None
-    end = page.upper
-    for start, length, flag in sorted(page.items):
-        if flag != LP_NORMAL:
-            continue
-        if start < end or length < 23 or start + length > page.special:
-            return None
-        end = start + length
+    if not _valid_tuple_ranges(page):
+        return None
     rows = []
     for slot in slots:
         if not 1 <= slot <= len(page.items):
@@ -509,7 +516,8 @@ class _CommittedToast:
 
 def collect_ops(records: List, tables: Dict[tuple, TableSpec],
                 kes: bool = False, start_lsn: int = 0, end_lsn: int = 0,
-                xid: int = 0, *, committed_owners=None, commit_lsns=None) -> List[Dict[str, Any]]:
+                xid: int = 0, *, committed_owners=None, commit_lsns=None,
+                kes_version_sink=None) -> List[Dict[str, Any]]:
     """Turn parsed WAL records into redo ops for the given tables.
 
     Ops: {"lsn","xid","rnode","qname","op","values"}.  Records of tables
@@ -716,6 +724,8 @@ def collect_ops(records: List, tables: Dict[tuple, TableSpec],
                             op["quarantine_reason"] = "unverified KES UPDATE history"
                         elif cached and len(cached) > 3:
                             op["predecessor_lsn"] = cached[3]
+                        if kes_version_sink and old and successor:
+                            kes_version_sink(rec,op,cached,merged)
                     match_single = bool(old and old[2])
                     if match_single:
                         op["match_single"] = True
@@ -751,6 +761,8 @@ def collect_ops(records: List, tables: Dict[tuple, TableSpec],
                         op["quarantine_reason"] = "unverified KES DELETE history"
                     elif cached and len(cached) > 3:
                         op["predecessor_lsn"] = cached[3]
+                    if kes_version_sink and old:
+                        kes_version_sink(rec,op,cached,None)
                 if old and old[2]:
                     op["match_single"] = True
         else:
