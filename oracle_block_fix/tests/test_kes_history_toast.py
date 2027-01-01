@@ -87,3 +87,17 @@ class HistoryToast(unittest.TestCase):
             raw = struct.pack("<II",41,42)+chunk(1,b"BAD")[8:]
             path.write_bytes(_kes_page([(raw,False)]))
             self.assertEqual(incomplete_redo_xids(history(path=path)),{42})
+
+    def test_corresponding_live_and_deleted_versions(self):
+        from pgrec.recover import ToastStore, _missing_indices
+        import hashlib
+        self.assertEqual(_missing_indices([0, 2**31]), list(range(1,65)))
+        store = ToastStore(None, 700, history=True)
+        part = (None, 0, 3, hashlib.sha256(b"val").digest())
+        store.chunks = {(71,41,x): {0: part} for x in (0,42)}
+        def read():
+            return store.fetch(7,3,71,700,version=(41,42),wal_chunks={0:b"val"})
+        self.assertEqual(read(), b"val")
+        store.chunks[71,41,0][0] = (None,0,3,b"bad")
+        with self.assertRaisesRegex(Exception, "ambiguous historical"):
+            read()

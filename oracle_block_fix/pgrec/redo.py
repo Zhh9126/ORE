@@ -505,13 +505,22 @@ class _CommittedToast:
                 self.invalid.add(scope)
                 continue
             payload = bytes.fromhex(value["data"][2:])
-            self.used += len(payload)
-            if not payload or self.used > 64 << 20:
+            if not payload:
                 self.invalid.add(scope)
                 continue
             chunks = self.parts.setdefault((scope, value["value_id"]), {})
-            if chunks.setdefault(value["seq"], payload) != payload:
+            prior = chunks.get(value["seq"])
+            if prior is not None:
+                # Identical duplicate WAL records are idempotent and do not
+                # consume the unique-history memory budget.
+                if prior != payload:
+                    self.invalid.add(scope)
+                continue
+            if self.used + len(payload) > 64 << 20:
                 self.invalid.add(scope)
+                continue
+            chunks[value["seq"]] = payload
+            self.used += len(payload)
         return True
 
 
