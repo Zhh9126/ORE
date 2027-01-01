@@ -9,7 +9,7 @@
 | 引擎 | 沿用已有实现，不重新开发 | 历史证据和本轮之后的实际缺口 |
 |---|---|---|
 | Oracle | 早已有 [Flashback](../oracle_block_fix/recovery/ora_online.py)、DBF 含已删行卸载及在线、离线 E2E 测试。#164 增加历史窗口探测 | 19c CDB 离线 10/10 已删行。O01–O03 只补原生 SecureFile 布局、跨 LOBID 去重、压缩及旧行与 LOB 关联验证 |
-| MySQL | 早已有 myflash、离线 IBD 删除记录恢复。#163、#165、#221、#256 的事务校验和 #292、#293 的 [GTID 隔离撤销](../oracle_block_fix/mysqlrec/gtid_stage.py) 均复用 | 8.0.46 关闭 Binlog 的离线样本 10/10 已删行。M01–M03 只补跨文件事务与 DDL 边界、复杂压缩和外置字段实测、完整事务回导。在线 Web 生成已改用既有校验，旧 apply 仍按行选取 SQL，不能视为事务级回导 |
+| MySQL | 早已有 myflash、离线 IBD 删除记录恢复。#163、#165、#221、#256 的事务校验和 #292、#293 的 [GTID 隔离撤销](../oracle_block_fix/mysqlrec/gtid_stage.py) 均复用 | 8.0.46 关闭 Binlog 的离线样本 10/10 已删行。M01–M03 只补跨文件事务与 DDL 边界、复杂压缩和外置字段实测、完整事务回导。在线 Web 生成已改用既有校验，Web apply 已复用 stage 做单 GTID 临时表撤销与整表导出（[回归](../oracle_block_fix/tests/test_web_gtid_export.py)）。不再开发第二套解析器。仍需 MySQL 实库对照误删前基线逐行验收和隔离持久回导 |
 | PostgreSQL | 早已有死元组提取、pgwal。#233 补旧元组，#297 已有 [WAL 临时表重放](../oracle_block_fix/pgrec/wal_row_replay.py)，#307、#340 有实例 PITR | 16.9 冷堆已删 10/10。P01–P03 只补未覆盖的历史 TOAST、版本矩阵、分区和事后变更保护。临时表重放不等于持久回导 |
 | 金仓 | 早已有 kbrecover、kbwal，#235、#321、#335、#345、#350 已覆盖部分物理槽、跨页版本、历史 TOAST 和增量 WAL | V9R3C011 已删 10/10、UPDATE 旧值 20/20。K01–K03 先复用 [现有恢复器](../oracle_block_fix/pgrec/kes_segments.py) 跑真实损坏主表、外置关系与 WAL 联合验收，按失败样本补算法 |
 | 达梦 | 早已有离线删除标记和 DBF 扫描，#113、#188、#270 已有定向筛选及归属检查 | 历史 MAIN.DBF 扫描识别 77 条带删除标记的行，未证明全部正确恢复。D01–D03 补字典归属歧义、事务结局和长字段回导 |

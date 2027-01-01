@@ -49,7 +49,7 @@ _CNT_KEYS = ("live", "dead", "residual", "rows_salvaged",
 # human-readable operation names for the audit trail
 _ACTION_LABELS = {
     "/api/online/mysql/flash": "MySQL · binlog 闪回（生成反向 SQL）",
-    "/api/online/mysql/apply": "MySQL · 应用恢复 SQL（写入数据）",
+    "/api/online/mysql/apply": "MySQL · GTID 隔离重建并导出",
     "/api/online/mysql/recover": "MySQL · 表空间离线恢复",
     "/api/online/mysql/ibds": "MySQL · 列出 .ibd 文件",
     "/api/online/mysql/logs": "MySQL · 列出 binlog 文件",

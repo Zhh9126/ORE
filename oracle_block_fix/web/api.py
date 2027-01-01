@@ -152,6 +152,7 @@ class ApiHandler:
         "/api/mysql/recover": "mysql", "/api/mysql/flash": "mysql",
         "/api/mysql/pitr": "mysql",
         "/api/online/mysql/flash": "mysql",
+        "/api/online/mysql/apply": "mysql",
         "/api/online/mysql/recover": "mysql",
         "/api/linux/scan": "fs", "/api/linux/carve": "fs",
         "/api/linux/image": "fs", "/api/linux/lsof": "fs",
@@ -1376,18 +1377,30 @@ class ApiHandler:
                       and f[-1].isdigit())
         return {"binlogdir": base, "logs": logs}
 
+    def _managed_log(self, inst, log):
+        base = inst.get("binlogdir") or inst.get("datadir")
+        if (not base or not log or "/" in log or chr(92) in log or ":" in log
+                or os.path.basename(log) != log):
+            raise C.ObfError("请选择登记目录中的 binlog 文件")
+        path = os.path.join(base, log)
+        if os.path.islink(path) or not os.path.isfile(path):
+            raise C.ObfError("binlog 文件不存在或为链接")
+        return path
+
     def handle_online_mysql_flash(self, form) -> Dict[str, Any]:
         """Generate flashback SQL for a managed instance's binlog."""
+        import re
         from mysqlrec.binlog import BinlogReader
         from mysqlrec.flashback import stats
         from mysqlrec.binlog_transactions import build_committed_undo
+        from mysqlrec.gtid_export import digest
         inst = self._instance(form)
-        base = self._one(form, "binlogdir") or inst.get("binlogdir") \
-            or inst.get("datadir") or ""
         log = self._one(form, "log")
-        path = os.path.join(base, log) if base and log else ""
-        if not path or not os.path.exists(path):
-            raise C.ObfError("Error: binlog 文件不存在: %s" % path)
+        path = self._managed_log(inst, log)
+        override = self._one(form, "binlogdir")
+        if override and not os.path.samefile(override, os.path.dirname(path)):
+            raise C.ObfError("请在实例登记中修改 binlog 目录")
+        before = os.stat(path)
         table = self._one(form, "table")
         schema = self._one(form, "schema")
         reader = BinlogReader(path,
@@ -1403,6 +1416,14 @@ class ApiHandler:
         report = build_committed_undo(events, table=table, schema=schema)
         if not report["executable_transactions"]:
             raise C.ObfError("没有可安全回放的已提交事务，请检查表范围、列元数据和完整行镜像")
+        gtids = [] if table or schema else [
+            tx["token"] for tx in report["executable_transactions"]
+            if re.fullmatch(r"[0-9a-fA-F]{32}:[1-9][0-9]*", tx["token"])]
+        fingerprint = digest(path) if gtids else ""
+        after = os.stat(path)
+        if (not os.path.samestat(before, after) or before.st_size != after.st_size
+                or before.st_mtime_ns != after.st_mtime_ns):
+            raise C.ObfError("binlog 正在变化，请使用静态副本")
         st = stats(events, table, schema)
         stmts = report["sql"]
         dml_count = sum(line.startswith(("INSERT ", "DELETE ", "UPDATE ")) for line in stmts)
@@ -1419,7 +1440,8 @@ class ApiHandler:
             fh.write("transaction summary: %s\n" % report["summary"])
             for item in report["rejected_transactions"]:
                 fh.write("excluded: %s\n" % item["reason"])
-        return {"summary": report["summary"],
+        return {"summary": report["summary"], "gtids": gtids,
+                "binlog_sha256": fingerprint,
                 "rejected_transactions": report["rejected_transactions"],
                 "stream_warnings": report["stream_warnings"],
                 "isolated_target_required": True,
@@ -1427,29 +1449,50 @@ class ApiHandler:
                 "total": dml_count}
 
     def handle_online_mysql_apply(self, form) -> Dict[str, Any]:
-        """Apply generated flashback SQL through the mysql client (danger)."""
-        import subprocess
-        inst = self._instance(form)
-        sql_file = self._one(form, "sql_file")
-        limit = self._one(form, "limit", "1")
-        if not os.path.exists(sql_file):
-            raise C.ObfError("Error: SQL 文件不存在")
-        mysql = shutil.which("mysql") or "/usr/local/mysql/bin/mysql"
-        cmd = [mysql, "-h", inst["host"], "-P", str(inst["port"]),
-               "-u", inst.get("user") or "root",
-               "-p" + (inst.get("password") or "")]
-        if not inst.get("password"):
-            cmd = [c for c in cmd if not c.startswith("-p")]
-        n = int(limit or 1)
-        sqls = [l for l in open(sql_file, encoding="utf-8")
-                if l.startswith("INSERT") or l.startswith("UPDATE")]
-        chosen = sqls[:n]
-        proc = subprocess.run(cmd, input="\n".join(chosen).encode(),
-                              capture_output=True, timeout=30)
-        ok = proc.returncode == 0
-        return {"applied": len(chosen) if ok else 0,
-                "error": proc.stderr.decode("utf-8", "replace")[-300:]
-                if not ok else ""}
+        """Reconstruct a complete transaction on a registered isolated copy."""
+        import uuid
+        from core.recovery_store import new_run_dir
+        from mysqlrec.binlog import BinlogError
+        from mysqlrec.gtid_export import export_snapshot
+        from mysqlrec.gtid_stage import Conflict
+
+        if "sql_file" in form or "limit" in form:
+            raise C.ObfError("已停用按条写库，请重新预览并选择完整 GTID")
+        source = self._instance(form)
+        target = self._instance({"id": [self._one(form, "target_id")]})
+        if (source["engine"] != "mysql" or target["engine"] != "mysql"
+                or source["id"] == target["id"]
+                or (source["host"].lower() == target["host"].lower()
+                    and int(source["port"]) == int(target["port"]))):
+            raise C.ObfError("请选择不同地址的 MySQL 隔离副本")
+        if not all(target.get(k) for k in ("host", "user", "service")):
+            raise C.ObfError("请登记隔离副本主机、用户和默认库")
+        path = self._managed_log(source, self._one(form, "log"))
+        gtid = self._one(form, "gtid")
+        expected = self._one(form, "binlog_sha256")
+        if not gtid or len(expected) != 64:
+            raise C.ObfError("请先预览并选择 GTID")
+
+        def connect():
+            try:
+                import pymysql
+            except ImportError:
+                raise C.ObfError("隔离重建需要安装 PyMySQL")
+            return pymysql.connect(host=target["host"], port=int(target["port"]),
+                                   user=target["user"], password=target.get("password", ""),
+                                   database=target["service"], charset="utf8mb4",
+                                   cursorclass=pymysql.cursors.SSCursor,
+                                   connect_timeout=10, autocommit=False)
+
+        run = new_run_dir("mysql", suffix="gtid_" + uuid.uuid4().hex)
+        try:
+            return export_snapshot(path, expected, gtid, connect, run)
+        except (Conflict, BinlogError) as exc:
+            raise C.ObfError(str(exc)) from exc
+        except C.ObfError:
+            raise
+        except Exception:
+            raise C.ObfError("隔离重建失败，请检查副本连接、权限和输出空间") from None
 
     def handle_online_mysql_ibds(self, form) -> Dict[str, Any]:
         """List .ibd files of a database in a managed instance's datadir."""
