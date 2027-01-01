@@ -14,6 +14,7 @@ from typing import Dict, List, Optional
 
 from core import constants as C
 from cli import handlers as H
+from recovery import deleted_rows
 
 GLOBAL_FLAGS = ("--debug", "--version", "--verbose", "-v", "--force", "--yes")
 
@@ -82,6 +83,7 @@ class CliRunner:
         "mycarve": H.cmd_mycarve,
         "myfix": H.cmd_myfix,
         "mysql-recover": H.cmd_myrecover,
+        "recover-deleted": deleted_rows.run,
         "mysql-verify": H.cmd_mysqlverify,
         # linux filesystem-level recovery
         "linux-recover": H.cmd_linuxrecover,
@@ -397,6 +399,8 @@ class CliRunner:
                             help="recompute a damaged page checksum")
         sp.add_argument("file")
         sp.add_argument("kwargs", nargs="*")
+        deleted_rows.register(sub.add_parser("recover-deleted",
+                              help="export missing before-images from JSONL or read-only ODBC"))
         sp = sub.add_parser("mysql-verify",
                             help="compare source and recovered MySQL JSONL row exports")
         sp.add_argument("source")
@@ -874,7 +878,7 @@ class CliRunner:
         "fixblock0", "mybinlog", "mypitr", "myscan", "mycheck",
         "mycarve", "myfix", "mysql-recover", "linux-recover", "disk-recover", "recover-any",
         "markcorrupt", "undeltab", "undeluser", "undeldict", "undelbootstrap",
-        "scantab", "pgcarve", "dmtables",
+        "scantab", "pgcarve", "dmtables", "recover-deleted",
     }
     # commands that record their own detailed audit entry (avoid duplicates)
     _AUDITED_SELF = {"myflash", "pgrecover", "pgwal", "pgtables",
@@ -894,6 +898,9 @@ class CliRunner:
             params = {k: v for k, v in vars(args).items()
                       if k not in ("cmd", "force", "yes") and v not in ("", None)
                       and not isinstance(v, argparse.Namespace)}
+            if cmd == "recover-deleted":
+                params.pop("dsn", None)
+                params.pop("before_dsn", None)
             record(action=cmd + ((" " + str(mode)) if mode else ""),
                    params=params, ok=(code == C.EXIT_OK),
                    message="exit=%d" % code, user=os.environ.get("USER", ""),

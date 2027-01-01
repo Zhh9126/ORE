@@ -9,6 +9,7 @@ ORE 从数据库文件、事务日志和磁盘镜像中提取数据，支持离�
 | 手头的材料 | 第一步 | 可以得到什么 |
 |---|---|---|
 | 数据目录、备份和日志混放，尚不清楚哪些可用 | `recovery-probe` 盘点，`recovery-plan` 评估 | 候选材料、缺失条件和恢复建议。探测不会启动恢复 |
+| 误删行，有历史快照、日志或残留记录 | [按数据库选择在线或离线入口](#误删行恢复) | 删除前的候选行和核对依据 |
 | 只剩磁盘或分区镜像 | [识别分区并预览文件](#磁盘镜像恢复) | 文件候选、导出副本和校验报告 |
 | 有数据文件、表结构或日志 | [按数据库选择入口](#数据库恢复) | 根据格式提取记录、重建历史值、生成 SQL 或修复副本 |
 | 有损坏前的 SQL 导出或独立摘要 | [核对恢复结果](#验收与复现) | 检查缺行、多行、重复次数、字段值或大对象字节 |
@@ -44,6 +45,54 @@ python3 oracle_block_fix.py web --host 127.0.0.1 --port 8080
 ```
 
 CLI、Web 和 MCP 的覆盖范围有差异。下表中带 `-m` 的入口是独立 Python 模块，例如 `python3 -m mssql_table --help`。在线查询、SSH 采集和实库回放需要相应的连接条件、权限或数据库工具。
+
+## 误删行恢复
+
+先判断有没有删除前的行值。能取得前后两份完整表时，用 `recover-deleted` 按稳定主键导出缺失行。只有一份损坏文件时，先从下表右栏提取残留记录。只连到删除后的普通表，无法凭空还原已经清除的字段值。
+
+| 数据库与引擎参数 | 在线读取删除前的值 | 离线提取删除痕迹 |
+|---|---|---|
+| Oracle `oracle` | `recover-any --scenario delete` 走 Flashback，或用 `--scn` 查询仍在 UNDO 窗口内的旧版本 | `unload` 加 `DELETED=1`，检查 DBF 内保留的行 |
+| MySQL `mysql` | `recover-any --scenario delete` 或 `myflash`，需要已提交事务及完整 ROW 前镜像 | `mysql-recover recover` 加 `RECOVER_DELETED=1` 查找未清除记录，也可分析留存的 Binlog |
+| PostgreSQL `postgresql` | 连接删除前的 PITR 隔离实例或使用旧导出 | `pgrecover --deleted 1` 提取堆元组，结合 `pgwal` 分析事务 |
+| 金仓 `kingbase` | 读取删除前隔离副本或旧导出 | `kbrecover --deleted 1`、`kbwal`，结合主表和历史 TOAST |
+| openGauss `opengauss` | 读取删除前隔离副本或旧导出 | Astore 用 `ogrecover --dead`，Ustore 可用 `pgrec.ustore` 追踪受支持的 UNDO 链 |
+| SQL Server `mssql` | 已启用系统版本控制且历史仍保留的表可用 `--as-of`，普通表需旧副本 | `python3 -m mssql_heap --ghosts` 包含尚未清理的 Ghost 记录 |
+| 达梦 `dm8` | 读取删除前隔离副本或旧导出 | `dmrecover --deleted-only` 提取带删除标记的候选记录 |
+
+死元组也可能来自 UPDATE，Ghost 记录可能已被后台清理。物理标志不能单独证明用户提交了 DELETE。主键变更会表现为一条缺失和一条新增，同键删除后重插也无法仅凭两次快照识别。
+
+### Windows 和 Linux 用法
+
+命令均在 `oracle_block_fix` 目录运行。Linux 使用 `python3`，Windows PowerShell 可用 `py -3`。带空格的路径请加引号。以下示例假设删除前有 100 行、删除后有 98 行，请使用独立核对的实际行数和未占用的输出路径。
+
+**离线比对**只需两份 UTF-8 JSONL，每行一个完整对象，字段名和取值编码必须一致。无需安装数据库客户端。
+
+```bash
+python3 oracle_block_fix.py recover-deleted postgresql missing.jsonl --pk id --before before.jsonl --after after.jsonl --before-count 100 --after-count 98
+```
+
+```powershell
+py -3 oracle_block_fix.py recover-deleted mssql "D:\ORE\missing.jsonl" --pk id --before "D:\ORE\before.jsonl" --after "D:\ORE\after.jsonl" --before-count 100 --after-count 98
+```
+
+**在线比对**需安装 `pyodbc` 和对应厂商驱动。Windows 在 ODBC 数据源管理器中配置匹配 Python 位数的 DSN，Linux 在 ODBC 驱动管理器中配置。使用只读账号，命令只接受数据源名称。确保两侧指向同一业务表、读取范围一致且快照稳定，避免并发写入和行级权限造成误判。
+
+```bash
+# 任一支持的引擎均可指定两个 DSN，分别指向历史副本与事后快照
+python3 oracle_block_fix.py recover-deleted kingbase kes.jsonl --pk tenant_id,id --before-dsn PRE_DELETE --dsn CURRENT_COPY --table public.orders --before-count 100 --after-count 98
+
+# 也可用 --before before.jsonl 替换 --before-dsn PRE_DELETE
+python3 oracle_block_fix.py recover-deleted oracle ora.jsonl --pk ID --dsn ORA_READ --table HR.ORDERS --scn 123456 --before-count 100 --after-count 98
+python3 oracle_block_fix.py recover-deleted mssql sql.jsonl --pk id --dsn MSSQL_READ --table dbo.orders --as-of 2026-12-20T08:30:00 --before-count 100 --after-count 98
+```
+
+- 表名使用两段简单标识符，大小写按库中定义填写。SQL Server 时间为 UTC。两次查询各自读取整表，不自动创建一致性快照。
+- 主键支持整数、文本及组合键，按精确值比较。ODBC 二进制和定点数分别用 `$binary_base64` 和 `$decimal` 对象保存，日期时间用 ISO 文本。先确认驱动的类型转换及时间精度。
+- 空键、重复键、字段集合不一致、行数不符或输出已存在时停止。输出目录要能容纳临时 SQLite 索引和恢复文件，Linux 输出文件系统需支持硬链接。
+- 输出 JSONL 只含先前存在、事后缺失的行。终端显示候选数、同键变更数、新增数、未变化数及文件 SHA-256。命令不会回写数据库。先在隔离库核对事务、外键和业务语义。
+
+**验证范围**：Linux 已跑通七种引擎参数的离线 CLI。在线查询路径使用 SQLite 只读连接测试。七库真实 ODBC 驱动、历史查询和 Windows 实机恢复仍待分版本验收。后文 Bash 实库脚本适用于 Linux。
 
 ## 数据库恢复
 
