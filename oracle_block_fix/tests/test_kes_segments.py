@@ -5,7 +5,7 @@ import struct
 import tempfile
 import unittest
 
-from pgrec.kes_segments import recover
+from pgrec.kes_segments import recover, _Versions
 from pgrec.wal_integrity import crc32c
 from pgrec.wal import WalError
 from test_kes_old_image import TABLES, NODE, change
@@ -25,6 +25,20 @@ def pages(address):
 
 
 class Segments(unittest.TestCase):
+    def test_fpi_only_predecessor_is_retained_for_offline_page_repair(self):
+        request = [dict(rnode=NODE,block=7)]
+        sink = _Versions(request)
+        old_payload = b"old-row-body"
+        op = dict(rnode=NODE,op="UPDATE",old_block=7,old_slot=2,
+                  new_block=8,new_slot=3)
+        sink(record=type("Record",(),{"lsn":99,"xid":42})(),op=op,cached=None,
+             merged=b"new-row-body",old=({"id":1},old_payload,True,11))
+        rows = sink.rows[(99,42,NODE,7)]
+        self.assertEqual(len(rows),1)
+        self.assertEqual(rows[0][0],([2],[old_payload]))
+        self.assertEqual(rows[0][1:3],("UPDATE_OLD",11))
+        self.assertEqual(sink.rows[(99,42,NODE,8)][0][0],([3],[b"new-row-body"]))
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
