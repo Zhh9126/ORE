@@ -134,8 +134,12 @@ def _payload(reader, ptr, expected, base, current):
     return raw, offset, mode, delta
 
 
-def from_segments(report, segments, *, slot, reloid, relfilenode, sha256, page_header):
-    from .ustore import recover_from_chain
+def from_segments(report, segments, *, slot, reloid, relfilenode, sha256, page_header, older=()):
+    from .ustore import recover_before_image
+    if not isinstance(older,(list,tuple)) or len(older)>63 or any(
+            not isinstance(d,str) or not re.fullmatch("[0-9a-fA-F]{64}",d) for d in older):
+        raise ValueError("invalid older UNDO digests")
+    digests = [sha256,*older]
     if not re.fullmatch("[0-9a-fA-F]{64}",sha256) or not slot:
         raise ValueError("slot and trusted previous tuple SHA-256 required")
     reader = SegmentReader(segments,page_header)
@@ -149,8 +153,9 @@ def from_segments(report, segments, *, slot, reloid, relfilenode, sha256, page_h
             or current[10] != row["hoff"] or int.from_bytes(current[:4],"little") != row["short_xid"]
             or hashlib.sha256(current).hexdigest() != row.get("tuple_sha256")):
         raise ValueError("inconsistent current tuple evidence")
-    records, seen = [], set()
-    while ptr and len(records) < 4096:
+    head = ptr
+    path, seen, versions = [], set(), []
+    while ptr and len(path) < 4096:
         if ptr in seen or ptr == (1<<64)-1:
             raise ValueError("cyclic or invalid UNDO record pointer")
         seen.add(ptr)
@@ -158,19 +163,27 @@ def from_segments(report, segments, *, slot, reloid, relfilenode, sha256, page_h
         if ((tx,oid,node,block) != (xid,reloid,relfilenode,report["block"])
                 or not 1 <= pos <= report["slot_count"]):
             raise ValueError("foreign UNDO transaction, relation, block or slot")
-        record = dict(undoptr=ptr, xactid=tx, reloid=oid, relfilenode=node,
-                      blockno=block, uoffset=pos, blkprev=prev)
-        records.append(record)
+        path.append(f"{ptr:016x}")
         if pos == slot:
-            raw,offset,mode,delta = _payload(reader,ptr,sha256.lower(),report["xid_base"],current)
-            record.update(tuple_hex=raw.hex(),tuple_sha256=sha256)
-            prior = recover_from_chain(report,records,slot=slot,reloid=oid,relfilenode=node)
+            digest = digests[len(versions)].lower()
+            raw,offset,mode,delta = _payload(reader,ptr,digest,report["xid_base"],current)
+            prior = recover_before_image(report,raw,pointer=head,xid=xid,block=block,
+                                         slot=slot,sha256=digest)
+            prior.update(td_head_hex=path[0],undo_pointer_hex=path[-1],undo_path=path.copy(),
+                         reloid=reloid,relfilenode=node)
             prior.update(source="undo_segment_candidate", zone=ptr>>44,
                          undo_page=(ptr>>13)&0x7fffffff, undo_offset=ptr&8191,
                          command_id=cid,utype=kind,uinfo=flags,
                          payload_offset=offset,image_mode=mode)
             if delta is not None:
                 prior['delta'] = delta
-            return prior
+            versions.append(prior)
+            if len(versions) == len(digests):
+                if older:
+                    versions[0]["older_versions"] = versions[1:]
+                return versions[0]
+            if prior["short_xid"] + report["xid_base"] != xid:
+                raise ValueError("cannot follow blkprev across transaction boundary")
+            current = raw
         ptr = prev
     raise ValueError("missing UNDO slot or chain limit exceeded")

@@ -15,23 +15,91 @@ import tempfile
 from contextlib import ExitStack, closing
 
 from core.torn_page import recover_page
-from mssql_forward import decode_forwarded
+from mssql_forward import decode_forwarded, _repair_pointer
 from mssql_heap import HEADER, _slot_offsets, u16, PAGE, layout, inspect_page, _read_page, _unique_manifest_keys
 
 
-def _page(sources, number, expected, fid, fields, budget):
+def _rid_candidates(data):
+    if len(data) != PAGE or data[:2] != b"\x01\x01" or data[3]:
+        return
+    try:
+        offsets,end = _slot_offsets(data)
+    except ValueError:
+        return
+    for slot,pos in enumerate(offsets):
+        if HEADER <= pos <= end-9:
+            if data[pos] == 4:
+                yield slot,True
+            elif data[pos:pos+2] in (b"\x32\0",b"\x72\0"):
+                yield slot,False
+
+
+class _PeerSearch:
+    """Physical slots are untrusted hints even if both RID values were lost."""
+
+    def __init__(self,files):
+        self.files = files
+        self.index = None
+        self.trials = 65536
+
+    def _scan(self):
+        hints = {True:set(),False:set()}
+        for file in self.files:
+            fid = file["file_id"]
+            if type(fid) is not int or not 1 <= fid <= 32767:
+                raise ValueError("invalid forwarding file")
+            for path in (file["source"],file.get("mirror")):
+                if not path:
+                    continue
+                with open(path,"rb") as stream:
+                    for key in file["pages"]:
+                        if not re.fullmatch("[1-9][0-9]{0,9}",key) or int(key)>=0xffffffff:
+                            raise ValueError("invalid forwarding page")
+                        n = int(key)
+                        stream.seek(n*PAGE)
+                        for slot,stub in _rid_candidates(stream.read(PAGE)):
+                            hints[stub].add((fid,n,slot))
+                            if len(hints[stub]) > 65536:
+                                raise ValueError("forwarding candidate limit exceeded")
+        self.index = {k:sorted(v) for k,v in hints.items()}
+
+    def repair(self,copies,number,fid,digest):
+        for index,data in enumerate(copies):
+            for slot,stub in _rid_candidates(data):
+                if self.index is None:
+                    self._scan()
+                identity = struct.pack("<IH",number,fid)
+                candidate = data[:32]+identity+data[38:]
+                for peer in self.index[not stub]:
+                    if self.trials <= 0:
+                        raise ValueError("forwarding reconstruction budget exhausted")
+                    self.trials -= 1
+                    result = _repair_pointer(candidate,slot,peer,digest,stub)
+                    if result:
+                        fixed,detail = result
+                        detail.update(slot=slot,peer=peer,copy=index,
+                                      identity_repaired=data[32:38]!=identity)
+                        return fixed,detail
+        raise ValueError("no digest-confirmed forwarding page")
+
+
+def _page(sources, number, expected, fid, fields, budget, peers):
     try:
         data, index, detail = _read_page(sources,number,expected,[],fid,fields)
         if index == 1:
             detail = dict(method="copy",copy=index)
     except ValueError:
-        if len(sources) != 2:
-            raise
         halves = []
         for stream,_,_ in sources:
             stream.seek(number*PAGE)
             halves.append(stream.read(PAGE))
-        data, detail = recover_page(*halves,expected,budget=budget)
+        if len(halves) == 2:
+            try:
+                data, detail = recover_page(*halves,expected,budget=budget)
+            except ValueError:
+                data, detail = peers.repair(halves,number,fid,expected)
+        else:
+            data, detail = peers.repair(halves,number,fid,expected)
     if hashlib.sha256(data).hexdigest() != expected:
         raise ValueError("page readback mismatch")
     page = inspect_page(data,number,fid,fields)
@@ -90,6 +158,7 @@ def recover(spec, reference, output):
         raise ValueError("expected files and physical table layout")
     report = dict(rows=0,pages=0,files=0,repaired=0,mirror_pages=0)
     budget = [65536]
+    peers = _PeerSearch(files)
     ids = set()
     def encode(values):
         if not isinstance(values,list) or len(values) != len(fields):
@@ -133,7 +202,7 @@ def recover(spec, reference, output):
                                 or not re.fullmatch("[0-9a-f]{64}",digest)):
                             raise ValueError("invalid page number or SHA-256")
                         n = int(key)
-                        rows,detail,parts = _page(sources,n,digest,fid,fields,budget)
+                        rows,detail,parts = _page(sources,n,digest,fid,fields,budget,peers)
                         db.execute("INSERT INTO pages VALUES(?,?,?,?)",(fid,n,digest,json.dumps(detail)))
                         db.executemany("INSERT INTO parts VALUES(?,?,?,?,?)",
                                        ((fid,n,*part) for part in parts))

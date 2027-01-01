@@ -116,3 +116,31 @@ class MultiFile(unittest.TestCase):
         self.assertEqual(result["result"]["repaired"],2)
         for f in self.spec["files"]:
             self.assertEqual(hashlib.sha256(f["source"].read_bytes()[PAGE:]).hexdigest(),f["pages"]["1"])
+
+    def lose_pointers(self):
+        self.pair()
+        for f in self.spec["files"]:
+            left = bytearray(f["source"].read_bytes())
+            right = f.pop("mirror").read_bytes()
+            left[PAGE+97:PAGE+101] = right[PAGE+97:PAGE+101]
+            pos = PAGE + (97 if f["file_id"] == 1 else 118)
+            left[pos:pos+8] = b"lost-rid"
+            left[PAGE+32:PAGE+38] = bytes(6)
+            f["source"].write_bytes(left)
+
+    def test_both_rids_lost_without_mirror(self):
+        self.lose_pointers()
+        report = recover(self.spec,self.ref,self.out)
+        self.assertEqual((report["rows"],report["repaired"],report["forwarded"]),(1,2,1))
+        db = sqlite3.connect(self.out)
+        self.addCleanup(db.close)
+        repairs = [json.loads(r[0]) for r in db.execute("SELECT repair_json FROM pages")]
+        self.assertEqual({p["method"] for p in repairs},{"forward_rid","backlink_rid"})
+        self.assertTrue(all(p["identity_repaired"] for p in repairs))
+
+    def test_both_rids_require_both_digests(self):
+        self.lose_pointers()
+        self.spec["files"][1]["pages"]["1"] = "1"*64
+        with self.assertRaises(ValueError):
+            recover(self.spec,self.ref,self.out)
+        self.assertFalse(self.out.exists())

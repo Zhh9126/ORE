@@ -198,3 +198,55 @@ class Transformed(unittest.TestCase):
                                   (self.runs,None,None)]:
             with self.assertRaises(ValueError):
                 read_runs(LID,runs,lambda _:self.src,digest,logical_length=limit)
+
+class Shared(unittest.TestCase):
+    def setUp(self):
+        from recovery.securefile_inode import read_shared
+        self.src = Capture()
+        self.owner = b"otherowner"
+        self.src.blocks[235] = page(START,b"abc")
+        self.src.blocks[236] = page(START+1,b"xy",lid=self.owner)
+        self.runs = [Extent(0,3,START,1),Extent(3,2,START+1,1),Extent(5,2,START+1,1)]
+        self.donor = (self.owner,[Extent(0,2,START+1,1)],hashlib.sha256(b"xy").hexdigest())
+        self.digest = hashlib.sha256(b"abcxyxy").hexdigest()
+        self.read = lambda donors: read_shared(LID,self.runs,lambda _:self.src,self.digest,donors)
+
+    def test_donor_and_reuse(self):
+        result = self.read([self.donor])
+        self.assertEqual(bytes.fromhex(result["hex"]),b"abcxyxy")
+        self.assertEqual(result["trace"][2]["donor_sha256"],self.donor[2])
+        self.assertEqual(self.src.reads,[236,235,236])
+
+    def test_conflicts_and_partial_matches(self):
+        with self.assertRaises(ValueError):
+            read_runs(LID,self.runs,lambda _:self.src,self.digest)
+        for donors in ([self.donor,self.donor],[(*self.donor[:2],"0"*64)]):
+            with self.assertRaises(ValueError):
+                self.read(donors)
+        self.runs[1:] = [Extent(3,1,START+1,1)]
+        with self.assertRaisesRegex(ValueError,"identical"):
+            self.read([self.donor])
+
+    def test_changed_between_reads(self):
+        def read(n):
+            if n == 235:
+                self.src.blocks[236] = page(START+1,b"zz",lid=self.owner)
+            return self.src.blocks[n]
+        self.src.read_raw = read
+        with self.assertRaisesRegex(ValueError,"changed"):
+            self.read([self.donor])
+
+    def test_shared_lob_cli(self):
+        def locator(lid,runs):
+            raw = b"".join(b"\x21\0"+struct.pack(">H",r.length)+b"\1\0\1"+
+                           struct.pack(">IB",r.rdba,r.blocks) for r in runs)
+            return (LOC[:10]+lid+struct.pack(">HBBH",len(raw)+6,64,144,len(raw))+raw).hex()
+        with tempfile.TemporaryDirectory() as tmp:
+            src,out = Path(tmp)/"lob.dbf",Path(tmp)/"result.bin"
+            src.write_bytes(bytes(235*8192)+self.src.blocks[235]+self.src.blocks[236])
+            cmd = [sys.executable,"-m","recovery.securefile_inode",locator(LID,self.runs),
+                   str(out),"--file","6",str(src),"--sha256",self.digest,"--shared-lob",
+                   locator(*self.donor[:2]),self.donor[2]]
+            result = subprocess.run(cmd,cwd=Path(__file__).resolve().parents[1],capture_output=True)
+            self.assertEqual(result.returncode,0,result.stderr)
+            self.assertEqual(out.read_bytes(),b"abcxyxy")
