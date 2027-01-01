@@ -73,11 +73,12 @@ IAM: Extent Alloc Status Slot 1 @0x160
 
     def test_iam_rejects_duplicate_ownership_across_allocation_units(self):
         report = self.iam_report()
+        second_index_report = report.replace("m_indexId = 0", "m_indexId = 1")
         self.spec["iam_reports"] = [
             dict(allocation_unit_id=72057594000000001, object_id=42,
                  index_id=0, reports=[report]),
             dict(allocation_unit_id=72057594000000002, object_id=42,
-                 index_id=1, reports=[report]),
+                 index_id=1, reports=[second_index_report]),
         ]
         with self.assertRaisesRegex(ValueError, "conflicting IAM allocation ownership"):
             recover(self.spec, self.ref, self.out)
