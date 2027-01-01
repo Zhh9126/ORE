@@ -364,3 +364,21 @@ class RebuildLeafOrder(unittest.TestCase):
         (route,runs), = bucket_runs(self.graph)
         self.assertEqual(route["leaves"], [400,401,500,500])
         self.assertEqual(runs[-1],Extent(9004,4,500,1))
+
+
+class BucketIdentityValidation(unittest.TestCase):
+    def test_bucket_size_map_rejects_conflicting_numeric_key_forms(self):
+        descriptor = dict(bucket=100, offset=32, rdba=200, blocks=1, length=3)
+        route = dict(root=100, object_id=7, edges=[(100,32,200)], leaves=[200])
+        graph = dict(bucket_sizes={100:4096, "100":8192},
+                     inode_candidates=[descriptor], routes=[route])
+        with self.assertRaisesRegex(ValueError, "duplicate or out-of-range"):
+            list(bucket_runs(graph))
+
+    def test_bucket_size_map_rejects_noncanonical_identity_and_bool_size(self):
+        descriptor = dict(bucket=100, offset=32, rdba=200, blocks=1, length=3)
+        route = dict(root=100, object_id=7, edges=[(100,32,200)], leaves=[200])
+        for sizes in ({"0100":4096}, {True:4096}, {100:True}, {100:12345}):
+            with self.subTest(sizes=sizes), self.assertRaises(ValueError):
+                list(bucket_runs(dict(bucket_sizes=sizes,
+                    inode_candidates=[descriptor], routes=[route])))
