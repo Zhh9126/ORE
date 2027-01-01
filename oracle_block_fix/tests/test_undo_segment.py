@@ -142,3 +142,43 @@ class Segment(unittest.TestCase):
         self.write()
         with self.assertRaisesRegex(ValueError,"in-place delta"):
             check(case)
+
+    def chain(self,cycle=False):
+        # 49 -> 305 -> 298. The second delta needs byte 1 from 305.
+        middle = struct.pack("<IBBHHBi",11,1,0,0,1,11,305)
+        old = struct.pack("<IBBHHBi",9,1,0,0,1,11,298)
+        self.write(delta=old[4:11]+struct.pack("<BH",2,3)+b"*")
+        delta = middle[4:11]+struct.pack("<BHH",3,1,2)+b"\1"
+        head = struct.pack("<QIII2BQIH",9011,4,34,55,2,1,self.head if cycle else self.prev,0,2)
+        with (self.root/"b").open("r+b") as stream:
+            stream.seek(8192+80)
+            stream.write(head+struct.pack("<HQ",len(delta),9011)+delta)
+        return dict(sha256=hashlib.sha256(middle).hexdigest(),older=[hashlib.sha256(old).hexdigest()])
+
+    def test_two_deltas_same_transaction(self):
+        first = self.read(**self.chain())
+        self.assertEqual(first["physical_values"],{"id":305})
+        prior, = first["older_versions"]
+        self.assertEqual(prior["physical_values"],{"id":298})
+        self.assertEqual(prior["undo_path"],[f"{p:016x}" for p in (self.head,self.prev)])
+        self.assertEqual(first["undo_path"],[f"{self.head:016x}"])
+
+    def test_history_fails_closed(self):
+        opts = self.chain()
+        with self.assertRaises(ValueError):
+            self.read(**dict(opts,older=["0"*64]))
+        with self.assertRaisesRegex(ValueError,"boundary"):
+            self.read(**dict(opts,older=opts["older"]*2))
+        with self.assertRaisesRegex(ValueError,"cyclic"):
+            self.read(**self.chain(cycle=True))
+
+    def test_older_cli(self):
+        opts = self.chain()
+        with redirect_stdout(io.StringIO()) as output:
+            rc = main([str(self.root/"heap"),"--directory-offset","160","--td-offset","96",
+                       "--slot","2","--layout","id:int4:0","--undo-segment","7","18",
+                       str(self.root/"a"),"--undo-segment","7","19",str(self.root/"b"),
+                       "--undo-target","34","55",opts["sha256"],"24","--undo-older",opts["older"][0]])
+        self.assertEqual(rc,0)
+        old, = json.loads(output.getvalue())["before_image"]["older_versions"]
+        self.assertEqual(old["physical_values"],{"id":298})

@@ -236,7 +236,7 @@ class Segments(unittest.TestCase):
         self.assertFalse(page["repaired"])
         self.assertIsNone(page["wal_lsn"])
 
-    def history(self,op=0x20,abort=False,cross=False,wrong_link=False):
+    def history(self,op=0x20,abort=False,cross=False,wrong_link=False,batch=False):
         data = bytearray(change(op!=0x10).blocks[0]["fpi"])
         target = 8 if cross else 7
         struct.pack_into("<H",data,8014,9 if wrong_link else target)
@@ -257,7 +257,12 @@ class Segments(unittest.TestCase):
                 head += struct.pack("<BBHI",1,128,0,7)
             emit(xid,13,code,head+bytes([255,len(main)])+payload+main)
         finish = bytes([255,8])+bytes(8)
-        heap(11,0,7,struct.pack("<HB",1,0),data[8018:8028])
+        if batch:
+            payload = b"".join(struct.pack("<H",5)+data[pos:pos+10] for pos in (8018,8050))
+            head = struct.pack("<BBH4IBB",0,32,len(payload),*NODE,7,255,8)
+            emit(11,12,0x50,head+payload+struct.pack("<4H",0,2,1,2))
+        else:
+            heap(11,0,7,struct.pack("<HB",1,0),data[8018:8028])
         emit(11,1,0,finish)
         # The final three bytes of the successor are borrowed from the predecessor.
         heap(42,op,target,main,b"" if op==0x10 else struct.pack("<H",3)+data[8050:8057])
@@ -273,7 +278,7 @@ class Segments(unittest.TestCase):
                 damaged = bytearray(raw)
                 if block==7:
                     damaged[8022:8028] = b"broken"
-                if op != 0x10 and block==target:
+                if (batch or op != 0x10) and block==target:
                     damaged[8050:8060] = bytes(10)
                 stream.seek(block*8192)
                 stream.write(damaged)
@@ -329,3 +334,17 @@ class Segments(unittest.TestCase):
         _,requests = self.history()
         with self.assertRaises(WalError):
             recover(self.capture(),TABLES,heap_pages=requests,xid=11)
+
+    def test_batch_with_later_delete(self):
+        expected,requests = self.history(0x10,batch=True)
+        result = recover(self.capture(),TABLES,heap_pages=requests)
+        page, = result["heap_pages"]
+        self.assertEqual(bytes.fromhex(page["recovered_hex"]),expected[7])
+        self.assertEqual([(r["kind"],r["slots"]) for r in page["repair"]["records"]],
+                         [("DELETE_OLD",[1]),("INSERT",[2])])
+
+    def test_batch_does_not_resurrect_or_cross_filter(self):
+        _,requests = self.history(0x10,batch=True)
+        for xid in (11,42):
+            with self.assertRaises(WalError):
+                recover(self.capture(),TABLES,heap_pages=requests,xid=xid)

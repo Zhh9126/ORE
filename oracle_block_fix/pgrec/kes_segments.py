@@ -81,7 +81,24 @@ def _restore_versions(damaged,block,digest,changes,budget):
         if budget[0] <= 0:
             raise WalError("heap delta reconstruction budget exhausted")
         budget[0] -= 1
-        if used.intersection(slots):
+        if kind == "INSERT" and len(slots) > 1:
+            # A later UPDATE or DELETE can supersede only part of a batch.
+            # Never replay an INSERT over a non-live or reused slot.
+            live = []
+            for slot,payload in zip(slots,payloads):
+                if slot in used or not 1 <= slot <= len(parsed.items):
+                    continue
+                pos,size,flag = parsed.items[slot-1]
+                if flag != LP_NORMAL:
+                    continue
+                tup = HeapTuple(buf[pos:pos+size])
+                if (tup.xmin == rec.xid and not tup.xmax
+                        and (tup.ctid_block,tup.ctid_off) == (block,slot)):
+                    live.append((slot,payload))
+            if not live:
+                continue
+            slots,payloads = map(list,zip(*live))
+        elif used.intersection(slots):
             continue
         candidate = bytearray(buf)
         for slot,payload in zip(slots,payloads):

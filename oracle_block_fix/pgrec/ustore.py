@@ -333,9 +333,13 @@ def main(argv=None):
                         metavar=("FILE","PTR_HEX","XID","BLOCK","SLOT","SHA256"))
     undo.add_argument("--undo-segment", action="append", nargs=3,
                       metavar=("ZONE","FIRST_PAGE","FILE"))
+    parser.add_argument("--undo-older",action="append",default=[],metavar="SHA256",
+                        help="additional prior tuple digest, newest to oldest, same transaction")
     parser.add_argument("--undo-target", nargs=4,
                         metavar=("RELOID","RELFILENODE","SHA256","PAGE_HEADER"))
     args = parser.parse_args(argv)
+    if args.undo_older and not args.undo_segment:
+        parser.error("--undo-older requires --undo-segment")
     if bool(args.undo_segment) != bool(args.undo_target):
         parser.error("--undo-segment and --undo-target must be used together")
     try:
@@ -355,7 +359,7 @@ def main(argv=None):
                             for zone,first,path in args.undo_segment]
                 report["before_image"] = from_segments(
                     report, segments, slot=args.slot, reloid=int(oid), relfilenode=int(node),
-                    sha256=digest, page_header=int(header))
+                    sha256=digest, page_header=int(header), older=args.undo_older)
         if args.undo_chain:
             path, oid, node = args.undo_chain
             with open(path,"rb") as stream:

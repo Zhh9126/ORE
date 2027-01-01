@@ -151,7 +151,43 @@ def _expand(parts, limit):
     return output, members
 
 
-def read_runs(lid, runs, readers, expected=None, *, logical_length=None):
+def read_shared(lid, runs, readers, expected, donors):
+    """Join exact physical runs from independent direct INODEs. Never infer
+    sharing from a matching fragment digest or accept a different owner alone.
+    """
+    if not expected or not 1 <= len(donors) <= 32:
+        raise ValueError("target digest and 1..32 donor locators required")
+    requested = {(r.rdba,r.blocks,r.length) for r in runs}
+    claims = {}
+    seen = {lid}
+    budget = 64 << 20
+    for owner,extents,digest in donors:
+        if owner in seen or not digest:
+            raise ValueError("duplicate owner or missing donor digest")
+        seen.add(owner)
+        report = read_runs(owner,extents,readers,digest)
+        budget -= report["length"] + report["stored_length"]
+        if budget < 0:
+            raise ValueError("shared LOB verification budget exceeded")
+        index = 0
+        matched = False
+        for extent in extents:
+            key = extent.rdba,extent.blocks,extent.length
+            if key in requested:
+                matched = True
+                for part in report["trace"][index:index+extent.blocks]:
+                    addr = part["rdba"]
+                    evidence = (owner,part["block_sha256"],digest)
+                    if addr in claims and claims[addr] != evidence:
+                        raise ValueError("conflicting shared LOB claims")
+                    claims[addr] = evidence
+            index += extent.blocks
+        if not matched:
+            raise ValueError("donor has no identical physical extent")
+    return read_runs(lid,runs,readers,expected,_claims=claims)
+
+
+def read_runs(lid, runs, readers, expected=None, *, logical_length=None, _claims=None):
     """Read only referenced blocks. Every block must corroborate its location."""
     if len(lid) != 10 or not any(lid) or not 1 <= len(runs) <= 4096:
         raise ValueError("invalid SecureFile identity or run count")
@@ -191,10 +227,16 @@ def read_runs(lid, runs, readers, expected=None, *, logical_length=None):
         data = bytes(io.read_raw(number) or b"")
         if len(data) != io.block_size:
             raise ValueError("short SecureFile data block")
+        block_hash = hashlib.sha256(data).hexdigest()
+        owner = lid
+        if _claims and addr in _claims:
+            owner,original,donor_digest = _claims[addr]
+            if not expected or block_hash != original:
+                raise ValueError("shared block changed during recovery")
         block = OracleBlock(data, len(data), io.endian, layout="oracle")
         if (data[0] != 6 or data[20] != 5 or data[76:78] != b"\x20\0"
                 or block.rdba != addr or struct.unpack_from(io.endian+"I", data, 72)[0] != addr
-                or data[84:94] != lid or block.seq == 255 or not block.check_tailchk()
+                or data[84:94] != owner or block.seq == 255 or not block.check_tailchk()
                 or not block.check_checksum()):
             raise ValueError("SecureFile block identity or integrity failure at %08x" % addr)
         if (data[100] not in (0,16) or (data[100] and not expected)
@@ -204,7 +246,9 @@ def read_runs(lid, runs, readers, expected=None, *, logical_length=None):
         cache[addr] = len(parts)
         trace.append(dict(rdba=addr, offset=stored, length=used, storage_flag=data[100],
                           checksum_checked=bool(block.flg & 4),
-                          block_sha256=hashlib.sha256(data).hexdigest()))
+                          block_sha256=block_hash, owner_lob_id=owner.hex()))
+        if owner != lid:
+            trace[-1]["donor_sha256"] = donor_digest
         parts.append((data[100] == 16, data[128:128+used]))
         stored += used
     value, members = _expand(parts, logical_length or (16 << 20))
@@ -241,6 +285,8 @@ def main():
     source.add_argument("--lobmap", type=Path)
     source.add_argument("--scan-inodes", nargs=2, type=int, metavar=("RFILE","LOGICAL_BYTES"),
                         help="require a complete descriptor-backed bucket route and exact logical length")
+    source.add_argument("--shared-lob",action="append",nargs=2,metavar=("LOCATOR_HEX","BLOB_SHA256"),
+                        help="corroborate identical extents with another complete direct BLOB")
     parser.add_argument("--sha256", required=True)
     args = parser.parse_args()
     try:
@@ -282,6 +328,16 @@ def main():
                 if (report.get("ordering_source") != "bucket_inode_candidate"
                         or report.get("sha256") != args.sha256 or report.get("length") != length):
                     raise ValueError("missing verified bucket INODE route")
+            elif args.shared_lob:
+                donors = []
+                for locator,digest in args.shared_lob:
+                    donor = _securefile(bytes.fromhex(locator))
+                    if not donor or donor.get("error") != "out_of_line_inode":
+                        raise ValueError("invalid donor locator")
+                    donors.append((bytes.fromhex(donor["lob_id"]),
+                                   packed_runs(bytes.fromhex(donor["inode_hex"])),digest))
+                report = read_shared(lid,runs,files.get,args.sha256,donors)
+                report["ordering_source"] = "shared_inode_candidate"
             else:
                 report = read_runs(lid, runs, files.get, expected=args.sha256)
                 report["ordering_source"] = ("lobmap" if args.lobmap else
