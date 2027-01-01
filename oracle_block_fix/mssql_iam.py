@@ -100,13 +100,20 @@ def parse_iam_page(text, *, allocation_unit_id, object_id, index_id):
         if left[0] == right[0] and left[2] > right[1]:
             raise ValueError("overlapping IAM extent ranges")
 
-    allocated = []
-    for file_id, first, end, used in ranges:
-        if used:
-            allocated.extend((file_id, page_id)
-                             for page_id in range(first, end, EXTENT_PAGES))
-    allocated.extend(singles.values())
-    if len(set(allocated)) != len(allocated):
+    allocated_extents = [
+        (file_id, page_id)
+        for file_id, first, end, used in ranges if used
+        for page_id in range(first, end, EXTENT_PAGES)
+    ]
+    allocated_pages = list(singles.values())
+    if len(set(allocated_extents)) != len(allocated_extents):
+        raise ValueError("duplicate IAM extent allocation")
+    if len(set(allocated_pages)) != len(allocated_pages):
+        raise ValueError("duplicate IAM single-page allocation")
+    occupied_pages = {(file_id, page_id + offset)
+                      for file_id, page_id in allocated_extents
+                      for offset in range(EXTENT_PAGES)}
+    if occupied_pages.intersection(allocated_pages):
         raise ValueError("IAM single-page and extent allocation overlap")
     return dict(page=page, page_type=page_type, sequence=seq, status=status,
                 start=(start_file, start_page), previous=prev, next=nxt,
@@ -116,10 +123,25 @@ def parse_iam_page(text, *, allocation_unit_id, object_id, index_id):
                 extents=[dict(file=f, start=s, end=e, allocated=a)
                          for f, s, e, a in ranges],
                 allocated_extents=[dict(file=f, start=p, pages=EXTENT_PAGES)
-                                   for f, p in allocated if p not in
-                                   {v[1] for v in singles.values()}],
+                                   for f, p in allocated_extents],
                 allocated_pages=[dict(file=f, page=p, source="iam_single")
-                                 for f, p in sorted(singles.values())])
+                                 for f, p in sorted(allocated_pages)])
+
+def owner_for_page(mapping, file_id, page_id):
+    """Return the IAM allocation-unit owner for one file/page, or None."""
+    if (type(file_id) is not int or not 1 <= file_id <= 32767
+            or type(page_id) is not int or not 0 <= page_id < 0xffffffff):
+        raise ValueError("invalid candidate page address")
+    matches = []
+    for extent in mapping.get("extents", ()):
+        if extent["file"] == file_id and extent["start"] <= page_id < extent["start"] + 8:
+            matches.append(extent["allocation_unit_id"])
+    for single in mapping.get("single_pages", ()):
+        if single["file"] == file_id and single["page"] == page_id:
+            matches.append(single["allocation_unit_id"])
+    if len(set(matches)) > 1:
+        raise ValueError("conflicting IAM page ownership")
+    return matches[0] if matches else None
 
 
 def map_iam_chain(reports, *, allocation_unit_id, object_id, index_id):
