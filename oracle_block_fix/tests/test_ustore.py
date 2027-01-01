@@ -299,3 +299,25 @@ class UHeapTests(unittest.TestCase):
         for rows in ([head],[head,tail,tail],[dict(head,uoffset=2),tail]):
             with self.assertRaises(ValueError):
                 read(*rows)
+
+
+class VisibilityEvidenceIdentityTests(unittest.TestCase):
+    def test_rejects_duplicate_numeric_identity_with_different_key_types(self):
+        from pgrec.ustore import classify_history_visibility
+        version = dict(short_xid=9, undo_xid=12)
+        transactions = {
+            "109": dict(status="committed", csn=10),
+            12: dict(status="committed", csn=30),
+            "12": dict(status="aborted"),
+        }
+        with self.assertRaisesRegex(ValueError, "duplicate or out-of-range"):
+            classify_history_visibility(version, xid_base=100,
+                transactions=transactions, snapshot_csn=20)
+
+    def test_rejects_noncanonical_or_out_of_range_transaction_keys(self):
+        from pgrec.ustore import classify_history_visibility
+        version = dict(short_xid=9, undo_xid=12)
+        for key in ("012", "-12", "１２", str(1 << 64), True):
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, "transaction identity"):
+                classify_history_visibility(version, xid_base=100,
+                    transactions={key: dict(status="aborted")}, snapshot_csn=20)
