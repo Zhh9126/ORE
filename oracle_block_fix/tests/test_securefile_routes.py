@@ -519,6 +519,17 @@ class CountedBucket(unittest.TestCase):
         broken = self.build(order="<",length=8,proof=False).fragments(LOC)
         self.assertFalse(broken["bucket_word_evidence"].get("counted_vectors"))
 
+    def test_torn_vector_total(self):
+        for order in (">","<"):
+            result = self.build(length=0,order=order).fragments(LOC)
+            self.assertEqual(result.get("ordering_source"),"bucket_inode_candidate")
+            self.assertEqual(bytes.fromhex(result["hex"]),b"firstlast")
+            graph = self.build(length=0,order=order,proof=False).fragments(LOC)["bucket_word_evidence"]
+            self.assertTrue(graph["counted_vectors"][0]["length_inferred"])
+        for opts in (dict(count=0),dict(last=14)):
+            graph = self.build(length=0,proof=False,**opts).fragments(LOC)["bucket_word_evidence"]
+            self.assertFalse(graph.get("counted_vectors"))
+
     def test_lost_vector_count(self):
         result = self.build(count=0).fragments(LOC)
         self.assertEqual(bytes.fromhex(result["hex"]),b"firstlast")

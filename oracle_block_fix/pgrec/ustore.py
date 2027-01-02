@@ -479,13 +479,24 @@ def _external_history(report, packed, bindings):
             root = Path(path)
             if root.is_dir():
                 if root not in directories:
-                    files = []
+                    files = set()
                     for candidate in root.iterdir():
-                        if (candidate.name.isascii() and candidate.name.isdecimal()
-                                and not candidate.is_symlink() and candidate.is_file()):
-                            files.append(candidate)
-                            if len(files) > 64:
-                                raise ValueError("too many candidate TOAST relations")
+                        base,sep,suffix = candidate.name.partition(".")
+                        if not base.isascii() or not base.isdecimal():
+                            continue
+                        if sep and (not suffix.isascii() or not suffix.isdecimal()
+                                    or suffix.startswith("0") or len(suffix)>10):
+                            continue
+                        relation_path = root/base
+                        if candidate.is_symlink() or not candidate.is_file() or relation_path.is_symlink():
+                            continue
+                        if relation_path.exists() and not relation_path.is_file():
+                            continue
+                        # ToastStore indexes numbered segments even if the
+                        # first file is gone. Never mix different base names.
+                        files.add(relation_path)
+                        if len(files) > 64:
+                            raise ValueError("too many candidate TOAST relations")
                     directories[root] = sorted(files)
                 candidates = directories[root]
             else:
@@ -515,7 +526,8 @@ def _external_history(report, packed, bindings):
             used.add(key)
             version.setdefault("external_fields",{})[name] = dict(
                 relation=oid,value_id=value_id,sha256=digest,length=len(body),
-                source_file=source.name)
+                source_file=source.name,segments=sorted({
+                    Path(part[0]).name for part in stores[oid,source].chunks[value_id].values()}))
             return body
         version["physical_values"] = _packed(bytes.fromhex(version["tuple_hex"]),
                                               version["hoff"],columns,fetch)

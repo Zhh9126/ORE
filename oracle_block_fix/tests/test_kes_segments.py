@@ -140,6 +140,28 @@ class Segments(unittest.TestCase):
             with self.assertRaises((WalError,ValueError)):
                 recover(segments,tables,heap_pages=[target],toast_pages=req,fpi_sources=[bad])
 
+    def test_two_torn_donors_repair_wal_and_toast(self):
+        tables,req,target,_,heap = self.external_history()
+        segments = self.capture()
+        for item,at in zip(segments,(-80,42)):
+            item.pop("mirror")
+            with item["source"].open("r+b") as stream:
+                stream.seek(at,2 if at<0 else 0)
+                stream.write(b"!"*32)
+        mirror = self.path/"partial_peer"
+        peer = bytearray(heap)
+        peer[120:152] = b"?"*32
+        mirror.write_bytes(bytes(7*8192)+peer)
+        source = dict(target,mirror=mirror)
+        result = recover(segments,tables,xid=42,heap_pages=[target],toast_pages=req,
+                         fpi_sources=[source])
+        self.assertEqual(result["operations"][0]["where"],{"v":"oldval"})
+        self.assertEqual([r["donor"]["method"] for r in result["repairs"]],["disjoint"]*2)
+        self.assertEqual(mirror.read_bytes()[7*8192:],peer)
+        mirror.write_bytes(target["source"].read_bytes())
+        with self.assertRaises(ValueError):
+            recover(segments,tables,xid=42,heap_pages=[target],toast_pages=req,fpi_sources=[source])
+
     def test_cross_segment_payload_bit_loss(self):
         self.build()
         segments = self.capture()
