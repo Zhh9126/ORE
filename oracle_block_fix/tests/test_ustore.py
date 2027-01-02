@@ -287,6 +287,32 @@ class UHeapTests(unittest.TestCase):
         self.assertEqual(row["physical_values"],{"v":"A"*12})
         self.assertEqual(row["visibility"],"unknown")
 
+    def test_undo_external_toast_and_trailing_field(self):
+        from test_kes_pages import _kes_page
+        from test_kes_toast_wal import chunk
+        from pathlib import Path
+        from contextlib import redirect_stderr
+        struct.pack_into("<QQ",self.page,96,9011,1234)
+        raw = struct.pack("<IBBHHB",9,0,0,0,2,11)+struct.pack("<BBIIIIh",1,18,10,6,71,700,-2)
+        digest = hashlib.sha256(raw).hexdigest()
+        with tempfile.TemporaryDirectory() as tmp:
+            heap,image,toast = (Path(tmp)/n for n in ("heap","before","toast"))
+            heap.write_bytes(self.page)
+            image.write_bytes(raw)
+            toast.write_bytes(_kes_page([(chunk(1,b"def"),False),(chunk(0,b"abc"),False)]))
+            args = [str(heap),"--directory-offset","160","--td-offset","96","--slot","2",
+                    "--packed","v:text,n:int2","--undo-image",str(image),"4d2","9011","0","2",
+                    digest,"--undo-toast","700",str(toast),digest,"v",hashlib.sha256(b"abcdef").hexdigest()]
+            with redirect_stdout(io.StringIO()) as out:
+                main(args)
+            row = json.loads(out.getvalue())["before_image"]
+            self.assertEqual(row["physical_values"],{"v":"abcdef","n":-2})
+            for index in (-1,-3):
+                bad = args.copy()
+                bad[index] = "0"*64
+                with redirect_stderr(io.StringIO()),self.assertRaises(SystemExit):
+                    main(bad)
+
     def test_prior_image_cli_packed_null(self):
         struct.pack_into("<QQ", self.page, 96, 9011, 1234)
         raw = struct.pack("<IBBHHBB", 9, 0, 0, 1, 1, 12, 0)

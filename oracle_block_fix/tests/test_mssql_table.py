@@ -379,6 +379,40 @@ class RawIAM(unittest.TestCase):
         self.assertEqual(result["raw_iam_chain"],[(1,2),(3,2)])
         self.assertEqual((result["iam_verified_pages"],result["rows"]),(2,4))
 
+    def test_no_iam_digest_reciprocal_repair(self):
+        self.install(broken=True)
+        self.spec["infer_iam_links"] = True
+        result = recover(self.spec,self.ref,self.out)
+        self.assertEqual(result["raw_iam_chain"],[(1,2),(3,2)])
+        self.assertEqual(result["rows"],4)
+        repair, = result["iam_link_repairs"]
+        self.assertEqual(repair["evidence"],"reciprocal_pointer")
+        self.assertEqual(repair["previous"],(1,2))
+
+    def test_inference_never_overrides_digest_or_conflicting_peer(self):
+        self.install(broken=True)
+        self.spec["infer_iam_links"] = True
+        file = self.spec["files"][1]
+        raw = bytearray(file["source"].read_bytes())
+        file["iam_sha256"] = {"2":hashlib.sha256(raw[2*PAGE:3*PAGE]).hexdigest()}
+        with self.assertRaisesRegex(ValueError,"conflicting"):
+            recover(self.spec,self.ref,self.out)
+        del file["iam_sha256"]
+        struct.pack_into("<IH",raw,2*PAGE+8,2,3)
+        file["source"].write_bytes(raw)
+        with self.assertRaises(ValueError):
+            recover(self.spec,self.ref,self.out)
+
+    def test_no_iam_digest_missing_both_ends(self):
+        self.install(broken=True)
+        self.spec["infer_iam_links"] = True
+        with self.spec["files"][0]["source"].open("r+b") as stream:
+            stream.seek(2*PAGE+16)
+            stream.write(bytes(6))
+        with self.assertRaises(ValueError):
+            recover(self.spec,self.ref,self.out)
+        self.assertFalse(self.out.exists())
+
     def test_broken_link(self):
         self.install(broken=True)
         with self.assertRaisesRegex(ValueError,"root"):

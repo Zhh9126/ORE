@@ -72,7 +72,7 @@ def _columns(spec):
     return columns
 
 
-def _packed(raw, hoff, columns):
+def _packed(raw, hoff, columns, external=None):
     """Explicit packed profile only. Bitmap immediately follows the fixed header."""
     from .types import DecodeError, decompress_varlena, varlena_read
 
@@ -102,10 +102,13 @@ def _packed(raw, hoff, columns):
             if pos >= len(raw):
                 raise ValueError("missing datum " + name)
             first = raw[pos]
-            if first == 1:
-                raise ValueError("external datum " + name)
             try:
-                if first & 3 == 2:
+                if first == 1:
+                    if external is None or pos+18 > len(raw) or raw[pos+1] != 18:
+                        raise ValueError("external datum " + name)
+                    body = external(name,*struct.unpack_from("<IIII",raw,pos+2))
+                    consumed = 18
+                elif first & 3 == 2:
                     # Never use the permissive raw fallback for compressed bytes.
                     consumed = int.from_bytes(raw[pos:pos+4],"little") >> 2
                     if consumed < 9 or pos+consumed > len(raw):
@@ -442,6 +445,48 @@ def classify_history_visibility(version, *, xid_base, transactions,
                 replacement_committed_before_snapshot=replaced_before_snapshot)
 
 
+def _external_history(report, packed, bindings):
+    """Explicit 18-byte pointer profile. Bind every external field to an
+    independent value digest and the exact historical tuple, never just OID.
+    """
+    from .recover import ToastStore
+    prior = report.get("before_image")
+    if not prior or not packed or len(bindings) > 64:
+        raise ValueError("expected packed UNDO history and up to 64 TOAST bindings")
+    entries,stores = {},{}
+    for oid,path,sha,name,digest in bindings:
+        key = sha,name
+        if key in entries or not 0 < int(oid) < 1 << 32:
+            raise ValueError("duplicate or invalid UNDO TOAST binding")
+        entries[key] = int(oid),path,digest
+    budget = 32 << 20
+    columns = _columns(packed)
+    used = set()
+    for version in [prior,*prior.get("older_versions",[])]:
+        def fetch(name,raw_size,stored,value_id,relation):
+            nonlocal budget
+            key = version["tuple_sha256"],name
+            if not value_id or key not in entries or entries[key][0] != relation:
+                raise ValueError("unbound UNDO TOAST pointer")
+            oid,path,digest = entries[key]
+            if raw_size < 5 or raw_size-4 > budget:
+                raise ValueError("UNDO TOAST expansion limit")
+            budget -= raw_size-4
+            if (oid,path) not in stores:
+                stores[oid,path] = ToastStore(path,oid)
+            body = stores[oid,path].fetch(raw_size,stored,value_id,relation)
+            if hashlib.sha256(body).hexdigest() != digest:
+                raise ValueError("UNDO TOAST value digest mismatch")
+            used.add(key)
+            version.setdefault("external_fields",{})[name] = dict(
+                relation=oid,value_id=value_id,sha256=digest,length=len(body))
+            return body
+        version["physical_values"] = _packed(bytes.fromhex(version["tuple_hex"]),
+                                              version["hoff"],columns,fetch)
+    if used != entries.keys():
+        raise ValueError("unused UNDO TOAST binding")
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("relation")
@@ -472,6 +517,9 @@ def main(argv=None):
                         help="additional prior tuple digest, newest to oldest, same transaction by default")
     parser.add_argument("--undo-target", nargs=4,
                         metavar=("RELOID","RELFILENODE","SHA256","PAGE_HEADER"))
+    parser.add_argument("--undo-toast",action="append",nargs=5,
+                        metavar=("OID","RELATION","TUPLE_SHA256","COLUMN","VALUE_SHA256"),
+                        help="resolve a packed UNDO external field from an isolated TOAST snapshot")
     parser.add_argument("--visibility-json",
                         help="independent transaction status/CSN evidence JSON for recovered UNDO history")
     args = parser.parse_args(argv)
@@ -493,6 +541,11 @@ def main(argv=None):
         else:
             report = extract(page,args.directory_offset,args.page,args.slot,args.sha256,
                              args.layout,args.packed,td_offset=args.td_offset)
+        if args.undo_toast:
+            if not args.packed:
+                raise ValueError("--undo-toast requires --packed")
+            # Decode historical rows after the complete chain is verified.
+            report["packed"] = None
         if args.undo_segment:
             from contextlib import ExitStack
             from .undo_segment import from_segments
@@ -521,6 +574,9 @@ def main(argv=None):
                 report["before_image"] = recover_before_image(
                     report, image.read(BLOCK+1), pointer=int(pointer,16), xid=int(xid),
                     block=int(block), slot=int(slot), sha256=digest)
+        if args.undo_toast:
+            report["packed"] = args.packed
+            _external_history(report,args.packed,args.undo_toast)
         if args.visibility_json:
             if "before_image" not in report:
                 raise ValueError("--visibility-json requires a recovered UNDO before image")

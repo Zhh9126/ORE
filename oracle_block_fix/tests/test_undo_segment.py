@@ -252,6 +252,40 @@ class Segment(unittest.TestCase):
             stream.write(header+struct.pack("<HQ",len(delta),9007)+delta)
         return dict(td_page=page,older=[hashlib.sha256(old).hexdigest()])
 
+    def test_cross_transaction_external_value_id_reused(self):
+        from test_kes_pages import _kes_page
+        from test_kes_toast_wal import chunk
+        from contextlib import redirect_stderr
+        opts = self.prior_td()
+        def historical(short,td):
+            return struct.pack("<IBBHHBBBIIII",short,td,0,0,1,11,1,18,10,6,71,700)
+        newer,older = historical(9,2),historical(7,3)
+        # First record header straddles the segment boundary. The next
+        # transaction is found via TD 2, not the newer record's blkprev.
+        with (self.root/"b").open("r+b") as stream:
+            stream.seek(24+18)
+            stream.write(struct.pack("<H",len(newer))+newer)
+            stream.seek(320+36)
+            stream.write(struct.pack("<H",len(older))+older)
+        sha = lambda raw: hashlib.sha256(raw).hexdigest()
+        args = [str(self.root/"heap"),"--directory-offset","160","--td-offset","96",
+                "--slot","2","--packed","v:text","--undo-segment","7","18",str(self.root/"a"),
+                "--undo-segment","7","19",str(self.root/"b"),"--undo-target","34","55",
+                sha(newer),"24","--undo-older",sha(older),"--undo-follow-td","--sha256",sha(opts["td_page"])]
+        for image,value in ((newer,b"newval"),(older,b"oldval")):
+            path = self.root/value.decode()
+            path.write_bytes(_kes_page([(chunk(0,value),False)]))
+            args.extend(["--undo-toast","700",str(path),sha(image),"v",sha(value)])
+        with redirect_stdout(io.StringIO()) as out:
+            main(args)
+        prior = json.loads(out.getvalue())["before_image"]
+        self.assertEqual(prior["physical_values"]["v"],"newval")
+        old, = prior["older_versions"]
+        self.assertEqual((old["physical_values"]["v"],old["transaction_hops"]),("oldval",1))
+        args[-4] = str(self.root/"newval")
+        with redirect_stderr(io.StringIO()),self.assertRaises(SystemExit):
+            main(args)
+
     def test_cross_transaction_td(self):
         opts = self.prior_td()
         result = self.read(**opts)

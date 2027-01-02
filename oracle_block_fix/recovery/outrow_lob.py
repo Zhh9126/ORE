@@ -1871,7 +1871,9 @@ class LobResolver:
             raise ValueError("unstable or incomplete bucket scan")
         remaining = 8192
         output_budget = 128 << 20
+        paths = []
         for route, runs in bucket_runs(graph):
+            paths.append((route,runs))
             remaining -= sum(r.blocks for r in runs)
             output_budget -= spec["length"]
             if remaining < 0 or output_budget < 0:
@@ -1883,6 +1885,36 @@ class LobResolver:
             result.update(ordering_source="bucket_inode_candidate",
                           inode_root=route["root"], inode_edges=route["edges"])
             return result
+        # A lost internal link can split a tree into independent roots.
+        # Preserve their real edges and never invent the lost pointer.
+        if 2 <= len(paths) <= 12 and not graph.get("cycles"):
+            match = None
+            for left,first in paths:
+                for right,second in paths:
+                    if left["root"] == right["root"] or left["object_id"] != right["object_id"]:
+                        continue
+                    if set(left["leaves"]).intersection(right["leaves"]):
+                        continue
+                    if {e[0] for e in left["edges"]}.intersection(e[0] for e in right["edges"]):
+                        continue
+                    base = sum(r.length for r in first)
+                    joined = first+[r._replace(offset=r.offset+base) for r in second]
+                    remaining -= sum(r.blocks for r in joined)
+                    output_budget -= spec["length"]
+                    if remaining < 0 or output_budget < 0:
+                        raise ValueError("incomplete split INODE search")
+                    try:
+                        result = read_runs(lid,joined,reader,spec["sha256"],logical_length=spec["length"])
+                    except (OSError, ValueError, ObfIOError, IndexError):
+                        continue
+                    if match is not None:
+                        raise ValueError("ambiguous split INODE order")
+                    result.update(ordering_source="joined_inode_candidates",
+                                  inode_roots=[left["root"],right["root"]],
+                                  inode_edges=left["edges"]+right["edges"])
+                    match = result
+            if match is not None:
+                return match
         raise ValueError("no digest-confirmed INODE path")
 
     def resolve(self, raw: bytes, kind: int = 0) -> Optional[bytes]:
