@@ -281,6 +281,49 @@ IAM: Extent Alloc Status Slot 1 @0x160
                           report["matched_rows"],report["verified_images"]),(4,2,4,2))
 
 class RawIAM(unittest.TestCase):
+    def test_reversed_iam_records_and_torn_slots(self):
+        self.install()
+        file = self.spec["files"][0]
+        raw = bytearray(file["source"].read_bytes())
+        at = 2*PAGE
+        raw[at+96:at+8182] = raw[at+190:at+8182]+raw[at+96:at+190]
+        struct.pack_into("<HH",raw,at+8188,96,8088)
+        file["iam_sha256"] = {"2":hashlib.sha256(raw[at:at+PAGE]).hexdigest()}
+        raw[at+8188:at+8192] = bytes(4)
+        file["source"].write_bytes(raw)
+        self.assertIn((8088,96),recover(self.spec,self.ref,self.out)["iam_slot_layouts"])
+
+    def test_directory_requires_correct_digest(self):
+        self.install()
+        file = self.spec["files"][0]
+        raw = bytearray(file["source"].read_bytes())
+        raw[3*PAGE-4:3*PAGE] = bytes(4)
+        file["source"].write_bytes(raw)
+        for hashes in ({},{"2":"0"*64}):
+            file["iam_sha256"] = hashes
+            with self.assertRaises(ValueError):
+                recover(self.spec,self.ref,self.out)
+            self.assertFalse(self.out.exists())
+
+    def test_iam_missing_directory_and_free_offset(self):
+        self.install()
+        for file in self.spec["files"]:
+            raw = bytearray(file["source"].read_bytes())
+            at = 2*PAGE
+            if file["file_id"] == 3:
+                raw[at+100:at+8186] = raw[at+96:at+8182]
+                struct.pack_into("<HH",raw,at+8188,194,100)
+                struct.pack_into("<H",raw,at+30,8186)
+            file["iam_sha256"] = {"2":hashlib.sha256(raw[at:at+PAGE]).hexdigest()}
+            for off in (22,30,8188,8190):
+                raw[at+off:at+off+2] = bytes(2)
+            file["source"].write_bytes(raw)
+        result = recover(self.spec,self.ref,self.out)
+        self.assertEqual(result["iam_slot_layouts"],[(96,190),(100,194)])
+        self.assertEqual(result["rows"],4)
+        self.assertTrue(all(r["directory_rebuilt"] for r in result["iam_link_repairs"]))
+        self.assertEqual(self.spec["files"][0]["source"].read_bytes()[3*PAGE-4:3*PAGE],bytes(4))
+
     def test_both_iam_links_and_page_ids_lost(self):
         self.install()
         sources = {}

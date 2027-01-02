@@ -41,6 +41,42 @@ def packed_runs(raw):
     return runs
 
 
+def is_counted(raw):
+    return (len(raw) >= 17 and raw[:2] == b"\x21\0" and raw[4:6] == b"\1\0"
+            and raw[6] > 1 and len(raw) == 7 + 5*raw[6])
+
+
+def counted_runs(raw, readers):
+    """Candidate counted locator. Derive per-run sizes from terminal KDLICH
+    watermarks. Caller must verify every block and the complete logical LOB.
+    """
+    if not is_counted(raw):
+        raise ValueError("invalid counted locator")
+    runs, offset = [], 0
+    total = int.from_bytes(raw[2:4], "big")
+    for addr, count in struct.iter_unpack(">IB", raw[7:]):
+        fid, first = divmod(addr, 1 << 22)
+        if not fid or first < 2 or not count or first+count > 1 << 22:
+            raise ValueError("invalid counted extent")
+        io = readers(fid)
+        if (io is None or io.block_size not in (4096,8192,16384,32768)
+                or first+count > io.num_blocks() or io.endian not in ("<",">")):
+            raise ValueError("missing counted extent")
+        last = io.read_raw(first+count-1)
+        if not last or len(last) != io.block_size:
+            raise ValueError("short counted extent")
+        used, = struct.unpack_from(io.endian+"H",last,124)
+        capacity = io.block_size-132
+        length = (count-1)*capacity + used
+        if not 0 < used <= capacity or offset+length > total:
+            raise ValueError("invalid counted extent watermark")
+        runs.append(Extent(offset,length,addr,count))
+        offset += length
+    if offset != total:
+        raise ValueError("incomplete counted locator")
+    return runs
+
+
 def bucket_runs(graph):
     """Expand only complete root paths with descriptor-backed terminal edges."""
     raw_sizes = graph.get("bucket_sizes", {})
@@ -554,8 +590,6 @@ def main():
                 direct = None
             if direct and direct != runs:
                 raise ValueError("LOBMAP contradicts direct INODE")
-        elif not args.scan_inodes:
-            runs = packed_runs(inode)
         with ExitStack() as stack:
             files = {}
             for number, path in args.file:
@@ -565,6 +599,14 @@ def main():
                 reader = BlockIO(path, args.size, "<" if args.order == "little" else ">", layout="oracle")
                 reader.fh = stack.enter_context(open(path, "rb"))
                 files[fid] = reader
+            def direct_vector(raw):
+                return counted_runs(raw,files.get) if is_counted(raw) else packed_runs(raw)
+
+            if not args.scan_inodes:
+                if not args.lobmap:
+                    runs = direct_vector(inode)
+                elif is_counted(inode) and direct_vector(inode) != runs:
+                    raise ValueError("LOBMAP contradicts counted INODE")
             donors = []
             if args.shared_lob:
                 if args.lobmap or len(args.shared_lob)>32:
@@ -574,13 +616,13 @@ def main():
                     if not donor or donor.get("error") != "out_of_line_inode":
                         raise ValueError("invalid donor locator")
                     descriptor = bytes.fromhex(donor["inode_hex"])
-                    vector = None if not descriptor and args.scan_inodes else packed_runs(descriptor)
+                    vector = None if not descriptor and args.scan_inodes else direct_vector(descriptor)
                     donors.append((bytes.fromhex(donor["lob_id"]),vector,digest))
             if args.scan_inodes:
                 fid,length = args.scan_inodes
                 if donors or args.owner_sha256:
                     try:
-                        packed_runs(inode)
+                        direct_vector(inode)
                     except ValueError:
                         pass
                     else:
@@ -604,6 +646,7 @@ def main():
             else:
                 report = read_runs(lid, runs, files.get, expected=args.sha256)
                 report["ordering_source"] = ("lobmap" if args.lobmap else
+                                             "counted_inode_candidate" if is_counted(inode) else
                                              "short_inode" if len(runs)==1 else "packed_candidate")
         data = bytes.fromhex(report.pop("hex"))
         report.update(export_stream(args.output, BytesIO(data), len(data), args.sha256))

@@ -38,6 +38,23 @@ def history(commit=80, abort=False, creator=41, update=False, omit=False, late=F
 
 
 class HistoryToast(unittest.TestCase):
+    def test_wal_proves_asymmetric_snapshot_chunks(self):
+        import tempfile
+        from pathlib import Path
+        from test_kes_toast_wal import chunk
+        def part(xmax,seq,value):
+            return (struct.pack("<II",41,xmax)+chunk(seq,value)[8:],False)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)/"905"
+            for xmax in (0,42):
+                common = [part(0,1,b"val"),part(42,1,b"val")]
+                path.write_bytes(_kes_page(common+[part(xmax,0,b"old")]))
+                self.assertEqual(history(omit=True,path=path)[0]["values"],{"v":"oldval"})
+                path.write_bytes(_kes_page(common+[part(xmax,0,b"BAD")]))
+                self.assertEqual(incomplete_redo_xids(history(omit=True,path=path)),{42})
+                path.write_bytes(_kes_page([part(xmax,1,b"val"),part(42-xmax,0,b"old")]))
+                self.assertEqual(incomplete_redo_xids(history(omit=True,path=path)),{42})
+
     def test_delete(self):
         self.assertEqual(history()[0]["values"], {"v":"oldval"})
 
