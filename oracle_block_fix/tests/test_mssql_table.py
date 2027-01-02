@@ -281,6 +281,24 @@ IAM: Extent Alloc Status Slot 1 @0x160
                           report["matched_rows"],report["verified_images"]),(4,2,4,2))
 
 class RawIAM(unittest.TestCase):
+    def test_auto_root(self):
+        self.install(broken=True)
+        path = self.spec["files"][0]["source"]
+        with path.open("r+b") as stream:
+            stream.seek(2*PAGE+16)
+            stream.write(bytes(6))
+        self.spec["iam_root"] = "auto"
+        self.spec["files"].reverse()
+        result = recover(self.spec,self.ref,self.out)
+        self.assertEqual(result["raw_iam_chain"],[(1,2),(3,2)])
+        self.assertEqual(result["rows"],4)
+        self.assertEqual([r["evidence"] for r in result["iam_link_repairs"]],["single_page_allocations"]*2)
+        with path.open("r+b") as stream:
+            stream.seek(2*PAGE+142)
+            stream.write(bytes(12))
+        with self.assertRaisesRegex(ValueError,"unique IAM"):
+            recover(self.spec,self.ref,self.out)
+
     def test_reversed_iam_records_and_torn_slots(self):
         self.install()
         file = self.spec["files"][0]

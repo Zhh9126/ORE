@@ -545,6 +545,29 @@ def read_runs(lid, runs, readers, expected=None, *, logical_length=None, _claims
                 repeated_blocks=len(parts)-len(cache), trace_offsets="stored")
 
 
+def infer_rfile(reader):
+    """Infer a smallfile number from independent SecureFile block addresses."""
+    number = None
+    count = 0
+    for index in range(1,min(reader.num_blocks(),65536)):
+        raw = reader.read_raw(index)
+        if raw[0] != 6 or raw[20] != 5 or raw[76:78] != bytes((32,0)):
+            continue
+        block = OracleBlock(raw, len(raw), reader.endian, layout="oracle")
+        if (block.rdba & 0x3fffff != index or block.seq == 255
+                or struct.unpack_from(reader.endian+"I",raw,72)[0] != block.rdba
+                or not block.flg & 4 or not block.check_tailchk() or not block.check_checksum()):
+            continue
+        fid = block.rdba >> 22
+        if not fid or number not in (None,fid):
+            raise ValueError("conflicting SecureFile file numbers")
+        number = fid
+        count += 1
+    if count < 2:
+        raise ValueError("insufficient verified SecureFile blocks for automatic file number")
+    return number
+
+
 def main():
     import argparse
     from contextlib import ExitStack
@@ -560,7 +583,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("locator", type=bytes.fromhex)
     parser.add_argument("output", type=Path)
-    parser.add_argument("--file", action="append", nargs=2, metavar=("RFILE", "DBF"), required=True)
+    parser.add_argument("--file", action="append", nargs=2, metavar=("RFILE_OR_AUTO", "DBF"), required=True)
     parser.add_argument("--size", type=int, choices=(4096, 8192, 16384, 32768), default=8192)
     parser.add_argument("--order", choices=("little", "big"), default="little")
     source = parser.add_mutually_exclusive_group()
@@ -593,11 +616,11 @@ def main():
         with ExitStack() as stack:
             files = {}
             for number, path in args.file:
-                fid = int(number)
-                if not 1 <= fid <= 1023 or fid in files:
-                    raise ValueError("duplicate or invalid file number")
                 reader = BlockIO(path, args.size, "<" if args.order == "little" else ">", layout="oracle")
                 reader.fh = stack.enter_context(open(path, "rb"))
+                fid = infer_rfile(reader) if number == "auto" else int(number)
+                if not 1 <= fid <= 1023 or fid in files:
+                    raise ValueError("duplicate or invalid file number")
                 files[fid] = reader
             def direct_vector(raw):
                 return counted_runs(raw,files.get) if is_counted(raw) else packed_runs(raw)

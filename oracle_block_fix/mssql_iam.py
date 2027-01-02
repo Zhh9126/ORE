@@ -354,7 +354,7 @@ def _corroborate_chain(found,protected,unit,proof):
 
 
 def _join_at_root(found,protected,root):
-    """A catalog first-IAM address orders exactly two reciprocal fragments."""
+    """A unique first-IAM address orders exactly two reciprocal fragments."""
     if (not isinstance(root,(list,tuple)) or len(root)!=2 or
             any(type(n) is not int for n in root) or tuple(root) not in found):
         raise ValueError("invalid catalog IAM root")
@@ -456,7 +456,18 @@ def discover_iam(files, unit, *, infer_links=False, chain_evidence=None, catalog
     elif infer_links:
         repairs.extend(_infer_links(found,protected))
     if catalog_root is not None:
-        repairs.extend(_join_at_root(found,protected,catalog_root))
+        # Only the first IAM page may carry mixed-extent allocations.
+        automatic = catalog_root == "auto"
+        if automatic:
+            candidates = [key for key,item in found.items() if item["singles"]]
+            if len(candidates) != 1:
+                raise ValueError("no unique IAM root with single-page allocations")
+            catalog_root = candidates[0]
+        joined = _join_at_root(found,protected,catalog_root)
+        if automatic:
+            for repair in joined:
+                repair["evidence"] = "single_page_allocations"
+        repairs.extend(joined)
     layouts = sorted({item["slots"] for item in found.values()})
     roots = [key for key,item in found.items() if item["previous"] == (0,0)]
     if len(roots) != 1:

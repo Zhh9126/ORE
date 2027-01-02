@@ -564,7 +564,7 @@ def main(argv=None):
     parser.add_argument("--undo-older",action="append",default=[],metavar="SHA256",
                         help="additional prior tuple digest, newest to oldest, same transaction by default")
     parser.add_argument("--undo-target", nargs=4,
-                        metavar=("RELOID","RELFILENODE","SHA256","PAGE_HEADER"))
+                        metavar=("RELOID","RELFILENODE","SHA256","PAGE_HEADER_OR_AUTO"))
     parser.add_argument("--undo-toast",action="append",nargs=5,
                         metavar=("OID","RELATION","TUPLE_SHA256","COLUMN","VALUE_SHA256"),
                         help="resolve a packed UNDO external field from a TOAST file or directory of numeric relation files")
@@ -598,7 +598,8 @@ def main(argv=None):
             from contextlib import ExitStack
             from .undo_segment import from_segments
             oid,node,digest,header = args.undo_target
-            header = [int(n) for n in header.split(",")] if "," in header else int(header)
+            if header != "auto":
+                header = [int(n) for n in header.split(",")] if "," in header else int(header)
             if len(args.undo_segment) > 128:
                 raise ValueError("too many UNDO segments")
             with ExitStack() as stack:

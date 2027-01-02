@@ -56,6 +56,18 @@ def listing(i, addr, offset, size):
 
 
 class Direct(unittest.TestCase):
+    def test_auto_file(self):
+        from recovery.securefile_inode import infer_rfile
+        for endian in ("<",">"):
+            src = Capture(endian)
+            self.assertEqual(infer_rfile(src),6)
+            src.blocks[236] = page((7<<22)+236,b"tail",endian)
+            with self.assertRaises(ValueError):
+                infer_rfile(src)
+            src.blocks[236] = bytes(8192)
+            with self.assertRaises(ValueError):
+                infer_rfile(src)
+
     def test_counted_locator_cross_file_and_multiblock(self):
         src,peer = Capture(),Capture(">")
         second = (7<<22)+235
@@ -136,6 +148,17 @@ class Direct(unittest.TestCase):
             dbf.write_bytes(bytes(235*8192)+b"".join(Capture().blocks.values()))
             result = subprocess.run([sys.executable, "-m", "recovery.securefile_inode",
                                      LOC.hex(), str(out), "--file", "6", str(dbf), "--sha256", DIGEST],
+                                    cwd=Path(__file__).resolve().parents[1], capture_output=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(out.read_bytes(), VALUE)
+            self.assertEqual(json.loads(result.stdout)["ordering_source"], "short_inode")
+
+    def test_cli_native_auto(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            dbf, out = Path(tmp)/"file.dbf", Path(tmp)/"out"
+            dbf.write_bytes(bytes(235*8192)+b"".join(Capture().blocks.values()))
+            result = subprocess.run([sys.executable, "-m", "recovery.securefile_inode",
+                                     LOC.hex(), str(out), "--file", "auto", str(dbf), "--sha256", DIGEST],
                                     cwd=Path(__file__).resolve().parents[1], capture_output=True)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(out.read_bytes(), VALUE)
