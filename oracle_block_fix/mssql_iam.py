@@ -234,7 +234,8 @@ def _infer_slots(raw,address):
     """Infer only erased coordinates, preserving all surviving offsets."""
     bitmap,header = struct.unpack_from("<HH",raw,PAGE-4)
     end, = struct.unpack_from("<H",raw,30)
-    if (bitmap and header) or struct.unpack_from("<H",raw,22)[0]!=2:
+    count, = struct.unpack_from("<H",raw,22)
+    if count not in (0,2) or (bitmap and header and end and count):
         raise ValueError("expected erased IAM slots")
     if not end and not (bitmap or header):
         raise ValueError("missing IAM directory and free offset")
@@ -242,6 +243,7 @@ def _infer_slots(raw,address):
         raise ValueError("invalid IAM free offset")
     matches = []
     buf = bytearray(raw)
+    struct.pack_into("<H",buf,22,2)
     for stop in ([end] if end else range(8182,PAGE-3)):
         struct.pack_into("<H",buf,30,stop)
         for gap in range(stop-8182+1):
@@ -490,7 +492,8 @@ def discover_iam(files, unit, *, infer_links=False, chain_evidence=None, catalog
                     try:
                         found[address] = parse_raw_iam(raw, address)
                     except ValueError:
-                        if infer_slots is True and not sha and 0 in struct.unpack_from("<HH",raw,PAGE-4):
+                        if infer_slots is True and not sha and (0 in struct.unpack_from("<HH",raw,PAGE-4)
+                                or raw[22:24]==bytes(2) or raw[30:32]==bytes(2)):
                             item = _infer_slots(raw,address)
                             found[address] = item
                             directories.append(dict(page=address,slots=item["slots"],
