@@ -501,10 +501,11 @@ def discover_iam(files, unit, *, infer_links=False, chain_evidence=None, catalog
                             number += 1
                             continue
                         if address not in damaged:
-                            if chain_evidence is None:
+                            if chain_evidence is None and not (infer_slots is True and not sha):
                                 raise
-                            # A reversed directory is only a candidate until
-                            # all intervals, bits and single pages match DBCC.
+                            # Only try the opposite slot order after the original
+                            # failed. Preserve every physical record and require
+                            # normal ownership and chain checks downstream.
                             swapped = raw[:-4]+raw[-2:]+raw[-4:-2]
                             found[address] = parse_raw_iam(swapped,address)
                             reversed_slots.append(address)
