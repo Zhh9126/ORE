@@ -916,7 +916,9 @@ class LobResolver:
         trials, work = 4096, 64 << 20
         limited = False
 
+        join_budget = 16 << 20
         def exact_mine(length, digest):
+            nonlocal join_budget
             nonlocal pool, trials, work, limited
             if not enabled or not valid_digest(digest):
                 return None
@@ -925,6 +927,29 @@ class LobResolver:
             if (length, digest) in routes:
                 data, source = routes[length, digest]
                 return data, dict(mined_sources=[source], sha256=digest, tail_ok=source["tail_ok"])
+            # Lost internal nodes can separate two intact subtrees. Their
+            # physical order is unknown. Require an exact logical digest.
+            by_size = {}
+            for (size,_),entry in routes.items():
+                if 0 < size < length:
+                    by_size.setdefault(size,[]).append(entry)
+            for size,left in by_size.items():
+                right = by_size.get(length-size,())
+                if not right:
+                    continue
+                for a,first in left:
+                    for b,second in right:
+                        if join_budget < length:
+                            limited = True
+                            break
+                        join_budget -= max(length,4096)
+                        if hashlib.sha256(a+b).hexdigest()==digest:
+                            return a+b,dict(mined_sources=[first,second],sha256=digest,
+                                            tail_ok=first["tail_ok"] and second["tail_ok"])
+                    if join_budget < length:
+                        break
+                if join_budget < length:
+                    break
             from itertools import product
             options = [p for p in pool if len(p) <= length]
             if not options:

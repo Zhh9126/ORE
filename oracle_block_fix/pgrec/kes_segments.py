@@ -469,6 +469,45 @@ def _continuation(copies, prior, long_header, digest, budget):
     raise WalError("no digest-confirmed continuation header")
 
 
+def _continuation_crc(prior,raw,digest,budget):
+    """Correct a burst in the continuation of a two-page record only."""
+    from .wal_integrity import crc32c, _TABLE
+    if not prior or len(raw)!=SIZE or not raw[2]&1 or not raw[2]&2:
+        return None
+    rem, = struct.unpack_from("<I",raw,16)
+    if not 4 <= rem <= SIZE-40:
+        return None
+    inverse = {v>>24:i for i,v in enumerate(_TABLE)}
+    def rewind(delta):
+        i = inverse[delta>>24]
+        return ((delta ^ _TABLE[i])<<8) | i
+    for at in range(40 if prior[2]&2 else 24,SIZE-23,8):
+        total, = struct.unpack_from("<I",prior,at)
+        if total != SIZE-at+rem:
+            continue
+        if budget[0]<=0:
+            return None
+        budget[0] -= 1
+        expected, = struct.unpack_from("<I",prior,at+20)
+        delta = expected ^ crc32c(prior[at+24:],raw[40:40+rem],prior[at:at+20])
+        if not delta:
+            continue
+        # CRC32C covers the body followed by 20 header bytes. Undo the
+        # header contribution and one four-byte window, then slide left.
+        for _ in range(24):
+            delta = rewind(delta)
+        buf = bytearray(raw)
+        for pos in range(40+rem-4,39,-1):
+            word, = struct.unpack_from("<I",raw,pos)
+            struct.pack_into("<I",buf,pos,word ^ delta)
+            if hashlib.sha256(buf).hexdigest()==digest:
+                return bytes(buf),dict(method="continuation_crc",window_start=pos,
+                                       changed=[pos+i for i in range(4) if delta>>(8*i)&255])
+            buf[pos:pos+4] = raw[pos:pos+4]
+            delta = rewind(delta)
+    return None
+
+
 def _repair_body(raw,digest,header,remaining,burst=False):
     # A stuck bit lane can affect several consecutive bytes.
     # Keep the header intact and still require CRC/prev and transaction checks.
@@ -597,7 +636,7 @@ def recover(segments, tables, *, xid=0, heap_pages=None, toast_pages=None,
         raise ValueError("missing relations or invalid segment count")
     budget, repairs, paths = [16384], [], []
     automatic = any(item["pages"] == "auto" for item in segments)
-    if automatic and (any(i.get("third") for i in segments) or fpi_sources or any(item["pages"] != "auto" or item.get("mirror")
+    if automatic and (any(i.get("third") or i.get("repair_continuation_crc") for i in segments) or fpi_sources or any(item["pages"] != "auto" or item.get("mirror")
                                         or item.get("repair_body_bit") or item.get("repair_body_burst") for item in segments)):
         raise ValueError("automatic WAL scan requires intact primary segments without repair")
     segments = sorted(segments, key=lambda item: item["name"].upper())
@@ -650,6 +689,8 @@ def recover(segments, tables, *, xid=0, heap_pages=None, toast_pages=None,
                                     raise
                     except ValueError:
                         restored = _restore_fpi(copies[0],prior,images,digest,budget)
+                        if not restored and not index and item.get("repair_continuation_crc") is True:
+                            restored = _continuation_crc(prior,copies[0],digest,body_budget)
                         if restored is not None:
                             page,evidence = restored
                         elif (item.get("repair_body_bit") is True or item.get("repair_body_burst") is True

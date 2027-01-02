@@ -216,6 +216,27 @@ class Segments(unittest.TestCase):
         result = recover(segments,TABLES)
         self.assertEqual(result["repairs"][0]["method"],"three_copy_vote")
 
+    def test_arbitrary_continuation_bytes(self):
+        self.build()
+        segments = self.capture()
+        for item in segments:
+            item.pop("mirror")
+        tail = segments[1]
+        tail["repair_continuation_crc"] = True
+        for n in (2,3,4,5):
+            raw = bytearray(self.b)
+            for i in range(n):
+                raw[43+i] ^= [123,31,99,17,255][i]
+            tail["source"].write_bytes(raw)
+            if n==5:
+                with self.assertRaises(WalError):
+                    recover(segments,TABLES)
+            else:
+                result = recover(segments,TABLES)
+                self.assertEqual(result["operations"][0]["values"],{"id":89})
+                self.assertEqual(result["repairs"][0]["method"],"continuation_crc")
+            self.assertEqual(tail["source"].read_bytes(),raw)
+
     def test_boundary_burst(self):
         self.build()
         segments = self.capture()
