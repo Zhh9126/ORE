@@ -263,7 +263,13 @@ class Segment(unittest.TestCase):
             stream.write(header+struct.pack("<HQ",len(delta),9007)+delta)
         return dict(td_page=page,older=[hashlib.sha256(old).hexdigest()])
 
+    def test_auto_history_binding(self):
+        self.history_binding(True)
+
     def test_cross_transaction_external_value_id_reused(self):
+        self.history_binding(False)
+
+    def history_binding(self,automatic):
         from test_kes_pages import _kes_page
         from test_kes_toast_wal import chunk
         from contextlib import redirect_stderr
@@ -287,7 +293,10 @@ class Segment(unittest.TestCase):
         for image,value in ((newer,b"newval"),(older,b"oldval")):
             path = self.root/value.decode()
             path.write_bytes(_kes_page([(chunk(0,value),False)]))
-            args.extend(["--undo-toast","700",str(path),sha(image),"v",sha(value)])
+            if automatic:
+                args.extend(["--undo-toast","auto",str(path),"@0" if image == newer else "@1","v",sha(value)])
+            else:
+                args.extend(["--undo-toast","700",str(path),sha(image),"v",sha(value)])
         with redirect_stdout(io.StringIO()) as out:
             main(args)
         prior = json.loads(out.getvalue())["before_image"]
