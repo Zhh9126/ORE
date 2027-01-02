@@ -469,7 +469,7 @@ def _continuation(copies, prior, long_header, digest, budget):
     raise WalError("no digest-confirmed continuation header")
 
 
-def _continuation_crc(prior,raw,digest,budget,*,five=False):
+def _continuation_crc(prior,raw,digest,budget,*,five=False,six_offset=None):
     """Correct a burst in the continuation of a two-page record only."""
     from .wal_integrity import crc32c, _TABLE
     if not prior or len(raw)!=SIZE or not raw[2]&1 or not raw[2]&2:
@@ -503,6 +503,21 @@ def _continuation_crc(prior,raw,digest,budget,*,five=False):
             if hashlib.sha256(buf).hexdigest()==digest:
                 return bytes(buf),dict(method="continuation_crc",window_start=pos,
                                        changed=[pos+i for i in range(4) if delta>>(8*i)&255])
+            if six_offset == pos-2:
+                # Two leading bytes are unknown. Propagate their CRC32C
+                # contribution before solving the trailing four bytes.
+                prefix = hashlib.sha256(raw[:six_offset])
+                original, = struct.unpack_from("<H",raw,six_offset)
+                for mask in range(65536):
+                    first = _TABLE[mask&255]
+                    correction = delta ^ (first>>8) ^ _TABLE[(first ^ (mask>>8))&255]
+                    struct.pack_into("<HI",buf,six_offset,original^mask,word^correction)
+                    check = prefix.copy()
+                    check.update(memoryview(buf)[six_offset:])
+                    if check.hexdigest()==digest:
+                        return bytes(buf),dict(method="continuation_crc6",window_start=six_offset,
+                            changed=[i for i in range(six_offset,pos+4) if buf[i]!=raw[i]])
+                buf[six_offset:pos] = raw[six_offset:pos]
             if five and pos>40:
                 # Enumerate one extra byte. Its CRC32C contribution before
                 # the four-byte window is the table entry for its XOR mask.
@@ -650,7 +665,7 @@ def recover(segments, tables, *, xid=0, heap_pages=None, toast_pages=None,
         raise ValueError("missing relations or invalid segment count")
     budget, repairs, paths = [16384], [], []
     automatic = any(item["pages"] == "auto" for item in segments)
-    if automatic and (any(i.get("third") or i.get("repair_continuation_crc") or i.get("repair_continuation_crc5") for i in segments) or fpi_sources or any(item["pages"] != "auto" or item.get("mirror")
+    if automatic and (any(i.get("third") or i.get("repair_continuation_crc") or i.get("repair_continuation_crc5") or "repair_crc6_offset" in i for i in segments) or fpi_sources or any(item["pages"] != "auto" or item.get("mirror")
                                         or item.get("repair_body_bit") or item.get("repair_body_burst") for item in segments)):
         raise ValueError("automatic WAL scan requires intact primary segments without repair")
     segments = sorted(segments, key=lambda item: item["name"].upper())
@@ -658,6 +673,9 @@ def recover(segments, tables, *, xid=0, heap_pages=None, toast_pages=None,
     with tempfile.TemporaryDirectory() as work:
         for item in segments:
             name = item["name"]
+            six_offset = item.get("repair_crc6_offset")
+            if six_offset is not None and (type(six_offset) is not int or not 40<=six_offset<=SIZE-6):
+                raise ValueError("invalid six-byte continuation offset")
             hashes = item["pages"]
             with ExitStack() as stack:
                 src = stack.enter_context(open(item["source"],"rb"))
@@ -704,9 +722,10 @@ def recover(segments, tables, *, xid=0, heap_pages=None, toast_pages=None,
                     except ValueError:
                         restored = _restore_fpi(copies[0],prior,images,digest,budget)
                         if not restored and not index and (item.get("repair_continuation_crc") is True
-                                                             or item.get("repair_continuation_crc5") is True):
+                                                             or item.get("repair_continuation_crc5") is True or six_offset is not None):
                             restored = _continuation_crc(prior,copies[0],digest,body_budget,
-                                                        five=item.get("repair_continuation_crc5") is True)
+                                                        five=item.get("repair_continuation_crc5") is True,
+                                                        six_offset=six_offset)
                         if restored is not None:
                             page,evidence = restored
                         elif (item.get("repair_body_bit") is True or item.get("repair_body_burst") is True

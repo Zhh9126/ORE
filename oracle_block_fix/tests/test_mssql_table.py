@@ -363,6 +363,23 @@ class RawIAM(unittest.TestCase):
             recover(self.spec,self.ref,self.out)
         self.assertFalse(self.out.exists())
 
+    def test_missing_one_slot_and_free_offset(self):
+        self.install()
+        self.spec["infer_iam_slots"] = True
+        for file in self.spec["files"]:
+            raw = bytearray(file["source"].read_bytes())
+            off = 2*PAGE
+            if file["file_id"]==3:
+                raw[off+96:off+8182] = raw[off+190:off+8182]+raw[off+96:off+190]
+                struct.pack_into("<HH",raw,off+8188,0,8088)
+            else:
+                struct.pack_into("<HH",raw,off+8188,190,0)
+            struct.pack_into("<H",raw,off+30,0)
+            file["source"].write_bytes(raw)
+        result = recover(self.spec,self.ref,self.out)
+        self.assertEqual(result["rows"],4)
+        self.assertEqual(result["iam_slot_layouts"],[(96,190),(8088,96)])
+
     def test_directory_requires_correct_digest(self):
         self.install()
         file = self.spec["files"][0]

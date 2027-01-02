@@ -231,19 +231,28 @@ def parse_raw_iam(raw, address):
 
 
 def _infer_slots(raw,address):
-    """Recover erased slots only when count and free-data offset survive."""
-    if raw[-4:] != bytes(4) or struct.unpack_from("<H",raw,22)[0]!=2:
-        raise ValueError("expected erased IAM slots")
+    """Infer only erased coordinates, preserving all surviving offsets."""
+    bitmap,header = struct.unpack_from("<HH",raw,PAGE-4)
     end, = struct.unpack_from("<H",raw,30)
-    if not 8182 <= end <= PAGE-4:
+    if (bitmap and header) or struct.unpack_from("<H",raw,22)[0]!=2:
+        raise ValueError("expected erased IAM slots")
+    if not end and not (bitmap or header):
+        raise ValueError("missing IAM directory and free offset")
+    if end and not 8182 <= end <= PAGE-4:
         raise ValueError("invalid IAM free offset")
     matches = []
-    for gap in range(end-8182+1):
-        for header,bitmap in ((96+gap,end-7992),(end-94,96+gap)):
-            try:
-                matches.append(parse_raw_iam(raw[:-4]+struct.pack("<HH",bitmap,header),address))
-            except ValueError:
-                continue
+    buf = bytearray(raw)
+    for stop in ([end] if end else range(8182,PAGE-3)):
+        struct.pack_into("<H",buf,30,stop)
+        for gap in range(stop-8182+1):
+            for h,b in ((96+gap,stop-7992),(stop-94,96+gap)):
+                if (header and h!=header) or (bitmap and b!=bitmap):
+                    continue
+                struct.pack_into("<HH",buf,PAGE-4,b,h)
+                try:
+                    matches.append(parse_raw_iam(bytes(buf),address))
+                except ValueError:
+                    continue
     if len(matches)!=1:
         raise ValueError("missing or ambiguous IAM slot geometry")
     return matches[0]
@@ -481,7 +490,7 @@ def discover_iam(files, unit, *, infer_links=False, chain_evidence=None, catalog
                     try:
                         found[address] = parse_raw_iam(raw, address)
                     except ValueError:
-                        if infer_slots is True and not sha and raw[-4:]==bytes(4):
+                        if infer_slots is True and not sha and 0 in struct.unpack_from("<HH",raw,PAGE-4):
                             item = _infer_slots(raw,address)
                             found[address] = item
                             directories.append(dict(page=address,slots=item["slots"],

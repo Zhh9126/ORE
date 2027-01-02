@@ -270,6 +270,19 @@ class BrokenParent(unittest.TestCase):
         info = LobResolver(a,forensic=True,files={3:b},secure_maps=maps).fragments(LOC)
         self.assertEqual(info.get("hex"),value.hex())
 
+    def test_orphan_between_detached_subtrees(self):
+        a,b = self.graph(True)
+        a.bucket(4,addr(3,5),addr(2,6),addr(3,7))
+        b.bucket(5,addr(2,13),addr(3,13),addr(2,13),addr(2,13))
+        b.bucket(7,addr(3,13),addr(3,13),addr(2,13),addr(3,13))
+        value = b"BBABBABAA"
+        spec = dict(length=len(value),sha256=hashlib.sha256(value).hexdigest(),mine_missing=True)
+        maps = {hashlib.sha256(LOC).hexdigest():spec}
+        info = LobResolver(a,forensic=True,files={3:b},secure_maps=maps).fragments(LOC)
+        self.assertEqual(info.get("hex"),value.hex())
+        spec["sha256"] = "0"*64
+        self.assertNotIn("hex",LobResolver(a,forensic=True,files={3:b},secure_maps=maps).fragments(LOC))
+
     def test_nested_window(self):
         a,b = self.graph(True)
         a.bucket(4,addr(3,5),addr(3,7))
