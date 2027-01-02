@@ -335,6 +335,34 @@ class RawIAM(unittest.TestCase):
         self.assertEqual(result["raw_iam_chain"],[(1,2),(3,2)])
         self.assertEqual(result["rows"],4)
 
+    def test_infer_lost_slots_without_page_hash(self):
+        self.install()
+        self.spec["infer_iam_slots"] = True
+        for f in self.spec["files"]:
+            raw = bytearray(f["source"].read_bytes())
+            at = PAGE*2
+            if f["file_id"]==3:
+                raw[at+96:at+8182] = raw[at+190:at+8182]+raw[at+96:at+190]
+            raw[at+8188:at+8192] = bytes(4)
+            f["source"].write_bytes(raw)
+        result = recover(self.spec,self.ref,self.out)
+        self.assertEqual(result["rows"],4)
+        self.assertEqual(result["iam_slot_layouts"],[(96,190),(8088,96)])
+        self.assertTrue(all(r["evidence"]=="unique_slot_geometry" for r in result["iam_link_repairs"]))
+
+    def test_ambiguous_slot_geometry_rejected(self):
+        self.install()
+        self.spec["infer_iam_slots"] = True
+        file = self.spec["files"][0]
+        raw = bytearray(file["source"].read_bytes())
+        at = 2*PAGE
+        raw[at+8188:at+8192] = bytes(4)
+        struct.pack_into("<IH",raw,at+8088+40,0,1)
+        file["source"].write_bytes(raw)
+        with self.assertRaisesRegex(ValueError,"ambiguous IAM slot"):
+            recover(self.spec,self.ref,self.out)
+        self.assertFalse(self.out.exists())
+
     def test_directory_requires_correct_digest(self):
         self.install()
         file = self.spec["files"][0]

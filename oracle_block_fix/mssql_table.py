@@ -221,6 +221,7 @@ def recover(spec, reference, output, *, keep_repaired_pages=False):
             raise ValueError("choose raw IAM or DBCC reports")
         iam_maps = [discover_iam(files, spec["raw_iam_unit"],
                                  infer_links=spec.get("infer_iam_links",False),
+                                 infer_slots=spec.get("infer_iam_slots",False),
                                  chain_evidence=spec.get("iam_chain_evidence"),
                                  catalog_root=spec.get("iam_root"),catalog_tail=spec.get("iam_tail"))]
         report["iam_reversed_slots"] = iam_maps[0]["reversed_slots"]

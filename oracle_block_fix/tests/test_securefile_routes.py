@@ -259,6 +259,17 @@ class BrokenParent(unittest.TestCase):
         info = LobResolver(a,forensic=True,files={3:b},secure_maps=maps).fragments(LOC)
         self.assertNotIn("hex",info)
 
+    def test_four_detached_routes(self):
+        a,b = self.graph(True)
+        a.bucket(4,addr(3,5),addr(2,6),addr(3,7),addr(2,6),addr(3,8),addr(2,6),addr(3,9))
+        for n,word in enumerate(("ABAA","BBAB","AAAA","BABA"),5):
+            b.bucket(n if n==5 else n+1,*(addr(2 if c=="A" else 3,13) for c in word))
+        value = b"BABAAAAAABAABBAB"
+        spec = dict(length=len(value),sha256=hashlib.sha256(value).hexdigest(),mine_missing=True)
+        maps = {hashlib.sha256(LOC).hexdigest():spec}
+        info = LobResolver(a,forensic=True,files={3:b},secure_maps=maps).fragments(LOC)
+        self.assertEqual(info.get("hex"),value.hex())
+
     def test_nested_window(self):
         a,b = self.graph(True)
         a.bucket(4,addr(3,5),addr(3,7))

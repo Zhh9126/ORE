@@ -916,9 +916,10 @@ class LobResolver:
         trials, work = 4096, 64 << 20
         limited = False
 
+        multi_budget = 16384
         join_budget = 16 << 20
         def exact_mine(length, digest):
-            nonlocal join_budget
+            nonlocal join_budget,multi_budget
             nonlocal pool, trials, work, limited
             if not enabled or not valid_digest(digest):
                 return None
@@ -950,6 +951,38 @@ class LobResolver:
                         break
                 if join_budget < length:
                     break
+            # Search longer chains independently of the two-route budget.
+            # Match the final subtree by remaining size and bound all visits.
+            def assemble(left,depth,path):
+                nonlocal multi_budget,limited
+                choices = by_size.get(left,()) if depth==1 else (
+                    entry for group in by_size.values() for entry in group)
+                for entry in choices:
+                    cost = max(1,(length+4095)//4096) if depth==1 else 1
+                    if multi_budget < cost:
+                        multi_budget = 0
+                        limited = True
+                        return None
+                    multi_budget -= cost
+                    size = len(entry[0])
+                    if depth>1:
+                        if size>=left:
+                            continue
+                        match = assemble(left-size,depth-1,path+[entry])
+                        if match:
+                            return match
+                    else:
+                        parts = path+[entry]
+                        data = b"".join(v for v,_ in parts)
+                        if hashlib.sha256(data).hexdigest()==digest:
+                            return data,dict(mined_sources=[s for _,s in parts],sha256=digest,
+                                             tail_ok=all(s["tail_ok"] for _,s in parts))
+            if by_size:
+                for depth in range(3,7):
+                    if depth*min(by_size)<=length<=depth*max(by_size):
+                        match = assemble(length,depth,[])
+                        if match:
+                            return match
             from itertools import product
             options = [p for p in pool if len(p) <= length]
             if not options:

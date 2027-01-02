@@ -230,6 +230,25 @@ def parse_raw_iam(raw, address):
                 bitmap=raw[bitmap+4:bitmap+7992])
 
 
+def _infer_slots(raw,address):
+    """Recover erased slots only when count and free-data offset survive."""
+    if raw[-4:] != bytes(4) or struct.unpack_from("<H",raw,22)[0]!=2:
+        raise ValueError("expected erased IAM slots")
+    end, = struct.unpack_from("<H",raw,30)
+    if not 8182 <= end <= PAGE-4:
+        raise ValueError("invalid IAM free offset")
+    matches = []
+    for gap in range(end-8182+1):
+        for header,bitmap in ((96+gap,end-7992),(end-94,96+gap)):
+            try:
+                matches.append(parse_raw_iam(raw[:-4]+struct.pack("<HH",bitmap,header),address))
+            except ValueError:
+                continue
+    if len(matches)!=1:
+        raise ValueError("missing or ambiguous IAM slot geometry")
+    return matches[0]
+
+
 def _repair_directory(raw, address, sha):
     """Two records leave just six free bytes between header and slot array.
     Enumerate both physical orders and all possible gaps without moving data.
@@ -412,7 +431,7 @@ def _join_three(found,protected,root,tail):
                  evidence="first_last_iam") for k in changed]
 
 
-def discover_iam(files, unit, *, infer_links=False, chain_evidence=None, catalog_root=None, catalog_tail=None):
+def discover_iam(files, unit, *, infer_links=False, chain_evidence=None, catalog_root=None, catalog_tail=None, infer_slots=False):
     """Scan for one requested allocation unit, following reciprocal physical links."""
     if type(unit) is not int or not 0 < unit < 1 << 63 or unit & 65535:
         raise ValueError("invalid raw IAM allocation unit")
@@ -462,6 +481,13 @@ def discover_iam(files, unit, *, infer_links=False, chain_evidence=None, catalog
                     try:
                         found[address] = parse_raw_iam(raw, address)
                     except ValueError:
+                        if infer_slots is True and not sha and raw[-4:]==bytes(4):
+                            item = _infer_slots(raw,address)
+                            found[address] = item
+                            directories.append(dict(page=address,slots=item["slots"],
+                                directory_rebuilt=True,evidence="unique_slot_geometry"))
+                            number += 1
+                            continue
                         if address not in damaged:
                             if chain_evidence is None:
                                 raise
