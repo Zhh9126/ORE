@@ -280,7 +280,7 @@ def received(root,engine,spec,reference):
                     duplicate_rows=matched-distinct,verified_forwarded=linked)
 
     toast = spec.get("toast_pages",[])
-    for item in spec["segments"]+spec["heap_pages"]+spec["tables"]+toast:
+    for item in spec["segments"]+spec["heap_pages"]+spec["tables"]+toast+spec.get("fpi_sources",[]):
         for k in ("source","mirror","toast_path"):
             if item.get(k):
                 item[k] = str(Path(item[k]).resolve())

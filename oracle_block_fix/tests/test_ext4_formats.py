@@ -95,7 +95,7 @@ class Ext4FormatTests(unittest.TestCase):
                                              (32769, 1, False),
                                              (65535, 32767, False)):
             with self.subTest(length=encoded):
-                raw = struct.pack('<HHHHIIHHI', EXTENT_MAGIC, 1, 4, 0, 0,
+                raw = struct.pack('<HHHHIIHHI', EXTENT_MAGIC, 1, 1, 0, 0,
                                   0, encoded, 0, 42)
                 self.assertEqual(reader._walk_extents(raw), [(0, length, 42, initialized)])
 
