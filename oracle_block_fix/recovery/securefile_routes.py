@@ -278,13 +278,33 @@ def discover(extents, readers, pieces):
     return result
 
 
+def _windows(graph):
+    # A damaged parent may retain unrelated outer pointers. Never cross
+    # a missing branch. Preserve the parent trace and leaf bounds.
+    remaining = 256
+    for route in graph.get("ranges",[]):
+        leaves = route["leaves"]
+        if len(leaves)>32:
+            graph["limited"] = True
+            continue
+        for width in range(len(leaves)-1,1,-1):
+            for start in range(len(leaves)-width+1):
+                if not remaining:
+                    graph["limited"] = True
+                    return
+                remaining -= 1
+                yield dict(route,leaves=leaves[start:start+width],
+                           edges=route["edges"],window=(start,start+width))
+
+
 def candidates(graph, pieces):
     """Try stored and independently inflated member sequences, bounded globally."""
     data = {p["rdba"]: p for p in pieces if "stored_hex" in p}
     budget = 16 << 20
     inflate_budget = 16 << 20
     mixed_budget = [16 << 20]
-    for route in graph["routes"] + graph.get("ranges", []):
+    from itertools import chain
+    for route in chain(graph["routes"],graph.get("ranges", []),_windows(graph)):
         parts = [data[a] for a in route["leaves"]]
         if len(parts) < 2:
             continue
@@ -300,7 +320,7 @@ def candidates(graph, pieces):
             budget -= length
             value = b"".join(bytes.fromhex(p[k]) for p, k in zip(parts, fields))
             yield value, dict(kind="bucket_word_candidate", partial_parent=route.get("partial_parent", False),
-                                    subtree=route.get("subtree", False), mode=mode, length=length,
+                                    subtree=route.get("subtree", False), window=route.get("window"), mode=mode, length=length,
                               rdbas=route["leaves"], root=route["root"], edges=route["edges"],
                               tail_ok=all(p["tail_ok"] for p in parts))
 

@@ -245,6 +245,18 @@ class BrokenParent(unittest.TestCase):
         self.assertEqual(bytes.fromhex(info["hex"]), b"ABBA")
         self.assertIn("partial_parent", str(info["trace"]))
 
+    def test_nested_window(self):
+        a,b = self.graph(True)
+        a.bucket(4,addr(3,5),addr(3,7))
+        b.bucket(5,addr(2,6),addr(2,13),addr(3,13))
+        b.bucket(7,addr(3,13),addr(2,13),addr(2,6))
+        info = LobResolver(a,forensic=True,files={3:b}).fragments(LOC)
+        from recovery.securefile_routes import candidates
+        graph = info["bucket_word_evidence"]
+        pieces = [dict(rdba=addr(i,13),stored_hex=v,tail_ok=True) for i,v in ((2,"41"),(3,"42"))]
+        self.assertTrue(any(v==b"BB" and t.get("window")== (1,3)
+                            for v,t in candidates(graph,pieces)))
+
     def test_no_join_across_broken_child(self):
         a, b = self.graph(True)
         a.bucket(4, addr(2,13), addr(2,6), addr(3,13))

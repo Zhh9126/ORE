@@ -307,6 +307,18 @@ class Segment(unittest.TestCase):
         folder.mkdir()
         for i,name in enumerate(("newval","oldval")):
             (folder/str(905+i)).write_bytes((self.root/name).read_bytes())
+        if automatic:
+            probe = args.copy()
+            probe[-4],probe[-1] = str(folder),"unique"
+            with redirect_stderr(io.StringIO()),self.assertRaises(SystemExit):
+                main(probe)
+            (folder/"905").unlink()
+            with redirect_stdout(io.StringIO()) as stream:
+                main(probe)
+            report = json.loads(stream.getvalue())
+            self.assertTrue(report["unverified_external_values"])
+            self.assertFalse(report["before_image"]["older_versions"][0]["external_fields"]["v"]["independently_verified"])
+            (folder/"905").write_bytes((self.root/"newval").read_bytes())
         args[-4] = args[-10] = str(folder)
         with redirect_stdout(io.StringIO()) as out:
             main(args)

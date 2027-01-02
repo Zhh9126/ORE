@@ -381,7 +381,38 @@ def _join_at_root(found,protected,root):
                  evidence="catalog_root") for k in (tail,other)]
 
 
-def discover_iam(files, unit, *, infer_links=False, chain_evidence=None, catalog_root=None):
+def _join_three(found,protected,root,tail):
+    """Order exactly three reciprocal fragments using first/last IAM evidence."""
+    null = (0,0)
+    if any(not isinstance(k,(list,tuple)) or len(k)!=2 or
+           any(type(v) is not int for v in k) for k in (root,tail)):
+        raise ValueError("invalid IAM endpoints")
+    root,tail = tuple(root),tuple(tail)
+    ends,seen = {},set()
+    for start,item in found.items():
+        if item["previous"] != null:
+            continue
+        node,prev = start,null
+        while node != null:
+            if node in seen or node not in found or found[node]["previous"] != prev:
+                raise ValueError("inconsistent IAM fragment")
+            seen.add(node)
+            prev,node = node,found[node]["next"]
+        ends[start] = prev
+    if len(ends)!=3 or len(seen)!=len(found) or root not in ends or tail not in ends.values() or ends[root]==tail:
+        raise ValueError("ambiguous IAM endpoints")
+    last = next(k for k,v in ends.items() if v==tail)
+    middle, = set(ends)-{root,last}
+    changed = list(dict.fromkeys((ends[root],middle,ends[middle],last)))
+    if protected.intersection(changed):
+        raise ValueError("trusted IAM endpoint conflict")
+    for a,b in ((ends[root],middle),(ends[middle],last)):
+        found[a]["next"],found[b]["previous"] = b,a
+    return [dict(page=k,previous=found[k]["previous"],next=found[k]["next"],
+                 evidence="first_last_iam") for k in changed]
+
+
+def discover_iam(files, unit, *, infer_links=False, chain_evidence=None, catalog_root=None, catalog_tail=None):
     """Scan for one requested allocation unit, following reciprocal physical links."""
     if type(unit) is not int or not 0 < unit < 1 << 63 or unit & 65535:
         raise ValueError("invalid raw IAM allocation unit")
@@ -455,7 +486,9 @@ def discover_iam(files, unit, *, infer_links=False, chain_evidence=None, catalog
         repairs.extend(_corroborate_chain(found,protected,unit,chain_evidence))
     elif infer_links:
         repairs.extend(_infer_links(found,protected))
-    if catalog_root is not None:
+    if catalog_tail is not None:
+        repairs.extend(_join_three(found,protected,catalog_root,catalog_tail))
+    elif catalog_root is not None:
         # Only the first IAM page may carry mixed-extent allocations.
         automatic = catalog_root == "auto"
         if automatic:
