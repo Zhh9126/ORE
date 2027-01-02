@@ -219,7 +219,8 @@ def recover(spec, reference, output, *, keep_repaired_pages=False):
     if "raw_iam_unit" in spec:
         if iam_reports is not None:
             raise ValueError("choose raw IAM or DBCC reports")
-        iam_maps = [discover_iam(files, spec["raw_iam_unit"])]
+        iam_maps = [discover_iam(files, spec["raw_iam_unit"],
+                                 infer_links=spec.get("infer_iam_links",False))]
         report["raw_iam_chain"] = iam_maps[0]["iam_pages"]
         report["iam_link_repairs"] = iam_maps[0]["repairs"]
         report["iam_slot_layouts"] = iam_maps[0]["layouts"]

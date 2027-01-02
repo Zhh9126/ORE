@@ -304,6 +304,15 @@ class InodeTree(unittest.TestCase):
             length=len(value),sha256=hashlib.sha256(value).hexdigest(),mine_missing=True)}
         return LobResolver(self.a,files={3:self.b},secure_maps=maps,forensic=forensic)
 
+    def test_lost_internal_branch_joint_recovery(self):
+        self.b.bucket(5,addr(2,6))
+        report = self.make(forensic=True).fragments(LOC)
+        self.assertEqual(report.get("ordering_source"),"joined_inode_candidates")
+        self.assertEqual(report["inode_roots"],[addr(2,4),addr(3,7)])
+        self.assertEqual(self.make().resolve(LOC),b"firstlast")
+        self.assertEqual(self.make(value=b"lastfirst").resolve(LOC),b"lastfirst")
+        self.assertIsNone(self.make(value=b"firstlost").resolve(LOC))
+
     def test_three_levels_and_row_unload(self):
         from core.rowdata import decode_column_value,TYPE_BLOB
         result = self.make(forensic=True).fragments(LOC)
@@ -456,7 +465,7 @@ class InodeTree(unittest.TestCase):
 
 
 class CountedBucket(unittest.TestCase):
-    def build(self, length=9, last=13, proof=True):
+    def build(self, length=9, last=13, proof=True, count=2):
         a,b = Capture(2,b"first"), Capture(3,b"last")
         a.bucket(4,addr(3,5))
         for reader in (a,b):
@@ -465,7 +474,7 @@ class CountedBucket(unittest.TestCase):
             block.fix_checksum()
             reader.blocks[13] = block.data
         raw = b.block(5,0x3d)
-        vector = struct.pack(">BBHBBBIBIB",33,0,length,1,0,2,addr(2,13),1,addr(3,last),1)
+        vector = struct.pack(">BBHBBBIBIB",33,0,length,1,0,count,addr(2,13),1,addr(3,last),1)
         raw[93:93+len(vector)] = vector
         block = OracleBlock(bytes(raw),8192,"<",layout="oracle")
         block.fix_tailchk()
@@ -481,6 +490,15 @@ class CountedBucket(unittest.TestCase):
         self.assertEqual(result["inode_edges"][-2:],[(addr(3,5),93,addr(2,13)),
                                                      (addr(3,5),105,addr(3,13))])
         self.assertEqual(bytes.fromhex(result["hex"]),b"firstlast")
+
+    def test_lost_vector_count(self):
+        result = self.build(count=0).fragments(LOC)
+        self.assertEqual(bytes.fromhex(result["hex"]),b"firstlast")
+        graph = self.build(count=0,proof=False).fragments(LOC)["bucket_word_evidence"]
+        self.assertTrue(graph["counted_vectors"][0]["count_inferred"])
+        for options in (dict(last=14),dict(length=10)):
+            broken = self.build(count=0,proof=False,**options).fragments(LOC)
+            self.assertFalse(broken["bucket_word_evidence"].get("counted_vectors"))
 
     def test_vector_is_atomic(self):
         for source in (self.build(8,proof=False),self.build(last=14,proof=False)):

@@ -316,6 +316,39 @@ def _heap_recovery(requests,tables,records,ops,budget,versions):
     return pages
 
 
+def _locate_toast(requests):
+    """Locate intact historical pages by trusted page digest, one pass per file.
+    Do not substitute a physical hit for a damaged page with a known block.
+    """
+    pending = {}
+    result = [dict(item) for item in requests]
+    for item in result:
+        if "block" in item:
+            continue
+        wanted = pending.setdefault(Path(item["source"]),{})
+        digest = item["sha256"]
+        if not isinstance(digest,str) or len(digest) != 64 or digest in wanted:
+            raise ValueError("invalid or ambiguous TOAST digest")
+        wanted[digest] = item
+    remaining = 131072
+    for path,wanted in pending.items():
+        with path.open("rb") as source:
+            index = 0
+            while raw := source.read(SIZE):
+                if len(raw) != SIZE or remaining <= 0:
+                    raise ValueError("truncated or excessive TOAST search")
+                remaining -= 1
+                item = wanted.get(hashlib.sha256(raw).hexdigest())
+                if item is not None:
+                    if "block" in item:
+                        raise ValueError("ambiguous TOAST page location")
+                    item["block"] = index
+                index += 1
+        if any("block" not in item for item in wanted.values()):
+            raise ValueError("missing historical TOAST page")
+    return result
+
+
 def _prepare_toast(requests,tables,records,xid,budget,work):
     """Restore selected TOAST blocks before decoding any external main-row fields."""
     from .catalog import Column
@@ -337,8 +370,11 @@ def _prepare_toast(requests,tables,records,xid,budget,work):
                 raise ValueError("ambiguous TOAST relation binding")
             owners[key] = node
     normalized,physical,seen = [],{},set()
-    for item in requests:
+    located = set()
+    for original,item in zip(requests,_locate_toast(requests)):
         key = canonical(item["rnode"])
+        if "block" not in original:
+            located.add((key,item["block"]))
         block = item["block"]
         if (key not in owners or type(block) is not int or not 0 <= block < 0xffffffff
                 or (key,block) in seen):
@@ -370,6 +406,11 @@ def _prepare_toast(requests,tables,records,xid,budget,work):
                           recovered_hex=data.hex(),wal_lsn=None,source_xid=None,xid=None))
     if missing:
         pages.extend(_heap_recovery(missing,physical,records,ops,budget,versions))
+    for page in pages:
+        if (page["rnode"],page["block"]) in located:
+            if page["repaired"]:
+                raise WalError("located TOAST page changed during recovery")
+            page["located_by_digest"] = True
     bound = dict(tables)
     for i,key in enumerate(physical):
         owner = owners[key]
@@ -397,6 +438,36 @@ def _prepare_toast(requests,tables,records,xid,budget,work):
     return bound,pages,evidence
 
 
+def _continuation(copies, prior, long_header, digest, budget):
+    """Try the remainder of an aligned record crossing a segment boundary.
+    Only the header is replaced. Page digest and subsequent CRC/prev checks
+    remain mandatory, including for a record spanning more than two pages.
+    """
+    timeline,address = struct.unpack_from("<IQ",prior,4)
+    candidates = set()
+    if prior[2] & 1:
+        rem, = struct.unpack_from("<I",prior,16)
+        if rem > SIZE-24:
+            candidates.add(rem-(SIZE-24))
+    for pos in range(24,SIZE,8):
+        length, = struct.unpack_from("<I",prior,pos)
+        if SIZE-pos < length <= 1 << 30 and length >= 24:
+            candidates.add(length-(SIZE-pos))
+    for index,raw in enumerate(copies):
+        if len(raw) != SIZE:
+            continue
+        for rem in sorted(candidates):
+            for flags in (3,7):
+                if budget[0] <= 0:
+                    raise WalError("continuation repair budget exhausted")
+                budget[0] -= 1
+                header = struct.pack("<HHIQI4x",0xd101,flags,timeline,address+SIZE,rem)
+                page = header+long_header+raw[40:]
+                if hashlib.sha256(page).hexdigest() == digest:
+                    return page,dict(method="continuation_header",remaining=rem,source_index=index)
+    raise WalError("no digest-confirmed continuation header")
+
+
 def recover(segments, tables, *, xid=0, heap_pages=None, toast_pages=None):
     if not 1 <= len(segments) <= 128 or not tables or not 0 <= xid < 1 << 32:
         raise ValueError("missing relations or invalid segment count")
@@ -416,13 +487,20 @@ def recover(segments, tables, *, xid=0, heap_pages=None, toast_pages=None):
                         if item.get("mirror") else None)
                 out = None
                 for index, digest in enumerate(hashes):
-                    page, evidence = recover_page(src.read(SIZE),peer.read(SIZE) if peer else b"",
-                                                  digest,budget=budget)
+                    copies = src.read(SIZE),peer.read(SIZE) if peer else b""
+                    try:
+                        page, evidence = recover_page(*copies,digest,budget=budget)
+                    except ValueError:
+                        if index or previous is None or previous[2] != size:
+                            raise
+                        page,evidence = _continuation(copies,prior,long_header,digest,budget)
+                    prior = page
                     magic,flags,tli,addr = struct.unpack_from("<HHIQ",page)
                     if magic != 0xd101 or flags & 8:
                         raise WalError("expected KES V9 profile without overwrite continuation")
                     if not index:
                         validate_segment_filename(name,tli,size,addr)
+                        long_header = page[24:40]
                         if previous is not None:
                             timeline, expected, length = previous
                             if timeline != tli or length != size or expected != addr:

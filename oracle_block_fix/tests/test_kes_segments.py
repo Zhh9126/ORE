@@ -86,6 +86,23 @@ class Segments(unittest.TestCase):
             segments.append(dict(name=name,source=src,mirror=peer,pages=hashes))
         return segments
 
+    def test_lost_continuation_header_without_mirror(self):
+        self.build()
+        segments = self.capture()
+        tail = segments[1]
+        del tail["mirror"]
+        raw = bytearray(tail["source"].read_bytes())
+        raw[:40] = bytes(40)
+        tail["source"].write_bytes(raw)
+        result = recover(segments,TABLES)
+        self.assertEqual(result["operations"][0]["where"],{"id":88})
+        self.assertEqual(result["repairs"][0]["method"],"continuation_header")
+        self.assertEqual(tail["source"].read_bytes(),raw)
+        raw[43] ^= 1
+        tail["source"].write_bytes(raw)
+        with self.assertRaisesRegex(WalError,"continuation header"):
+            recover(segments,TABLES)
+
     def test_committed_split_image(self):
         self.build()
         result = recover(self.capture(True),TABLES)
@@ -509,6 +526,19 @@ class Segments(unittest.TestCase):
         target = request(NODE,7,heap)
         target["source"].write_bytes(bytes(7*8192)+heap[:-3]+b"bad")
         return tables,req,target,images,heap
+
+    def test_auto_locate_historical_toast_page(self):
+        tables,req,target,images,_ = self.external_history()
+        del req[1]["block"]
+        result = recover(self.capture(),tables,xid=42,heap_pages=[target],toast_pages=req)
+        self.assertEqual(result["operations"][0]["where"],{"v":"oldval"})
+        page, = [p for p in result["toast_pages"] if p.get("located_by_digest")]
+        self.assertEqual(page["block"],8)
+        self.assertNotIn("block",req[1])
+        with req[1]["source"].open("ab") as stream:
+            stream.write(images[1])
+        with self.assertRaisesRegex(ValueError,"ambiguous TOAST"):
+            recover(self.capture(),tables,xid=42,heap_pages=[target],toast_pages=req)
 
     def test_joint_toast_heap_wal(self):
         tables,req,target,images,heap = self.external_history()

@@ -292,12 +292,37 @@ def _repair_links(found, expected):
     return repairs
 
 
-def discover_iam(files, unit):
+def _infer_links(found, protected):
+    """Only fill a zero endpoint when exactly one surviving edge demands it."""
+    changes = {}
+    for addr,item in found.items():
+        for side,reverse in (("next","previous"),("previous","next")):
+            target = item[side]
+            if target == (0,0):
+                continue
+            if target == addr or target not in found:
+                raise ValueError("foreign or cyclic IAM peer")
+            if found[target][reverse] == addr:
+                continue
+            key = target,reverse
+            if target in protected or found[target][reverse] != (0,0) or key in changes:
+                raise ValueError("conflicting IAM link evidence")
+            changes[key] = addr
+    for (addr,side),peer in changes.items():
+        found[addr][side] = peer
+    return [dict(page=addr,previous=found[addr]["previous"],next=found[addr]["next"],
+                 evidence="reciprocal_pointer") for addr in sorted({a for a,_ in changes})]
+
+
+def discover_iam(files, unit, *, infer_links=False):
     """Scan for one requested allocation unit, following reciprocal physical links."""
     if type(unit) is not int or not 0 < unit < 1 << 63 or unit & 65535:
         raise ValueError("invalid raw IAM allocation unit")
     found, sizes, damaged = {}, {}, {}
     directories = []
+    protected = set()
+    if type(infer_links) is not bool:
+        raise ValueError("invalid IAM inference option")
     for file in files:
         fid = file["file_id"]
         if type(fid) is not int or not 1 <= fid <= 32767 or fid in sizes:
@@ -308,6 +333,7 @@ def discover_iam(files, unit):
                 or not re.fullmatch("[a-f0-9]{64}",v) for k,v in hashes.items())):
             raise ValueError("invalid IAM page digest map")
         pending = {int(k):v for k,v in hashes.items()}
+        protected.update((fid,n) for n in pending)
         with open(file["source"], "rb") as stream:
             number = 0
             while raw := stream.read(PAGE):
@@ -349,6 +375,8 @@ def discover_iam(files, unit):
                 raise ValueError("missing expected IAM page or wrong unit")
             sizes[fid] = number
     repairs = directories + _repair_links(found,damaged)
+    if infer_links:
+        repairs.extend(_infer_links(found,protected))
     layouts = sorted({item["slots"] for item in found.values()})
     roots = [key for key,item in found.items() if item["previous"] == (0,0)]
     if len(roots) != 1:

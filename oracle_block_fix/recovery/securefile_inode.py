@@ -637,7 +637,7 @@ def main():
                 report = (scan_shared(scanner,lid,files.get,args.sha256,length,donors,
                                       owner_hashes=args.owner_sha256)
                           if donors or args.owner_sha256 else scanner.fragments(args.locator))
-                if (report.get("ordering_source") not in ("bucket_inode_candidate","shared_bucket_candidate")
+                if (report.get("ordering_source") not in ("bucket_inode_candidate","shared_bucket_candidate","joined_inode_candidates")
                         or report.get("sha256") != args.sha256 or report.get("length") != length):
                     raise ValueError("missing verified bucket INODE route")
             elif args.shared_lob:
