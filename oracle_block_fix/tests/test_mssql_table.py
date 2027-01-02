@@ -380,6 +380,34 @@ class RawIAM(unittest.TestCase):
         self.assertEqual(result["rows"],4)
         self.assertEqual(result["iam_slot_layouts"],[(96,190),(8088,96)])
 
+    def test_erased_slot_count(self):
+        self.install()
+        self.spec["infer_iam_slots"] = True
+        for file in self.spec["files"]:
+            raw = bytearray(file["source"].read_bytes())
+            at = 2*PAGE
+            raw[at+22:at+24] = bytes(2)
+            if file["file_id"]==1:
+                raw[at+8188:at+8192] = bytes(4)
+            else:
+                raw[at+30:at+32] = bytes(2)
+            file["source"].write_bytes(raw)
+        result = recover(self.spec,self.ref,self.out)
+        self.assertEqual(result["rows"],4)
+        self.assertEqual(len(result["iam_link_repairs"]),2)
+
+    def test_conflicting_slot_count_rejected(self):
+        self.install()
+        self.spec["infer_iam_slots"] = True
+        file = self.spec["files"][0]
+        raw = bytearray(file["source"].read_bytes())
+        struct.pack_into("<H",raw,2*PAGE+22,3)
+        raw[3*PAGE-4:3*PAGE] = bytes(4)
+        file["source"].write_bytes(raw)
+        with self.assertRaises(ValueError):
+            recover(self.spec,self.ref,self.out)
+        self.assertFalse(self.out.exists())
+
     def test_directory_requires_correct_digest(self):
         self.install()
         file = self.spec["files"][0]

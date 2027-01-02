@@ -278,6 +278,25 @@ class Segments(unittest.TestCase):
             recover(segments,TABLES)
         self.assertEqual(tail["source"].read_bytes(),raw)
 
+    def test_auto_fill_continuation(self):
+        self.build()
+        segments = self.capture()
+        for item in segments:
+            item.pop("mirror")
+        tail = segments[1]
+        raw = bytearray(self.b)
+        raw[44:50] = bytes([0xa5])*6
+        tail["source"].write_bytes(raw)
+        tail["repair_crc6_offset"] = "auto"
+        result = recover(segments,TABLES)
+        self.assertEqual(result["repairs"][0]["window_start"],44)
+        self.assertEqual(result["operations"][0]["values"],{"id":89})
+        self.assertEqual(tail["source"].read_bytes(),raw)
+        raw[44:50] = bytes(range(101,107))
+        tail["source"].write_bytes(raw)
+        with self.assertRaises(WalError):
+            recover(segments,TABLES)
+
     def test_boundary_burst(self):
         self.build()
         segments = self.capture()

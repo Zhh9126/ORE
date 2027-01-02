@@ -477,6 +477,14 @@ def _continuation_crc(prior,raw,digest,budget,*,five=False,six_offset=None):
     rem, = struct.unpack_from("<I",raw,16)
     if not 4 <= rem <= SIZE-40:
         return None
+    # Prefer an isolated six-byte fill over windows inside longer runs.
+    # Bound expensive trials even on pages dominated by zero padding.
+    windows = {six_offset}
+    if six_offset == "auto":
+        fills = [i for i in range(40,40+rem-5) if raw[i:i+6]==raw[i:i+1]*6]
+        fills.sort(key=lambda i: ((i>40 and raw[i-1]==raw[i]) +
+                                  (i+6<40+rem and raw[i+6]==raw[i])))
+        windows = set(fills[:4])
     inverse = {v>>24:i for i,v in enumerate(_TABLE)}
     def rewind(delta):
         i = inverse[delta>>24]
@@ -503,7 +511,8 @@ def _continuation_crc(prior,raw,digest,budget,*,five=False,six_offset=None):
             if hashlib.sha256(buf).hexdigest()==digest:
                 return bytes(buf),dict(method="continuation_crc",window_start=pos,
                                        changed=[pos+i for i in range(4) if delta>>(8*i)&255])
-            if six_offset == pos-2:
+            if pos-2 in windows:
+                six_offset = pos-2
                 # Two leading bytes are unknown. Propagate their CRC32C
                 # contribution before solving the trailing four bytes.
                 prefix = hashlib.sha256(raw[:six_offset])
@@ -674,7 +683,7 @@ def recover(segments, tables, *, xid=0, heap_pages=None, toast_pages=None,
         for item in segments:
             name = item["name"]
             six_offset = item.get("repair_crc6_offset")
-            if six_offset is not None and (type(six_offset) is not int or not 40<=six_offset<=SIZE-6):
+            if six_offset not in (None,"auto") and (type(six_offset) is not int or not 40<=six_offset<=SIZE-6):
                 raise ValueError("invalid six-byte continuation offset")
             hashes = item["pages"]
             with ExitStack() as stack:

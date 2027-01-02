@@ -916,11 +916,12 @@ class LobResolver:
         trials, work = 4096, 64 << 20
         limited = False
 
+        outer_budget = 8192
         mixed_budget = 8192
         multi_budget = 16384
         join_budget = 16 << 20
         def exact_mine(length, digest):
-            nonlocal join_budget,multi_budget,mixed_budget
+            nonlocal join_budget,multi_budget,mixed_budget,outer_budget
             nonlocal pool, trials, work, limited
             if not enabled or not valid_digest(digest):
                 return None
@@ -1010,6 +1011,36 @@ class LobResolver:
                 if mixed_budget<=0:
                     limited = True
                     mixed_budget = 0
+            # First or last leaf pointers may have vanished with the parent.
+            # Use remaining length to select the second branch, never order
+            # by the source file number. The digest covers both boundaries.
+            if by_size and outer_budget:
+                boundary = [(b"",None)]+[(v,s) for v,s in pool.items() if len(v)<length]
+                for head,tail in product(boundary,repeat=2):
+                    if not head[0] and not tail[0]:
+                        continue
+                    span = length-len(head[0])-len(tail[0])
+                    for size,left in by_size.items():
+                        outer_budget -= 1
+                        if outer_budget<=0:
+                            break
+                        right = by_size.get(span-size)
+                        if not right:
+                            continue
+                        for a,b in product(left,right):
+                            outer_budget -= max(1,(length+4095)//4096)
+                            if outer_budget<0:
+                                break
+                            parts = (head,a,b,tail)
+                            data = b"".join(v for v,_ in parts)
+                            if hashlib.sha256(data).hexdigest()==digest:
+                                sources = [s for _,s in parts if s is not None]
+                                return data,dict(mined_sources=sources,sha256=digest,
+                                                 tail_ok=all(s["tail_ok"] for s in sources))
+                    if outer_budget<=0:
+                        limited = True
+                        outer_budget = 0
+                        break
             options = [p for p in pool if len(p) <= length]
             if not options:
                 return None
