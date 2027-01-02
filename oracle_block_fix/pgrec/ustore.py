@@ -485,6 +485,8 @@ def _external_history(report, packed, bindings):
                 raise ValueError("UNDO TOAST expansion limit")
             budget -= raw_size-4
             root = Path(path)
+            if digest == "unique" and not root.is_dir():
+                raise ValueError("unique TOAST search requires a directory")
             if root.is_dir():
                 if root not in directories:
                     files = set()
@@ -523,7 +525,7 @@ def _external_history(report, packed, bindings):
                     payload = store.fetch(raw_size,stored,value_id,relation)
                 except DecodeError:
                     continue
-                if hashlib.sha256(payload).hexdigest() != digest:
+                if digest != "unique" and hashlib.sha256(payload).hexdigest() != digest:
                     continue
                 if match is not None:
                     raise ValueError("ambiguous UNDO TOAST snapshots")
@@ -531,9 +533,12 @@ def _external_history(report, packed, bindings):
             if match is None:
                 raise ValueError("no matching UNDO TOAST value")
             source,body = match
+            if digest == "unique":
+                report["unverified_external_values"] = True
             used.add(key)
             version.setdefault("external_fields",{})[name] = dict(
-                relation=oid,value_id=value_id,sha256=digest,length=len(body),
+                relation=oid,value_id=value_id,sha256=hashlib.sha256(body).hexdigest(),length=len(body),
+                independently_verified=digest != "unique",
                 source_file=source.name,segments=sorted({
                     Path(part[0]).name for part in stores[oid,source].chunks[value_id].values()}))
             return body

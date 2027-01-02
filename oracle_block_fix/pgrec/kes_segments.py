@@ -597,7 +597,7 @@ def recover(segments, tables, *, xid=0, heap_pages=None, toast_pages=None,
         raise ValueError("missing relations or invalid segment count")
     budget, repairs, paths = [16384], [], []
     automatic = any(item["pages"] == "auto" for item in segments)
-    if automatic and (fpi_sources or any(item["pages"] != "auto" or item.get("mirror")
+    if automatic and (any(i.get("third") for i in segments) or fpi_sources or any(item["pages"] != "auto" or item.get("mirror")
                                         or item.get("repair_body_bit") or item.get("repair_body_burst") for item in segments)):
         raise ValueError("automatic WAL scan requires intact primary segments without repair")
     segments = sorted(segments, key=lambda item: item["name"].upper())
@@ -619,16 +619,35 @@ def recover(segments, tables, *, xid=0, heap_pages=None, toast_pages=None,
                 size = len(hashes)*SIZE
                 peer = (stack.enter_context(open(item["mirror"],"rb"))
                         if item.get("mirror") else None)
+                third = stack.enter_context(open(item["third"],"rb")) if item.get("third") else None
                 out = None
                 for index, digest in enumerate(hashes):
                     copies = src.read(SIZE),peer.read(SIZE) if peer else b""
+                    extra = third.read(SIZE) if third else None
                     try:
                         if automatic:
                             if len(copies[0]) != SIZE:
                                 raise WalError("short WAL page")
                             page, evidence = copies[0], {"copy":0}
                         else:
-                            page, evidence = recover_page(*copies,digest,budget=budget)
+                            try:
+                                page, evidence = recover_page(*copies,digest,budget=budget)
+                            except ValueError:
+                                if not third or len(extra) != SIZE:
+                                    raise
+                                # Disjoint tears can defeat every two-copy splice.
+                                if hashlib.sha256(extra).hexdigest() == digest:
+                                    page,evidence = extra,dict(method="copy",copy=2)
+                                elif all(len(c)==SIZE for c in copies):
+                                    if any(a!=b and b!=c and a!=c for a,b,c in zip(*copies,extra)):
+                                        raise
+                                    page = bytes(a if a==b or a==c else b
+                                                 for a,b,c in zip(*copies,extra))
+                                    if hashlib.sha256(page).hexdigest() != digest:
+                                        raise
+                                    evidence = dict(method="three_copy_vote")
+                                else:
+                                    raise
                     except ValueError:
                         restored = _restore_fpi(copies[0],prior,images,digest,budget)
                         if restored is not None:
@@ -670,7 +689,7 @@ def recover(segments, tables, *, xid=0, heap_pages=None, toast_pages=None,
                     if evidence.get("copy") != 0:
                         repairs.append(dict(segment=name,page=index,**evidence))
                     out.write(page)
-                if src.read(1) or (peer and peer.read(1)):
+                if src.read(1) or (peer and peer.read(1)) or (third and (len(extra)!=SIZE or third.read(1))):
                     raise ValueError("unaccounted WAL data")
         reader = WalReader(str(paths[0]))
         stats = reader._parse_pages(reader._pages(paths,True,True),verify_records=True,

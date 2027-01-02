@@ -281,6 +281,17 @@ IAM: Extent Alloc Status Slot 1 @0x160
                           report["matched_rows"],report["verified_images"]),(4,2,4,2))
 
 class RawIAM(unittest.TestCase):
+    def test_three_fragments(self):
+        from mssql_iam import _join_three
+        a,b,c,d = [(i,2) for i in (3,1,5,2)]
+        pages = {k:dict(previous=(0,0),next=(0,0)) for k in (d,c,b,a)}
+        pages[b]["next"],pages[c]["previous"] = c,b
+        with self.assertRaises(ValueError):
+            _join_three(pages,{b},a,d)
+        self.assertEqual(len(_join_three(pages,set(),a,d)),4)
+        self.assertEqual([pages[k]["next"] for k in (a,b,c)],[b,c,d])
+        self.assertEqual([pages[k]["previous"] for k in (b,c,d)],[a,b,c])
+
     def test_auto_root(self):
         self.install(broken=True)
         path = self.spec["files"][0]["source"]

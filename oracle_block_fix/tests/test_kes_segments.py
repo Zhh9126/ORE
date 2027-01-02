@@ -192,6 +192,30 @@ class Segments(unittest.TestCase):
         self.assertEqual(result["operations"][0]["values"],{"id":89})
         self.assertEqual([r["offset"] for r in result["repairs"]],[192,45])
 
+    def test_third_copy(self):
+        self.build()
+        segments = self.capture()
+        item = segments[1]
+        item["third"] = self.path/"third"
+        item["third"].write_bytes(self.b)
+        for key in ("source","mirror"):
+            raw = bytearray(self.b)
+            raw[40:56] = bytes(range(16))
+            item[key].write_bytes(raw)
+        result = recover(segments,TABLES)
+        self.assertEqual(result["repairs"][0]["copy"],2)
+        self.assertEqual(result["operations"][0]["values"],{"id":89})
+        item["third"].write_bytes(raw)
+        with self.assertRaisesRegex(WalError,"continuation header"):
+            recover(segments,TABLES)
+        for n,key in enumerate(("source","mirror","third")):
+            raw = bytearray(self.b)
+            for i in range(40+n,100,3):
+                raw[i] ^= 51
+            item[key].write_bytes(raw)
+        result = recover(segments,TABLES)
+        self.assertEqual(result["repairs"][0]["method"],"three_copy_vote")
+
     def test_boundary_burst(self):
         self.build()
         segments = self.capture()
