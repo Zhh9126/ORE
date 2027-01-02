@@ -258,6 +258,26 @@ class Segments(unittest.TestCase):
         with self.assertRaises(WalError):
             recover(segments,TABLES)
 
+    def test_six_byte_continuation(self):
+        self.build()
+        segments = self.capture()
+        for item in segments:
+            item.pop("mirror")
+        tail = segments[1]
+        start = 44
+        raw = bytearray(self.b)
+        for i,mask in enumerate((119,34,255,18,31,72)):
+            raw[start+i] ^= mask
+        tail["source"].write_bytes(raw)
+        tail["repair_crc6_offset"] = start
+        result = recover(segments,TABLES)
+        self.assertEqual(result["repairs"][0]["changed"],list(range(start,start+6)))
+        self.assertEqual(result["operations"][0]["values"],{"id":89})
+        tail["repair_crc6_offset"] = start+1
+        with self.assertRaises(WalError):
+            recover(segments,TABLES)
+        self.assertEqual(tail["source"].read_bytes(),raw)
+
     def test_boundary_burst(self):
         self.build()
         segments = self.capture()

@@ -916,10 +916,11 @@ class LobResolver:
         trials, work = 4096, 64 << 20
         limited = False
 
+        mixed_budget = 8192
         multi_budget = 16384
         join_budget = 16 << 20
         def exact_mine(length, digest):
-            nonlocal join_budget,multi_budget
+            nonlocal join_budget,multi_budget,mixed_budget
             nonlocal pool, trials, work, limited
             if not enabled or not valid_digest(digest):
                 return None
@@ -984,6 +985,31 @@ class LobResolver:
                         if match:
                             return match
             from itertools import product
+            # A detached leaf may have lost its parent entirely. Keep this
+            # search separate so it cannot exhaust the subtree-only budget.
+            if by_size and mixed_budget:
+                isolated = {}
+                for data,source in pool.items():
+                    if len(data)<length:
+                        isolated.setdefault(len(data),[]).append((data,source))
+                for left_size,leaf_size in product(by_size,isolated):
+                    mixed_budget -= 1
+                    if mixed_budget<=0:
+                        break
+                    right = by_size.get(length-left_size-leaf_size)
+                    if not right:
+                        continue
+                    for parts in product(by_size[left_size],isolated[leaf_size],right):
+                        mixed_budget -= max(1,(length+4095)//4096)
+                        if mixed_budget<0:
+                            break
+                        data = b"".join(v for v,_ in parts)
+                        if hashlib.sha256(data).hexdigest()==digest:
+                            return data,dict(mined_sources=[s for _,s in parts],sha256=digest,
+                                             tail_ok=all(s["tail_ok"] for _,s in parts))
+                if mixed_budget<=0:
+                    limited = True
+                    mixed_budget = 0
             options = [p for p in pool if len(p) <= length]
             if not options:
                 return None
