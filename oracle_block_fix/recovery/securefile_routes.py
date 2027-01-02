@@ -65,7 +65,10 @@ def discover(extents, readers, pieces):
                 continue
             total = int.from_bytes(raw[start+2:start+4],"big")
             entries = raw[start+6]
-            if not total:
+            # Only an explicit vector count can bound a lost total. Derive
+            # the candidate length from all independently mapped blocks.
+            lost_total = total == 0
+            if lost_total and entries < 2:
                 continue
             # A zeroed count is recoverable only at an exact length boundary.
             # Bound the probe by the 8-bit count and the physical bucket tail.
@@ -107,7 +110,7 @@ def discover(extents, readers, pieces):
                 if any(n not in data or claims[n] != 1 or owners[n] != owners[addr] for n in run):
                     break
                 length = sum(len(data[n]["stored_hex"])//2 for n in run)
-                if not length or stored+length > total:
+                if not length or stored+length > (total or 65535):
                     break
                 stored += length
                 vector.append(dict(bucket=addr,offset=field if i else start,
@@ -121,12 +124,15 @@ def discover(extents, readers, pieces):
             pos = end
             if inferred and entries < 2:
                 continue
+            if lost_total:
+                total = stored
             if len(vector) != entries or stored != total:
                 continue
             if entries > 1:
                 result.setdefault("counted_vectors",[]).append(
                     dict(bucket=addr,offset=start,size=end-start,entries=entries,length=total,
-                         count_inferred=inferred,byte_order="little" if order=="<" else "big"))
+                         count_inferred=inferred,length_inferred=lost_total,
+                         byte_order="little" if order=="<" else "big"))
             for i, descriptor in enumerate(vector):
                 offset = descriptor["offset"]
                 if i:

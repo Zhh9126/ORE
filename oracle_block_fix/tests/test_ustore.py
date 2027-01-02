@@ -287,6 +287,26 @@ class UHeapTests(unittest.TestCase):
         self.assertEqual(row["physical_values"],{"v":"A"*12})
         self.assertEqual(row["visibility"],"unknown")
 
+    def test_external_value_in_orphan_segments(self):
+        from test_kes_pages import _kes_page
+        from test_kes_toast_wal import chunk
+        from pgrec.ustore import _external_history
+        from pathlib import Path
+        raw = struct.pack("<IBBHHBBBIIII",9,0,0,0,1,11,1,18,10,6,71,700)
+        sha = hashlib.sha256(raw).hexdigest()
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            for i,data in enumerate((b"abc",b"def")):
+                (folder/("905."+str(i+1))).write_bytes(_kes_page([(chunk(i,data),False)]))
+            version = dict(tuple_sha256=sha,tuple_hex=raw.hex(),hoff=11)
+            binding = [(700,tmp,sha,"v",hashlib.sha256(b"abcdef").hexdigest())]
+            _external_history(dict(before_image=version),"v:text",binding)
+            self.assertEqual(version["physical_values"],{"v":"abcdef"})
+            self.assertEqual(version["external_fields"]["v"]["segments"],["905.1","905.2"])
+            (folder/"905.2").rename(folder/"906.2")
+            with self.assertRaises(ValueError):
+                _external_history(dict(before_image=version),"v:text",binding)
+
     def test_undo_external_toast_and_trailing_field(self):
         from test_kes_pages import _kes_page
         from test_kes_toast_wal import chunk

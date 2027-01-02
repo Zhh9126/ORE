@@ -512,17 +512,20 @@ def _snapshot_images(sources,tables):
     if not isinstance(sources,list) or not 1 <= len(sources) <= 1024:
         raise ValueError("invalid FPI source count")
     images = {}
+    donor_budget = [16384]
     for item in sources:
         node,block = tuple(item["rnode"]),item["block"]
         if (node not in tables or len(node)!=3 or type(block) is not int
                 or not 0 <= block < 0xffffffff or (node,block) in images):
             raise ValueError("invalid or duplicate FPI source")
-        with open(item["source"],"rb") as stream:
-            stream.seek(block*SIZE)
-            raw = stream.read(SIZE)
-        if len(raw)!=SIZE or hashlib.sha256(raw).hexdigest()!=item["sha256"]:
-            raise ValueError("unverified heap snapshot")
-        images[node,block] = raw
+        def read_page(path):
+            with open(path,"rb") as stream:
+                stream.seek(block*SIZE)
+                return stream.read(SIZE)
+        primary = read_page(item["source"])
+        secondary = read_page(item["mirror"]) if item.get("mirror") else b""
+        raw,evidence = recover_page(primary,secondary,item["sha256"],budget=donor_budget)
+        images[node,block] = raw,dict(evidence,sha256=item["sha256"])
     return images
 
 
@@ -545,9 +548,9 @@ def _restore_fpi(raw,prior,images,digest,budget):
             if fields[:6] != (0,16,0,SIZE,0,4) or fields[-2] != 255:
                 continue
             node,block = fields[6:9],fields[9]
-            image = images.get((node,block))
-            if image is None:
+            if (node,block) not in images:
                 continue
+            image,donor = images[node,block]
             total, = struct.unpack_from("<I",page,at)
             if total != 24+ref.size+SIZE+fields[-1]:
                 continue
@@ -566,7 +569,7 @@ def _restore_fpi(raw,prior,images,digest,budget):
             budget[0] -= 1
             restored = raw[:offset]+chunk+raw[offset+len(chunk):]
             if hashlib.sha256(restored).hexdigest()==digest:
-                return restored,dict(method="heap_fpi",rnode=node,block=block,
+                return restored,dict(method="heap_fpi",rnode=node,block=block,donor=donor,
                     offset=offset,length=len(chunk),continuation=not current,
                     changed_bytes=sum(a!=b for a,b in zip(raw,restored)))
     return None

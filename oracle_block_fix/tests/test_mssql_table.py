@@ -413,6 +413,21 @@ class RawIAM(unittest.TestCase):
             recover(self.spec,self.ref,self.out)
         self.assertFalse(self.out.exists())
 
+    def test_dual_loss_with_catalog_root_only(self):
+        self.install(broken=True)
+        with self.spec["files"][0]["source"].open("r+b") as stream:
+            stream.seek(2*PAGE+16)
+            stream.write(bytes(6))
+        self.spec["iam_root"] = [3,2]
+        with self.assertRaises(ValueError):
+            recover(self.spec,self.ref,self.out)
+        self.spec["iam_root"] = [1,2]
+        self.spec["files"].reverse()
+        result = recover(self.spec,self.ref,self.out)
+        self.assertEqual(result["raw_iam_chain"],[(1,2),(3,2)])
+        self.assertEqual(result["rows"],4)
+        self.assertEqual([r["evidence"] for r in result["iam_link_repairs"]],["catalog_root"]*2)
+
     def test_dbcc_dual_loss_and_slot_order(self):
         from test_mssql_iam import report
         self.install(broken=True)

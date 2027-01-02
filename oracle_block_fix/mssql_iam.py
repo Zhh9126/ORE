@@ -353,7 +353,35 @@ def _corroborate_chain(found,protected,unit,proof):
                  evidence="dbcc_sequence_and_bitmap") for k in sorted(set(changes))]
 
 
-def discover_iam(files, unit, *, infer_links=False, chain_evidence=None):
+def _join_at_root(found,protected,root):
+    """A catalog first-IAM address orders exactly two reciprocal fragments."""
+    if (not isinstance(root,(list,tuple)) or len(root)!=2 or
+            any(type(n) is not int for n in root) or tuple(root) not in found):
+        raise ValueError("invalid catalog IAM root")
+    root = tuple(root)
+    null = (0,0)
+    starts = {k for k,item in found.items() if item["previous"] == null}
+    if root not in starts or len(starts) not in (1,2):
+        raise ValueError("ambiguous IAM fragment order")
+    if len(starts)==1:
+        return []
+    other, = starts-{root}
+    tail,visited = root,set()
+    while found[tail]["next"] != null:
+        nxt = found[tail]["next"]
+        if tail in visited or nxt not in found or found[nxt]["previous"] != tail:
+            raise ValueError("invalid first IAM fragment")
+        visited.add(tail)
+        tail = nxt
+    if tail in protected or other in protected:
+        raise ValueError("catalog join conflicts with trusted IAM page")
+    found[tail]["next"] = other
+    found[other]["previous"] = tail
+    return [dict(page=k,previous=found[k]["previous"],next=found[k]["next"],
+                 evidence="catalog_root") for k in (tail,other)]
+
+
+def discover_iam(files, unit, *, infer_links=False, chain_evidence=None, catalog_root=None):
     """Scan for one requested allocation unit, following reciprocal physical links."""
     if type(unit) is not int or not 0 < unit < 1 << 63 or unit & 65535:
         raise ValueError("invalid raw IAM allocation unit")
@@ -427,6 +455,8 @@ def discover_iam(files, unit, *, infer_links=False, chain_evidence=None):
         repairs.extend(_corroborate_chain(found,protected,unit,chain_evidence))
     elif infer_links:
         repairs.extend(_infer_links(found,protected))
+    if catalog_root is not None:
+        repairs.extend(_join_at_root(found,protected,catalog_root))
     layouts = sorted({item["slots"] for item in found.values()})
     roots = [key for key,item in found.items() if item["previous"] == (0,0)]
     if len(roots) != 1:
