@@ -313,6 +313,24 @@ class InodeTree(unittest.TestCase):
         self.assertEqual(self.make(value=b"lastfirst").resolve(LOC),b"lastfirst")
         self.assertIsNone(self.make(value=b"firstlost").resolve(LOC))
 
+    def test_three_disconnected_roots(self):
+        self.b.bucket(5,addr(2,6))
+        c = Capture(4,b"third")
+        raw = c.block(8,0x3d)
+        raw[93:105] = self.runs[0][:7]+struct.pack(">IB",addr(4,13),1)
+        for n in (8,13):
+            block = OracleBlock(bytes(c.blocks[n]),8192,"<",layout="oracle")
+            block.fix_tailchk()
+            block.fix_checksum()
+            c.blocks[n] = block.data
+        value = b"thirdlastfirst"
+        maps = {hashlib.sha256(LOC).hexdigest():dict(length=len(value),
+                sha256=hashlib.sha256(value).hexdigest(),mine_missing=True)}
+        src = LobResolver(self.a,files={3:self.b,4:c},secure_maps=maps,forensic=True)
+        result = src.fragments(LOC)
+        self.assertEqual(result.get("inode_roots"),[addr(4,8),addr(3,7),addr(2,4)])
+        self.assertEqual(bytes.fromhex(result["hex"]),value)
+
     def test_three_levels_and_row_unload(self):
         from core.rowdata import decode_column_value,TYPE_BLOB
         result = self.make(forensic=True).fragments(LOC)
@@ -465,7 +483,7 @@ class InodeTree(unittest.TestCase):
 
 
 class CountedBucket(unittest.TestCase):
-    def build(self, length=9, last=13, proof=True, count=2):
+    def build(self, length=9, last=13, proof=True, count=2, order=">"):
         a,b = Capture(2,b"first"), Capture(3,b"last")
         a.bucket(4,addr(3,5))
         for reader in (a,b):
@@ -474,7 +492,7 @@ class CountedBucket(unittest.TestCase):
             block.fix_checksum()
             reader.blocks[13] = block.data
         raw = b.block(5,0x3d)
-        vector = struct.pack(">BBHBBBIBIB",33,0,length,1,0,count,addr(2,13),1,addr(3,last),1)
+        vector = struct.pack(order+"BBHBBBIBIB",33,0,length,1,0,count,addr(2,13),1,addr(3,last),1)
         raw[93:93+len(vector)] = vector
         block = OracleBlock(bytes(raw),8192,"<",layout="oracle")
         block.fix_tailchk()
@@ -490,6 +508,16 @@ class CountedBucket(unittest.TestCase):
         self.assertEqual(result["inode_edges"][-2:],[(addr(3,5),93,addr(2,13)),
                                                      (addr(3,5),105,addr(3,13))])
         self.assertEqual(bytes.fromhex(result["hex"]),b"firstlast")
+
+    def test_little_endian_bucket_vector(self):
+        for count in (0,2):
+            result = self.build(count=count,order="<").fragments(LOC)
+            self.assertEqual(result.get("ordering_source"),"bucket_inode_candidate")
+            self.assertEqual(bytes.fromhex(result["hex"]),b"firstlast")
+            graph = self.build(count=count,order="<",proof=False).fragments(LOC)["bucket_word_evidence"]
+            self.assertEqual(graph["counted_vectors"][0]["byte_order"],"little")
+        broken = self.build(order="<",length=8,proof=False).fragments(LOC)
+        self.assertFalse(broken["bucket_word_evidence"].get("counted_vectors"))
 
     def test_lost_vector_count(self):
         result = self.build(count=0).fragments(LOC)

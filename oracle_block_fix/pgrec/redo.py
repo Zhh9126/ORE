@@ -37,7 +37,7 @@ UPDATE_OLD_KEY = 1 << 3
 class TableSpec:
     """Column layout of one user table, keyed by its rnode."""
 
-    __slots__ = ("rnode", "qname", "columns", "dbname", "toast_path", "toast_oid", "_toast", "toast_node", "_wal", "_scope", "_version")
+    __slots__ = ("rnode", "qname", "columns", "dbname", "history_path", "toast_path", "toast_oid", "_toast", "toast_node", "_wal", "_scope", "_version")
 
     def __init__(self, rnode: tuple, qname: str, columns: List,
                  dbname: str = "", *, toast_path=None, toast_oid=0, toast_node=None):
@@ -45,6 +45,7 @@ class TableSpec:
         self.qname = qname
         self.columns = columns              # pgrec.catalog.Column list
         self.dbname = dbname
+        self.history_path = None
         self.toast_path = toast_path
         self.toast_oid = toast_oid
         self._toast = None
@@ -58,7 +59,7 @@ class TableSpec:
         if not relation or relation != self.toast_oid:
             raise DecodeError("unresolved WAL TOAST relation")
         if self._version is not None:
-            key = (self.toast_path, self.toast_oid)
+            key = (self.history_path or self.toast_path, self.toast_oid)
             if key not in self._wal.history:
                 self._wal.history[key] = ToastStore(*key, history=True)
             self._toast = self._wal.history[key]

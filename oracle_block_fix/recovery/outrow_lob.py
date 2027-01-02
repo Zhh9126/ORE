@@ -1889,19 +1889,37 @@ class LobResolver:
         # Preserve their real edges and never invent the lost pointer.
         if 2 <= len(paths) <= 12 and not graph.get("cycles"):
             match = None
-            for left,first in paths:
-                for right,second in paths:
-                    if left["root"] == right["root"] or left["object_id"] != right["object_id"]:
+            from itertools import permutations
+            # Limit search before issuing block reads. Keep each complete
+            # subtree atomic and preserve its internal physical slot order.
+            attempts = 0
+            probes = 0
+            for width in range(2,min(len(paths),5)+1):
+                for group in permutations(paths,width):
+                    probes += 1
+                    if probes > 2048:
+                        raise ValueError("excessive split INODE combinations")
+                    if len({r["object_id"] for r,_ in group}) != 1:
                         continue
-                    if set(left["leaves"]).intersection(right["leaves"]):
+                    if len({r["root"] for r,_ in group}) != width:
                         continue
-                    if {e[0] for e in left["edges"]}.intersection(e[0] for e in right["edges"]):
+                    seen,joined,edges,roots = set(),[],[],[]
+                    base = 0
+                    for route,vector in group:
+                        nodes = set(route["leaves"]) | {e[0] for e in route["edges"]}
+                        if seen.intersection(nodes):
+                            break
+                        seen.update(nodes)
+                        roots.append(route["root"])
+                        edges.extend(route["edges"])
+                        joined.extend(r._replace(offset=r.offset+base) for r in vector)
+                        base += sum(r.length for r in vector)
+                    if len(roots) != width:
                         continue
-                    base = sum(r.length for r in first)
-                    joined = first+[r._replace(offset=r.offset+base) for r in second]
+                    attempts += 1
                     remaining -= sum(r.blocks for r in joined)
                     output_budget -= spec["length"]
-                    if remaining < 0 or output_budget < 0:
+                    if attempts > 512 or remaining < 0 or output_budget < 0:
                         raise ValueError("incomplete split INODE search")
                     try:
                         result = read_runs(lid,joined,reader,spec["sha256"],logical_length=spec["length"])
@@ -1910,8 +1928,7 @@ class LobResolver:
                     if match is not None:
                         raise ValueError("ambiguous split INODE order")
                     result.update(ordering_source="joined_inode_candidates",
-                                  inode_roots=[left["root"],right["root"]],
-                                  inode_edges=left["edges"]+right["edges"])
+                                  inode_roots=roots,inode_edges=edges)
                     match = result
             if match is not None:
                 return match

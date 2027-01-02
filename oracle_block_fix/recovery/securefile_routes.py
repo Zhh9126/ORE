@@ -76,11 +76,27 @@ def discover(extents, readers, pieces):
             if end > len(raw)-4:
                 packed.update(range(start-3,len(raw)-4))
                 break
+            # Experimental file-endian counted entries. Do not choose an
+            # order if both first addresses belong to this physical object.
+            order = ">"
+            if entries >= 2 and endian == "<":
+                candidates = []
+                for fmt in (">","<"):
+                    target, = struct.unpack_from(fmt+"I",raw,start+7)
+                    if target in data and claims[target] == 1 and owners[target] == owners[addr]:
+                        candidates.append(fmt)
+                if len(candidates) > 1:
+                    packed.update(range(start-3,end))
+                    pos = end
+                    continue
+                if candidates == ["<"]:
+                    order = "<"
+                    total = int.from_bytes(raw[start+2:start+4],"little")
             vector = []
             stored = 0
             for i in range(entries):
                 field = start+7+5*i
-                first, count = struct.unpack_from(">IB",raw,field)
+                first, count = struct.unpack_from(order+"IB",raw,field)
                 if not count or (first & 0x3fffff)+count > 1 << 22:
                     break
                 budget -= count
@@ -110,7 +126,7 @@ def discover(extents, readers, pieces):
             if entries > 1:
                 result.setdefault("counted_vectors",[]).append(
                     dict(bucket=addr,offset=start,size=end-start,entries=entries,length=total,
-                         count_inferred=inferred))
+                         count_inferred=inferred,byte_order="little" if order=="<" else "big"))
             for i, descriptor in enumerate(vector):
                 offset = descriptor["offset"]
                 if i:

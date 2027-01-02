@@ -314,12 +314,52 @@ def _infer_links(found, protected):
                  evidence="reciprocal_pointer") for addr in sorted({a for a,_ in changes})]
 
 
-def discover_iam(files, unit, *, infer_links=False):
+def _corroborate_chain(found,protected,unit,proof):
+    """Reconcile same-snapshot DBCC sequence with every raw allocation bit."""
+    if not isinstance(proof,dict):
+        raise ValueError("invalid IAM chain evidence")
+    identity = dict(allocation_unit_id=unit,object_id=unit>>16 & 0xffffffff,index_id=unit>>48)
+    if any(proof.get(k) != identity[k] for k in ("object_id","index_id")):
+        raise ValueError("IAM evidence unit mismatch")
+    reports = proof.get("reports")
+    chain = map_iam_chain(reports,**identity)
+    if set(chain["iam_pages"]) != set(found):
+        raise ValueError("incomplete raw IAM capture")
+    changes = []
+    for report in reports:
+        page = parse_iam_page(report,**identity)
+        key = page["page"]
+        item = found[key]
+        fid,start = item["interval"]
+        singles = {(v["file"],v["page"]) for v in page["allocated_pages"]}
+        if page["start"] != (fid,start) or singles != set(item["singles"]):
+            raise ValueError("IAM evidence interval or singles mismatch")
+        bits = bytearray(len(item["bitmap"]))
+        for extent in page["allocated_extents"]:
+            bit = (extent["start"]-start)//8
+            if extent["file"] != fid or not 0 <= bit < len(bits)*8:
+                raise ValueError("foreign IAM extent")
+            bits[bit//8] |= 1 << (bit%8)
+        if bits != item["bitmap"]:
+            raise ValueError("IAM bitmap disagrees with DBCC")
+        for side in ("previous","next"):
+            if item[side] == page[side]:
+                continue
+            if key in protected or item[side] != (0,0):
+                raise ValueError("conflicting IAM chain evidence")
+            item[side] = page[side]
+            changes.append(key)
+    return [dict(page=k,previous=found[k]["previous"],next=found[k]["next"],
+                 evidence="dbcc_sequence_and_bitmap") for k in sorted(set(changes))]
+
+
+def discover_iam(files, unit, *, infer_links=False, chain_evidence=None):
     """Scan for one requested allocation unit, following reciprocal physical links."""
     if type(unit) is not int or not 0 < unit < 1 << 63 or unit & 65535:
         raise ValueError("invalid raw IAM allocation unit")
     found, sizes, damaged = {}, {}, {}
     directories = []
+    reversed_slots = []
     protected = set()
     if type(infer_links) is not bool:
         raise ValueError("invalid IAM inference option")
@@ -363,7 +403,15 @@ def discover_iam(files, unit, *, infer_links=False):
                         found[address] = parse_raw_iam(raw, address)
                     except ValueError:
                         if address not in damaged:
-                            raise
+                            if chain_evidence is None:
+                                raise
+                            # A reversed directory is only a candidate until
+                            # all intervals, bits and single pages match DBCC.
+                            swapped = raw[:-4]+raw[-2:]+raw[-4:-2]
+                            found[address] = parse_raw_iam(swapped,address)
+                            reversed_slots.append(address)
+                            number += 1
+                            continue
                         original,digest = damaged.pop(address)
                         item = _repair_directory(original,address,digest)
                         found[address] = item
@@ -375,7 +423,9 @@ def discover_iam(files, unit, *, infer_links=False):
                 raise ValueError("missing expected IAM page or wrong unit")
             sizes[fid] = number
     repairs = directories + _repair_links(found,damaged)
-    if infer_links:
+    if chain_evidence is not None:
+        repairs.extend(_corroborate_chain(found,protected,unit,chain_evidence))
+    elif infer_links:
         repairs.extend(_infer_links(found,protected))
     layouts = sorted({item["slots"] for item in found.values()})
     roots = [key for key,item in found.items() if item["previous"] == (0,0)]
@@ -401,7 +451,7 @@ def discover_iam(files, unit, *, infer_links=False):
         previous, current = current, item["next"]
     if found:
         raise ValueError("disconnected raw IAM chain")
-    mapping = dict(allocation_unit_id=unit, iam_pages=order, repairs=repairs, layouts=layouts, intervals=maps, singles=singles)
+    mapping = dict(allocation_unit_id=unit, iam_pages=order, reversed_slots=reversed_slots, repairs=repairs, layouts=layouts, intervals=maps, singles=singles)
     for fid, page in singles:
         if not 0 < page < sizes.get(fid,0) or _extent_owned(mapping,fid,page):
             raise ValueError("invalid or overlapping IAM single page")
