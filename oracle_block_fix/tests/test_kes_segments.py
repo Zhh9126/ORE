@@ -192,6 +192,25 @@ class Segments(unittest.TestCase):
         self.assertEqual(result["operations"][0]["values"],{"id":89})
         self.assertEqual([r["offset"] for r in result["repairs"]],[192,45])
 
+    def test_boundary_burst(self):
+        self.build()
+        segments = self.capture()
+        for item,offset in zip(segments,(-3,40)):
+            item.pop("mirror")
+            item["repair_body_burst"] = True
+            raw = bytearray(item["source"].read_bytes())
+            for i in range(3):
+                raw[offset+i] ^= 4
+            item["source"].write_bytes(raw)
+        result = recover(segments,TABLES)
+        self.assertEqual(result["operations"][0]["values"],{"id":89})
+        self.assertEqual([r["length"] for r in result["repairs"]],[3,3])
+        self.assertEqual(item["source"].read_bytes(),raw)
+        raw[41] ^= 8
+        item["source"].write_bytes(raw)
+        with self.assertRaises(ValueError):
+            recover(segments,TABLES)
+
     def test_double_bit_corruption_rejected(self):
         self.build()
         segments = self.capture()

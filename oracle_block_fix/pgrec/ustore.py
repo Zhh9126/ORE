@@ -456,11 +456,18 @@ def _external_history(report, packed, bindings):
     if not prior or not packed or len(bindings) > 64:
         raise ValueError("expected packed UNDO history and up to 64 TOAST bindings")
     entries,stores = {},{}
+    versions = [prior,*prior.get("older_versions",[])]
+    positions = {"@"+str(i):v["tuple_sha256"] for i,v in enumerate(versions)}
     for oid,path,sha,name,digest in bindings:
+        if sha.startswith("@"):
+            if sha not in positions:
+                raise ValueError("invalid historical tuple position")
+            sha = positions[sha]
+        oid = None if oid == "auto" else int(oid)
         key = sha,name
-        if key in entries or not 0 < int(oid) < 1 << 32:
+        if key in entries or (oid is not None and not 0 < oid < 1 << 32):
             raise ValueError("duplicate or invalid UNDO TOAST binding")
-        entries[key] = int(oid),path,digest
+        entries[key] = oid,path,digest
     budget = 32 << 20
     directories = {}
     search_budget = 128 << 20
@@ -470,9 +477,10 @@ def _external_history(report, packed, bindings):
         def fetch(name,raw_size,stored,value_id,relation):
             nonlocal budget,search_budget
             key = version["tuple_sha256"],name
-            if not value_id or key not in entries or entries[key][0] != relation:
+            if not value_id or not relation or key not in entries or entries[key][0] not in (None,relation):
                 raise ValueError("unbound UNDO TOAST pointer")
-            oid,path,digest = entries[key]
+            _,path,digest = entries[key]
+            oid = relation
             if raw_size < 5 or raw_size-4 > budget:
                 raise ValueError("UNDO TOAST expansion limit")
             budget -= raw_size-4
@@ -567,7 +575,7 @@ def main(argv=None):
                         metavar=("RELOID","RELFILENODE","SHA256","PAGE_HEADER_OR_AUTO"))
     parser.add_argument("--undo-toast",action="append",nargs=5,
                         metavar=("OID","RELATION","TUPLE_SHA256","COLUMN","VALUE_SHA256"),
-                        help="resolve a packed UNDO external field from a TOAST file or directory of numeric relation files")
+                        help="OID auto reads the pointer; @0 selects the newest verified prior tuple, @1 the next older")
     parser.add_argument("--visibility-json",
                         help="independent transaction status/CSN evidence JSON for recovered UNDO history")
     args = parser.parse_args(argv)

@@ -469,19 +469,27 @@ def _continuation(copies, prior, long_header, digest, budget):
     raise WalError("no digest-confirmed continuation header")
 
 
-def _repair_body(raw,digest,header,remaining):
-    # Test a single physical bit flip only on segment-boundary pages.
+def _repair_body(raw,digest,header,remaining,burst=False):
+    # A stuck bit lane can affect several consecutive bytes.
     # Keep the header intact and still require CRC/prev and transaction checks.
     if len(raw) != SIZE or remaining[0] <= 0:
         raise ValueError("invalid or excessive WAL body repair")
     remaining[0] -= 1
     buf = bytearray(raw)
+    prefix = hashlib.sha256(raw[:header])
     for offset in range(header,SIZE):
         for bit in range(8):
-            buf[offset] ^= 1 << bit
-            if hashlib.sha256(buf).hexdigest() == digest:
-                return bytes(buf),dict(method="body_bit",offset=offset,bit=bit)
-            buf[offset] ^= 1 << bit
+            end = min(SIZE,offset+(8 if burst else 1))
+            for pos in range(offset,end):
+                buf[pos] ^= 1 << bit
+                candidate = prefix.copy()
+                candidate.update(memoryview(buf)[offset:])
+                if candidate.hexdigest() == digest:
+                    if pos == offset:
+                        return bytes(buf),dict(method="body_bit",offset=offset,bit=bit)
+                    return bytes(buf),dict(method="body_burst",offset=offset,bit=bit,length=pos-offset+1)
+            buf[offset:end] = raw[offset:end]
+        prefix.update(raw[offset:offset+1])
     raise ValueError("no digest-confirmed WAL body correction")
 
 
@@ -590,7 +598,7 @@ def recover(segments, tables, *, xid=0, heap_pages=None, toast_pages=None,
     budget, repairs, paths = [16384], [], []
     automatic = any(item["pages"] == "auto" for item in segments)
     if automatic and (fpi_sources or any(item["pages"] != "auto" or item.get("mirror")
-                                        or item.get("repair_body_bit") for item in segments)):
+                                        or item.get("repair_body_bit") or item.get("repair_body_burst") for item in segments)):
         raise ValueError("automatic WAL scan requires intact primary segments without repair")
     segments = sorted(segments, key=lambda item: item["name"].upper())
     previous = None
@@ -625,9 +633,11 @@ def recover(segments, tables, *, xid=0, heap_pages=None, toast_pages=None,
                         restored = _restore_fpi(copies[0],prior,images,digest,budget)
                         if restored is not None:
                             page,evidence = restored
-                        elif item.get("repair_body_bit") is True and index in (0,len(hashes)-1):
+                        elif (item.get("repair_body_bit") is True or item.get("repair_body_burst") is True
+                              ) and index in (0,len(hashes)-1):
                             try:
-                                page,evidence = _repair_body(copies[0],digest,24 if index else 40,body_budget)
+                                page,evidence = _repair_body(copies[0],digest,24 if index else 40,body_budget,
+                                                             burst=item.get("repair_body_burst") is True)
                             except ValueError as error:
                                 if index or previous is None or previous[2] != size:
                                     raise
