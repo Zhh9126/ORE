@@ -413,6 +413,34 @@ class RawIAM(unittest.TestCase):
             recover(self.spec,self.ref,self.out)
         self.assertFalse(self.out.exists())
 
+    def test_dbcc_dual_loss_and_slot_order(self):
+        from test_mssql_iam import report
+        self.install(broken=True)
+        root,tail = self.spec["files"]
+        with root["source"].open("r+b") as stream:
+            stream.seek(2*PAGE+16)
+            stream.write(bytes(6))
+        with tail["source"].open("r+b") as stream:
+            stream.seek(3*PAGE-4)
+            stream.write(struct.pack("<HH",96,190))
+        first = report(2,0,(0,0),(3,2),"(1:8) - (1:16) = ALLOCATED",
+                       "Slot 0 = (1:1)\nSlot 1 = (3:1)")
+        last = report(2,1,(1,2),(0,0),"(3:8) - (3:16) = ALLOCATED")
+        last = last.replace("m_pageId = (1:2)","m_pageId = (3:2)").replace("start_pg = (1:0)","start_pg = (3:0)")
+        def identity(text):
+            return text.replace("m_objId = 42","m_objId = 68").replace("m_indexId = 0","m_indexId = 256")
+        first,last = identity(first),identity(last)
+        proof = self.spec["iam_chain_evidence"] = dict(object_id=68,index_id=256,reports=[last,first])
+        proof["reports"][0] = last.replace("= ALLOCATED","= NOT ALLOCATED")
+        with self.assertRaises(ValueError):
+            recover(self.spec,self.ref,self.out)
+        proof["reports"][0] = last
+        result = recover(self.spec,self.ref,self.out)
+        self.assertEqual(result["raw_iam_chain"],[(1,2),(3,2)])
+        self.assertEqual(result["rows"],4)
+        self.assertEqual(len(result["iam_link_repairs"]),2)
+        self.assertEqual(result["iam_reversed_slots"],[(3,2)])
+
     def test_broken_link(self):
         self.install(broken=True)
         with self.assertRaisesRegex(ValueError,"root"):

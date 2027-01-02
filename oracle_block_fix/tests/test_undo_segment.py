@@ -258,7 +258,8 @@ class Segment(unittest.TestCase):
         from contextlib import redirect_stderr
         opts = self.prior_td()
         def historical(short,td):
-            return struct.pack("<IBBHHBBBIIII",short,td,0,0,1,11,1,18,10,6,71,700)
+            # NULL prefix, external text, signed trailing scalar.
+            return struct.pack("<IBBHHBBBBIIIIh",short,td,0,1,3,12,6,1,18,10,6,71,700,-short)
         newer,older = historical(9,2),historical(7,3)
         # First record header straddles the segment boundary. The next
         # transaction is found via TD 2, not the newer record's blkprev.
@@ -269,7 +270,7 @@ class Segment(unittest.TestCase):
             stream.write(struct.pack("<H",len(older))+older)
         sha = lambda raw: hashlib.sha256(raw).hexdigest()
         args = [str(self.root/"heap"),"--directory-offset","160","--td-offset","96",
-                "--slot","2","--packed","v:text","--undo-segment","7","18",str(self.root/"a"),
+                "--slot","2","--packed","missing:int4,v:text,n:int2","--undo-segment","7","18",str(self.root/"a"),
                 "--undo-segment","7","19",str(self.root/"b"),"--undo-target","34","55",
                 sha(newer),"24","--undo-older",sha(older),"--undo-follow-td","--sha256",sha(opts["td_page"])]
         for image,value in ((newer,b"newval"),(older,b"oldval")):
@@ -279,9 +280,22 @@ class Segment(unittest.TestCase):
         with redirect_stdout(io.StringIO()) as out:
             main(args)
         prior = json.loads(out.getvalue())["before_image"]
-        self.assertEqual(prior["physical_values"]["v"],"newval")
+        self.assertEqual(prior["physical_values"],dict(missing=None,v="newval",n=-9))
         old, = prior["older_versions"]
         self.assertEqual((old["physical_values"]["v"],old["transaction_hops"]),("oldval",1))
+        folder = self.root/"snapshots"
+        folder.mkdir()
+        for i,name in enumerate(("newval","oldval")):
+            (folder/str(905+i)).write_bytes((self.root/name).read_bytes())
+        args[-4] = args[-10] = str(folder)
+        with redirect_stdout(io.StringIO()) as out:
+            main(args)
+        older = json.loads(out.getvalue())["before_image"]["older_versions"][0]
+        self.assertEqual(older["external_fields"]["v"]["source_file"],"906")
+        self.assertEqual(older["physical_values"],dict(missing=None,v="oldval",n=-7))
+        (folder/"907").write_bytes((folder/"906").read_bytes())
+        with redirect_stderr(io.StringIO()),self.assertRaises(SystemExit):
+            main(args)
         args[-4] = str(self.root/"newval")
         with redirect_stderr(io.StringIO()),self.assertRaises(SystemExit):
             main(args)

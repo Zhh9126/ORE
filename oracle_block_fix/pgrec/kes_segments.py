@@ -468,7 +468,50 @@ def _continuation(copies, prior, long_header, digest, budget):
     raise WalError("no digest-confirmed continuation header")
 
 
-def recover(segments, tables, *, xid=0, heap_pages=None, toast_pages=None):
+def _repair_body(raw,digest,header,remaining):
+    # Test a single physical bit flip only on segment-boundary pages.
+    # Keep the header intact and still require CRC/prev and transaction checks.
+    if len(raw) != SIZE or remaining[0] <= 0:
+        raise ValueError("invalid or excessive WAL body repair")
+    remaining[0] -= 1
+    buf = bytearray(raw)
+    for offset in range(header,SIZE):
+        for bit in range(8):
+            buf[offset] ^= 1 << bit
+            if hashlib.sha256(buf).hexdigest() == digest:
+                return bytes(buf),dict(method="body_bit",offset=offset,bit=bit)
+            buf[offset] ^= 1 << bit
+    raise ValueError("no digest-confirmed WAL body correction")
+
+
+def _catalog_history(tables,directory):
+    import copy
+    bound = {}
+    relations = set()
+    for node,spec in tables.items():
+        bound[node] = copy.copy(spec)
+        if not spec.toast_node:
+            continue
+        toast = spec.toast_node
+        if (spec.toast_path or len(toast)!=3 or toast[1]!=node[1] or not spec.toast_oid
+                or type(toast[2]) is not int or not 0 < toast[2] < 1<<32):
+            raise ValueError("invalid historical TOAST catalog binding")
+        if toast[2] in relations or any(t[2] == toast[2] for t in tables):
+            raise ValueError("ambiguous catalog TOAST relation")
+        relations.add(toast[2])
+        path = Path(directory)/str(toast[2])
+        if not path.is_file() or path.is_symlink():
+            raise ValueError("missing catalog TOAST relation")
+        bound[node].history_path = str(path)
+    return bound
+
+
+def recover(segments, tables, *, xid=0, heap_pages=None, toast_pages=None, toast_directory=None):
+    if toast_directory is not None:
+        if toast_pages is not None:
+            raise ValueError("choose selected TOAST pages or catalog directory")
+        tables = _catalog_history(tables,toast_directory)
+    body_budget = [4]
     if not 1 <= len(segments) <= 128 or not tables or not 0 <= xid < 1 << 32:
         raise ValueError("missing relations or invalid segment count")
     budget, repairs, paths = [16384], [], []
@@ -491,9 +534,20 @@ def recover(segments, tables, *, xid=0, heap_pages=None, toast_pages=None):
                     try:
                         page, evidence = recover_page(*copies,digest,budget=budget)
                     except ValueError:
-                        if index or previous is None or previous[2] != size:
+                        if item.get("repair_body_bit") is True and index in (0,len(hashes)-1):
+                            try:
+                                page,evidence = _repair_body(copies[0],digest,24 if index else 40,body_budget)
+                            except ValueError as error:
+                                if index or previous is None or previous[2] != size:
+                                    raise
+                                try:
+                                    page,evidence = _continuation(copies,prior,long_header,digest,budget)
+                                except WalError:
+                                    raise error from None
+                        elif not index and previous is not None and previous[2] == size:
+                            page,evidence = _continuation(copies,prior,long_header,digest,budget)
+                        else:
                             raise
-                        page,evidence = _continuation(copies,prior,long_header,digest,budget)
                     prior = page
                     magic,flags,tli,addr = struct.unpack_from("<HHIQ",page)
                     if magic != 0xd101 or flags & 8:
@@ -587,7 +641,7 @@ def main(argv=None):
             tables[node] = TableSpec(node,t["name"],columns,toast_path=t.get("toast_path"),
                                      toast_oid=t.get("toast_oid",0),toast_node=tuple(t.get("toast_node",())))
         result = recover(spec["segments"],tables,xid=args.xid,heap_pages=spec.get("heap_pages"),
-                         toast_pages=spec.get("toast_pages"))
+                         toast_pages=spec.get("toast_pages"),toast_directory=spec.get("toast_directory"))
         print(json.dumps(result,ensure_ascii=False,allow_nan=False))
     except (ValueError,TypeError,OSError,KeyError,WalError,struct.error,IndexError) as exc:
         parser.error(str(exc))

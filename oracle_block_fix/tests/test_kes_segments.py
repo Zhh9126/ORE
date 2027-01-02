@@ -103,6 +103,43 @@ class Segments(unittest.TestCase):
         with self.assertRaisesRegex(WalError,"continuation header"):
             recover(segments,TABLES)
 
+    def test_cross_segment_payload_bit_loss(self):
+        self.build()
+        segments = self.capture()
+        for item,offset in zip(segments,(-8000,45)):
+            item.pop("mirror")
+            item["repair_body_bit"] = True
+            data = bytearray(item["source"].read_bytes())
+            data[offset] ^= 32
+            item["source"].write_bytes(data)
+        result = recover(segments,TABLES)
+        self.assertEqual(result["operations"][0]["values"],{"id":89})
+        self.assertEqual([r["offset"] for r in result["repairs"]],[192,45])
+
+    def test_double_bit_corruption_rejected(self):
+        self.build()
+        segments = self.capture()
+        tail = segments[1]
+        tail.pop("mirror")
+        tail["repair_body_bit"] = True
+        raw = bytearray(tail["source"].read_bytes())
+        raw[45] ^= 3
+        tail["source"].write_bytes(raw)
+        with self.assertRaisesRegex(ValueError,"body correction"):
+            recover(segments,TABLES)
+        self.assertEqual(tail["source"].read_bytes(),raw)
+
+    def test_catalog_toast_without_page_digests(self):
+        tables,req,target,images,_ = self.external_history()
+        req[0]["source"].write_bytes(bytes(7*8192)+images[0])
+        req[0]["source"].with_suffix(".1").write_bytes(images[1])
+        result = recover(self.capture(),tables,xid=42,toast_directory=self.path)
+        self.assertEqual(result["operations"][0]["where"],{"v":"oldval"})
+        self.assertIsNone(tables[NODE].toast_path)
+        req[0]["source"].with_suffix(".1").unlink()
+        with self.assertRaises(WalError):
+            recover(self.capture(),tables,xid=42,toast_directory=self.path)
+
     def test_committed_split_image(self):
         self.build()
         result = recover(self.capture(True),TABLES)

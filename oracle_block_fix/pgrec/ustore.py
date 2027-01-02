@@ -450,6 +450,8 @@ def _external_history(report, packed, bindings):
     independent value digest and the exact historical tuple, never just OID.
     """
     from .recover import ToastStore
+    from .types import DecodeError
+    from pathlib import Path
     prior = report.get("before_image")
     if not prior or not packed or len(bindings) > 64:
         raise ValueError("expected packed UNDO history and up to 64 TOAST bindings")
@@ -460,11 +462,13 @@ def _external_history(report, packed, bindings):
             raise ValueError("duplicate or invalid UNDO TOAST binding")
         entries[key] = int(oid),path,digest
     budget = 32 << 20
+    directories = {}
+    search_budget = 128 << 20
     columns = _columns(packed)
     used = set()
     for version in [prior,*prior.get("older_versions",[])]:
         def fetch(name,raw_size,stored,value_id,relation):
-            nonlocal budget
+            nonlocal budget,search_budget
             key = version["tuple_sha256"],name
             if not value_id or key not in entries or entries[key][0] != relation:
                 raise ValueError("unbound UNDO TOAST pointer")
@@ -472,14 +476,46 @@ def _external_history(report, packed, bindings):
             if raw_size < 5 or raw_size-4 > budget:
                 raise ValueError("UNDO TOAST expansion limit")
             budget -= raw_size-4
-            if (oid,path) not in stores:
-                stores[oid,path] = ToastStore(path,oid)
-            body = stores[oid,path].fetch(raw_size,stored,value_id,relation)
-            if hashlib.sha256(body).hexdigest() != digest:
-                raise ValueError("UNDO TOAST value digest mismatch")
+            root = Path(path)
+            if root.is_dir():
+                if root not in directories:
+                    files = []
+                    for candidate in root.iterdir():
+                        if (candidate.name.isascii() and candidate.name.isdecimal()
+                                and not candidate.is_symlink() and candidate.is_file()):
+                            files.append(candidate)
+                            if len(files) > 64:
+                                raise ValueError("too many candidate TOAST relations")
+                    directories[root] = sorted(files)
+                candidates = directories[root]
+            else:
+                candidates = [root]
+            match = None
+            for candidate in candidates:
+                if (oid,candidate) not in stores:
+                    stores[oid,candidate] = ToastStore(candidate,oid)
+                store = stores[oid,candidate]
+                if value_id not in store.chunks:
+                    continue
+                search_budget -= raw_size-4
+                if search_budget < 0:
+                    raise ValueError("UNDO TOAST search limit")
+                try:
+                    payload = store.fetch(raw_size,stored,value_id,relation)
+                except DecodeError:
+                    continue
+                if hashlib.sha256(payload).hexdigest() != digest:
+                    continue
+                if match is not None:
+                    raise ValueError("ambiguous UNDO TOAST snapshots")
+                match = candidate,payload
+            if match is None:
+                raise ValueError("no matching UNDO TOAST value")
+            source,body = match
             used.add(key)
             version.setdefault("external_fields",{})[name] = dict(
-                relation=oid,value_id=value_id,sha256=digest,length=len(body))
+                relation=oid,value_id=value_id,sha256=digest,length=len(body),
+                source_file=source.name)
             return body
         version["physical_values"] = _packed(bytes.fromhex(version["tuple_hex"]),
                                               version["hoff"],columns,fetch)
@@ -519,7 +555,7 @@ def main(argv=None):
                         metavar=("RELOID","RELFILENODE","SHA256","PAGE_HEADER"))
     parser.add_argument("--undo-toast",action="append",nargs=5,
                         metavar=("OID","RELATION","TUPLE_SHA256","COLUMN","VALUE_SHA256"),
-                        help="resolve a packed UNDO external field from an isolated TOAST snapshot")
+                        help="resolve a packed UNDO external field from a TOAST file or directory of numeric relation files")
     parser.add_argument("--visibility-json",
                         help="independent transaction status/CSN evidence JSON for recovered UNDO history")
     args = parser.parse_args(argv)
