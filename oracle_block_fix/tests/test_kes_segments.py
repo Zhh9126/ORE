@@ -103,6 +103,43 @@ class Segments(unittest.TestCase):
         with self.assertRaisesRegex(WalError,"continuation header"):
             recover(segments,TABLES)
 
+    def test_cross_segment_torn_fpi_from_heap_snapshot(self):
+        tables,req,target,images,heap = self.external_history()
+        segments = self.capture()
+        donor = self.path/"independent_heap"
+        donor.write_bytes(bytes(7*8192)+heap)
+        source = dict(target,source=donor)
+        originals = []
+        for item,lo,hi in zip(segments,(-512,40),(None,92)):
+            del item["mirror"]
+            raw = bytearray(item["source"].read_bytes())
+            raw[lo:hi] = b"!"*len(raw[lo:hi])
+            item["source"].write_bytes(raw)
+            originals.append(raw)
+        result = recover(segments,tables,xid=42,heap_pages=[target],toast_pages=req,
+                         fpi_sources=[source])
+        self.assertEqual(result["operations"][0]["where"],{"v":"oldval"})
+        self.assertEqual(result["operations"][0]["values"],{"v":"newval"})
+        self.assertEqual(bytes.fromhex(result["heap_pages"][0]["recovered_hex"]),heap)
+        self.assertEqual([r["method"] for r in result["repairs"]],["heap_fpi","heap_fpi"])
+        self.assertEqual([i["source"].read_bytes() for i in segments],originals)
+        import json
+        from integration.damaged_files import run
+        spec,ref = self.path/"input.json",self.path/"truth.json"
+        spec.write_text(json.dumps(dict(tables=[dict(name="public.docs",rnode=NODE,
+            columns=[["v",8014,-1]],toast_oid=700,toast_node=[0,100,905])],
+            segments=segments,heap_pages=[target],toast_pages=req,xid=42,
+            fpi_sources=[source]),default=str))
+        ref.write_text(json.dumps([dict(qname="public.docs",xid=42,op="UPDATE",
+                                        where={"v":"oldval"},values={"v":"newval"})]))
+        verified = run("kes",spec,ref,as_received=True)["result"]
+        self.assertEqual((verified["wal_repairs"],verified["matched_changes"],
+                          verified["toast_repaired"]),(2,1,1))
+        self.assertEqual(donor.read_bytes(),bytes(7*8192)+heap)
+        for bad in (dict(source,block=8),dict(source,sha256="0"*64)):
+            with self.assertRaises((WalError,ValueError)):
+                recover(segments,tables,heap_pages=[target],toast_pages=req,fpi_sources=[bad])
+
     def test_cross_segment_payload_bit_loss(self):
         self.build()
         segments = self.capture()

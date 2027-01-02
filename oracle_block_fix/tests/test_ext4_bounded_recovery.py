@@ -50,31 +50,31 @@ class Ext4BoundedRecoveryTests(unittest.TestCase):
 
     def test_rejects_overlapping_logical_extents(self):
         r = self.reader(b"")
-        node = (extent_header(2, 4) + leaf_extent(0, 3, 1) +
+        node = (extent_header(2, 2) + leaf_extent(0, 3, 1) +
                 leaf_extent(2, 1, 8))
         with self.assertRaisesRegex(ValueError, "overlapping"):
             r._walk_extents(node)
 
     def test_rejects_physical_extent_past_filesystem_end(self):
         r = self.reader(b"", blocks=16)
-        node = extent_header(1, 4) + leaf_extent(0, 2, 15)
+        node = extent_header(1, 1) + leaf_extent(0, 2, 15)
         with self.assertRaisesRegex(ValueError, "physical extent"):
             r._walk_extents(node)
 
     def test_rejects_cyclic_extent_child_reference(self):
-        root = extent_header(1, 4, depth=1) + struct.pack(
+        root = extent_header(1, 1, depth=1) + struct.pack(
             "<IIHH", 0, 1, 0, 0)
-        child = extent_header(1, 4, depth=1) + struct.pack(
+        child = extent_header(1, 1, depth=1) + struct.pack(
             "<IIHH", 0, 1, 0, 0)
         image = bytearray(4 * 4096)
-        image[4096:8192] = child
+        image[4096:4096+len(child)] = child
         r = self.reader(bytes(image), blocks=4)
         with self.assertRaisesRegex(ValueError, "cyclic"):
             r._walk_extents(root)
 
     def test_rejects_extent_tree_depth_above_ext4_limit(self):
         r = self.reader(b"")
-        node = extent_header(0, 4, depth=6)
+        node = extent_header(0, 4, depth=6).ljust(60, b"\0")
         with self.assertRaisesRegex(ValueError, "depth"):
             r._walk_extents(node)
 

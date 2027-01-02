@@ -61,6 +61,9 @@ class GuardedReader:
     def seek(self, *args):
         self.check()
         return self.stream.seek(*args)
+    def tell(self):
+        self.check()
+        return self.stream.tell()
     def close(self):
         self.stream.close()
 

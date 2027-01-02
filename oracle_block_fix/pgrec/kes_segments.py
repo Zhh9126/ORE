@@ -506,7 +506,76 @@ def _catalog_history(tables,directory):
     return bound
 
 
-def recover(segments, tables, *, xid=0, heap_pages=None, toast_pages=None, toast_directory=None):
+def _snapshot_images(sources,tables):
+    if sources is None:
+        return {}
+    if not isinstance(sources,list) or not 1 <= len(sources) <= 1024:
+        raise ValueError("invalid FPI source count")
+    images = {}
+    for item in sources:
+        node,block = tuple(item["rnode"]),item["block"]
+        if (node not in tables or len(node)!=3 or type(block) is not int
+                or not 0 <= block < 0xffffffff or (node,block) in images):
+            raise ValueError("invalid or duplicate FPI source")
+        with open(item["source"],"rb") as stream:
+            stream.seek(block*SIZE)
+            raw = stream.read(SIZE)
+        if len(raw)!=SIZE or hashlib.sha256(raw).hexdigest()!=item["sha256"]:
+            raise ValueError("unverified heap snapshot")
+        images[node,block] = raw
+    return images
+
+
+def _restore_fpi(raw,prior,images,digest,budget):
+    """Only project an uncompressed, hole-free, single-block KES full image.
+    Preserve the record header, main data and every physical page header.
+    """
+    if not images or len(raw)!=SIZE:
+        return None
+    ref = struct.Struct("<BBHHHB4IBB")
+    for page in (prior,raw):
+        if not page:
+            continue
+        current = page is raw
+        start = 40 if page[2]&2 else 24
+        for at in range(start,SIZE-24-ref.size+1,8):
+            if page[at+17] not in (12,13):
+                continue
+            fields = ref.unpack_from(page,at+24)
+            if fields[:6] != (0,16,0,SIZE,0,4) or fields[-2] != 255:
+                continue
+            node,block = fields[6:9],fields[9]
+            image = images.get((node,block))
+            if image is None:
+                continue
+            total, = struct.unpack_from("<I",page,at)
+            if total != 24+ref.size+SIZE+fields[-1]:
+                continue
+            image_start = at+24+ref.size
+            split = SIZE-image_start
+            if current:
+                offset,chunk = image_start,image[:split]
+            else:
+                offset = 40 if raw[2]&2 else 24
+                if (not raw[2]&1 or struct.unpack_from("<I",raw,16)[0]!=total-(SIZE-at)
+                        or offset+SIZE-split > SIZE):
+                    continue
+                chunk = image[split:]
+            if budget[0] <= 0:
+                raise WalError("FPI reconstruction budget exhausted")
+            budget[0] -= 1
+            restored = raw[:offset]+chunk+raw[offset+len(chunk):]
+            if hashlib.sha256(restored).hexdigest()==digest:
+                return restored,dict(method="heap_fpi",rnode=node,block=block,
+                    offset=offset,length=len(chunk),continuation=not current,
+                    changed_bytes=sum(a!=b for a,b in zip(raw,restored)))
+    return None
+
+
+def recover(segments, tables, *, xid=0, heap_pages=None, toast_pages=None,
+            toast_directory=None, fpi_sources=None):
+    images = _snapshot_images(fpi_sources,tables)
+    prior = None
     if toast_directory is not None:
         if toast_pages is not None:
             raise ValueError("choose selected TOAST pages or catalog directory")
@@ -534,7 +603,10 @@ def recover(segments, tables, *, xid=0, heap_pages=None, toast_pages=None, toast
                     try:
                         page, evidence = recover_page(*copies,digest,budget=budget)
                     except ValueError:
-                        if item.get("repair_body_bit") is True and index in (0,len(hashes)-1):
+                        restored = _restore_fpi(copies[0],prior,images,digest,budget)
+                        if restored is not None:
+                            page,evidence = restored
+                        elif item.get("repair_body_bit") is True and index in (0,len(hashes)-1):
                             try:
                                 page,evidence = _repair_body(copies[0],digest,24 if index else 40,body_budget)
                             except ValueError as error:
@@ -641,7 +713,8 @@ def main(argv=None):
             tables[node] = TableSpec(node,t["name"],columns,toast_path=t.get("toast_path"),
                                      toast_oid=t.get("toast_oid",0),toast_node=tuple(t.get("toast_node",())))
         result = recover(spec["segments"],tables,xid=args.xid,heap_pages=spec.get("heap_pages"),
-                         toast_pages=spec.get("toast_pages"),toast_directory=spec.get("toast_directory"))
+                         toast_pages=spec.get("toast_pages"),toast_directory=spec.get("toast_directory"),
+                         fpi_sources=spec.get("fpi_sources"))
         print(json.dumps(result,ensure_ascii=False,allow_nan=False))
     except (ValueError,TypeError,OSError,KeyError,WalError,struct.error,IndexError) as exc:
         parser.error(str(exc))

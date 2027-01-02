@@ -271,15 +271,11 @@ class TestExt4Undelete(unittest.TestCase):
 class TestExtentParser(unittest.TestCase):
     """Deterministic parser checks independent of a real filesystem."""
 
-
-class TestExtentParser(unittest.TestCase):
-    """Deterministic parser checks independent of a real filesystem."""
-
     def _leaf(self, entries):
         # entries: list of (logical, length, phys, init)
         buf = bytearray(60)
         struct = __import__("struct")
-        struct.pack_into("<HHHHI", buf, 0, EXTENT_MAGIC, len(entries), 340, 0, 0)
+        struct.pack_into("<HHHHI", buf, 0, EXTENT_MAGIC, len(entries), 4, 0, 0)
         off = 12
         for logical, length, phys, init in entries:
             ee_len = length | (0x8000 if not init else 0)
@@ -298,7 +294,7 @@ class TestExtentParser(unittest.TestCase):
         leaf = self._leaf([(0, 2, 5, True), (2, 1, 9, False)])
         # internal node -> single idx pointing at child block 777
         import struct
-        hdr = struct.pack("<HHHHI", EXTENT_MAGIC, 1, 340, 1, 0)
+        hdr = struct.pack("<HHHHI", EXTENT_MAGIC, 1, 4, 1, 0)
         idx = struct.pack("<IIHH", 0, 777 & 0xFFFFFFFF, (777 >> 32) & 0xFFFF, 0)
         internal = hdr + idx + b"\x00" * (60 - len(hdr) - len(idx))
         u = _fake_image({777: leaf})

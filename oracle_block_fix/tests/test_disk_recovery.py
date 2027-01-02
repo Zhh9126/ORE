@@ -239,7 +239,7 @@ class EntryPointTests(unittest.TestCase):
             def __getattr__(self, name):
                 return lambda *args: None
         ns = dict(vars(typing), argparse=__import__('argparse'), os=os, sys=__import__('sys'),
-                  C=types.SimpleNamespace(), H=Handlers())
+                  C=types.SimpleNamespace(), H=Handlers(), deleted_rows=Handlers())
         exec(compile(ast.Module(body=[cls], type_ignores=[]), 'cli/commands.py', 'exec'), ns)
         parser = ns['CliRunner']([]).build_parser()
         args = parser.parse_args(['disk-recover', 'preview', 'disk.img', 'DB_ONLY=1'])

@@ -25,6 +25,11 @@ class PartitionView:
         self.pos = pos
         return pos
 
+    def tell(self):
+        if self._file.closed:
+            raise ValueError("closed partition")
+        return self.pos
+
     def read(self, size=-1):
         if self._file.closed:
             raise ValueError("closed partition")

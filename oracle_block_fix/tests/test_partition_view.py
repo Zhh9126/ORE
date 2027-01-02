@@ -11,9 +11,11 @@ class PartitionViewTests(unittest.TestCase):
             p.write_bytes(original)
             v = PartitionView(p, 6, 6)
             try:
+                self.assertEqual(v.tell(), 0)
                 self.assertEqual(v.read(100), b"abcdef")
                 self.assertEqual(v.read(1), b"")
                 self.assertEqual(v.seek(-2, 2), 4)
+                self.assertEqual(v.tell(), 4)
                 self.assertEqual(v.read(), b"ef")
                 v.seek(100)
                 self.assertEqual(v.read(), b"")
@@ -21,6 +23,8 @@ class PartitionViewTests(unittest.TestCase):
                     v.seek(-1)
             finally:
                 v.close()
+            with self.assertRaises(ValueError):
+                v.tell()
             self.assertEqual(p.read_bytes(), original)
             for offset, length in ((-1, 1), (0, 0), (6, 100)):
                 with self.assertRaises(ValueError):
