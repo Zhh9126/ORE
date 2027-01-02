@@ -480,6 +480,12 @@ def _continuation_crc(prior,raw,digest,budget,*,five=False,six_offset=None):
     # Prefer an isolated six-byte fill over windows inside longer runs.
     # Bound expensive trials even on pages dominated by zero padding.
     windows = {six_offset}
+    if six_offset == "scan":
+        # At most 128 windows, each with 65536 candidate leading pairs.
+        # Do not silently scan only a suffix of a longer continuation.
+        if rem > 133:
+            raise WalError("six-byte scan exceeds 128 continuation windows")
+        windows = range(40,40+rem-5)
     if six_offset == "auto":
         fills = [i for i in range(40,40+rem-5) if raw[i:i+6]==raw[i:i+1]*6]
         fills.sort(key=lambda i: ((i>40 and raw[i-1]==raw[i]) +
@@ -683,7 +689,7 @@ def recover(segments, tables, *, xid=0, heap_pages=None, toast_pages=None,
         for item in segments:
             name = item["name"]
             six_offset = item.get("repair_crc6_offset")
-            if six_offset not in (None,"auto") and (type(six_offset) is not int or not 40<=six_offset<=SIZE-6):
+            if six_offset not in (None,"auto","scan") and (type(six_offset) is not int or not 40<=six_offset<=SIZE-6):
                 raise ValueError("invalid six-byte continuation offset")
             hashes = item["pages"]
             with ExitStack() as stack:

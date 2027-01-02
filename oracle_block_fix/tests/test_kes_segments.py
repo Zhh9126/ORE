@@ -297,6 +297,34 @@ class Segments(unittest.TestCase):
         with self.assertRaises(WalError):
             recover(segments,TABLES)
 
+    def test_locate_nonuniform_six_bytes(self):
+        self.build()
+        segments = self.capture()
+        for item in segments:
+            item.pop("mirror")
+        tail = segments[1]
+        raw = bytearray(self.b)
+        start = 40+struct.unpack_from("<I",raw,16)[0]-8
+        for i,mask in enumerate((91,52,18,255,33,46)):
+            raw[start+i] ^= mask
+        tail["source"].write_bytes(raw)
+        tail["repair_crc6_offset"] = "scan"
+        result = recover(segments,TABLES)
+        self.assertEqual(result["repairs"][0]["window_start"],start)
+        self.assertEqual(result["operations"][0]["values"],{"id":89})
+        self.assertEqual(tail["source"].read_bytes(),raw)
+
+    def test_scan_limit(self):
+        self.build()
+        segments = self.capture()
+        tail = segments[1]
+        tail.pop("mirror")
+        tail["repair_crc6_offset"] = "scan"
+        struct.pack_into("<I",self.b,16,134)
+        tail["source"].write_bytes(self.b)
+        with self.assertRaisesRegex(WalError,"128 continuation"):
+            recover(segments,TABLES)
+
     def test_boundary_burst(self):
         self.build()
         segments = self.capture()

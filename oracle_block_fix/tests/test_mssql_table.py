@@ -408,6 +408,21 @@ class RawIAM(unittest.TestCase):
             recover(self.spec,self.ref,self.out)
         self.assertFalse(self.out.exists())
 
+    def test_mixed_slot_order_without_dbcc(self):
+        self.install()
+        f = self.spec["files"][1]
+        raw = bytearray(f["source"].read_bytes())
+        at = 3*PAGE
+        raw[at-4:at] = raw[at-2:at]+raw[at-4:at-2]
+        f["source"].write_bytes(raw)
+        with self.assertRaises(ValueError):
+            recover(self.spec,self.ref,self.out)
+        self.spec["infer_iam_slots"] = True
+        result = recover(self.spec,self.ref,self.out)
+        self.assertEqual(result["rows"],4)
+        self.assertEqual(result["iam_reversed_slots"],[(f["file_id"],2)])
+        self.assertEqual(f["source"].read_bytes(),raw)
+
     def test_directory_requires_correct_digest(self):
         self.install()
         file = self.spec["files"][0]

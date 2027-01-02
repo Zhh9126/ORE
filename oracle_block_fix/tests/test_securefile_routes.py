@@ -294,6 +294,17 @@ class BrokenParent(unittest.TestCase):
             info = LobResolver(a,forensic=True,files={3:b},secure_maps=maps).fragments(LOC)
             self.assertEqual(info.get("hex"),value.hex())
 
+    def test_two_internal_orphans(self):
+        a,b = self.graph(True)
+        a.bucket(4,addr(3,5),addr(2,6),addr(3,7),addr(2,6),addr(3,8))
+        for n,word in ((5,"ABAA"),(7,"BBAB"),(8,"BABA")):
+            b.bucket(n,*(addr(2 if c=="A" else 3,13) for c in word))
+        value = b"BABA"+b"B"+b"ABAA"+b"A"+b"BBAB"
+        spec = dict(length=len(value),sha256=hashlib.sha256(value).hexdigest(),mine_missing=True)
+        maps = {hashlib.sha256(LOC).hexdigest():spec}
+        info = LobResolver(a,forensic=True,files={3:b},secure_maps=maps).fragments(LOC)
+        self.assertEqual(info.get("hex"),value.hex())
+
     def test_nested_window(self):
         a,b = self.graph(True)
         a.bucket(4,addr(3,5),addr(3,7))

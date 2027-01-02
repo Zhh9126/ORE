@@ -918,7 +918,8 @@ class LobResolver:
 
         outer_budget = 8192
         mixed_budget = 8192
-        multi_budget = 16384
+        interleaved_budget = [16384]
+        multi_budget = [16384]
         join_budget = 16 << 20
         def exact_mine(length, digest):
             nonlocal join_budget,multi_budget,mixed_budget,outer_budget
@@ -955,22 +956,23 @@ class LobResolver:
                     break
             # Search longer chains independently of the two-route budget.
             # Match the final subtree by remaining size and bound all visits.
-            def assemble(left,depth,path):
-                nonlocal multi_budget,limited
-                choices = by_size.get(left,()) if depth==1 else (
-                    entry for group in by_size.values() for entry in group)
+            def assemble(left,depth,path,budget,orphans=None):
+                nonlocal limited
+                groups = orphans if orphans and depth%2==0 else by_size
+                choices = groups.get(left,()) if depth==1 else (
+                    entry for group in groups.values() for entry in group)
                 for entry in choices:
                     cost = max(1,(length+4095)//4096) if depth==1 else 1
-                    if multi_budget < cost:
-                        multi_budget = 0
+                    if budget[0] < cost:
+                        budget[0] = 0
                         limited = True
                         return None
-                    multi_budget -= cost
+                    budget[0] -= cost
                     size = len(entry[0])
                     if depth>1:
                         if size>=left:
                             continue
-                        match = assemble(left-size,depth-1,path+[entry])
+                        match = assemble(left-size,depth-1,path+[entry],budget,orphans)
                         if match:
                             return match
                     else:
@@ -982,7 +984,7 @@ class LobResolver:
             if by_size:
                 for depth in range(3,7):
                     if depth*min(by_size)<=length<=depth*max(by_size):
-                        match = assemble(length,depth,[])
+                        match = assemble(length,depth,[],multi_budget)
                         if match:
                             return match
             from itertools import product
@@ -1041,6 +1043,21 @@ class LobResolver:
                         limited = True
                         outer_budget = 0
                         break
+            # Alternate intact branches with detached leaves. Only the
+            # whole logical digest can confirm a proposed ordering.
+            if by_size and pool and interleaved_budget[0]:
+                orphans = {}
+                for v,s in pool.items():
+                    if len(v)<length:
+                        orphans.setdefault(len(v),[]).append((v,s))
+                if orphans:
+                    for branches in range(3,6):
+                        low = branches*min(by_size)+(branches-1)*min(orphans)
+                        high = branches*max(by_size)+(branches-1)*max(orphans)
+                        if low<=length<=high:
+                            match = assemble(length,2*branches-1,[],interleaved_budget,orphans)
+                            if match:
+                                return match
             options = [p for p in pool if len(p) <= length]
             if not options:
                 return None
