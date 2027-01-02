@@ -146,6 +146,9 @@ def _payload(reader, ptr, expected, base, current, *, repair=False):
 
 def from_segments(report, segments, *, slot, reloid, relfilenode, sha256, page_header, older=(), td_page=None):
     from .ustore import _td_links, recover_before_image
+    if page_header == "auto":
+        # Bounded aligned candidates. Require a unique verified tuple below.
+        page_header = list(range(0,128,8))
     if isinstance(page_header,(list,tuple)):
         # Pick a capture-specific continuation layout only when the entire
         # requested history verifies under exactly one supplied profile.

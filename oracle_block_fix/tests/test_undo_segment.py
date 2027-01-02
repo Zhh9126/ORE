@@ -13,6 +13,17 @@ from pgrec.undo_segment import from_segments
 
 
 class Segment(unittest.TestCase):
+    def test_auto_header(self):
+        for size in (24,48):
+            path = self.root/"b"
+            data = path.read_bytes()
+            path.write_bytes(bytes(size)+data[24:8192+24-size]+data[8192:])
+            result = self.read(page_header="auto")
+            self.assertEqual(result["page_header"],size)
+            self.assertEqual(result["physical_values"],{"id":42})
+        with self.assertRaises(ValueError):
+            self.read(page_header="auto",sha256="0"*64)
+
     def test_torn_length_across_segments(self):
         for old in (False,True):
             self.write(old=old)

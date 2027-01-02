@@ -25,6 +25,23 @@ def pages(address):
 
 
 class Segments(unittest.TestCase):
+    def test_auto_pages(self):
+        self.build()
+        segments = self.capture()
+        for item in segments:
+            item.pop("mirror")
+            item["pages"] = "auto"
+        result = recover(segments,TABLES)
+        self.assertEqual(result["operations"][0]["values"],{"id":89})
+        self.assertEqual(result["wal_integrity"],"record_crc_and_chain")
+        self.assertEqual(result["repairs"],[])
+        with self.assertRaises(ValueError):
+            recover([dict(segments[0],repair_body_bit=True),segments[1]],TABLES)
+        self.b[45] ^= 1
+        segments[1]["source"].write_bytes(self.b)
+        with self.assertRaisesRegex(WalError,"CRC32C"):
+            recover(segments,TABLES)
+
     def test_mixed_directory_bits_and_lost_bodies(self):
         data,item = self.inserts(batch=True)
         expected = bytearray(data)

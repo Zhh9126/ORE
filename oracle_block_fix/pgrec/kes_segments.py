@@ -1,6 +1,7 @@
 """Offline KES V9 segment recovery for the explicit 24-byte CRC32C profile.
 
-Use page digests from a trusted pre-damage snapshot. Each segment has one
+Use trusted pre-damage page digests for repairs. Set pages to "auto" on all
+segments for CRC and chain checks only, without WAL repair. Each segment has one
 primary and an optional same-snapshot mirror. No mutation of source files.
 """
 from contextlib import ExitStack
@@ -587,24 +588,39 @@ def recover(segments, tables, *, xid=0, heap_pages=None, toast_pages=None,
     if not 1 <= len(segments) <= 128 or not tables or not 0 <= xid < 1 << 32:
         raise ValueError("missing relations or invalid segment count")
     budget, repairs, paths = [16384], [], []
+    automatic = any(item["pages"] == "auto" for item in segments)
+    if automatic and (fpi_sources or any(item["pages"] != "auto" or item.get("mirror")
+                                        or item.get("repair_body_bit") for item in segments)):
+        raise ValueError("automatic WAL scan requires intact primary segments without repair")
     segments = sorted(segments, key=lambda item: item["name"].upper())
     previous = None
     with tempfile.TemporaryDirectory() as work:
         for item in segments:
             name = item["name"]
             hashes = item["pages"]
-            if not isinstance(hashes,list) or not 128 <= len(hashes) <= 131072:
-                raise ValueError("invalid WAL page count")
-            size = len(hashes)*SIZE
             with ExitStack() as stack:
                 src = stack.enter_context(open(item["source"],"rb"))
+                if automatic:
+                    count, remainder = divmod(src.seek(0,2),SIZE)
+                    if remainder or not 128 <= count <= 131072:
+                        raise ValueError("invalid WAL segment length")
+                    src.seek(0)
+                    hashes = [None]*count
+                if not isinstance(hashes,list) or not 128 <= len(hashes) <= 131072:
+                    raise ValueError("invalid WAL page count")
+                size = len(hashes)*SIZE
                 peer = (stack.enter_context(open(item["mirror"],"rb"))
                         if item.get("mirror") else None)
                 out = None
                 for index, digest in enumerate(hashes):
                     copies = src.read(SIZE),peer.read(SIZE) if peer else b""
                     try:
-                        page, evidence = recover_page(*copies,digest,budget=budget)
+                        if automatic:
+                            if len(copies[0]) != SIZE:
+                                raise WalError("short WAL page")
+                            page, evidence = copies[0], {"copy":0}
+                        else:
+                            page, evidence = recover_page(*copies,digest,budget=budget)
                     except ValueError:
                         restored = _restore_fpi(copies[0],prior,images,digest,budget)
                         if restored is not None:
@@ -661,6 +677,8 @@ def recover(segments, tables, *, xid=0, heap_pages=None, toast_pages=None,
         if not ops:
             raise WalError("no matching committed changes")
         result = dict(operations=ops,repairs=repairs,stats=stats,transactions=outcome)
+        if automatic:
+            result["wal_integrity"] = "record_crc_and_chain"
         result["segment_order"] = [p.name for p in paths]
         result["cross_segment_xids"] = sorted({op["xid"] for op in ops
             if op["lsn"] // size != outcome["commit_lsns"][op["xid"]] // size})
