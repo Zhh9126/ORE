@@ -237,6 +237,27 @@ class Segments(unittest.TestCase):
                 self.assertEqual(result["repairs"][0]["method"],"continuation_crc")
             self.assertEqual(tail["source"].read_bytes(),raw)
 
+    def test_five_byte_continuation(self):
+        self.build()
+        segments = self.capture()
+        for item in segments:
+            item.pop("mirror")
+        tail = segments[1]
+        tail["repair_continuation_crc5"] = True
+        for start in (40,49,35+struct.unpack_from("<I",self.b,16)[0]):
+            raw = bytearray(self.b)
+            for i,mask in enumerate((17,255,98,37,12)):
+                raw[start+i] ^= mask
+            tail["source"].write_bytes(raw)
+            result = recover(segments,TABLES)
+            self.assertEqual(result["repairs"][0]["changed"],list(range(start,start+5)))
+            self.assertEqual(result["operations"][0]["values"],{"id":89})
+            self.assertEqual(tail["source"].read_bytes(),raw)
+        raw[start-1] ^= 19
+        tail["source"].write_bytes(raw)
+        with self.assertRaises(WalError):
+            recover(segments,TABLES)
+
     def test_boundary_burst(self):
         self.build()
         segments = self.capture()
