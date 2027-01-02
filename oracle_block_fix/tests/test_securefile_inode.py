@@ -56,6 +56,30 @@ def listing(i, addr, offset, size):
 
 
 class Direct(unittest.TestCase):
+    def test_counted_locator_cross_file_and_multiblock(self):
+        src,peer = Capture(),Capture(">")
+        second = (7<<22)+235
+        peer.blocks[235] = page(second,b"tail",">")
+        vector = struct.pack(">BBHBBBIBIB",33,0,len(VALUE)+4,1,0,2,START,2,second,1)
+        loc = LOC[:20]+struct.pack(">HBBH",23,64,144,17)+vector
+        spec = {hashlib.sha256(loc).hexdigest():dict(length=len(VALUE)+4,
+                sha256=hashlib.sha256(VALUE+b"tail").hexdigest())}
+        self.assertEqual(LobResolver(src,files={7:peer},secure_maps=spec).resolve(loc),VALUE+b"tail")
+        self.assertIsNone(LobResolver(src,secure_maps=spec).resolve(loc))
+
+    def test_counted_locator_order_and_atomic_length(self):
+        src = Capture()
+        value = VALUE[8060:] + VALUE[:8060]
+        def read(total, last=235, digest=hashlib.sha256(value).hexdigest()):
+            vector = struct.pack(">BBHBBBIBIB",33,0,total,1,0,2,START+1,1,(6<<22)+last,1)
+            loc = LOC[:20]+struct.pack(">HBBH",23,64,144,17)+vector
+            spec = {hashlib.sha256(loc).hexdigest():dict(length=len(value),sha256=digest)}
+            return LobResolver(src,secure_maps=spec).resolve(loc)
+        self.assertEqual(read(len(value)),value)
+        self.assertIsNone(read(len(value)-1))
+        self.assertIsNone(read(len(value),237))
+        self.assertIsNone(read(len(value),digest="0"*64))
+
     def test_repeated_tail_across_different_runs(self):
         src = Capture()
         value = VALUE + VALUE[8060:]
@@ -141,6 +165,21 @@ class Direct(unittest.TestCase):
                      [Extent(0, 1, START, 1), Extent(1, 2, START, 1)]):
             with self.assertRaises(ValueError):
                 read_runs(LID, runs, lambda _: Capture())
+
+    def test_cli_counted_locator(self):
+        vector = struct.pack(">BBHBBBIBIB",33,0,7,1,0,2,START,1,START+1,1)
+        loc = LOC[:20]+struct.pack(">HBBH",23,64,144,17)+vector
+        with tempfile.TemporaryDirectory() as tmp:
+            source,out = Path(tmp)/"input.dbf",Path(tmp)/"blob"
+            original = bytes(235*8192)+page(START,b"abc")+page(START+1,b"defg")
+            source.write_bytes(original)
+            cmd = [sys.executable,"-m","recovery.securefile_inode",loc.hex(),str(out),
+                   "--file","6",str(source),"--sha256",hashlib.sha256(b"abcdefg").hexdigest()]
+            result = subprocess.run(cmd,cwd=Path(__file__).resolve().parents[1],capture_output=True)
+            self.assertEqual(result.returncode,0,result.stderr)
+            self.assertEqual(json.loads(result.stdout)["ordering_source"],"counted_inode_candidate")
+            self.assertEqual(out.read_bytes(),b"abcdefg")
+            self.assertEqual(source.read_bytes(),original)
 
     def test_cli_multifile(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -11,6 +11,19 @@ from pgrec.ustore import extract, main
 
 
 class UHeapTests(unittest.TestCase):
+    def test_packed_compressed_null_and_following_field(self):
+        for codec,stream in ((0,b"\x02A\x08\x01"), (1,b"\x12A\x01\x00\x50AAAAA")):
+            body = struct.pack("<II",((len(stream)+8)<<2)|2,(codec<<30)|12)+stream
+            row = self.packed_row("x:text,y:bytea,z:int2",body+b"\xff\xff",b"\x06")
+            self.assertEqual(row["physical_values"],dict(x=None,y="41"*12,z=-1))
+
+    def test_packed_compression_does_not_fall_back_to_plain(self):
+        for size in (12,1<<29,2<<30|12):
+            raw = struct.pack("<II",12*4+2,size)+b"\x02A\x08\x00"
+            row = self.packed_row("x:bytea",raw)
+            self.assertIn("decode_error",row)
+            self.assertNotIn("physical_values",row)
+
     def test_history_visibility_uses_creator_and_replacer_csn(self):
         from pgrec.ustore import classify_history_visibility
         version = dict(short_xid=9, undo_xid=12)
@@ -263,6 +276,16 @@ class UHeapTests(unittest.TestCase):
                         dict(sha256="0"*64)):
             with self.assertRaises(ValueError):
                 recover_before_image(report, raw, **{**opts, **changes})
+
+    def test_compressed_prior_image_text(self):
+        from pgrec.ustore import recover_before_image
+        struct.pack_into("<QQ",self.page,96,9011,1234)
+        report = extract(self.page,160,td_offset=96,packed="v:text")
+        raw = struct.pack("<IBBHHBII",9,1,0,0,1,11,50,12)+b"\x02A\x08\x01"
+        row = recover_before_image(report,raw,pointer=1234,xid=9011,block=0,slot=2,
+                                   sha256=hashlib.sha256(raw).hexdigest())
+        self.assertEqual(row["physical_values"],{"v":"A"*12})
+        self.assertEqual(row["visibility"],"unknown")
 
     def test_prior_image_cli_packed_null(self):
         struct.pack_into("<QQ", self.page, 96, 9011, 1234)

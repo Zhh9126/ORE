@@ -280,9 +280,19 @@ class ToastStore:
                 # Never splice different lifetimes or prefer an arbitrary copy.
                 def signatures(key):
                     return {seq: part[2:] for seq, part in self.chunks[key].items()}
-                if (live in self.duplicates or dead in self.duplicates
-                        or signatures(dead) != signatures(live)):
+                before, after = signatures(live), signatures(dead)
+                if live in self.duplicates or dead in self.duplicates:
                     raise T.DecodeError("ambiguous historical TOAST versions")
+                # Only creator WAL may supply an absent sequence. A surviving
+                # fragment in the other lifetime must independently agree.
+                for seq in before.keys() | after.keys():
+                    if before.get(seq) == after.get(seq):
+                        continue
+                    payload = (wal_chunks or {}).get(seq)
+                    if (seq in before and seq in after) or not payload or (
+                            len(payload), hashlib.sha256(payload).digest()
+                            ) != (before.get(seq) or after.get(seq)):
+                        raise T.DecodeError("ambiguous historical TOAST versions")
             value_id = dead if dead in self.chunks else live
         if value_id in self.duplicates:
             raise T.DecodeError("duplicate TOAST chunk sequence")

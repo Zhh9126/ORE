@@ -230,6 +230,24 @@ def parse_raw_iam(raw, address):
                 bitmap=raw[bitmap+4:bitmap+7992])
 
 
+def _repair_directory(raw, address, sha):
+    """Two records leave just six free bytes between header and slot array.
+    Enumerate both physical orders and all possible gaps without moving data.
+    """
+    buf = bytearray(raw)
+    struct.pack_into("<H",buf,22,2)
+    for first_size in (94,7992):
+        second_size = 8086-first_size
+        for first in range(96,103):
+            for second in range(first+first_size,PAGE-4-second_size+1):
+                header,bitmap = (first,second) if first_size == 94 else (second,first)
+                struct.pack_into("<HH",buf,PAGE-4,bitmap,header)
+                struct.pack_into("<H",buf,30,second+second_size)
+                if hashlib.sha256(buf).hexdigest() == sha:
+                    return parse_raw_iam(bytes(buf),address)
+    raise ValueError("no digest-confirmed IAM directory reconstruction")
+
+
 def _repair_links(found, expected):
     """Recover torn page pointers only if a pre-damage page hash proves every byte."""
     repairs = []
@@ -279,6 +297,7 @@ def discover_iam(files, unit):
     if type(unit) is not int or not 0 < unit < 1 << 63 or unit & 65535:
         raise ValueError("invalid raw IAM allocation unit")
     found, sizes, damaged = {}, {}, {}
+    directories = []
     for file in files:
         fid = file["file_id"]
         if type(fid) is not int or not 1 <= fid <= 32767 or fid in sizes:
@@ -313,12 +332,23 @@ def discover_iam(files, unit):
                             if peer > 32767 or (not peer and page) or page == 0xffffffff:
                                 buf[offset:offset+6] = bytes(6)
                         raw = bytes(buf)
-                    found[fid,number] = parse_raw_iam(raw, (fid,number))
+                    address = fid,number
+                    try:
+                        found[address] = parse_raw_iam(raw, address)
+                    except ValueError:
+                        if address not in damaged:
+                            raise
+                        original,digest = damaged.pop(address)
+                        item = _repair_directory(original,address,digest)
+                        found[address] = item
+                        directories.append(dict(page=address,previous=item["previous"],
+                            next=item["next"],sha256=digest,directory_rebuilt=True,
+                            slots=item["slots"]))
                 number += 1
             if pending:
                 raise ValueError("missing expected IAM page or wrong unit")
             sizes[fid] = number
-    repairs = _repair_links(found,damaged)
+    repairs = directories + _repair_links(found,damaged)
     layouts = sorted({item["slots"] for item in found.values()})
     roots = [key for key,item in found.items() if item["previous"] == (0,0)]
     if len(roots) != 1:

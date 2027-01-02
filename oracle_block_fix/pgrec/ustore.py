@@ -74,7 +74,7 @@ def _columns(spec):
 
 def _packed(raw, hoff, columns):
     """Explicit packed profile only. Bitmap immediately follows the fixed header."""
-    from .types import DecodeError, varlena_read
+    from .types import DecodeError, decompress_varlena, varlena_read
 
     if HEADER.unpack_from(raw)[4] != len(columns):
         raise ValueError("expected plain column count in flags2")
@@ -83,6 +83,7 @@ def _packed(raw, hoff, columns):
         raise ValueError("unexpected bitmap size or extended header")
     values = {}
     pos = hoff
+    remaining = 16 << 20
     for i, (name, kind) in enumerate(columns):
         if bitmap and not bitmap[i // 8] & (1 << (i % 8)):
             values[name] = None
@@ -101,10 +102,18 @@ def _packed(raw, hoff, columns):
             if pos >= len(raw):
                 raise ValueError("missing datum " + name)
             first = raw[pos]
-            if first == 1 or first & 3 == 2:
-                raise ValueError("external or compressed datum " + name)
+            if first == 1:
+                raise ValueError("external datum " + name)
             try:
-                body, consumed = varlena_read(raw, pos)
+                if first & 3 == 2:
+                    # Never use the permissive raw fallback for compressed bytes.
+                    consumed = int.from_bytes(raw[pos:pos+4],"little") >> 2
+                    if consumed < 9 or pos+consumed > len(raw):
+                        raise DecodeError("invalid inline compressed length")
+                    body = decompress_varlena(raw[pos+4:pos+consumed],limit=remaining)
+                    remaining -= len(body)
+                else:
+                    body, consumed = varlena_read(raw, pos)
             except DecodeError as exc:
                 raise ValueError(f"{name}: {exc}") from exc
             value = body.hex() if kind == "bytea" else body.decode("utf-8")

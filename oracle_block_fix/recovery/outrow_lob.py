@@ -1834,11 +1834,16 @@ class LobResolver:
                 (spec.get("mine_missing") and set(spec) == {"mine_missing", "length", "sha256"}))
 
     def _direct_inode(self, secure, spec):
-        from recovery.securefile_inode import bucket_runs, packed_runs, read_runs
+        from recovery.securefile_inode import bucket_runs, counted_runs, is_counted, packed_runs, read_runs
         lid = bytes.fromhex(secure["lob_id"])
         inode = bytes.fromhex(secure["inode_hex"])
         def reader(fid):
             return self.peers.get(fid,self).io
+        if spec and is_counted(inode):
+            result = read_runs(lid,counted_runs(inode,reader),reader,spec["sha256"],
+                               logical_length=spec["length"])
+            result["ordering_source"] = "counted_inode_candidate"
+            return result
         try:
             runs = packed_runs(inode)
         except ValueError:
