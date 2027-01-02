@@ -322,6 +322,19 @@ class RawIAM(unittest.TestCase):
         file["source"].write_bytes(raw)
         self.assertIn((8088,96),recover(self.spec,self.ref,self.out)["iam_slot_layouts"])
 
+    def test_joint_directory_and_peer_loss(self):
+        self.install()
+        for file in self.spec["files"]:
+            raw = bytearray(file["source"].read_bytes())
+            at = 2*PAGE
+            file["iam_sha256"] = {"2":hashlib.sha256(raw[at:at+PAGE]).hexdigest()}
+            raw[at+8:at+14] = raw[at+16:at+22] = bytes(6)
+            raw[at+8188:at+8192] = bytes(4)
+            file["source"].write_bytes(raw)
+        result = recover(self.spec,self.ref,self.out)
+        self.assertEqual(result["raw_iam_chain"],[(1,2),(3,2)])
+        self.assertEqual(result["rows"],4)
+
     def test_directory_requires_correct_digest(self):
         self.install()
         file = self.spec["files"][0]

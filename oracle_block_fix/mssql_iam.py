@@ -419,6 +419,7 @@ def discover_iam(files, unit, *, infer_links=False, chain_evidence=None, catalog
     found, sizes, damaged = {}, {}, {}
     directories = []
     reversed_slots = []
+    torn_slots = {}
     protected = set()
     if type(infer_links) is not bool:
         raise ValueError("invalid IAM inference option")
@@ -439,7 +440,7 @@ def discover_iam(files, unit, *, infer_links=False, chain_evidence=None, catalog
                 if len(raw) != PAGE:
                     raise ValueError("truncated IAM scan source")
                 if raw[:2] == b"\x01\x0a" and _unit(raw) == unit:
-                    if len(found) >= 4096:
+                    if len(found)+len(torn_slots) >= 4096:
                         raise ValueError("excessive IAM chain")
                     sha = pending.pop(number,None)
                     if sha and hashlib.sha256(raw).hexdigest() != sha:
@@ -472,15 +473,37 @@ def discover_iam(files, unit, *, infer_links=False, chain_evidence=None, catalog
                             number += 1
                             continue
                         original,digest = damaged.pop(address)
-                        item = _repair_directory(original,address,digest)
-                        found[address] = item
-                        directories.append(dict(page=address,previous=item["previous"],
-                            next=item["next"],sha256=digest,directory_rebuilt=True,
-                            slots=item["slots"]))
+                        torn_slots[address] = original,digest
                 number += 1
             if pending:
                 raise ValueError("missing expected IAM page or wrong unit")
             sizes[fid] = number
+    # Directory and reciprocal pointers can be lost together. Wait until
+    # all files have been scanned before enumerating possible peers.
+    from itertools import product
+    attempts = 512
+    for address,(original,digest) in torn_slots.items():
+        try:
+            item = _repair_directory(original,address,digest)
+        except ValueError:
+            peers = ((set(found)|set(torn_slots))-{address}) | {(0,0)}
+            buf = bytearray(original)
+            for (pf,pn),(nf,nn) in product(peers,repeat=2):
+                attempts -= 1
+                if attempts < 0:
+                    raise ValueError("IAM joint reconstruction budget exhausted")
+                struct.pack_into("<IH",buf,8,pn,pf)
+                struct.pack_into("<IH",buf,16,nn,nf)
+                try:
+                    item = _repair_directory(buf,address,digest)
+                    break
+                except ValueError:
+                    continue
+            else:
+                raise ValueError("no digest-confirmed IAM directory reconstruction")
+        found[address] = item
+        directories.append(dict(page=address,previous=item["previous"],
+            next=item["next"],sha256=digest,directory_rebuilt=True,slots=item["slots"]))
     repairs = directories + _repair_links(found,damaged)
     if chain_evidence is not None:
         repairs.extend(_corroborate_chain(found,protected,unit,chain_evidence))
